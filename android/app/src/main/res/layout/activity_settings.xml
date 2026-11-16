@@ -8,19 +8,19 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="58dp"
+        android:layout_height="62dp"
         android:background="@color/mx_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="14dp">
+        android:paddingHorizontal="16dp">
 
         <ImageButton
             android:id="@+id/btnSettingsBack"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:background="@drawable/bg_icon_btn"
             android:contentDescription="Back"
-            android:padding="8dp"
+            android:padding="9dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_back"
             app:tint="@color/mx_primary_light" />
@@ -30,11 +30,17 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="12dp"
             android:layout_weight="1"
+            android:letterSpacing="-0.015"
             android:text="Player Settings"
             android:textColor="@color/mx_text_primary"
             android:textSize="18sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/mx_divider" />
 
     <ScrollView
         android:layout_width="match_parent"
@@ -50,10 +56,11 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Language &amp; Tracks"
+                android:text="LANGUAGE &amp; TRACKS"
                 android:textColor="@color/mx_primary_light"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06" />
 
             <LinearLayout
                 android:id="@+id/rowAppLanguage"
@@ -78,7 +85,7 @@
                     android:id="@+id/tvAppLanguageValue"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:text="English"
                     android:textColor="@color/mx_text_muted"
                     android:textSize="13sp" />
@@ -107,7 +114,7 @@
                     android:id="@+id/tvAudioLanguageValue"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:text="English (en)"
                     android:textColor="@color/mx_text_muted"
                     android:textSize="13sp" />
@@ -116,11 +123,12 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
-                android:text="Smooth Video &amp; Audio Engine"
+                android:layout_marginTop="24dp"
+                android:text="SMOOTH VIDEO &amp; AUDIO ENGINE"
                 android:textColor="@color/mx_primary_light"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06" />
 
             <LinearLayout
                 android:id="@+id/rowDecoderMode"
@@ -145,7 +153,7 @@
                     android:id="@+id/tvDecoderValue"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:text="HW+ (Hardware Video + FFmpeg All-Audio)"
                     android:textColor="@color/mx_text_muted"
                     android:textSize="13sp" />
@@ -174,7 +182,7 @@
                     android:id="@+id/tvBufferValue"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:text="Smooth Cinema (Zero-Stutter Prebuffer)"
                     android:textColor="@color/mx_text_muted"
                     android:textSize="13sp" />
@@ -203,7 +211,7 @@
                     android:id="@+id/tvSeekValue"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
+                    android:layout_marginTop="3dp"
                     android:text="10 seconds"
                     android:textColor="@color/mx_text_muted"
                     android:textSize="13sp" />
@@ -212,11 +220,12 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
-                android:text="Storage &amp; Auto-Scan"
+                android:layout_marginTop="24dp"
+                android:text="STORAGE &amp; AUTO-SCAN"
                 android:textColor="@color/mx_primary_light"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:textSize="11sp"
+                android:textStyle="bold"
+                android:letterSpacing="0.06" />
 
             <com.google.android.material.switchmaterial.SwitchMaterial
                 android:id="@+id/switchAutoScan"

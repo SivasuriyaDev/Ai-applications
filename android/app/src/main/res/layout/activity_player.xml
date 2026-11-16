@@ -35,10 +35,12 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top"
         android:background="@drawable/bg_player_top_grad"
+        android:clickable="true"
+        android:focusable="true"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="14dp"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="16dp"
         android:paddingBottom="18dp">
 
         <ImageButton
@@ -72,7 +74,7 @@
             android:insetTop="0dp"
             android:insetBottom="0dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="8dp"
             android:text="HW+"
             android:textColor="@color/mx_primary_light"
             android:textSize="11sp"
@@ -81,48 +83,48 @@
 
         <ImageButton
             android:id="@+id/btnAudioTrack"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_icon_btn"
             android:contentDescription="Audio Tracks"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_audiotrack"
             app:tint="@color/mx_text_primary" />
 
         <ImageButton
             android:id="@+id/btnSubtitle"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_icon_btn"
             android:contentDescription="Subtitles"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_subtitles"
             app:tint="@color/mx_text_primary" />
 
         <ImageButton
             android:id="@+id/btnEqualizer"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_icon_btn"
             android:contentDescription="Equalizer and Boost"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_equalizer"
             app:tint="@color/mx_text_primary" />
 
         <ImageButton
             android:id="@+id/btnPip"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:layout_marginStart="6dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
+            android:layout_marginStart="4dp"
             android:background="@drawable/bg_icon_btn"
             android:contentDescription="Picture in Picture"
-            android:padding="8dp"
+            android:padding="7dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_pip"
             app:tint="@color/mx_text_primary" />
@@ -179,10 +181,12 @@
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="@drawable/bg_player_bottom_grad"
+        android:clickable="true"
+        android:focusable="true"
         android:orientation="vertical"
-        android:paddingHorizontal="14dp"
+        android:paddingHorizontal="16dp"
         android:paddingTop="18dp"
-        android:paddingBottom="14dp">
+        android:paddingBottom="16dp">
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -293,7 +297,7 @@
         android:layout_width="46dp"
         android:layout_height="46dp"
         android:layout_gravity="top|start"
-        android:layout_margin="16dp"
+        android:layout_margin="20dp"
         android:background="@drawable/bg_hud_pill"
         android:contentDescription="Unlock Screen Controls"
         android:padding="11dp"

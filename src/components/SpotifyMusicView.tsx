@@ -35,7 +35,6 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
   const [spotifyLinkInput, setSpotifyLinkInput] = useState('');
   const [linkError, setLinkError] = useState<string | null>(null);
 
-  // Built-in no-login music search wired straight to MX Studio Audio Player
   const [trackQuery, setTrackQuery] = useState('A.R. Rahman');
   const [results, setResults] = useState<StreamTrackResult[]>([]);
   const [isSearching, setIsSearching] = useState(false);
@@ -63,7 +62,9 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
     e.preventDefault();
     const parsed = parseSpotifyUrlToEmbed(spotifyLinkInput);
     if (!parsed) {
-      setLinkError('Enter a valid open.spotify.com URL or spotify: URI (track, playlist, album, or artist).');
+      setLinkError(
+        'Enter a valid open.spotify.com URL or spotify: URI (track, playlist, album, or artist).'
+      );
       return;
     }
     setLinkError(null);
@@ -102,12 +103,12 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
   };
 
   return (
-    <div className="space-y-6">
-      {/* Embedded Spotify Web Player Panel (No-Login In-App Frame) */}
-      <section className="rounded-2xl border border-slate-800/80 bg-[#161A22] p-4 sm:p-5">
-        <div className="flex flex-col gap-3 border-b border-slate-800/80 pb-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-blue-600/15 text-blue-400">
+    <div className="mx-panel-enter space-y-5">
+      {/* Embedded Spotify Web Player Panel */}
+      <section className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-4 sm:p-6">
+        <div className="flex flex-col gap-3 border-b border-white/[0.06] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
               <Radio className="h-5 w-5" aria-hidden="true" />
             </div>
             <div>
@@ -124,7 +125,7 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
             href={externalWebUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#0D0F14] px-3 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] hover:text-white"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
             Open Spotify Tab
@@ -153,12 +154,12 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
                 setSpotifyLinkInput(e.target.value);
               }}
               placeholder="Paste Spotify URL or URI (e.g. https://open.spotify.com/playlist/...)"
-              className="h-10 w-full rounded-xl border border-slate-800 bg-[#0D0F14] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none sm:text-sm"
+              className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#0B0E14] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none sm:text-sm"
             />
           </div>
           <button
             type="submit"
-            className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
+            className="inline-flex min-h-[40px] shrink-0 items-center justify-center rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
           >
             Load in Player
           </button>
@@ -180,10 +181,10 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
                 key={preset.id}
                 type="button"
                 onClick={() => handleSelectPreset(preset)}
-                className={`min-h-[36px] rounded-lg px-3 text-xs font-medium transition-colors cursor-pointer ${
+                className={`min-h-[36px] rounded-xl px-3.5 text-xs font-medium transition-all duration-150 cursor-pointer ${
                   selected
-                    ? 'bg-blue-600 text-white'
-                    : 'border border-slate-800 bg-[#0D0F14] text-slate-300 hover:border-slate-700 hover:text-white'
+                    ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                    : 'border border-white/[0.08] bg-[#171C28] text-slate-300 hover:border-white/[0.15] hover:text-white'
                 }`}
               >
                 {preset.title}
@@ -193,22 +194,21 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
         </div>
 
         {/* Embedded Spotify Frame */}
-        <div className="mt-4 overflow-hidden rounded-xl border border-slate-800 bg-[#0D0F14]">
+        <div className="mt-4 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0B0E14]">
           <iframe
             title="Spotify Web Player"
             src={embedUrl}
             width="100%"
-            height="360"
             allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
             loading="lazy"
-            className="block w-full border-0"
+            className="block h-[232px] w-full border-0 sm:h-[352px]"
           />
         </div>
       </section>
 
-      {/* Inbuilt No-Login Music Search wired to MX Studio Equalizer & Background Player */}
-      <section className="rounded-2xl border border-slate-800/80 bg-[#161A22] p-4 sm:p-5">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      {/* Inbuilt No-Login Music Search wired to MX Studio Audio Engine */}
+      <section className="rounded-2xl border border-white/[0.07] bg-[#11151E]">
+        <div className="p-4 sm:p-6">
           <div>
             <h2 className="font-display text-base font-semibold text-white">
               Inbuilt Stream Search &amp; 10-Band EQ Player
@@ -217,121 +217,123 @@ export function SpotifyMusicView({ onPlayStreamTrack }: SpotifyMusicViewProps) {
               Search tracks directly without sign-in and play them inside MX Studio&apos;s audio engine with 200% boost and background play.
             </p>
           </div>
-        </div>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            runSearch(trackQuery);
-          }}
-          className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center"
-        >
-          <div className="relative flex-1">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
-              aria-hidden="true"
-            />
-            <label htmlFor="music-catalog-search" className="sr-only">
-              Search songs or artists
-            </label>
-            <input
-              id="music-catalog-search"
-              type="search"
-              value={trackQuery}
-              onChange={(e) => setTrackQuery(e.target.value)}
-              placeholder="Search songs, artists, Tamil, Hindi, Lo-Fi..."
-              className="h-10 w-full rounded-xl border border-slate-800 bg-[#0D0F14] pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={isSearching}
-            className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer disabled:opacity-60"
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runSearch(trackQuery);
+            }}
+            className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center"
           >
-            {isSearching ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Search className="h-3.5 w-3.5" aria-hidden="true" />
-            )}
-            Search Music
-          </button>
-        </form>
+            <div className="relative flex-1">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
+                aria-hidden="true"
+              />
+              <label htmlFor="music-catalog-search" className="sr-only">
+                Search songs or artists
+              </label>
+              <input
+                id="music-catalog-search"
+                type="search"
+                value={trackQuery}
+                onChange={(e) => setTrackQuery(e.target.value)}
+                placeholder="Search songs, artists, Tamil, Hindi, Lo-Fi..."
+                className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#0B0E14] pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isSearching}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer disabled:opacity-60"
+            >
+              {isSearching ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              Search Music
+            </button>
+          </form>
 
-        <div className="mt-3 flex flex-wrap gap-1.5">
-          {['Anirudh', 'A.R. Rahman', 'Ilaiyaraaja', 'Lofi Chill', 'Synthwave', 'Arijit Singh'].map(
-            (chip) => (
-              <button
-                key={chip}
-                type="button"
-                onClick={() => {
-                  setTrackQuery(chip);
-                  runSearch(chip);
-                }}
-                className="rounded-md border border-slate-800 bg-[#0D0F14] px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:border-slate-700 hover:text-white cursor-pointer"
-              >
-                {chip}
-              </button>
-            )
-          )}
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {['Anirudh', 'A.R. Rahman', 'Ilaiyaraaja', 'Lofi Chill', 'Synthwave', 'Arijit Singh'].map(
+              (chip) => (
+                <button
+                  key={chip}
+                  type="button"
+                  onClick={() => {
+                    setTrackQuery(chip);
+                    runSearch(chip);
+                  }}
+                  className="rounded-lg border border-white/[0.07] bg-[#171C28] px-3 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:border-white/[0.15] hover:text-white cursor-pointer"
+                >
+                  {chip}
+                </button>
+              )
+            )}
+          </div>
         </div>
 
-        <div className="mt-4 space-y-2.5">
+        <div className="border-t border-white/[0.06]">
           {isSearching ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-slate-400">
               <Loader2 className="h-4 w-4 animate-spin text-blue-400" aria-hidden="true" />
               Searching live music streams...
             </div>
           ) : results.length === 0 ? (
-            <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-6 text-center text-xs text-slate-400">
+            <div className="p-6 text-center text-xs text-slate-400">
               {searchTouched
                 ? 'No playable streams found for this query right now. Try another artist or open a Spotify link above.'
                 : 'Enter a track or artist name above to stream directly in MX Studio.'}
             </div>
           ) : (
-            results.map((track) => (
-              <article
-                key={track.id}
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-[#0D0F14] p-3 transition-colors hover:border-slate-700"
-              >
-                <div className="flex min-w-0 flex-1 items-center gap-3">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-slate-900 text-slate-400">
-                    {track.artworkUrl && !brokenArtworkIds.has(track.id) ? (
-                      <img
-                        src={track.artworkUrl}
-                        alt={track.title}
-                        referrerPolicy="no-referrer"
-                        onError={() =>
-                          setBrokenArtworkIds((prev) => new Set(prev).add(track.id))
-                        }
-                        className="h-full w-full object-cover"
-                      />
-                    ) : (
-                      <Disc3 className="h-5 w-5 text-blue-400" aria-hidden="true" />
-                    )}
-                  </div>
-
-                  <div className="min-w-0 flex-1">
-                    <h3 className="font-display text-sm font-semibold text-white truncate">
-                      {track.title}
-                    </h3>
-                    <p className="mt-0.5 text-xs text-slate-400 truncate tabular-nums">
-                      {track.artist} · {track.album} · {formatDuration(track.durationSec)} ·{' '}
-                      {track.sourceLabel}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => handleLaunchInMxPlayer(track)}
-                  aria-label={`Play ${track.title}`}
-                  className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
+            <div className="divide-y divide-white/[0.06]">
+              {results.map((track) => (
+                <article
+                  key={track.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3 transition-colors hover:bg-[#161B26] sm:px-6"
                 >
-                  <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  <span className="hidden sm:inline">Play</span>
-                </button>
-              </article>
-            ))
+                  <div className="flex min-w-0 flex-1 items-center gap-3.5">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[#0B0E14] text-slate-400">
+                      {track.artworkUrl && !brokenArtworkIds.has(track.id) ? (
+                        <img
+                          src={track.artworkUrl}
+                          alt={track.title}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenArtworkIds((prev) => new Set(prev).add(track.id))
+                          }
+                          className="h-full w-full object-cover"
+                        />
+                      ) : (
+                        <Disc3 className="h-5 w-5 text-blue-400" aria-hidden="true" />
+                      )}
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <h3 className="font-display text-sm font-semibold text-white truncate">
+                        {track.title}
+                      </h3>
+                      <p className="mt-0.5 text-xs text-slate-400 truncate tabular-nums">
+                        {track.artist} · {track.album} · {formatDuration(track.durationSec)} ·{' '}
+                        {track.sourceLabel}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => handleLaunchInMxPlayer(track)}
+                    aria-label={`Play ${track.title}`}
+                    className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                    <span className="hidden sm:inline">Play</span>
+                  </button>
+                </article>
+              ))}
+            </div>
           )}
         </div>
       </section>

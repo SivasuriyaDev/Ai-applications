@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckSquare,
+  ChevronRight,
   Film,
   Folder,
   FolderSearch,
@@ -42,6 +43,7 @@ import { PlayerModal } from './components/PlayerModal';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
 import { SpotifyMusicView } from './components/SpotifyMusicView';
+import { DownloaderView } from './components/DownloaderView';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -347,6 +349,7 @@ export default function App() {
       }
       const title =
         parsed.pathname.split('/').filter(Boolean).pop() || 'Network Stream';
+      const isHls = trimmed.toLowerCase().includes('.m3u8');
       const streamItem: MediaItem = {
         id: `stream-${Date.now()}`,
         title,
@@ -357,9 +360,9 @@ export default function App() {
         resumeSec: 0,
         sizeBytes: 0,
         resolution: 'Network Stream',
-        codec: trimmed.includes('.m3u8') ? 'HLS' : 'HTTP',
+        codec: isHls ? 'HLS' : 'HTTP',
         dateAdded: new Date().toISOString().slice(0, 10),
-        sourceUrl: trimmed,
+        sourceUrl: isHls ? trimmed : `/api/proxy-stream?url=${encodeURIComponent(trimmed)}`,
         isNew: true,
         isPrivate: false,
         audioTracks: ['Stream Audio'],
@@ -405,6 +408,17 @@ export default function App() {
   const handlePlayItem = (item: MediaItem) => {
     setActivePlayerItem(item);
     setPlayerMinimized(false);
+  };
+
+  const handleImportDownloadedMedia = (item: MediaItem, autoPlay: boolean) => {
+    setMediaList((prev) => [
+      item,
+      ...prev.filter((existing) => existing.sourceUrl !== item.sourceUrl),
+    ]);
+    if (autoPlay) {
+      setActivePlayerItem(item);
+      setPlayerMinimized(false);
+    }
   };
 
   const handleClosePlayer = (resumeSec: number) => {
@@ -461,6 +475,10 @@ export default function App() {
     return mediaList.filter((item) => item.isPrivate);
   }, [mediaList]);
 
+  const vaultTotalSizeBytes = useMemo(() => {
+    return vaultItems.reduce((sum, item) => sum + item.sizeBytes, 0);
+  }, [vaultItems]);
+
   const activeFolderItems = useMemo(() => {
     if (!selectedFolder) return [];
     return sortMediaItems(
@@ -487,8 +505,12 @@ export default function App() {
         setIsDraggingFile(false);
         addLocalFiles(e.dataTransfer.files);
       }}
-      className="min-h-screen bg-[#0D0F14] pb-24 text-slate-100 md:pb-12"
+      className="relative min-h-screen bg-[#090B10] pb-24 text-slate-100 md:pb-12"
     >
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_75%_220px_at_50%_-20px,rgba(37,99,235,0.11),transparent)]"
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -530,7 +552,7 @@ export default function App() {
         </div>
       )}
 
-      <main className="mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-6">
+      <main className="relative mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-6">
         {scanNotice && (
           <div
             role="status"
@@ -549,9 +571,9 @@ export default function App() {
 
         {/* Authentic MX Player Storage & Quick-Import Header on Folders & Videos */}
         {(activeTab === 'folders' || activeTab === 'videos') && selectedFolder === null && (
-          <section className="mb-5 flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#141821] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <section className="mx-panel-enter mb-5 flex flex-col gap-3 rounded-2xl border border-white/[0.07] bg-[#11151E] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="flex items-start gap-3">
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600/15 text-blue-400">
+              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
                 <FolderSearch className="h-4 w-4" aria-hidden="true" />
               </div>
               <div>
@@ -574,7 +596,7 @@ export default function App() {
                   type="button"
                   onClick={handleRescanSavedStorage}
                   disabled={isScanning}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0D0F14] px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`}
@@ -587,7 +609,7 @@ export default function App() {
                 type="button"
                 onClick={handleScanStorageFolder}
                 disabled={isScanning}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
               >
                 <FolderSearch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {strings.connectStorageBtn}
@@ -595,7 +617,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0D0F14] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                 {strings.openFileBtn}
@@ -603,7 +625,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setShowStreamDialog(true)}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0D0F14] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
               >
                 <Globe className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                 {strings.streamUrlBtn}
@@ -613,7 +635,10 @@ export default function App() {
         )}
 
         {/* Responsive Search, Language Selector, Batch Mode & View Toolbar */}
-        {activeTab !== 'settings' && !(activeTab === 'music' && musicSubTab === 'spotify') && (
+        {activeTab !== 'settings' &&
+          activeTab !== 'downloader' &&
+          !(activeTab === 'vault' && !isVaultUnlocked) &&
+          !(activeTab === 'music' && musicSubTab === 'spotify') && (
           <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="relative w-full lg:max-w-sm">
               <Search
@@ -629,7 +654,7 @@ export default function App() {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={strings.searchPlaceholder}
-                className="h-10 w-full rounded-xl border border-slate-800 bg-[#161A22] pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#11151E] pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
               />
             </div>
 
@@ -648,7 +673,7 @@ export default function App() {
                   onChange={(e) =>
                     updateSettings({ language: e.target.value as AppLanguage })
                   }
-                  className="h-10 w-full rounded-xl border border-slate-800 bg-[#161A22] pl-8 pr-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:w-auto"
+                  className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#11151E] pl-8 pr-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:w-auto"
                 >
                   {APP_LANGUAGES.map((lang) => (
                     <option key={lang.code} value={lang.code}>
@@ -665,7 +690,7 @@ export default function App() {
                 id="sort-select"
                 value={sortField}
                 onChange={(e) => setSortField(e.target.value as SortField)}
-                className="h-10 min-w-[118px] flex-1 rounded-xl border border-slate-800 bg-[#161A22] px-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:flex-none"
+                className="h-10 min-w-[118px] flex-1 rounded-xl border border-white/[0.08] bg-[#11151E] px-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:flex-none"
               >
                 <option value="date">Sort: Recent</option>
                 <option value="title">Sort: Name</option>
@@ -681,10 +706,10 @@ export default function App() {
                     setSelectedIds(new Set());
                   }}
                   aria-pressed={selectionMode}
-                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium cursor-pointer ${
+                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer ${
                     selectionMode
                       ? 'border-blue-500 bg-blue-600 text-white'
-                      : 'border-slate-800 bg-[#161A22] text-slate-300 hover:text-white'
+                      : 'border-white/[0.08] bg-[#11151E] text-slate-300 hover:text-white'
                   }`}
                 >
                   <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
@@ -692,14 +717,14 @@ export default function App() {
                 </button>
               )}
 
-              <div className="flex items-center rounded-xl border border-slate-800 bg-[#161A22] p-0.5">
+              <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#11151E] p-0.5">
                 <button
                   type="button"
                   onClick={() => setViewMode('grid')}
                   aria-label="Grid view"
                   aria-pressed={viewMode === 'grid'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-                    viewMode === 'grid' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                    viewMode === 'grid' ? 'bg-[#1D2434] text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <LayoutGrid className="h-4 w-4" aria-hidden="true" />
@@ -709,8 +734,8 @@ export default function App() {
                   onClick={() => setViewMode('list')}
                   aria-label="List view"
                   aria-pressed={viewMode === 'list'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg cursor-pointer ${
-                    viewMode === 'list' ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-white'
+                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                    viewMode === 'list' ? 'bg-[#1D2434] text-white' : 'text-slate-400 hover:text-white'
                   }`}
                 >
                   <List className="h-4 w-4" aria-hidden="true" />
@@ -764,14 +789,16 @@ export default function App() {
                 </div>
 
                 {folderGroups.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
-                    <Folder className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
-                    <h3 className="mt-3 font-display text-base font-semibold text-white">
+                  <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+                      <Folder className="h-6 w-6" aria-hidden="true" />
+                    </div>
+                    <h3 className="mt-4 font-display text-base font-semibold text-white">
                       {searchQuery
                         ? 'No matching folders'
                         : 'No device folders scanned yet'}
                     </h3>
-                    <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                    <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
                       {searchQuery
                         ? 'Try clearing your search filter or scanning another directory.'
                         : 'Grant storage folder permission once to automatically detect all video folders and audio tracks, or open any local file directly.'}
@@ -780,7 +807,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleScanStorageFolder}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
                       >
                         <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                         {strings.connectStorageBtn}
@@ -788,7 +815,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
                       >
                         <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                         {strings.openFileBtn}
@@ -802,9 +829,9 @@ export default function App() {
                         key={folder.name}
                         type="button"
                         onClick={() => setSelectedFolder(folder.name)}
-                        className="group flex items-center gap-3.5 rounded-xl border border-slate-800 bg-[#161A22] p-3.5 text-left transition-colors hover:border-slate-700 hover:bg-[#1A202B] cursor-pointer sm:gap-4 sm:p-4"
+                        className="group flex items-center gap-3.5 rounded-2xl border border-white/[0.07] bg-[#11151E] p-3.5 text-left transition-all duration-150 hover:border-white/[0.15] hover:bg-[#161B26] active:scale-[0.99] cursor-pointer sm:gap-4 sm:p-4"
                       >
-                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-blue-600/15 text-blue-400">
+                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-blue-500/20 bg-gradient-to-br from-blue-500/15 to-[#0B0E14] text-blue-400">
                           {folder.previewThumbnailUrl ? (
                             <img
                               src={folder.previewThumbnailUrl}
@@ -822,7 +849,7 @@ export default function App() {
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="font-display text-sm font-semibold text-white truncate">
+                          <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-blue-400">
                             {folder.name}
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
@@ -842,6 +869,11 @@ export default function App() {
                             <span>· {formatDuration(folder.totalDurationSec)}</span>
                           </div>
                         </div>
+
+                        <ChevronRight
+                          className="h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-slate-200"
+                          aria-hidden="true"
+                        />
                       </button>
                     ))}
                   </div>
@@ -906,12 +938,14 @@ export default function App() {
             </div>
 
             {visibleVideos.length === 0 ? (
-              <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
-                <Film className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
-                <h3 className="mt-3 font-display text-base font-semibold text-white">
+              <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+                  <Film className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h3 className="mt-4 font-display text-base font-semibold text-white">
                   {searchQuery ? 'No matching videos' : 'No local videos loaded'}
                 </h3>
-                <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
                   {searchQuery
                     ? 'Clear your search query or scan additional device folders.'
                     : 'Scan your storage folder to populate all videos automatically, open a video file, or launch a network stream.'}
@@ -920,7 +954,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
                   >
                     <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                     {strings.connectStorageBtn}
@@ -928,7 +962,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                     {strings.openFileBtn}
@@ -963,7 +997,7 @@ export default function App() {
         {/* Tab 3: Music — Inbuilt Spotify Web & All-Format Local Audio */}
         {activeTab === 'music' && (
           <section aria-label="Music library" className="space-y-5">
-            <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#161A22] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+            <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.07] bg-[#11151E] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <div>
                 <h1 className="font-display text-lg font-semibold text-white">
                   {strings.navMusic}
@@ -978,7 +1012,7 @@ export default function App() {
               <div
                 role="tablist"
                 aria-label="Music source switch"
-                className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0D0F14] p-1 sm:w-auto"
+                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#0B0E14] p-1 sm:w-auto"
               >
                 <button
                   type="button"
@@ -1014,19 +1048,21 @@ export default function App() {
             {musicSubTab === 'spotify' ? (
               <SpotifyMusicView onPlayStreamTrack={handlePlayItem} />
             ) : visibleMusic.length === 0 ? (
-              <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
-                <Music className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
-                <h3 className="mt-3 font-display text-base font-semibold text-white">
+              <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+                  <Music className="h-6 w-6" aria-hidden="true" />
+                </div>
+                <h3 className="mt-4 font-display text-base font-semibold text-white">
                   No local audio tracks scanned yet
                 </h3>
-                <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
                   Scan your device storage to import FLAC, OPUS, MP3, WAV, AAC, AC3, E-AC3, DTS, TrueHD, ALAC, and WMA files, or open any audio file directly.
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
                   >
                     <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                     {strings.connectStorageBtn}
@@ -1034,7 +1070,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                     {strings.openFileBtn}
@@ -1060,21 +1096,44 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 4: Private Vault */}
+        {/* Tab 4: Inbuilt Video & Embed Downloader */}
+        {activeTab === 'downloader' && (
+          <DownloaderView onImportAndPlay={handleImportDownloadedMedia} />
+        )}
+
+        {/* Tab 5: Private Vault */}
         {activeTab === 'vault' && (
           <section aria-label="Private Vault">
             <VaultGate
               expectedPin={vaultPin}
               isUnlocked={isVaultUnlocked}
+              itemCount={vaultItems.length}
+              totalSizeBytes={vaultTotalSizeBytes}
               onUnlock={() => setIsVaultUnlocked(true)}
               onLock={() => setIsVaultUnlocked(false)}
               onUpdatePin={setVaultPin}
             >
               {vaultItems.length === 0 ? (
-                <div className="rounded-2xl border border-slate-800 bg-[#161A22] p-10 text-center">
-                  <p className="text-sm text-slate-400">
-                    Your Private Vault is empty. Click Vault on any video card to hide it here.
+                <div className="rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+                    <Lock className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <h3 className="mt-4 font-display text-base font-semibold text-white">
+                    Your Private Vault is empty
+                  </h3>
+                  <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+                    Tap Vault on any video or audio card—or use Select mode—to hide private media away from the main library.
                   </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectTab('videos')}
+                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
+                    >
+                      <Film className="h-3.5 w-3.5" aria-hidden="true" />
+                      Browse Videos to Hide
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div
@@ -1123,7 +1182,7 @@ export default function App() {
           aria-label="Open Network Stream"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#161A22] p-5 sm:p-6">
+          <div className="mx-panel-enter w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#11151E] p-5 shadow-2xl sm:p-6">
             <h2 className="font-display text-lg font-semibold text-white">
               Open Network Stream
             </h2>
@@ -1145,7 +1204,7 @@ export default function App() {
                     setStreamUrlInput(e.target.value);
                   }}
                   placeholder="https://example.com/movie.mp4"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-slate-700 bg-[#0D0F14] px-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                  className="mt-1.5 h-11 w-full rounded-xl border border-white/[0.08] bg-[#0B0E14] px-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
                 />
               </div>
 
@@ -1162,13 +1221,13 @@ export default function App() {
                     setShowStreamDialog(false);
                     setStreamError(null);
                   }}
-                  className="min-h-[40px] rounded-lg border border-slate-700 px-4 text-xs font-medium text-slate-300 hover:bg-slate-800 cursor-pointer"
+                  className="min-h-[40px] rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-300 transition-colors hover:bg-[#1E2536] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                  className="min-h-[40px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
                 >
                   Play Stream
                 </button>

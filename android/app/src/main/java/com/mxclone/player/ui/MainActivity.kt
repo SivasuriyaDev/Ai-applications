@@ -1,6 +1,7 @@
 package com.mxclone.player.ui
 
 import android.Manifest
+import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private var spotifyLoadedOnce: Boolean = false
     private var selectedFolder: String? = null
     private var vaultUnlocked: Boolean = false
+    private var vaultPinBuffer: String = ""
     private var searchQuery: String = ""
 
     private val permissionLauncher = registerForActivityResult(
@@ -139,6 +141,10 @@ class MainActivity : AppCompatActivity() {
             filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
         }
 
+        binding.btnDownloader.setOnClickListener {
+            startActivity(Intent(this, DownloaderActivity::class.java))
+        }
+
         binding.btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -166,17 +172,17 @@ class MainActivity : AppCompatActivity() {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 currentTabIndex = tab.position
                 selectedFolder = null
-                if (currentTabIndex == 3 && !vaultUnlocked) {
-                    promptVaultPin()
-                } else {
-                    renderTab()
+                if (currentTabIndex != 3) {
+                    vaultPinBuffer = ""
+                    updatePinDots()
                 }
+                renderTab()
             }
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
                 if (tab.position == 3 && !vaultUnlocked) {
-                    promptVaultPin()
+                    renderTab()
                 }
             }
         })
@@ -196,6 +202,7 @@ class MainActivity : AppCompatActivity() {
             binding.spotifyWebView.reload()
         }
 
+        setupVaultKeypad()
         setupSpotifyWebView()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -239,9 +246,11 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             useWideViewPort = true
             loadWithOverviewMode = true
+            textZoom = 100
+            layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             userAgentString =
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
         }
         CookieManager.getInstance().apply {
             setAcceptCookie(true)
@@ -385,8 +394,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val showSpotify = isMusicTab && musicSubMode == 1
-        binding.searchBarContainer.visibility = if (showSpotify) View.GONE else View.VISIBLE
+        val isLockedVault = currentTabIndex == 3 && !vaultUnlocked
+        binding.searchBarContainer.visibility = if (showSpotify || isLockedVault) View.GONE else View.VISIBLE
         binding.spotifyContainer.visibility = if (showSpotify) View.VISIBLE else View.GONE
+        binding.vaultLockContainer.visibility = if (isLockedVault) View.VISIBLE else View.GONE
+        binding.vaultUnlockedBar.visibility =
+            if (currentTabIndex == 3 && vaultUnlocked) View.VISIBLE else View.GONE
+
         if (showSpotify) {
             binding.bannerFullStorage.visibility = View.GONE
             binding.recyclerMedia.visibility = View.GONE
@@ -395,6 +409,14 @@ class MainActivity : AppCompatActivity() {
                 spotifyLoadedOnce = true
                 binding.spotifyWebView.loadUrl("https://open.spotify.com")
             }
+            return
+        }
+
+        if (isLockedVault) {
+            binding.bannerFullStorage.visibility = View.GONE
+            binding.recyclerMedia.visibility = View.GONE
+            binding.emptyContainer.visibility = View.GONE
+            updatePinDots()
             return
         }
 
@@ -418,11 +440,10 @@ class MainActivity : AppCompatActivity() {
             1 -> allVideos.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
             2 -> allAudio.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
             3 -> {
-                if (!vaultUnlocked) {
-                    emptyList()
-                } else {
-                    (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
-                }
+                val vaultItems = (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }
+                binding.tvVaultSummary.text =
+                    "${vaultItems.size} Encrypted ${if (vaultItems.size == 1) "File" else "Files"}"
+                vaultItems.map { LibraryRow.MediaRow(it) }
             }
             else -> emptyList()
         }
@@ -431,36 +452,104 @@ class MainActivity : AppCompatActivity() {
         val isEmpty = rows.isEmpty()
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
-        binding.btnGrantPermission.visibility = if (missingPermission) View.VISIBLE else View.GONE
+        binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 3) View.VISIBLE else View.GONE
         binding.tvEmptyMessage.text = when {
+            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap the lock icon on any video or audio item to hide it securely here."
             missingPermission -> getString(R.string.empty_media)
-            currentTabIndex == 3 && !vaultUnlocked -> "Private Vault is locked. Default PIN is 1234."
-            currentTabIndex == 3 -> "No hidden files in Private Vault yet. Tap 'Vault' on any media item."
             else -> "No media files found in this view. Tap 'Scan' or grant All Files Access above."
         }
     }
 
-    private fun promptVaultPin() {
+    private fun setupVaultKeypad() {
+        val digitButtons = listOf(
+            binding.btnPin0 to "0",
+            binding.btnPin1 to "1",
+            binding.btnPin2 to "2",
+            binding.btnPin3 to "3",
+            binding.btnPin4 to "4",
+            binding.btnPin5 to "5",
+            binding.btnPin6 to "6",
+            binding.btnPin7 to "7",
+            binding.btnPin8 to "8",
+            binding.btnPin9 to "9"
+        )
+        digitButtons.forEach { (view, digit) ->
+            view.setOnClickListener { appendVaultDigit(digit) }
+        }
+        binding.btnPinClear.setOnClickListener {
+            vaultPinBuffer = ""
+            binding.tvVaultPinError.visibility = View.INVISIBLE
+            updatePinDots()
+        }
+        binding.btnPinBackspace.setOnClickListener {
+            if (vaultPinBuffer.isNotEmpty()) {
+                vaultPinBuffer = vaultPinBuffer.dropLast(1)
+            }
+            binding.tvVaultPinError.visibility = View.INVISIBLE
+            updatePinDots()
+        }
+        binding.btnLockVault.setOnClickListener {
+            vaultUnlocked = false
+            vaultPinBuffer = ""
+            binding.tvVaultPinError.visibility = View.INVISIBLE
+            renderTab()
+        }
+        binding.btnChangeVaultPin.setOnClickListener { showChangePinDialog() }
+    }
+
+    private fun appendVaultDigit(digit: String) {
+        if (vaultPinBuffer.length >= 4) return
+        binding.tvVaultPinError.visibility = View.INVISIBLE
+        vaultPinBuffer += digit
+        updatePinDots()
+        if (vaultPinBuffer.length == 4) {
+            if (vaultPinBuffer == MediaScanner.getVaultPin(this)) {
+                vaultPinBuffer = ""
+                vaultUnlocked = true
+                updatePinDots()
+                renderTab()
+            } else {
+                vaultPinBuffer = ""
+                updatePinDots()
+                binding.tvVaultPinError.text = "Incorrect PIN · Default 1234"
+                binding.tvVaultPinError.visibility = View.VISIBLE
+                ObjectAnimator.ofFloat(
+                    binding.vaultDotsRow,
+                    "translationX",
+                    0f, -18f, 18f, -12f, 12f, -6f, 6f, 0f
+                ).setDuration(260).start()
+            }
+        }
+    }
+
+    private fun updatePinDots() {
+        val dots = listOf(binding.pinDot1, binding.pinDot2, binding.pinDot3, binding.pinDot4)
+        dots.forEachIndexed { index, dot ->
+            dot.setBackgroundResource(
+                if (index < vaultPinBuffer.length) R.drawable.bg_pin_dot_filled
+                else R.drawable.bg_pin_dot_empty
+            )
+        }
+    }
+
+    private fun showChangePinDialog() {
         val input = EditText(this).apply {
-            hint = "Enter 4-digit PIN (default: 1234)"
+            hint = "Enter new 4-digit PIN"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
         }
         AlertDialog.Builder(this)
-            .setTitle("Private Vault PIN")
+            .setTitle("Change Vault PIN")
             .setView(input)
-            .setPositiveButton("Unlock") { _, _ ->
-                val entered = input.text.toString().trim()
-                if (entered == MediaScanner.getVaultPin(this)) {
-                    vaultUnlocked = true
-                    renderTab()
+            .setPositiveButton("Save PIN") { _, _ ->
+                val newPin = input.text.toString().trim()
+                if (newPin.length == 4 && newPin.all { it.isDigit() }) {
+                    MediaScanner.setVaultPin(this, newPin)
+                    Toast.makeText(this, "Vault PIN updated", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "Incorrect PIN", Toast.LENGTH_SHORT).show()
-                    renderTab()
+                    Toast.makeText(this, "PIN must be exactly 4 digits", Toast.LENGTH_SHORT).show()
                 }
             }
-            .setNegativeButton("Cancel") { _, _ ->
-                binding.tabLayout.getTabAt(0)?.select()
-            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 

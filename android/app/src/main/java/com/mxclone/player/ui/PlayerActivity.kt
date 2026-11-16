@@ -17,6 +17,7 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,8 @@ import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -142,6 +145,7 @@ class PlayerActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        applySafeAreaInsetsForFullscreen()
         setImmersiveSystemBars(hidden = false)
 
         // Allow automatic sensor rotation immediately when video launches
@@ -161,6 +165,40 @@ class PlayerActivity : AppCompatActivity() {
         setupControls()
         setupTouchGestures()
         initPlayer()
+    }
+
+    private fun applySafeAreaInsetsForFullscreen() {
+        val density = resources.displayMetrics.density
+        val padH = (16 * density).toInt()
+        val padTopBase = (14 * density).toInt()
+        val padBottomBase = (14 * density).toInt()
+        val unlockMarginBase = (18 * density).toInt()
+
+        ViewCompat.setOnApplyWindowInsetsListener(binding.playerRoot) { _, windowInsets ->
+            val sysBars = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.systemBars())
+            val cutout = windowInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+            val safe = Insets.max(sysBars, cutout)
+
+            binding.topControls.setPadding(
+                safe.left + padH,
+                safe.top + padTopBase,
+                safe.right + padH,
+                (18 * density).toInt()
+            )
+            binding.bottomControls.setPadding(
+                safe.left + padH,
+                (18 * density).toInt(),
+                safe.right + padH,
+                safe.bottom + padBottomBase
+            )
+            (binding.btnUnlock.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
+                lp.topMargin = safe.top + unlockMarginBase
+                lp.marginStart = safe.left + unlockMarginBase
+                binding.btnUnlock.layoutParams = lp
+            }
+            windowInsets
+        }
+        ViewCompat.requestApplyInsets(binding.playerRoot)
     }
 
     private fun setImmersiveSystemBars(hidden: Boolean) {
@@ -612,9 +650,12 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        binding.playerRoot.setOnTouchListener { _, event ->
+        binding.playerView.setOnTouchListener { v, event ->
             scaleDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP) {
+                v.performClick()
+            }
             if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
                 handler.postDelayed({ binding.tvGestureHud.visibility = View.GONE }, 700L)
             }

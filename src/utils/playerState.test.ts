@@ -23,6 +23,13 @@ import {
 } from './playerState';
 import { classifyMediaExtension } from './storageScanner';
 import { buildSpotifyEmbedUrl, parseSpotifyUrlToEmbed } from './spotify';
+import {
+  extractMediaFromHtml,
+  inferStreamFormat,
+  isSafeExternalHttpUrl,
+  parseDownloaderInput,
+  sanitizeDownloadFilename,
+} from './videoExtractor';
 import type { MediaItem } from '../types/media';
 
 test('parses SRT and WebVTT subtitles accurately', () => {
@@ -219,4 +226,61 @@ test('parses Spotify Web URLs and URIs into dark theme embed URLs', () => {
     'https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M?utm_source=generator&theme=0'
   );
 });
+
+test('parses direct URLs, embed iframe snippets, and blocks unsafe private hosts', () => {
+  assert.equal(isSafeExternalHttpUrl('https://cdn.example.com/movie_1080p.mp4'), true);
+  assert.equal(isSafeExternalHttpUrl('http://127.0.0.1:8080/secret.mp4'), false);
+  assert.equal(isSafeExternalHttpUrl('http://localhost/video.mp4'), false);
+  assert.equal(isSafeExternalHttpUrl('http://192.168.1.10/cam.mp4'), false);
+  assert.equal(isSafeExternalHttpUrl('file:///etc/passwd'), false);
+
+  const iframeInput =
+    '<iframe src="https://player.example.com/embed/abc?autoplay=1&amp;ref=mx" allowfullscreen></iframe>';
+  const parsedIframe = parseDownloaderInput(iframeInput);
+  assert.equal(parsedIframe.wasEmbedSnippet, true);
+  assert.equal(parsedIframe.targetUrl, 'https://player.example.com/embed/abc?autoplay=1&ref=mx');
+
+  const directInput = parseDownloaderInput('  https://media.example.com/clip.mp4  ');
+  assert.equal(directInput.wasEmbedSnippet, false);
+  assert.equal(directInput.targetUrl, 'https://media.example.com/clip.mp4');
+
+  const blockedInput = parseDownloaderInput('<iframe src="http://10.0.0.5/internal"></iframe>');
+  assert.equal(blockedInput.targetUrl, null);
+});
+
+test('extracts HTML5 video sources, OpenGraph tags, JSON-LD, escaped JS URLs, and nested iframes', () => {
+  const sampleHtml = `
+    <html>
+      <head>
+        <meta property="og:title" content="Sample Mountain Trailer &amp; Demo" />
+        <meta property="og:video" content="https://cdn.example.com/trailer_1080p.mp4" />
+      </head>
+      <body>
+        <video><source src="/streams/master.m3u8" type="application/x-mpegURL" /></video>
+        <script>
+          const cfg = { file: "https:\\/\\/cdn.example.com\\/alt_720p.mp4" };
+        </script>
+        <iframe src="https://embed.example.com/v/999"></iframe>
+      </body>
+    </html>
+  `;
+  const extracted = extractMediaFromHtml(sampleHtml, 'https://videos.example.com/watch/1');
+  assert.equal(extracted.pageTitle, 'Sample Mountain Trailer & Demo');
+  assert.equal(extracted.embedUrls.length, 1);
+  assert.equal(extracted.embedUrls[0], 'https://embed.example.com/v/999');
+  assert.equal(extracted.streams.length, 3);
+  assert.equal(extracted.streams[0].qualityLabel, '1080p HD');
+  assert.equal(extracted.streams[1].url, 'https://videos.example.com/streams/master.m3u8');
+  assert.equal(extracted.streams[1].kind, 'hls');
+  assert.equal(extracted.streams[2].url, 'https://cdn.example.com/alt_720p.mp4');
+
+  assert.deepEqual(inferStreamFormat('https://cdn.example.com/live/index.m3u8'), {
+    kind: 'hls',
+    formatLabel: 'HLS -> MP4',
+    isDirectDownload: true,
+  });
+  assert.equal(sanitizeDownloadFilename('My Video: 4K! (2026)', 'mp4'), 'My_Video_4K_2026.mp4');
+  assert.equal(sanitizeDownloadFilename('Stream Clip', 'hls'), 'Stream_Clip.mp4');
+});
+
 

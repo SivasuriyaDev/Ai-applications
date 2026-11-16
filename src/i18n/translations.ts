@@ -18,6 +18,7 @@ export interface TranslationStrings {
   navFolders: string;
   navVideos: string;
   navMusic: string;
+  navDownloader: string;
   navVault: string;
   navSettings: string;
   scanFolderCta: string;
@@ -45,6 +46,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'Folders',
     navVideos: 'Videos',
     navMusic: 'Music',
+    navDownloader: 'Download',
     navVault: 'Vault',
     navSettings: 'Settings',
     scanFolderCta: 'Scan Storage',
@@ -72,6 +74,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'கோப்புறை',
     navVideos: 'வீடியோ',
     navMusic: 'இசை',
+    navDownloader: 'டவுன்லோட்',
     navVault: 'ரகசியம்',
     navSettings: 'அமைப்புகள்',
     scanFolderCta: 'ஸ்டோரேஜ் ஸ்கேன்',
@@ -99,6 +102,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'फ़ोल्डर',
     navVideos: 'वीडियो',
     navMusic: 'संगीत',
+    navDownloader: 'डाउनलोड',
     navVault: 'वॉल्ट',
     navSettings: 'सेटिंग्स',
     scanFolderCta: 'स्टोरेज स्कैन',
@@ -126,6 +130,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'Carpetas',
     navVideos: 'Videos',
     navMusic: 'Música',
+    navDownloader: 'Descargar',
     navVault: 'Bóveda',
     navSettings: 'Ajustes',
     scanFolderCta: 'Escanear',
@@ -153,6 +158,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'フォルダ',
     navVideos: '動画',
     navMusic: '音楽',
+    navDownloader: '保存',
     navVault: '金庫',
     navSettings: '設定',
     scanFolderCta: 'スキャン',

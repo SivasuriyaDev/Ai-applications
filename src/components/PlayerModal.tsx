@@ -875,7 +875,7 @@ export function PlayerModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Playing ${item.title}`}
-      className="fixed inset-0 z-50 flex flex-col bg-black text-white select-none"
+      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none"
     >
       {hiddenAudioElement}
 
@@ -1009,7 +1009,11 @@ export function PlayerModal({
 
         {/* Locked State Unlock Button */}
         {lockMode !== 'none' && (
-          <div className="absolute left-4 top-4 z-30 flex items-center gap-3">
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            onTouchStart={(e) => e.stopPropagation()}
+            className="absolute left-[max(1rem,env(safe-area-inset-left))] top-[max(1rem,env(safe-area-inset-top))] z-30 flex items-center gap-3"
+          >
             <button
               type="button"
               onClick={(e) => {
@@ -1028,9 +1032,11 @@ export function PlayerModal({
         {/* Top Bar Overlay */}
         {lockMode === 'none' && controlsVisible && (
           <div
+            data-testid="player-top-controls"
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent px-3 py-2.5 sm:px-4 sm:py-3"
+            onTouchStart={(e) => e.stopPropagation()}
+            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent pb-3 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:py-3"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
               <button
@@ -1041,7 +1047,7 @@ export function PlayerModal({
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <h1 className="font-display text-xs font-semibold text-white truncate sm:text-base">
                   {item.title}
                 </h1>
@@ -1056,7 +1062,7 @@ export function PlayerModal({
               </div>
             </div>
 
-            <div className="flex shrink-0 items-center gap-1 overflow-x-auto sm:gap-1.5">
+            <div className="flex max-w-[58%] shrink-0 items-center gap-1 overflow-x-auto sm:max-w-none sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -1518,9 +1524,11 @@ export function PlayerModal({
         {/* Bottom Transport Bar */}
         {lockMode === 'none' && controlsVisible && (
           <div
+            data-testid="player-bottom-controls"
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent px-3 pb-3 pt-8 sm:px-4 sm:pb-4"
+            onTouchStart={(e) => e.stopPropagation()}
+            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-8 sm:px-5 sm:pb-4"
           >
             {/* Scrubber Row */}
             <div className="flex items-center gap-2 sm:gap-3">
@@ -1545,51 +1553,9 @@ export function PlayerModal({
               </span>
             </div>
 
-            {/* Action Controls Row (Mobile-responsive 3 zones) */}
-            <div className="mt-2.5 flex items-center justify-between gap-1 sm:mt-3">
-              <div className="flex items-center gap-0.5 sm:gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLockMode('standard');
-                    setActiveDrawer('none');
-                  }}
-                  aria-label="Screen Lock"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                >
-                  <Lock className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLockMode('kids');
-                    setActiveDrawer('none');
-                  }}
-                  aria-label="Kids Lock"
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                >
-                  <Baby className="h-4 w-4" aria-hidden="true" />
-                  <span className="hidden md:inline">Kids</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsMuted((prev) => !prev)}
-                  aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                >
-                  {isMuted ? (
-                    <VolumeX className="h-4 w-4 text-rose-400" aria-hidden="true" />
-                  ) : (
-                    <Volume2 className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-                <span className="hidden lg:inline-flex items-center gap-1 pl-1 font-mono text-[11px] text-slate-400 tabular-nums">
-                  <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                  {Math.round(brightness * 100)}%
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1 sm:gap-2">
+            {/* Action Controls Row (Prevents corner overlap on narrow mobile & fullscreen screens) */}
+            <div className="mt-2.5 flex flex-col gap-2 sm:mt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+              <div className="flex items-center justify-center gap-4 sm:order-2 sm:gap-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -1628,55 +1594,99 @@ export function PlayerModal({
                 </button>
               </div>
 
-              <div className="flex items-center gap-0.5 sm:gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const idx = SPEED_STEPS.indexOf(playbackSpeed as (typeof SPEED_STEPS)[number]);
-                    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
-                    setPlaybackSpeed(next);
-                    showTempHud('Speed', `${next}x`);
-                  }}
-                  aria-label="Cycle playback speed"
-                  className="min-h-[40px] rounded-lg px-2 font-mono text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  {playbackSpeed}x
-                </button>
+              <div className="flex items-center justify-between gap-1 sm:order-1 sm:contents">
+                <div className="flex items-center gap-0.5 sm:order-1 sm:gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLockMode('standard');
+                      setActiveDrawer('none');
+                    }}
+                    aria-label="Screen Lock"
+                    className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <Lock className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLockMode('kids');
+                      setActiveDrawer('none');
+                    }}
+                    aria-label="Kids Lock"
+                    className="inline-flex min-h-[40px] items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <Baby className="h-4 w-4" aria-hidden="true" />
+                    <span className="hidden md:inline">Kids</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsMuted((prev) => !prev)}
+                    aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+                    className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    {isMuted ? (
+                      <VolumeX className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                    ) : (
+                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                  <span className="hidden lg:inline-flex items-center gap-1 pl-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                    {Math.round(brightness * 100)}%
+                  </span>
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = cycleAspectMode(aspectMode);
-                    setAspectMode(next);
-                    showTempHud('Aspect', next.toUpperCase());
-                  }}
-                  aria-label="Cycle aspect ratio"
-                  className="min-h-[40px] rounded-lg px-2 text-xs font-medium uppercase text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  {aspectMode}
-                </button>
+                <div className="flex items-center gap-0.5 sm:order-3 sm:gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const idx = SPEED_STEPS.indexOf(playbackSpeed as (typeof SPEED_STEPS)[number]);
+                      const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+                      setPlaybackSpeed(next);
+                      showTempHud('Speed', `${next}x`);
+                    }}
+                    aria-label="Cycle playback speed"
+                    className="min-h-[40px] rounded-lg px-2 font-mono text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    {playbackSpeed}x
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
-                    setRotationDeg(nextDeg);
-                    showTempHud('Rotate', `${nextDeg}°`);
-                  }}
-                  aria-label="Rotate screen"
-                  className="hidden min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer sm:inline-flex"
-                >
-                  <RotateCw className="h-4 w-4" aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = cycleAspectMode(aspectMode);
+                      setAspectMode(next);
+                      showTempHud('Aspect', next.toUpperCase());
+                    }}
+                    aria-label="Cycle aspect ratio"
+                    className="min-h-[40px] rounded-lg px-2 text-xs font-medium uppercase text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    {aspectMode}
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={handleFullscreen}
-                  aria-label="Toggle fullscreen"
-                  className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
-                >
-                  <Maximize2 className="h-4 w-4" aria-hidden="true" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
+                      setRotationDeg(nextDeg);
+                      showTempHud('Rotate', `${nextDeg}°`);
+                    }}
+                    aria-label="Rotate screen"
+                    className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <RotateCw className="h-4 w-4" aria-hidden="true" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleFullscreen}
+                    aria-label="Toggle fullscreen"
+                    className="inline-flex min-h-[40px] min-w-[38px] items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>

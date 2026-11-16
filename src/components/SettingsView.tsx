@@ -39,19 +39,22 @@ export function SettingsView({
   onDisconnectStorage,
 }: SettingsViewProps) {
   return (
-    <div className="space-y-8">
-      <section className="rounded-2xl border border-slate-800/80 bg-[#161A22] p-4 sm:p-6">
-        <h1 className="font-display text-lg font-bold text-white sm:text-xl">
-          {strings.settingsTitle}
-        </h1>
-        <p className="mt-1.5 max-w-2xl text-xs text-slate-400 sm:text-sm">
-          {strings.settingsSubtitle}
-        </p>
+    <div className="mx-panel-enter space-y-8">
+      <div>
+        <div className="mb-5">
+          <h1 className="font-display text-lg font-bold text-white sm:text-xl">
+            {strings.settingsTitle}
+          </h1>
+          <p className="mt-1 max-w-2xl text-xs text-slate-400 sm:text-sm">
+            {strings.settingsSubtitle}
+          </p>
+        </div>
 
-        <div className="mt-6 grid gap-5 lg:grid-cols-2">
+        {/* Single-layer obsidian cards (zero card-in-card nesting) */}
+        <div className="grid gap-5 lg:grid-cols-2">
           {/* App Language Selection */}
-          <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-4 sm:p-5">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <section className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
               <Languages className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
               <span>App Interface Language</span>
             </div>
@@ -67,10 +70,10 @@ export function SettingsView({
                     type="button"
                     onClick={() => onUpdateSettings({ language: lang.code as AppLanguage })}
                     aria-pressed={active}
-                    className={`min-h-[40px] rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
                       active
-                        ? 'bg-blue-600 text-white'
-                        : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:border-slate-700 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                        : 'border border-white/[0.08] bg-[#171C28] text-slate-300 hover:border-white/[0.15] hover:text-white'
                     }`}
                   >
                     {lang.nativeLabel}
@@ -78,14 +81,14 @@ export function SettingsView({
                 );
               })}
             </div>
-          </div>
+          </section>
 
           {/* Full Storage Permission & Persistent Auto-Scan */}
-          <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-4 sm:p-5">
+          <section className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-semibold text-white">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
                 <FolderSearch className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
-                <span>Full Storage & Auto-Folders</span>
+                <span>Full Storage &amp; Auto-Folders</span>
               </div>
               <button
                 type="button"
@@ -94,16 +97,16 @@ export function SettingsView({
                 onClick={() =>
                   onUpdateSettings({ autoScanStorage: !settings.autoScanStorage })
                 }
-                className={`rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   settings.autoScanStorage
                     ? 'bg-blue-600 text-white'
-                    : 'bg-slate-800 text-slate-400'
+                    : 'border border-white/[0.08] bg-[#171C28] text-slate-400'
                 }`}
               >
                 {settings.autoScanStorage ? 'Auto On' : 'Manual'}
               </button>
             </div>
-            <p className="mt-1.5 text-xs text-slate-400">
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
               {connectedFolderName
                 ? `Connected to "${connectedFolderName}" · ${detectedFileCount} media files auto-grouped into folders.`
                 : 'Grant storage root access once so every subfolder, video, and audio format is auto-detected without picking files individually.'}
@@ -112,7 +115,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onScanStorageFolder}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
               >
                 <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                 {strings.connectStorageBtn}
@@ -123,7 +126,7 @@ export function SettingsView({
                   <button
                     type="button"
                     onClick={onRescanSavedStorage}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-700 bg-[#161A22] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                     {strings.rescanStorageBtn}
@@ -132,7 +135,7 @@ export function SettingsView({
                     type="button"
                     onClick={onDisconnectStorage}
                     aria-label="Forget saved storage access"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-slate-800 bg-[#161A22] px-3 text-xs font-medium text-rose-400 hover:bg-slate-800 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3.5 text-xs font-medium text-rose-400 transition-colors hover:border-rose-500/30 hover:bg-rose-500/10 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     Reset
@@ -140,11 +143,11 @@ export function SettingsView({
                 </>
               )}
             </div>
-          </div>
+          </section>
 
           {/* Smooth Zero-Lag Video Engine */}
-          <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-4 sm:p-5 space-y-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <section className="space-y-4 rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
               <Zap className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
               <span>Smooth Zero-Lag Playback Engine</span>
             </div>
@@ -159,10 +162,10 @@ export function SettingsView({
                     key={mode}
                     type="button"
                     onClick={() => onUpdateSettings({ defaultDecoder: mode })}
-                    className={`h-10 rounded-lg font-mono text-xs font-semibold cursor-pointer ${
+                    className={`h-10 rounded-xl font-mono text-xs font-semibold transition-all duration-150 cursor-pointer ${
                       settings.defaultDecoder === mode
-                        ? 'bg-blue-600 text-white'
-                        : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                        : 'border border-white/[0.08] bg-[#171C28] text-slate-300 hover:border-white/[0.15] hover:text-white'
                     }`}
                   >
                     {mode}
@@ -173,7 +176,7 @@ export function SettingsView({
 
             <div>
               <span className="block text-xs font-medium text-slate-300">
-                Buffer & Hardware Frame Profile
+                Buffer &amp; Hardware Frame Profile
               </span>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
                 {(
@@ -186,10 +189,10 @@ export function SettingsView({
                     key={profile.id}
                     type="button"
                     onClick={() => onUpdateSettings({ bufferProfile: profile.id })}
-                    className={`min-h-[40px] rounded-lg px-3 text-xs font-medium cursor-pointer ${
+                    className={`min-h-[40px] rounded-xl px-3 text-xs font-medium transition-all duration-150 cursor-pointer ${
                       settings.bufferProfile === profile.id
-                        ? 'bg-blue-600 text-white'
-                        : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:text-white'
+                        ? 'bg-blue-600 text-white shadow-sm shadow-blue-600/20'
+                        : 'border border-white/[0.08] bg-[#171C28] text-slate-300 hover:border-white/[0.15] hover:text-white'
                     }`}
                   >
                     {profile.label}
@@ -209,10 +212,10 @@ export function SettingsView({
                       key={sec}
                       type="button"
                       onClick={() => onUpdateSettings({ seekStepSec: sec })}
-                      className={`h-9 rounded-lg font-mono text-xs font-semibold cursor-pointer ${
+                      className={`h-9 rounded-xl font-mono text-xs font-semibold transition-all duration-150 cursor-pointer ${
                         settings.seekStepSec === sec
                           ? 'bg-blue-600 text-white'
-                          : 'border border-slate-800 bg-[#161A22] text-slate-300'
+                          : 'border border-white/[0.08] bg-[#171C28] text-slate-300 hover:text-white'
                       }`}
                     >
                       {sec}s
@@ -232,23 +235,23 @@ export function SettingsView({
                   onClick={() =>
                     onUpdateSettings({ resumePlayback: !settings.resumePlayback })
                   }
-                  className={`mt-2 h-9 rounded-lg px-3 text-xs font-semibold cursor-pointer ${
+                  className={`mt-2 h-9 rounded-xl px-3 text-xs font-semibold transition-colors cursor-pointer ${
                     settings.resumePlayback
                       ? 'bg-blue-600 text-white'
-                      : 'border border-slate-800 bg-[#161A22] text-slate-400'
+                      : 'border border-white/[0.08] bg-[#171C28] text-slate-400'
                   }`}
                 >
                   {settings.resumePlayback ? 'Resume Enabled' : 'Start from 00:00'}
                 </button>
               </div>
             </div>
-          </div>
+          </section>
 
           {/* All Audio Formats & Preferred Track Language */}
-          <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-4 sm:p-5 space-y-4">
-            <div className="flex items-center gap-2 text-sm font-semibold text-white">
+          <section className="space-y-4 rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6">
+            <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
               <Headphones className="h-4 w-4 text-blue-400 shrink-0" aria-hidden="true" />
-              <span>All Audio Formats & Multi-Language Tracks</span>
+              <span>All Audio Formats &amp; Multi-Language Tracks</span>
             </div>
 
             <div>
@@ -265,7 +268,7 @@ export function SettingsView({
                 onChange={(e) =>
                   onUpdateSettings({ preferredAudioLanguage: e.target.value })
                 }
-                className="mt-2 h-10 w-full rounded-lg border border-slate-800 bg-[#161A22] px-3 text-xs font-medium text-white focus:border-blue-500 focus:outline-none"
+                className="mt-2 h-10 w-full rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-white focus:border-blue-500 focus:outline-none"
               >
                 <option value="Tamil">Tamil (தமிழ்)</option>
                 <option value="English">English</option>
@@ -287,15 +290,15 @@ export function SettingsView({
               </p>
             </div>
 
-            <div className="flex items-center gap-2 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
+            <div className="flex items-center gap-2.5 border-t border-white/[0.06] pt-3.5 text-xs text-slate-400">
               <ShieldCheck className="h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
               <span>
-                You can attach external dubbed audio files (`.mp3`, `.aac`, `.flac`, `.opus`, `.ac3`, `.dts`) directly inside the Player&apos;s <span className="font-mono text-slate-200">Audio & EQ</span> panel with A/V sync offset.
+                You can attach external dubbed audio files (`.mp3`, `.aac`, `.flac`, `.opus`, `.ac3`, `.dts`) directly inside the Player&apos;s <span className="font-mono text-slate-200">Audio &amp; EQ</span> panel with A/V sync offset.
               </span>
             </div>
-          </div>
+          </section>
         </div>
-      </section>
+      </div>
 
       <ApkBuildPanel />
     </div>

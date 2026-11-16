@@ -7,6 +7,7 @@
     <string name="tab_vault">Vault</string>
     <string name="action_open_stream">Stream URL</string>
     <string name="action_pick_file">Open File</string>
+    <string name="action_video_downloader">Video Downloader</string>
     <string name="empty_media">No local media found yet. Grant full storage access to auto-scan all folders and audio formats.</string>
     <string name="grant_permission">Allow Full Storage Access</string>
 </resources>
