@@ -1,15 +1,42 @@
 export type MediaKind = 'video' | 'audio';
 export type DecoderMode = 'HW' | 'HW+' | 'SW';
-export type AspectMode = 'fit' | 'fill' | 'crop' | '100%';
+export type AspectMode = 'fit' | 'fill' | 'crop' | '16:9' | '4:3' | '100%';
 export type LockMode = 'none' | 'standard' | 'kids';
-export type ActiveTab = 'videos' | 'folders' | 'music' | 'vault' | 'apk';
+export type ActiveTab = 'folders' | 'videos' | 'music' | 'vault' | 'settings';
 export type SortField = 'title' | 'duration' | 'size' | 'date';
+export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
+export type BufferProfile = 'smooth' | 'fast';
+
+export interface PlayerSettings {
+  language: AppLanguage;
+  defaultDecoder: DecoderMode;
+  bufferProfile: BufferProfile;
+  seekStepSec: 5 | 10 | 15 | 30;
+  autoScanStorage: boolean;
+  resumePlayback: boolean;
+  preferredAudioLanguage: string;
+}
 
 export interface SubtitleCue {
   id: number;
   startMs: number;
   endMs: number;
   text: string;
+}
+
+export interface SubtitleTrack {
+  lang: string;
+  label: string;
+  cues: SubtitleCue[];
+}
+
+export interface ExternalAudioTrack {
+  id: string;
+  label: string;
+  language: string;
+  codec: string;
+  url: string;
+  isExternalFile: boolean;
 }
 
 export interface SubtitleConfig {
@@ -23,7 +50,7 @@ export interface SubtitleConfig {
 export interface EqPreset {
   id: string;
   name: string;
-  gains: [number, number, number, number, number]; // dB for 60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz
+  gains: [number, number, number, number, number, number, number, number, number, number];
 }
 
 export interface MediaItem {
@@ -46,12 +73,16 @@ export interface MediaItem {
   isPrivate: boolean;
   audioTracks: string[];
   defaultSubtitles: SubtitleCue[];
+  subtitleTracks?: SubtitleTrack[];
 }
 
 export interface FolderGroup {
   name: string;
   itemCount: number;
+  videoCount: number;
+  audioCount: number;
   totalSizeBytes: number;
   totalDurationSec: number;
+  previewThumbnailUrl?: string;
   items: MediaItem[];
 }

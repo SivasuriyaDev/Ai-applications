@@ -6,37 +6,119 @@
     android:background="@color/mx_bg"
     android:orientation="vertical">
 
+    <!-- Responsive Top Brand & Scrollable Action Strip -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="wrap_content"
         android:gravity="center_vertical"
+        android:minHeight="56dp"
         android:orientation="horizontal"
-        android:paddingHorizontal="16dp">
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp">
 
         <TextView
             android:id="@+id/tvAppTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/app_name"
+            android:textColor="@color/mx_text_primary"
+            android:textSize="19sp"
+            android:textStyle="bold" />
+
+        <HorizontalScrollView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:fillViewport="true"
+            android:scrollbars="none">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="end|center_vertical"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRescan"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:text="Scan"
+                    android:textColor="@color/mx_text_muted" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSettings"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:text="Settings"
+                    android:textColor="@color/mx_primary_light" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnStreamUrl"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:text="@string/action_open_stream"
+                    android:textColor="@color/mx_primary_light" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOpenFile"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:text="@string/action_pick_file"
+                    app:backgroundTint="@color/mx_primary" />
+            </LinearLayout>
+        </HorizontalScrollView>
+    </LinearLayout>
+
+    <!-- Search Input -->
+    <EditText
+        android:id="@+id/etSearch"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginBottom="8dp"
+        android:background="@color/mx_surface"
+        android:hint="Search folders, videos, FLAC/OPUS/AC3..."
+        android:imeOptions="actionSearch"
+        android:inputType="text"
+        android:paddingHorizontal="12dp"
+        android:singleLine="true"
+        android:textColor="@color/mx_text_primary"
+        android:textColorHint="@color/mx_text_muted"
+        android:textSize="13sp" />
+
+    <!-- All-Files Full Storage Access Prompt Banner (shown until All Files Access granted) -->
+    <LinearLayout
+        android:id="@+id/bannerFullStorage"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="14dp"
+        android:layout_marginBottom="8dp"
+        android:background="@color/mx_surface_elevated"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="12dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvStorageBanner"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="@string/app_name"
+            android:text="Allow Full Storage Access to auto-detect every video folder and audio format."
             android:textColor="@color/mx_text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold" />
+            android:textSize="12sp" />
 
         <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnStreamUrl"
-            style="@style/Widget.Material3.Button.TextButton"
+            android:id="@+id/btnAllowAllFiles"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:text="@string/action_open_stream"
-            android:textColor="@color/mx_primary_light" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnOpenFile"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:layout_marginStart="4dp"
-            android:text="@string/action_pick_file"
+            android:layout_height="38dp"
+            android:layout_marginStart="8dp"
+            android:text="Allow"
             app:backgroundTint="@color/mx_primary" />
     </LinearLayout>
 
@@ -52,12 +134,12 @@
         <com.google.android.material.tabs.TabItem
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/tab_videos" />
+            android:text="@string/tab_folders" />
 
         <com.google.android.material.tabs.TabItem
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/tab_folders" />
+            android:text="@string/tab_videos" />
 
         <com.google.android.material.tabs.TabItem
             android:layout_width="wrap_content"

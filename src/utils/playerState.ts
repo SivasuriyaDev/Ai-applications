@@ -7,17 +7,33 @@ import type {
   SortField,
 } from '../types/media';
 
-export const EQ_BANDS = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'] as const;
+export const EQ_BANDS = [
+  '31Hz',
+  '62Hz',
+  '125Hz',
+  '250Hz',
+  '500Hz',
+  '1kHz',
+  '2kHz',
+  '4kHz',
+  '8kHz',
+  '16kHz',
+] as const;
+
+export const EQ_BAND_FREQUENCIES = [
+  31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000,
+] as const;
 
 export const EQ_PRESETS: EqPreset[] = [
-  { id: 'flat', name: 'Flat', gains: [0, 0, 0, 0, 0] },
-  { id: 'bass', name: 'Bass Boost', gains: [7, 5, 1, -1, 0] },
-  { id: 'vocal', name: 'Clear Vocal', gains: [-2, 1, 5, 4, 2] },
-  { id: 'cinema', name: 'Cinema', gains: [5, 3, 0, 3, 4] },
-  { id: 'rock', name: 'Rock', gains: [5, 3, -1, 3, 5] },
+  { id: 'flat', name: 'Flat', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
+  { id: 'bass', name: 'Bass Boost', gains: [8, 7, 5, 3, 1, 0, 0, 1, 2, 2] },
+  { id: 'vocal', name: 'Clear Vocal', gains: [-3, -2, 0, 2, 4, 5, 4, 3, 1, 0] },
+  { id: 'cinema', name: 'Cinema', gains: [6, 5, 3, 1, 0, 1, 3, 4, 5, 4] },
+  { id: 'night', name: 'Night Mode', gains: [-4, -2, 1, 3, 4, 4, 3, 1, -2, -4] },
+  { id: 'rock', name: 'Rock', gains: [5, 4, 2, -1, -1, 1, 3, 4, 5, 5] },
 ];
 
-export const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
+export const SPEED_STEPS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0] as const;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -83,7 +99,7 @@ export function evaluateAbRepeat(
 }
 
 export function cycleAspectMode(current: AspectMode): AspectMode {
-  const order: AspectMode[] = ['fit', 'fill', 'crop', '100%'];
+  const order: AspectMode[] = ['fit', 'fill', 'crop', '16:9', '4:3', '100%'];
   const idx = order.indexOf(current);
   return order[(idx + 1) % order.length];
 }
@@ -104,13 +120,21 @@ export function groupMediaByFolder(items: MediaItem[]): FolderGroup[] {
   }
 
   return Array.from(map.entries())
-    .map(([name, folderItems]) => ({
-      name,
-      itemCount: folderItems.length,
-      totalSizeBytes: folderItems.reduce((acc, item) => acc + item.sizeBytes, 0),
-      totalDurationSec: folderItems.reduce((acc, item) => acc + item.durationSec, 0),
-      items: folderItems,
-    }))
+    .map(([name, folderItems]) => {
+      const videoCount = folderItems.filter((i) => i.kind === 'video').length;
+      const audioCount = folderItems.filter((i) => i.kind === 'audio').length;
+      const previewThumbnailUrl = folderItems.find((i) => Boolean(i.thumbnailUrl))?.thumbnailUrl;
+      return {
+        name,
+        itemCount: folderItems.length,
+        videoCount,
+        audioCount,
+        totalSizeBytes: folderItems.reduce((acc, item) => acc + item.sizeBytes, 0),
+        totalDurationSec: folderItems.reduce((acc, item) => acc + item.durationSec, 0),
+        previewThumbnailUrl,
+        items: folderItems,
+      };
+    })
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 

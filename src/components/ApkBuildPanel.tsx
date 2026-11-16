@@ -13,25 +13,29 @@ on:
 jobs:
   build-apk:
     name: Build MX Clone Android APK
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-      - uses: gradle/actions/setup-gradle@v4
+      - name: Configure Android SDK 35
+        run: |
+          SDK_MGR="\${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDK_MGR" --licenses >/dev/null || true
+          "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
       - name: Build Debug & Release APKs
         working-directory: android
         run: gradle assembleDebug assembleRelease --no-daemon
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: mx-clone-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk`;
+          path: android/build/outputs/apk-artifacts/MXClone-debug.apk`;
 
 const GRADLE_SNIPPET = `plugins {
     id("com.android.application")

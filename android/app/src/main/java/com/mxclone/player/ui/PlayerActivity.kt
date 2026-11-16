@@ -3,6 +3,7 @@ package com.mxclone.player.ui
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -22,15 +23,23 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.databinding.ActivityPlayerBinding
 import com.mxclone.player.model.MediaFormatter
 import kotlin.math.abs
@@ -45,6 +54,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var binding: ActivityPlayerBinding
     private var player: ExoPlayer? = null
     private lateinit var audioManager: AudioManager
+    private lateinit var mediaSourceFactory: DefaultMediaSourceFactory
 
     private var equalizer: Equalizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
@@ -52,8 +62,11 @@ class PlayerActivity : AppCompatActivity() {
     private var mediaUri: Uri? = null
     private var mediaTitle: String = "MX Studio Player"
     private var subtitleUri: Uri? = null
+    private var externalAudioUri: Uri? = null
+    private var isLandscapeLocked: Boolean = false
 
     private var decoderMode: String = "HW+"
+    private var seekStepMs: Long = 10_000L
     private var currentSpeed: Float = 1.0f
     private var currentAspectIndex: Int = 0
     private var isLocked: Boolean = false
@@ -71,8 +84,22 @@ class PlayerActivity : AppCompatActivity() {
     ) { uri: Uri? ->
         if (uri != null) {
             subtitleUri = uri
-            reloadMediaWithSubtitle()
+            reloadMediaWithTracks()
             Toast.makeText(this, "Subtitle loaded", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val externalAudioPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            externalAudioUri = uri
+            reloadMediaWithTracks()
+            Toast.makeText(
+                this,
+                "Dubbed audio file merged! Open Audio menu to switch tracks.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
@@ -106,6 +133,10 @@ class PlayerActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        decoderMode = AppPreferences.getDecoderMode(this)
+        seekStepMs = AppPreferences.getSeekSeconds(this) * 1000L
+        binding.btnDecoder.text = decoderMode
+
         mediaUri = intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE)
             ?: mediaUri?.lastPathSegment
@@ -124,6 +155,7 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
 
+        // FFmpeg extension renderer enabled in HW+ and SW modes for AC3, EAC3, DTS, FLAC, ALAC, OPUS, WMA, APE, WAV
         val renderersFactory = DefaultRenderersFactory(this).apply {
             val mode = when (decoderMode) {
                 "SW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -131,9 +163,45 @@ class PlayerActivity : AppCompatActivity() {
                 else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             }
             setExtensionRendererMode(mode)
+            setEnableDecoderFallback(true)
         }
 
-        val exo = ExoPlayer.Builder(this, renderersFactory).build()
+        val bufferProfile = AppPreferences.getBufferProfile(this)
+        val loadControl = if (bufferProfile == "fast") {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(4_000, 20_000, 500, 1_500)
+                .build()
+        } else {
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+                .build()
+        }
+
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setConstantBitrateSeekingEnabled(true)
+
+        mediaSourceFactory = DefaultMediaSourceFactory(this, extractorsFactory)
+
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+
+        val exo = ExoPlayer.Builder(this, renderersFactory)
+            .setLoadControl(loadControl)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build()
+
+        exo.setAudioAttributes(audioAttributes, true)
+        exo.setHandleAudioBecomingNoisy(true)
+        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+
+        val preferredAudioLang = AppPreferences.getPreferredAudioLanguage(this)
+        exo.trackSelectionParameters = exo.trackSelectionParameters
+            .buildUpon()
+            .setPreferredAudioLanguage(preferredAudioLang)
+            .build()
+
         player = exo
         binding.playerView.player = exo
 
@@ -149,13 +217,13 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        reloadMediaWithSubtitle()
+        reloadMediaWithTracks()
         exo.prepare()
         exo.playWhenReady = true
         handler.post(progressRunnable)
     }
 
-    private fun reloadMediaWithSubtitle() {
+    private fun reloadMediaWithTracks() {
         val exo = player ?: return
         val uri = mediaUri ?: return
         val resumePosition = exo.currentPosition.coerceAtLeast(0L)
@@ -176,7 +244,14 @@ class PlayerActivity : AppCompatActivity() {
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
 
-        exo.setMediaItem(builder.build(), resumePosition)
+        val primarySource = mediaSourceFactory.createMediaSource(builder.build())
+        val extAudio = externalAudioUri
+        if (extAudio != null) {
+            val extSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(extAudio))
+            exo.setMediaSource(MergingMediaSource(primarySource, extSource), resumePosition)
+        } else {
+            exo.setMediaSource(primarySource, resumePosition)
+        }
         exo.prepare()
     }
 
@@ -211,11 +286,23 @@ class PlayerActivity : AppCompatActivity() {
                 else -> "HW"
             }
             binding.btnDecoder.text = decoderMode
+            AppPreferences.setDecoderMode(this, decoderMode)
             Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
+
+        binding.btnRotate.setOnClickListener {
+            isLandscapeLocked = !isLandscapeLocked
+            requestedOrientation = if (isLandscapeLocked) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+
         binding.btnSpeed.setOnClickListener {
-            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
             val nextIdx = (speeds.indexOf(currentSpeed) + 1) % speeds.size
             currentSpeed = speeds[nextIdx]
             binding.btnSpeed.text = "${currentSpeed}x"
@@ -305,6 +392,42 @@ class PlayerActivity : AppCompatActivity() {
         })
     }
 
+    private fun showAudioTrackDialog() {
+        val exo = player ?: return
+        val audioGroups = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+
+        val labels = mutableListOf<String>()
+        val selections = mutableListOf<Pair<androidx.media3.common.TrackGroup, Int>>()
+
+        audioGroups.forEachIndexed { groupIdx, group ->
+            for (trackIdx in 0 until group.length) {
+                val format = group.getTrackFormat(trackIdx)
+                val lang = format.language?.uppercase() ?: "TRACK ${groupIdx + 1}"
+                val codec = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "AUDIO"
+                val channels = if (format.channelCount > 0) "${format.channelCount}ch" else ""
+                val selectedTag = if (group.isTrackSelected(trackIdx)) " (Active)" else ""
+                labels.add("$lang · $codec $channels$selectedTag".trim())
+                selections.add(group.mediaTrackGroup to trackIdx)
+            }
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Audio Language & External File")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val (trackGroup, trackIdx) = selections[which]
+                exo.trackSelectionParameters = exo.trackSelectionParameters
+                    .buildUpon()
+                    .setOverrideForType(TrackSelectionOverride(trackGroup, trackIdx))
+                    .build()
+                Toast.makeText(this, "Audio: ${labels[which]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("+ Select Audio File") { _, _ ->
+                externalAudioPickerLauncher.launch(arrayOf("audio/*", "*/*"))
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun showEqualizerDialog() {
         val eq = equalizer
         val presets = if (eq != null) {
@@ -354,12 +477,12 @@ class PlayerActivity : AppCompatActivity() {
                 val width = binding.playerRoot.width.coerceAtLeast(1)
                 when {
                     e.x < width * 0.35f -> {
-                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
-                        showHud("-10s")
+                        exo.seekTo((exo.currentPosition - seekStepMs).coerceAtLeast(0L))
+                        showHud("-${seekStepMs / 1000}s")
                     }
                     e.x > width * 0.65f -> {
-                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(exo.duration.coerceAtLeast(0L)))
-                        showHud("+10s")
+                        exo.seekTo((exo.currentPosition + seekStepMs).coerceAtMost(exo.duration.coerceAtLeast(0L)))
+                        showHud("+${seekStepMs / 1000}s")
                     }
                     else -> {
                         if (exo.isPlaying) exo.pause() else exo.play()
@@ -440,7 +563,8 @@ class PlayerActivity : AppCompatActivity() {
         mediaUri = intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
         binding.tvVideoTitle.text = mediaTitle
-        reloadMediaWithSubtitle()
+        externalAudioUri = null
+        reloadMediaWithTracks()
     }
 
     override fun onUserLeaveHint() {

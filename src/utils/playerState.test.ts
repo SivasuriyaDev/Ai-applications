@@ -8,6 +8,9 @@ import {
   parseSubtitles,
 } from './subtitles';
 import {
+  EQ_BANDS,
+  EQ_PRESETS,
+  SPEED_STEPS,
   computeBrightnessFromDrag,
   computeSeekFromDrag,
   computeVolumeFromDrag,
@@ -18,6 +21,7 @@ import {
   sortMediaItems,
   validatePinCode,
 } from './playerState';
+import { classifyMediaExtension } from './storageScanner';
 import type { MediaItem } from '../types/media';
 
 test('parses SRT and WebVTT subtitles accurately', () => {
@@ -53,9 +57,7 @@ test('resolves active cue with positive and negative sync offsets', () => {
   ];
 
   assert.equal(findActiveCue(cues, 3000, 0)?.text, 'First line');
-  // Delay subtitles by +1500ms: at 3000ms effective time is 1500ms -> nothing yet
   assert.equal(findActiveCue(cues, 3000, 1500), null);
-  // At 4000ms with +1500ms delay -> effective time 2500ms -> First line
   assert.equal(findActiveCue(cues, 4000, 1500)?.text, 'First line');
 });
 
@@ -69,7 +71,6 @@ test('formats durations, deltas, and file sizes consistently', () => {
 });
 
 test('computes gesture brightness, 200% HW+ volume boost, and seek scrub', () => {
-  // Dragging upward (negative deltaY) increases brightness and volume
   const brighter = computeBrightnessFromDrag(1.0, -100, 600);
   assert.ok(brighter > 1.0 && brighter <= 1.5);
 
@@ -83,18 +84,25 @@ test('computes gesture brightness, 200% HW+ volume boost, and seek scrub', () =>
   assert.ok(seekForward > 20 && seekForward <= 120);
 });
 
-test('evaluates A-B repeat loop points and mode cycling', () => {
+test('evaluates A-B repeat, 10-band EQ, speed steps, and aspect cycling', () => {
   assert.equal(evaluateAbRepeat(14.5, 10, 15), null);
   assert.equal(evaluateAbRepeat(15.1, 10, 15), 10);
   assert.equal(evaluateAbRepeat(16, 15, 10), null);
 
+  assert.equal(EQ_BANDS.length, 10);
+  assert.ok(EQ_PRESETS.every((p) => p.gains.length === 10));
+  assert.equal(SPEED_STEPS[0], 0.25);
+  assert.equal(SPEED_STEPS[SPEED_STEPS.length - 1], 4.0);
+
   assert.equal(cycleAspectMode('fit'), 'fill');
+  assert.equal(cycleAspectMode('crop'), '16:9');
+  assert.equal(cycleAspectMode('16:9'), '4:3');
   assert.equal(cycleAspectMode('100%'), 'fit');
   assert.equal(cycleDecoderMode('HW'), 'HW+');
   assert.equal(cycleDecoderMode('SW'), 'HW');
 });
 
-test('groups media by folder, sorts items, and validates vault PIN', () => {
+test('groups media by folder with video/audio counts and sorts cleanly', () => {
   const sample: MediaItem[] = [
     {
       id: '1',
@@ -108,6 +116,7 @@ test('groups media by folder, sorts items, and validates vault PIN', () => {
       resolution: '1920x1080',
       codec: 'H.264',
       dateAdded: '2026-10-01',
+      thumbnailUrl: '/thumb1.jpg',
       isPrivate: false,
       audioTracks: ['English'],
       defaultSubtitles: [],
@@ -128,11 +137,31 @@ test('groups media by folder, sorts items, and validates vault PIN', () => {
       audioTracks: ['English'],
       defaultSubtitles: [],
     },
+    {
+      id: '3',
+      title: 'Gamma Dubbed',
+      filename: 'gamma.flac',
+      folder: 'Movies',
+      kind: 'audio',
+      durationSec: 60,
+      resumeSec: 0,
+      sizeBytes: 1500,
+      resolution: 'FLAC Audio',
+      codec: 'FLAC',
+      dateAdded: '2026-10-03',
+      isPrivate: false,
+      audioTracks: ['Tamil'],
+      defaultSubtitles: [],
+    },
   ];
 
   const folders = groupMediaByFolder(sample);
   assert.equal(folders.length, 2);
   assert.equal(folders[0].name, 'Camera');
+  assert.equal(folders[1].name, 'Movies');
+  assert.equal(folders[1].videoCount, 1);
+  assert.equal(folders[1].audioCount, 1);
+  assert.equal(folders[1].previewThumbnailUrl, '/thumb1.jpg');
 
   const byTitle = sortMediaItems(sample, 'title', 'asc');
   assert.equal(byTitle[0].title, 'Alpha');
@@ -143,4 +172,21 @@ test('groups media by folder, sorts items, and validates vault PIN', () => {
   assert.equal(validatePinCode('1234'), true);
   assert.equal(validatePinCode('12a4'), false);
   assert.equal(validatePinCode('123'), false);
+});
+
+test('classifies all supported video and audio formats accurately', () => {
+  assert.deepEqual(classifyMediaExtension('movie.mkv'), { kind: 'video', codec: 'MKV' });
+  assert.deepEqual(classifyMediaExtension('clip.m2ts'), { kind: 'video', codec: 'M2TS' });
+  assert.deepEqual(classifyMediaExtension('master.flac'), { kind: 'audio', codec: 'FLAC' });
+  assert.deepEqual(classifyMediaExtension('voice.opus'), { kind: 'audio', codec: 'OPUS' });
+  assert.deepEqual(classifyMediaExtension('surround.ac3'), { kind: 'audio', codec: 'AC3' });
+  assert.deepEqual(classifyMediaExtension('atmos.eac3'), { kind: 'audio', codec: 'EAC3' });
+  assert.deepEqual(classifyMediaExtension('concert.dts'), { kind: 'audio', codec: 'DTS' });
+  assert.deepEqual(classifyMediaExtension('hd.dtshd'), { kind: 'audio', codec: 'DTSHD' });
+  assert.deepEqual(classifyMediaExtension('studio.truehd'), { kind: 'audio', codec: 'TRUEHD' });
+  assert.deepEqual(classifyMediaExtension('track.alac'), { kind: 'audio', codec: 'ALAC' });
+  assert.deepEqual(classifyMediaExtension('archive.ape'), { kind: 'audio', codec: 'APE' });
+  assert.deepEqual(classifyMediaExtension('wavpack.wv'), { kind: 'audio', codec: 'WV' });
+  assert.deepEqual(classifyMediaExtension('matroska.mka'), { kind: 'audio', codec: 'MKA' });
+  assert.deepEqual(classifyMediaExtension('notes.txt'), null);
 });

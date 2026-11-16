@@ -1,7 +1,7 @@
 import type { MediaItem } from '../types/media';
 import { parseSubtitles } from '../utils/subtitles';
 
-const ALPINE_SRT = `1
+const ALPINE_EN = `1
 00:00:00,500 --> 00:00:04,200
 Dawn breaks across the sunlit alpine ridge at 3,400 meters.
 
@@ -17,7 +17,35 @@ Multi-core hardware decoding preserves crisp shadow and snow detail.
 00:00:15,200 --> 00:00:22,000
 Try dragging left or right vertically to adjust brightness and 200% volume boost.`;
 
-const TOKYO_SRT = `1
+const ALPINE_TA = `1
+00:00:00,500 --> 00:00:04,200
+3,400 மீட்டர் உயரத்தில் பனிமலை சிகரங்களில் காலை ஒளி பரவுகிறது.
+
+2
+00:00:04,800 --> 00:00:09,000
+பனிப்பாறை நதி பள்ளத்தாக்கு வழியாக பாய்ந்து செல்கிறது.
+
+3
+00:00:09,600 --> 00:00:14,500
+ஹார்டுவேர் டிகோடிங் லேக் இல்லாமல் தெளிவான காட்சிகளை தருகிறது.
+
+4
+00:00:15,200 --> 00:00:22,000
+பிரகாசம் மற்றும் 200% ஒலி அளவை மாற்ற திரையில் மேலே கீழே ஸ்வைப் செய்யவும்.`;
+
+const ALPINE_HI = `1
+00:00:00,500 --> 00:00:04,200
+3,400 मीटर की ऊंचाई पर बर्फीली पहाड़ियों में भोर की किरणें फैलती हैं।
+
+2
+00:00:04,800 --> 00:00:09,000
+ग्लेशियर की धारा घाटी के बीच से होकर बहती है।
+
+3
+00:00:09,600 --> 00:00:14,500
+मल्टी-कोर हार्डवेयर डिकोडिंग बिना लैग के स्मूथ प्लेबैक देती है।`;
+
+const TOKYO_EN = `1
 00:00:00,800 --> 00:00:04,500
 Rain settles over the lantern-lit alleys of Shinjuku.
 
@@ -28,6 +56,14 @@ Warm amber reflections shimmer across the wet asphalt.
 3
 00:00:10,600 --> 00:00:16,500
 Swipe horizontally anywhere on the player to scrub timestamps smoothly.`;
+
+const TOKYO_TA = `1
+00:00:00,800 --> 00:00:04,500
+ஷின்ஜுகு தெருக்களில் மழை பெய்யத் தொடங்குகிறது.
+
+2
+00:00:05,200 --> 00:00:10,000
+ஈரமான சாலையில் விளக்குகளின் ஒளி அழகாக பிரதிபலிக்கிறது.`;
 
 const STUDIO_SRT = `1
 00:00:00,600 --> 00:00:05,000
@@ -62,8 +98,13 @@ export const DEMO_MEDIA: MediaItem[] = [
     sceneTheme: 'alpine',
     isNew: true,
     isPrivate: false,
-    audioTracks: ['English (AAC 5.1)', 'Ambient Mix (Stereo)'],
-    defaultSubtitles: parseSubtitles(ALPINE_SRT),
+    audioTracks: ['English (AAC 5.1)', 'தமிழ் (DTS 5.1)', 'हिन्दी (E-AC3)'],
+    defaultSubtitles: parseSubtitles(ALPINE_EN),
+    subtitleTracks: [
+      { lang: 'en', label: 'English', cues: parseSubtitles(ALPINE_EN) },
+      { lang: 'ta', label: 'தமிழ் (Tamil)', cues: parseSubtitles(ALPINE_TA) },
+      { lang: 'hi', label: 'हिन्दी (Hindi)', cues: parseSubtitles(ALPINE_HI) },
+    ],
   },
   {
     id: 'demo-tokyo',
@@ -80,8 +121,12 @@ export const DEMO_MEDIA: MediaItem[] = [
     thumbnailUrl: '/src/assets/images/thumb_tokyo_rain_1794840581130.jpg',
     sceneTheme: 'tokyo',
     isPrivate: false,
-    audioTracks: ['Japanese (AAC)', 'Director Commentary'],
-    defaultSubtitles: parseSubtitles(TOKYO_SRT),
+    audioTracks: ['Japanese (AAC)', 'English (Dub)', 'தமிழ் (Dolby)'],
+    defaultSubtitles: parseSubtitles(TOKYO_EN),
+    subtitleTracks: [
+      { lang: 'en', label: 'English', cues: parseSubtitles(TOKYO_EN) },
+      { lang: 'ta', label: 'தமிழ் (Tamil)', cues: parseSubtitles(TOKYO_TA) },
+    ],
   },
   {
     id: 'demo-studio',
@@ -98,8 +143,11 @@ export const DEMO_MEDIA: MediaItem[] = [
     thumbnailUrl: '/src/assets/images/thumb_acoustic_session_1794840582233.jpg',
     sceneTheme: 'studio',
     isPrivate: false,
-    audioTracks: ['Studio Master (FLAC)', 'Stage Mic'],
+    audioTracks: ['Studio Master (FLAC)', 'Stage Mic (OPUS)'],
     defaultSubtitles: parseSubtitles(STUDIO_SRT),
+    subtitleTracks: [
+      { lang: 'en', label: 'English', cues: parseSubtitles(STUDIO_SRT) },
+    ],
   },
   {
     id: 'demo-ocean',
@@ -116,8 +164,11 @@ export const DEMO_MEDIA: MediaItem[] = [
     thumbnailUrl: '/src/assets/images/thumb_ocean_surf_1794840582144.jpg',
     sceneTheme: 'ocean',
     isPrivate: false,
-    audioTracks: ['Hydrophone Stereo'],
+    audioTracks: ['Hydrophone Stereo (AAC)'],
     defaultSubtitles: parseSubtitles(OCEAN_SRT),
+    subtitleTracks: [
+      { lang: 'en', label: 'English', cues: parseSubtitles(OCEAN_SRT) },
+    ],
   },
   {
     id: 'demo-private-reel',
@@ -135,7 +186,10 @@ export const DEMO_MEDIA: MediaItem[] = [
     sceneTheme: 'tokyo',
     isPrivate: true,
     audioTracks: ['Camera Scratch Audio'],
-    defaultSubtitles: parseSubtitles(TOKYO_SRT),
+    defaultSubtitles: parseSubtitles(TOKYO_EN),
+    subtitleTracks: [
+      { lang: 'en', label: 'English', cues: parseSubtitles(TOKYO_EN) },
+    ],
   },
   {
     id: 'demo-audio-1',
@@ -158,19 +212,19 @@ export const DEMO_MEDIA: MediaItem[] = [
   {
     id: 'demo-audio-2',
     title: 'Midnight Rain Ambient Loop',
-    filename: 'Midnight_Rain_Ambient.mp3',
+    filename: 'Midnight_Rain_Ambient.opus',
     folder: 'Music',
     kind: 'audio',
     durationSec: 180,
     resumeSec: 0,
     sizeBytes: 12_800_000,
-    resolution: '320 kbps',
-    codec: 'MP3',
+    resolution: '256 kbps',
+    codec: 'OPUS',
     dateAdded: '2026-11-09',
     thumbnailUrl: '/src/assets/images/thumb_ocean_surf_1794840582144.jpg',
     sceneTheme: 'audio',
     isPrivate: false,
-    audioTracks: ['Stereo 320k'],
+    audioTracks: ['Stereo OPUS'],
     defaultSubtitles: [],
   },
 ];

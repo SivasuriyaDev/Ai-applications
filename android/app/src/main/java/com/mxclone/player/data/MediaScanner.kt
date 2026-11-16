@@ -3,6 +3,8 @@ package com.mxclone.player.data
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
 import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaItemModel
@@ -12,6 +14,18 @@ object MediaScanner {
     private const val PREFS_NAME = "mx_clone_prefs"
     private const val KEY_VAULT_PIN = "vault_pin"
     private const val KEY_PRIVATE_URIS = "private_uris"
+
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "mkv", "webm", "avi", "mov", "m4v", "ts", "m2ts",
+        "mts", "flv", "wmv", "3gp", "3g2", "vob", "mpg", "mpeg", "ogv"
+    )
+
+    private val AUDIO_EXTENSIONS = setOf(
+        "mp3", "flac", "alac", "opus", "ogg", "oga", "aac", "m4a", "m4b",
+        "wav", "ac3", "eac3", "ec3", "dts", "dtshd", "truehd", "mlp",
+        "wma", "amr", "awb", "aiff", "aif", "ape", "wv", "mka",
+        "caf", "3ga", "tta", "dsf", "dff", "mid", "midi"
+    )
 
     fun getVaultPin(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -45,8 +59,16 @@ object MediaScanner {
         return nowPrivate
     }
 
+    fun hasFullAllFilesAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+    }
+
     fun scanVideos(context: Context): List<MediaItemModel> {
-        val results = mutableListOf<MediaItemModel>()
+        val byPath = LinkedHashMap<String, MediaItemModel>()
         val privateSet = getPrivateUriSet(context)
         val projection = arrayOf(
             MediaStore.Video.Media._ID,
@@ -57,13 +79,12 @@ object MediaScanner {
             MediaStore.Video.Media.DATA
         )
 
-        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
         context.contentResolver.query(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             projection,
             null,
             null,
-            sortOrder
+            "${MediaStore.Video.Media.DATE_ADDED} DESC"
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
@@ -81,26 +102,42 @@ object MediaScanner {
                 val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                 val folder = bucket ?: path?.let { File(it).parentFile?.name } ?: "Internal Storage"
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                val ext = title.substringAfterLast('.', "").uppercase()
+                val key = (path ?: uri.toString()).lowercase()
 
-                results.add(
-                    MediaItemModel(
-                        id = id,
-                        title = title,
-                        uri = uri,
-                        folderName = folder,
-                        durationMs = duration,
-                        sizeBytes = size,
-                        isAudio = false,
-                        isPrivate = privateSet.contains(uri.toString())
-                    )
+                byPath[key] = MediaItemModel(
+                    id = id,
+                    title = title,
+                    uri = uri,
+                    folderName = folder,
+                    durationMs = duration,
+                    sizeBytes = size,
+                    isAudio = false,
+                    codec = ext.ifEmpty { "VIDEO" },
+                    isPrivate = privateSet.contains(uri.toString())
                 )
             }
         }
-        return results
+
+        // Full storage recursive directory scan for unindexed/hidden/nomedia video folders
+        if (hasFullAllFilesAccess()) {
+            scanFilesystemDirectory(
+                root = Environment.getExternalStorageDirectory(),
+                extensions = VIDEO_EXTENSIONS,
+                isAudio = false,
+                privateSet = privateSet,
+                outByPath = byPath
+            )
+        }
+
+        return byPath.values.toList()
     }
 
+    /**
+     * Scans ALL audio formats across MediaStore and full storage (MP3, FLAC, ALAC, OPUS, OGG, AAC, M4A, WAV, AC3, E-AC3, DTS, TrueHD, WMA, APE, WV, MKA, AMR, AIFF).
+     */
     fun scanAudio(context: Context): List<MediaItemModel> {
-        val results = mutableListOf<MediaItemModel>()
+        val byPath = LinkedHashMap<String, MediaItemModel>()
         val privateSet = getPrivateUriSet(context)
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -110,13 +147,12 @@ object MediaScanner {
             MediaStore.Audio.Media.DATA
         )
 
-        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
         context.contentResolver.query(
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
             projection,
-            "${MediaStore.Audio.Media.IS_MUSIC} != 0",
             null,
-            sortOrder
+            null,
+            "${MediaStore.Audio.Media.DATE_ADDED} DESC"
         )?.use { cursor ->
             val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
             val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DISPLAY_NAME)
@@ -126,38 +162,97 @@ object MediaScanner {
 
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
-                val title = cursor.getString(nameCol) ?: "Track $id"
+                val title = cursor.getString(nameCol) ?: "Audio $id"
                 val duration = cursor.getLong(durCol)
                 val size = cursor.getLong(sizeCol)
                 val path = if (dataCol >= 0) cursor.getString(dataCol) else null
                 val folder = path?.let { File(it).parentFile?.name } ?: "Music"
                 val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
+                val ext = title.substringAfterLast('.', "").uppercase()
+                val key = (path ?: uri.toString()).lowercase()
 
-                results.add(
-                    MediaItemModel(
-                        id = id,
-                        title = title,
-                        uri = uri,
-                        folderName = folder,
-                        durationMs = duration,
-                        sizeBytes = size,
-                        isAudio = true,
-                        isPrivate = privateSet.contains(uri.toString())
-                    )
+                byPath[key] = MediaItemModel(
+                    id = id,
+                    title = title,
+                    uri = uri,
+                    folderName = folder,
+                    durationMs = duration,
+                    sizeBytes = size,
+                    isAudio = true,
+                    codec = ext.ifEmpty { "AUDIO" },
+                    isPrivate = privateSet.contains(uri.toString())
                 )
             }
         }
-        return results
+
+        // Full storage recursive scan picks up AC3, DTS, OPUS, FLAC, MKA, APE, WV, WMA, TrueHD files bypassed by MediaStore
+        if (hasFullAllFilesAccess()) {
+            scanFilesystemDirectory(
+                root = Environment.getExternalStorageDirectory(),
+                extensions = AUDIO_EXTENSIONS,
+                isAudio = true,
+                privateSet = privateSet,
+                outByPath = byPath
+            )
+        }
+
+        return byPath.values.toList()
     }
 
-    fun groupByFolder(videos: List<MediaItemModel>): List<FolderBucket> {
-        return videos
-            .filter { !it.isPrivate }
+    private fun scanFilesystemDirectory(
+        root: File?,
+        extensions: Set<String>,
+        isAudio: Boolean,
+        privateSet: Set<String>,
+        outByPath: LinkedHashMap<String, MediaItemModel>,
+        depth: Int = 0
+    ) {
+        if (root == null || !root.exists() || !root.isDirectory || depth > 8) return
+        val name = root.name
+        if (name == "Android" && depth == 1) {
+            // Skip Android/data and Android/obb system directories unless needed
+            return
+        }
+        if (name.startsWith(".trash", ignoreCase = true) || name == ".thumbnails") return
+
+        val children = root.listFiles() ?: return
+        for (child in children) {
+            if (child.isDirectory) {
+                scanFilesystemDirectory(child, extensions, isAudio, privateSet, outByPath, depth + 1)
+            } else if (child.isFile && child.length() > 1024) {
+                val ext = child.extension.lowercase()
+                if (ext in extensions) {
+                    val key = child.absolutePath.lowercase()
+                    if (!outByPath.containsKey(key)) {
+                        val fileUri = Uri.fromFile(child)
+                        val folder = child.parentFile?.name ?: "Internal Storage"
+                        outByPath[key] = MediaItemModel(
+                            id = key.hashCode().toLong(),
+                            title = child.name,
+                            uri = fileUri,
+                            folderName = folder,
+                            durationMs = 0L,
+                            sizeBytes = child.length(),
+                            isAudio = isAudio,
+                            codec = ext.uppercase(),
+                            isPrivate = privateSet.contains(fileUri.toString())
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun groupByFolder(videos: List<MediaItemModel>, audio: List<MediaItemModel> = emptyList()): List<FolderBucket> {
+        val combined = (videos + audio).filter { !it.isPrivate }
+        return combined
             .groupBy { it.folderName }
             .map { (name, items) ->
                 FolderBucket(
                     name = name,
                     count = items.size,
+                    videoCount = items.count { !it.isAudio },
+                    audioCount = items.count { it.isAudio },
                     totalSizeBytes = items.sumOf { it.sizeBytes }
                 )
             }

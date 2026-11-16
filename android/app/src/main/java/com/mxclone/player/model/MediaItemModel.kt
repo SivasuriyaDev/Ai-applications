@@ -10,12 +10,15 @@ data class MediaItemModel(
     val durationMs: Long,
     val sizeBytes: Long,
     val isAudio: Boolean,
+    val codec: String = "",
     val isPrivate: Boolean = false
 )
 
 data class FolderBucket(
     val name: String,
     val count: Int,
+    val videoCount: Int,
+    val audioCount: Int,
     val totalSizeBytes: Long
 )
 

@@ -45,10 +45,11 @@ class MediaAdapter(
             when (row) {
                 is LibraryRow.MediaRow -> {
                     val item = row.item
-                    binding.tvBadgeType.text = if (item.isAudio) "AUD" else "VID"
+                    binding.tvBadgeType.text = item.codec.ifEmpty { if (item.isAudio) "AUD" else "VID" }
                     binding.tvTitle.text = item.title
+                    val dur = if (item.durationMs > 0) "${MediaFormatter.formatDuration(item.durationMs)} · " else ""
                     binding.tvMeta.text =
-                        "${item.folderName} · ${MediaFormatter.formatDuration(item.durationMs)} · ${MediaFormatter.formatSize(item.sizeBytes)}"
+                        "${item.folderName} · $dur${MediaFormatter.formatSize(item.sizeBytes)}"
                     binding.btnVaultAction.visibility = View.VISIBLE
                     binding.btnVaultAction.text = if (item.isPrivate) "Unhide" else "Vault"
                     binding.btnVaultAction.setOnClickListener { onVaultToggle(item) }
@@ -59,8 +60,15 @@ class MediaAdapter(
                     val bucket = row.bucket
                     binding.tvBadgeType.text = "DIR"
                     binding.tvTitle.text = bucket.name
-                    binding.tvMeta.text =
-                        "${bucket.count} items · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
+                    val counts = buildString {
+                        if (bucket.videoCount > 0) append("${bucket.videoCount} videos")
+                        if (bucket.audioCount > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("${bucket.audioCount} audio")
+                        }
+                        if (isEmpty()) append("${bucket.count} items")
+                    }
+                    binding.tvMeta.text = "$counts · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
                     binding.btnVaultAction.visibility = View.GONE
                     binding.root.setOnClickListener { onFolderClick(bucket) }
                 }

@@ -6,19 +6,30 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.text.Editable
 import android.text.InputType
+import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.tabs.TabLayout
+import com.mxclone.player.R
+import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.data.MediaScanner
 import com.mxclone.player.databinding.ActivityMainBinding
 import com.mxclone.player.model.MediaItemModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
@@ -27,14 +38,35 @@ class MainActivity : AppCompatActivity() {
 
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
-    private var currentTabIndex: Int = 0
+    private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Videos, 2 = Music, 3 = Vault
     private var selectedFolder: String? = null
     private var vaultUnlocked: Boolean = false
+    private var searchQuery: String = ""
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        loadLibrary()
+        if (hasMediaPermission()) {
+            currentTabIndex = 0
+            binding.tabLayout.getTabAt(0)?.select()
+            loadLibraryAsync(showToast = true)
+            if (!MediaScanner.hasFullAllFilesAccess()) {
+                binding.bannerFullStorage.visibility = View.VISIBLE
+            }
+        } else {
+            renderTab()
+        }
+    }
+
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateStorageBanner()
+        if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
+            currentTabIndex = 0
+            binding.tabLayout.getTabAt(0)?.select()
+            loadLibraryAsync(showToast = true)
+        }
     }
 
     private val filePickerLauncher = registerForActivityResult(
@@ -53,6 +85,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val savedLang = AppPreferences.getAppLanguage(this)
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(savedLang))
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -70,19 +104,44 @@ class MainActivity : AppCompatActivity() {
                     if (movedToPrivate) "Moved to Private Vault" else "Removed from Private Vault",
                     Toast.LENGTH_SHORT
                 ).show()
-                loadLibrary()
+                loadLibraryAsync()
             }
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
         binding.recyclerMedia.adapter = adapter
 
+        binding.etSearch.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                renderTab()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
         binding.btnOpenFile.setOnClickListener {
-            filePickerLauncher.launch(arrayOf("video/*", "audio/*"))
+            filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+        }
+
+        binding.btnSettings.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        binding.btnRescan.setOnClickListener {
+            if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
+                loadLibraryAsync(showToast = true)
+            } else {
+                requestFullStorageAccess()
+            }
+        }
+
+        binding.btnAllowAllFiles.setOnClickListener {
+            requestAllFilesAccessIntent()
         }
 
         binding.btnStreamUrl.setOnClickListener { showStreamUrlDialog() }
-        binding.btnGrantPermission.setOnClickListener { requestMediaPermissions() }
+        binding.btnGrantPermission.setOnClickListener { requestFullStorageAccess() }
         binding.btnBackFolder.setOnClickListener {
             selectedFolder = null
             renderTab()
@@ -107,18 +166,27 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        if (hasMediaPermission()) {
-            loadLibrary()
+        updateStorageBanner()
+        if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
+            loadLibraryAsync()
         } else {
-            requestMediaPermissions()
+            requestFullStorageAccess()
         }
     }
 
     override fun onResume() {
         super.onResume()
-        if (hasMediaPermission()) {
-            loadLibrary()
+        updateStorageBanner()
+        if ((hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) &&
+            AppPreferences.isAutoScanEnabled(this)
+        ) {
+            loadLibraryAsync()
         }
+    }
+
+    private fun updateStorageBanner() {
+        binding.bannerFullStorage.visibility =
+            if (!MediaScanner.hasFullAllFilesAccess()) View.VISIBLE else View.GONE
     }
 
     private fun requiredPermissions(): Array<String> {
@@ -135,39 +203,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun requestMediaPermissions() {
-        permissionLauncher.launch(requiredPermissions())
+    private fun requestFullStorageAccess() {
+        if (!hasMediaPermission()) {
+            permissionLauncher.launch(requiredPermissions())
+        } else if (!MediaScanner.hasFullAllFilesAccess()) {
+            requestAllFilesAccessIntent()
+        } else {
+            loadLibraryAsync(showToast = true)
+        }
     }
 
-    private fun loadLibrary() {
-        allVideos = MediaScanner.scanVideos(this)
-        allAudio = MediaScanner.scanAudio(this)
-        renderTab()
+    private fun requestAllFilesAccessIntent() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !MediaScanner.hasFullAllFilesAccess()) {
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                allFilesAccessLauncher.launch(intent)
+            } catch (_: Exception) {
+                val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                allFilesAccessLauncher.launch(fallback)
+            }
+        }
+    }
+
+    private fun loadLibraryAsync(showToast: Boolean = false) {
+        lifecycleScope.launch {
+            val (videos, audio) = withContext(Dispatchers.IO) {
+                MediaScanner.scanVideos(this@MainActivity) to MediaScanner.scanAudio(this@MainActivity)
+            }
+            allVideos = videos
+            allAudio = audio
+            renderTab()
+            if (showToast) {
+                val folders = MediaScanner.groupByFolder(videos, audio).size
+                Toast.makeText(
+                    this@MainActivity,
+                    "Auto-detected ${videos.size} videos in $folders folders & ${audio.size} audio files",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun matchesSearch(item: MediaItemModel): Boolean {
+        if (searchQuery.isEmpty()) return true
+        return item.title.lowercase().contains(searchQuery) ||
+            item.folderName.lowercase().contains(searchQuery) ||
+            item.codec.lowercase().contains(searchQuery)
     }
 
     private fun renderTab() {
         binding.folderBreadcrumbBar.visibility =
-            if (currentTabIndex == 1 && selectedFolder != null) View.VISIBLE else View.GONE
+            if (currentTabIndex == 0 && selectedFolder != null) View.VISIBLE else View.GONE
         binding.tvCurrentFolder.text = selectedFolder ?: ""
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
-            0 -> allVideos.filter { !it.isPrivate }.map { LibraryRow.MediaRow(it) }
-            1 -> {
+            0 -> {
                 val folder = selectedFolder
                 if (folder == null) {
-                    MediaScanner.groupByFolder(allVideos).map { LibraryRow.FolderRow(it) }
+                    MediaScanner.groupByFolder(allVideos, allAudio)
+                        .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
+                        .map { LibraryRow.FolderRow(it) }
                 } else {
-                    allVideos
-                        .filter { !it.isPrivate && it.folderName == folder }
+                    (allVideos + allAudio)
+                        .filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
                         .map { LibraryRow.MediaRow(it) }
                 }
             }
-            2 -> allAudio.filter { !it.isPrivate }.map { LibraryRow.MediaRow(it) }
+            1 -> allVideos.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
+            2 -> allAudio.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
             3 -> {
                 if (!vaultUnlocked) {
                     emptyList()
                 } else {
-                    (allVideos + allAudio).filter { it.isPrivate }.map { LibraryRow.MediaRow(it) }
+                    (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
                 }
             }
             else -> emptyList()
@@ -175,13 +285,14 @@ class MainActivity : AppCompatActivity() {
 
         adapter.submitRows(rows)
         val isEmpty = rows.isEmpty()
+        val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
-        binding.btnGrantPermission.visibility = if (!hasMediaPermission()) View.VISIBLE else View.GONE
+        binding.btnGrantPermission.visibility = if (missingPermission) View.VISIBLE else View.GONE
         binding.tvEmptyMessage.text = when {
-            !hasMediaPermission() -> getString(com.mxclone.player.R.string.empty_media)
+            missingPermission -> getString(R.string.empty_media)
             currentTabIndex == 3 && !vaultUnlocked -> "Private Vault is locked. Default PIN is 1234."
             currentTabIndex == 3 -> "No hidden files in Private Vault yet. Tap 'Vault' on any media item."
-            else -> "No media files found in this view. Tap 'Open File' or 'Stream URL'."
+            else -> "No media files found in this view. Tap 'Scan' or grant All Files Access above."
         }
     }
 
@@ -211,7 +322,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showStreamUrlDialog() {
         val input = EditText(this).apply {
-            hint = "https://... (.mp4, .m3u8, .mpd)"
+            hint = "https://... (.mp4, .m3u8, .mpd, .flac, .mp3)"
             inputType = InputType.TYPE_TEXT_VARIATION_URI
         }
         AlertDialog.Builder(this)
