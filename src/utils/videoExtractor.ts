@@ -99,10 +99,10 @@ export function inferStreamFormat(
   const mime = mimeType.toLowerCase();
 
   if (cleanUrl.endsWith('.m3u8') || mime.includes('mpegurl') || mime.includes('m3u8')) {
-    return { kind: 'hls', formatLabel: 'HLS -> MP4', isDirectDownload: true };
+    return { kind: 'hls', formatLabel: 'HLS -> MP4 (FFmpeg)', isDirectDownload: true };
   }
   if (cleanUrl.endsWith('.mpd') || mime.includes('dash+xml')) {
-    return { kind: 'dash', formatLabel: 'DASH', isDirectDownload: false };
+    return { kind: 'dash', formatLabel: 'DASH -> MP4 (FFmpeg)', isDirectDownload: true };
   }
   if (cleanUrl.endsWith('.webm') || mime.includes('video/webm')) {
     return { kind: 'webm', formatLabel: 'WEBM', isDirectDownload: true };
@@ -117,6 +117,8 @@ export function inferStreamFormat(
     cleanUrl.endsWith('.opus') ||
     cleanUrl.endsWith('.flac') ||
     cleanUrl.endsWith('.ogg') ||
+    cleanUrl.endsWith('.wav') ||
+    cleanUrl.endsWith('.wma') ||
     mime.startsWith('audio/')
   ) {
     return { kind: 'audio', formatLabel: 'AUDIO', isDirectDownload: true };
@@ -125,6 +127,12 @@ export function inferStreamFormat(
     cleanUrl.endsWith('.mp4') ||
     cleanUrl.endsWith('.m4v') ||
     cleanUrl.endsWith('.mov') ||
+    cleanUrl.endsWith('.ts') ||
+    cleanUrl.endsWith('.m2ts') ||
+    cleanUrl.endsWith('.avi') ||
+    cleanUrl.endsWith('.flv') ||
+    cleanUrl.endsWith('.wmv') ||
+    cleanUrl.endsWith('.3gp') ||
     mime.startsWith('video/')
   ) {
     return { kind: 'mp4', formatLabel: 'MP4', isDirectDownload: true };
@@ -144,12 +152,23 @@ export function inferQualityFromUrl(url: string): string {
   return 'Source Quality';
 }
 
-export function sanitizeDownloadFilename(title: string, kind: ExtractedStreamKind): string {
+export function sanitizeDownloadFilename(
+  title: string,
+  kind: ExtractedStreamKind,
+  audioOnlyFormat?: 'mp3' | 'm4a'
+): string {
   const base = title
     .replace(/[^a-zA-Z0-9._\-\s]/g, '')
     .trim()
     .replace(/\s+/g, '_')
     .slice(0, 64) || 'mx_studio_video';
+
+  if (audioOnlyFormat) {
+    const cleanBase = base.replace(/\.(mp4|m4v|webm|mkv|mov|ts|m3u8|mpd)$/i, '');
+    return cleanBase.toLowerCase().endsWith(`.${audioOnlyFormat}`)
+      ? cleanBase
+      : `${cleanBase}.${audioOnlyFormat}`;
+  }
 
   const extMap: Record<ExtractedStreamKind, string> = {
     mp4: 'mp4',
@@ -215,10 +234,10 @@ export function extractMediaFromHtml(html: string, baseUrl: string): {
     });
   };
 
-  // 1. OpenGraph & Twitter video meta tags
+  // 1. OpenGraph & Twitter video/audio meta tags
   const metaPatterns = [
-    /<meta[^>]+(?:property|name)=["'](?:og:video(?::url|:secure_url)?|twitter:player:stream)["'][^>]+content=["']([^"']+)["']/gi,
-    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:video(?::url|:secure_url)?|twitter:player:stream)["']/gi,
+    /<meta[^>]+(?:property|name)=["'](?:og:video(?::url|:secure_url)?|og:audio(?::url|:secure_url)?|twitter:player:stream)["'][^>]+content=["']([^"']+)["']/gi,
+    /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["'](?:og:video(?::url|:secure_url)?|og:audio(?::url|:secure_url)?|twitter:player:stream)["']/gi,
   ];
   for (const regex of metaPatterns) {
     let m: RegExpExecArray | null;
@@ -227,8 +246,8 @@ export function extractMediaFromHtml(html: string, baseUrl: string): {
     }
   }
 
-  // 2. HTML5 <video> and <source> elements
-  const mediaTagRegex = /<(?:video|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
+  // 2. HTML5 <video>, <audio>, and <source> elements
+  const mediaTagRegex = /<(?:video|audio|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi;
   let mediaMatch: RegExpExecArray | null;
   while ((mediaMatch = mediaTagRegex.exec(html)) !== null) {
     if (mediaMatch[1]) pushStream(mediaMatch[1]);
@@ -244,7 +263,7 @@ export function extractMediaFromHtml(html: string, baseUrl: string): {
   // 4. Direct media URLs embedded in inline JS / config objects (including escaped slashes)
   const unescapedHtml = html.replace(/\\\//g, '/').replace(/\\u002F/gi, '/');
   const rawMediaRegex =
-    /https?:\/\/[^\s"'<>\\`]+?\.(?:mp4|m4v|webm|mkv|mov|m3u8|mpd|mp3|m4a)(?:\?[^\s"'<>\\`]*)?/gi;
+    /https?:\/\/[^\s"'<>\\`]+?\.(?:mp4|m4v|webm|mkv|mov|avi|flv|ts|m2ts|m3u8|mpd|mp3|m4a|aac|opus|flac|wav)(?:\?[^\s"'<>\\`]*)?/gi;
   let rawMatch: RegExpExecArray | null;
   while ((rawMatch = rawMediaRegex.exec(unescapedHtml)) !== null) {
     if (rawMatch[0]) pushStream(rawMatch[0]);

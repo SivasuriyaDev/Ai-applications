@@ -14,19 +14,115 @@
         app:resize_mode="fit"
         app:use_controller="false" />
 
-    <!-- Gesture HUD Pill (Brightness / Volume / Seek / Rotation) -->
+    <!-- Upper-Center Gesture Pill (Seek / Speed / Aspect / Rotation) - Never overlaps center controls -->
     <TextView
         android:id="@+id/tvGestureHud"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_gravity="center"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="76dp"
         android:background="@drawable/bg_hud_pill"
-        android:paddingHorizontal="20dp"
-        android:paddingVertical="10dp"
+        android:fontFamily="monospace"
+        android:paddingHorizontal="18dp"
+        android:paddingVertical="9dp"
         android:textColor="@color/mx_text_primary"
-        android:textSize="16sp"
+        android:textSize="14sp"
         android:textStyle="bold"
         android:visibility="gone" />
+
+    <!-- Dedicated Left Edge Brightness Meter Pill -->
+    <LinearLayout
+        android:id="@+id/llBrightnessHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical|start"
+        android:layout_marginStart="20dp"
+        android:background="@drawable/bg_hud_pill"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="12dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="Brightness"
+            android:src="@drawable/ic_sun"
+            app:tint="@color/mx_amber" />
+
+        <FrameLayout
+            android:id="@+id/brightnessTrack"
+            android:layout_width="6dp"
+            android:layout_height="96dp"
+            android:layout_marginVertical="8dp"
+            android:background="@drawable/bg_pin_dot_empty">
+
+            <View
+                android:id="@+id/viewBrightnessFill"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_gravity="bottom"
+                android:background="@color/mx_amber" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tvBrightnessPct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="100%"
+            android:textColor="@color/mx_amber"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Dedicated Right Edge Volume Meter Pill -->
+    <LinearLayout
+        android:id="@+id/llVolumeHud"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical|end"
+        android:layout_marginEnd="20dp"
+        android:background="@drawable/bg_hud_pill"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="10dp"
+        android:paddingVertical="12dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:contentDescription="Volume"
+            android:src="@drawable/ic_volume"
+            app:tint="@color/mx_primary_light" />
+
+        <FrameLayout
+            android:id="@+id/volumeTrack"
+            android:layout_width="6dp"
+            android:layout_height="96dp"
+            android:layout_marginVertical="8dp"
+            android:background="@drawable/bg_pin_dot_empty">
+
+            <View
+                android:id="@+id/viewVolumeFill"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_gravity="bottom"
+                android:background="@color/mx_primary_light" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tvVolumePct"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="100%"
+            android:textColor="@color/mx_primary_light"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
     <!-- Top Player Overlay Bar with Icon Controls -->
     <LinearLayout

@@ -46,6 +46,8 @@ import {
   cycleAspectMode,
   cycleDecoderMode,
   evaluateAbRepeat,
+  resolveDragGestureMode,
+  type GestureDragMode,
 } from '../utils/playerState';
 import {
   findActiveCue,
@@ -187,9 +189,10 @@ export function PlayerModal({
   // Drag tracking
   const dragStateRef = useRef<{
     active: boolean;
+    pointerId: number;
     startX: number;
     startY: number;
-    mode: 'undecided' | 'brightness' | 'volume' | 'seek';
+    mode: GestureDragMode;
     startBrightness: number;
     startVolume: number;
     startTimeSec: number;
@@ -201,15 +204,19 @@ export function PlayerModal({
     label: string,
     value: string,
     side: 'left' | 'right' | 'center' = 'center',
-    percent?: number
+    percent?: number,
+    autoHide = true
   ) => {
     setGestureHud({ label, value, side, percent });
     if (hudTimeoutRef.current) {
       window.clearTimeout(hudTimeoutRef.current);
+      hudTimeoutRef.current = null;
     }
-    hudTimeoutRef.current = window.setTimeout(() => {
-      setGestureHud(null);
-    }, 950);
+    if (autoHide) {
+      hudTimeoutRef.current = window.setTimeout(() => {
+        setGestureHud(null);
+      }, 950);
+    }
   };
 
   const showNotice = (msg: string) => {
@@ -530,6 +537,8 @@ export function PlayerModal({
       } else if (e.key === 'Escape') {
         if (activeDrawer !== 'none') {
           setActiveDrawer('none');
+        } else if (lockMode === 'none') {
+          onClose(currentTimeSec);
         }
       }
     };
@@ -593,6 +602,7 @@ export function PlayerModal({
 
     dragStateRef.current = {
       active: true,
+      pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
       mode: 'undecided',
@@ -601,6 +611,11 @@ export function PlayerModal({
       startTimeSec: currentTimeSec,
       moved: false,
     };
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without capture
+    }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -610,46 +625,56 @@ export function PlayerModal({
 
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
-    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
-
-    drag.moved = true;
     const rect = stage.getBoundingClientRect();
 
     if (drag.mode === 'undecided') {
-      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
-        drag.mode = 'seek';
-      } else {
-        const relX = (drag.startX - rect.left) / Math.max(1, rect.width);
-        drag.mode = relX < 0.5 ? 'brightness' : 'volume';
-      }
+      const resolved = resolveDragGestureMode(dx, dy, drag.startX, rect.left, rect.width, 12);
+      if (resolved === 'undecided') return;
+      drag.mode = resolved;
     }
+
+    drag.moved = true;
 
     if (drag.mode === 'brightness') {
       const nextB = computeBrightnessFromDrag(drag.startBrightness, dy, rect.height);
       setBrightness(nextB);
       const pct = Math.round(((nextB - 0.2) / 1.3) * 100);
-      showTempHud('Brightness', `${Math.round(nextB * 100)}%`, 'left', pct);
+      showTempHud('Brightness', `${Math.round(nextB * 100)}%`, 'left', pct, false);
     } else if (drag.mode === 'volume') {
       const nextVol = computeVolumeFromDrag(drag.startVolume, dy, rect.height, decoderMode);
       setVolumePercent(nextVol);
       if (nextVol > 0 && isMuted) setIsMuted(false);
       const maxV = decoderMode === 'HW' ? 100 : 200;
       showTempHud(
-        nextVol > 100 ? 'Volume Boost' : 'Volume',
+        nextVol > 100 ? 'Boost' : 'Volume',
         `${nextVol}%`,
         'right',
-        Math.round((nextVol / maxV) * 100)
+        Math.round((nextVol / maxV) * 100),
+        false
       );
     } else if (drag.mode === 'seek') {
       const target = computeSeekFromDrag(drag.startTimeSec, dx, rect.width, durationSec);
       seekTo(target);
-      showTempHud(formatDuration(target), formatTimeDelta(target - drag.startTimeSec), 'center');
+      showTempHud(formatDuration(target), formatTimeDelta(target - drag.startTimeSec), 'center', undefined, false);
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragStateRef.current;
     dragStateRef.current = null;
+    try {
+      if (drag && e.currentTarget.hasPointerCapture?.(drag.pointerId)) {
+        e.currentTarget.releasePointerCapture?.(drag.pointerId);
+      }
+    } catch {
+      // Ignore synthetic events
+    }
+    if (drag?.moved) {
+      if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
+      hudTimeoutRef.current = window.setTimeout(() => {
+        setGestureHud(null);
+      }, 750);
+    }
     if (drag && !drag.moved && lockMode === 'none') {
       if (activeDrawer !== 'none') {
         setActiveDrawer('none');
@@ -945,48 +970,62 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Gesture Vertical Progress Indicator + Center HUD */}
+        {/* Non-overlapping Edge Meter (Left Brightness / Right Volume) & Upper-Center Seek/Action HUD */}
         {gestureHud && (
           <>
             {gestureHud.side === 'left' && typeof gestureHud.percent === 'number' && (
-              <div className="pointer-events-none absolute left-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-[#0D0F14]/85 px-2.5 py-3 backdrop-blur-md">
+              <div
+                data-testid="gesture-hud"
+                className="pointer-events-none absolute left-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-amber-400/30 bg-[#0D0F14]/90 px-3 py-3 shadow-xl backdrop-blur-md"
+              >
                 <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
                 <div className="h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className="w-full rounded-full bg-amber-400 transition-all"
+                    className="w-full rounded-full bg-amber-400 transition-all duration-75"
                     style={{
                       height: `${Math.max(4, Math.min(100, gestureHud.percent))}%`,
                       marginTop: `${100 - Math.max(4, Math.min(100, gestureHud.percent))}%`,
                     }}
                   />
                 </div>
+                <span className="font-mono text-[11px] font-bold tabular-nums text-amber-200">
+                  {gestureHud.value}
+                </span>
               </div>
             )}
 
             {gestureHud.side === 'right' && typeof gestureHud.percent === 'number' && (
-              <div className="pointer-events-none absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-[#0D0F14]/85 px-2.5 py-3 backdrop-blur-md">
-                <Volume2 className="h-4 w-4 text-blue-400" aria-hidden="true" />
+              <div
+                data-testid="gesture-hud"
+                className="pointer-events-none absolute right-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-cyan-400/30 bg-[#0D0F14]/90 px-3 py-3 shadow-xl backdrop-blur-md"
+              >
+                <Volume2 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
                 <div className="h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
                   <div
-                    className="w-full rounded-full bg-blue-500 transition-all"
+                    className="w-full rounded-full bg-cyan-400 transition-all duration-75"
                     style={{
                       height: `${Math.max(4, Math.min(100, gestureHud.percent))}%`,
                       marginTop: `${100 - Math.max(4, Math.min(100, gestureHud.percent))}%`,
                     }}
                   />
                 </div>
+                <span className="font-mono text-[11px] font-bold tabular-nums text-cyan-200">
+                  {gestureHud.value}
+                </span>
               </div>
             )}
 
-            <div
-              data-testid="gesture-hud"
-              className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl border border-white/15 bg-[#0D0F14]/90 px-5 py-3 text-center backdrop-blur-md"
-            >
-              <div className="text-[11px] font-medium text-slate-400">{gestureHud.label}</div>
-              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-white">
-                {gestureHud.value}
+            {gestureHud.side === 'center' && (
+              <div
+                data-testid="gesture-hud"
+                className="pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-2xl border border-white/20 bg-[#0D0F14]/90 px-5 py-2.5 text-center shadow-xl backdrop-blur-md"
+              >
+                <div className="text-[11px] font-medium text-slate-300">{gestureHud.label}</div>
+                <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-white">
+                  {gestureHud.value}
+                </div>
               </div>
-            </div>
+            )}
           </>
         )}
 

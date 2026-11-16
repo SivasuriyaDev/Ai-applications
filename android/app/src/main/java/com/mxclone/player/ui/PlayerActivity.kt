@@ -1,5 +1,6 @@
 package com.mxclone.player.ui
 
+import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
@@ -12,14 +13,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -84,12 +90,31 @@ class PlayerActivity : AppCompatActivity() {
     private var isLocked: Boolean = false
     private var controlsVisible: Boolean = true
 
+    private enum class DragMode {
+        NONE, SEEK, BRIGHTNESS, VOLUME
+    }
+
     private var pointAMs: Long? = null
     private var pointBMs: Long? = null
     private var currentBoostPercent: Int = 100
 
     private val handler = Handler(Looper.getMainLooper())
     private var isSeekingByUser = false
+    private var activeDragMode = DragMode.NONE
+    private var dragStartX = 0f
+    private var dragStartY = 0f
+    private var dragStartBrightness = 0.5f
+    private var dragStartVolumeFloat = 0f
+    private var dragStartPositionMs = 0L
+    private var lastAppliedStreamVolume = -1
+    private var lastSeekPreviewMs = 0L
+
+    private val hideHudRunnable = Runnable {
+        binding.tvGestureHud.visibility = View.GONE
+        binding.llBrightnessHud.visibility = View.GONE
+        binding.llVolumeHud.visibility = View.GONE
+        binding.centerControls.animate().alpha(1f).setDuration(150L).start()
+    }
 
     private val subtitlePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -565,7 +590,10 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(18f)
+
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (!isLocked) {
@@ -599,41 +627,6 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 return true
             }
-
-            override fun onScroll(
-                e1: MotionEvent?,
-                e2: MotionEvent,
-                distanceX: Float,
-                distanceY: Float
-            ): Boolean {
-                if (isLocked || e1 == null) return false
-                val width = binding.playerRoot.width.coerceAtLeast(1)
-                val height = binding.playerRoot.height.coerceAtLeast(1)
-
-                if (abs(distanceX) > abs(distanceY) * 1.4f) {
-                    val exo = player ?: return true
-                    val deltaMs = (-distanceX / width * 90_000f).toLong()
-                    val target = (exo.currentPosition + deltaMs).coerceIn(0L, exo.duration.coerceAtLeast(0L))
-                    exo.seekTo(target)
-                    showHud(MediaFormatter.formatDuration(target))
-                } else if (e1.x < width * 0.5f) {
-                    val lp = window.attributes
-                    val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                    val updated = (current + (distanceY / height) * 1.2f).coerceIn(0.05f, 1.0f)
-                    lp.screenBrightness = updated
-                    window.attributes = lp
-                    showHud("Brightness ${(updated * 100).toInt()}%")
-                } else {
-                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                    val step = if (distanceY > 0) 1 else -1
-                    val nextVol = (curVol + step).coerceIn(0, maxVol)
-                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
-                    val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
-                    showHud("Volume $pct%")
-                }
-                return true
-            }
         })
 
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -653,19 +646,187 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.setOnTouchListener { v, event ->
             scaleDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
-            if (event.action == MotionEvent.ACTION_UP) {
-                v.performClick()
+
+            if (!isLocked) {
+                if (event.pointerCount > 1) {
+                    activeDragMode = DragMode.NONE
+                } else {
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> {
+                            activeDragMode = DragMode.NONE
+                            dragStartX = event.x
+                            dragStartY = event.y
+                            dragStartBrightness = resolveCurrentBrightness()
+                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            lastAppliedStreamVolume = curVol
+                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            dragStartVolumeFloat = if (decoderMode != "HW" && curVol >= maxVol && currentBoostPercent > 100) {
+                                maxVol * (currentBoostPercent / 100f)
+                            } else {
+                                curVol.toFloat()
+                            }
+                            dragStartPositionMs = player?.currentPosition ?: 0L
+                        }
+
+                        MotionEvent.ACTION_MOVE -> {
+                            val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
+                            val height = binding.playerRoot.height.coerceAtLeast(1).toFloat()
+                            val dx = event.x - dragStartX
+                            val dy = event.y - dragStartY
+
+                            if (activeDragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                                activeDragMode = when {
+                                    abs(dx) > abs(dy) * 1.45f -> DragMode.SEEK
+                                    dragStartX < width * 0.5f -> DragMode.BRIGHTNESS
+                                    else -> DragMode.VOLUME
+                                }
+                                handler.removeCallbacks(hideHudRunnable)
+                                if (controlsVisible) {
+                                    binding.centerControls.alpha = 0.2f
+                                }
+                            }
+
+                            when (activeDragMode) {
+                                DragMode.BRIGHTNESS -> {
+                                    val span = max(220f, height * 0.78f)
+                                    val updated = (dragStartBrightness - dy / span).coerceIn(0.02f, 1.0f)
+                                    val lp = window.attributes
+                                    lp.screenBrightness = updated
+                                    window.attributes = lp
+                                    showBrightnessHud((updated * 100f).roundToInt())
+                                }
+
+                                DragMode.VOLUME -> {
+                                    val maxStreamVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                    val allowBoost = decoderMode != "HW"
+                                    val maxTargetFloat = if (allowBoost) maxStreamVol * 2f else maxStreamVol.toFloat()
+                                    val span = max(220f, height * 0.78f)
+                                    val deltaUnits = (-dy / span) * maxTargetFloat
+                                    val targetFloat = (dragStartVolumeFloat + deltaUnits).coerceIn(0f, maxTargetFloat)
+
+                                    val clampedStreamVol = targetFloat.roundToInt().coerceIn(0, maxStreamVol)
+                                    if (clampedStreamVol != lastAppliedStreamVolume) {
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clampedStreamVol, 0)
+                                        lastAppliedStreamVolume = clampedStreamVol
+                                    }
+
+                                    val displayPct = ((targetFloat / maxStreamVol) * 100f).roundToInt()
+                                        .coerceIn(0, if (allowBoost) 200 else 100)
+                                    if (allowBoost) {
+                                        currentBoostPercent = displayPct.coerceAtLeast(100)
+                                        loudnessEnhancer?.apply {
+                                            val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * 18
+                                            setTargetGain(gainMb)
+                                            enabled = currentBoostPercent > 100
+                                        }
+                                    }
+                                    showVolumeHud(displayPct, if (allowBoost) 200 else 100)
+                                }
+
+                                DragMode.SEEK -> {
+                                    val exo = player
+                                    if (exo != null && exo.duration > 0) {
+                                        val dur = exo.duration
+                                        val seekWindow = min(90_000f, max(25_000f, dur * 0.35f))
+                                        val targetMs = (dragStartPositionMs + (dx / width) * seekWindow)
+                                            .toLong()
+                                            .coerceIn(0L, dur)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastSeekPreviewMs > 110L) {
+                                            exo.seekTo(targetMs)
+                                            lastSeekPreviewMs = now
+                                        }
+                                        val deltaSec = ((targetMs - dragStartPositionMs) / 1000L).toInt()
+                                        val sign = if (deltaSec >= 0) "+" else "-"
+                                        showHud(
+                                            "${MediaFormatter.formatDuration(targetMs)} ($sign${abs(deltaSec)}s)",
+                                            autoHide = false
+                                        )
+                                    }
+                                }
+
+                                DragMode.NONE -> Unit
+                            }
+                        }
+
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            if (activeDragMode == DragMode.SEEK) {
+                                val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
+                                val dx = event.x - dragStartX
+                                val exo = player
+                                if (exo != null && exo.duration > 0) {
+                                    val dur = exo.duration
+                                    val seekWindow = min(90_000f, max(25_000f, dur * 0.35f))
+                                    val targetMs = (dragStartPositionMs + (dx / width) * seekWindow)
+                                        .toLong()
+                                        .coerceIn(0L, dur)
+                                    exo.seekTo(targetMs)
+                                }
+                            }
+                            if (activeDragMode != DragMode.NONE) {
+                                handler.removeCallbacks(hideHudRunnable)
+                                handler.postDelayed(hideHudRunnable, 750L)
+                            }
+                            activeDragMode = DragMode.NONE
+                        }
+                    }
+                }
             }
-            if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
-                handler.postDelayed({ binding.tvGestureHud.visibility = View.GONE }, 700L)
+
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                v.performClick()
             }
             true
         }
     }
 
-    private fun showHud(text: String) {
+    private fun resolveCurrentBrightness(): Float {
+        val current = window.attributes.screenBrightness
+        if (current in 0.01f..1.0f) return current
+        return try {
+            val sysVal = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+            (sysVal / 255f).coerceIn(0.05f, 1.0f)
+        } catch (_: Exception) {
+            0.5f
+        }
+    }
+
+    private fun showBrightnessHud(percent: Int) {
+        handler.removeCallbacks(hideHudRunnable)
+        binding.llVolumeHud.visibility = View.GONE
+        binding.tvGestureHud.visibility = View.GONE
+        binding.llBrightnessHud.visibility = View.VISIBLE
+        binding.tvBrightnessPct.text = "$percent%"
+        val trackHeight = binding.brightnessTrack.height.takeIf { it > 0 }
+            ?: (96 * resources.displayMetrics.density).toInt()
+        val fillLp = binding.viewBrightnessFill.layoutParams
+        fillLp.height = ((percent.coerceIn(2, 100) / 100f) * trackHeight).toInt().coerceAtLeast(4)
+        binding.viewBrightnessFill.layoutParams = fillLp
+    }
+
+    private fun showVolumeHud(percent: Int, maxPercent: Int) {
+        handler.removeCallbacks(hideHudRunnable)
+        binding.llBrightnessHud.visibility = View.GONE
+        binding.tvGestureHud.visibility = View.GONE
+        binding.llVolumeHud.visibility = View.VISIBLE
+        binding.tvVolumePct.text = "$percent%"
+        val trackHeight = binding.volumeTrack.height.takeIf { it > 0 }
+            ?: (96 * resources.displayMetrics.density).toInt()
+        val ratio = (percent.toFloat() / maxPercent.coerceAtLeast(100)).coerceIn(0f, 1f)
+        val fillLp = binding.viewVolumeFill.layoutParams
+        fillLp.height = (ratio * trackHeight).toInt().coerceAtLeast(4)
+        binding.viewVolumeFill.layoutParams = fillLp
+    }
+
+    private fun showHud(text: String, autoHide: Boolean = true) {
+        handler.removeCallbacks(hideHudRunnable)
+        binding.llBrightnessHud.visibility = View.GONE
+        binding.llVolumeHud.visibility = View.GONE
         binding.tvGestureHud.text = text
         binding.tvGestureHud.visibility = View.VISIBLE
+        if (autoHide) {
+            handler.postDelayed(hideHudRunnable, 850L)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -21,33 +21,71 @@ const PORT = 3000;
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
-function buildUpstreamHeaders(targetUrl: string, referer?: string): Record<string, string> {
+const sanitizeHeaderValue = (val?: string): string | undefined => {
+  if (typeof val !== 'string') return undefined;
+  const cleaned = val.replace(/[\r\n\0]/g, '').trim();
+  return cleaned.length > 0 ? cleaned.slice(0, 4096) : undefined;
+};
+
+function buildUpstreamHeaders(
+  targetUrl: string,
+  referer?: string,
+  cookie?: string,
+  authHeader?: string
+): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': BROWSER_USER_AGENT,
     Accept: '*/*',
     'Accept-Language': 'en-US,en;q=0.9',
   };
-  if (referer && isSafeExternalHttpUrl(referer)) {
+  const safeReferer = sanitizeHeaderValue(referer);
+  if (safeReferer && isSafeExternalHttpUrl(safeReferer)) {
     try {
-      const refOrigin = new URL(referer).origin;
+      const refOrigin = new URL(safeReferer).origin;
       const targetOrigin = new URL(targetUrl).origin;
       if (refOrigin !== targetOrigin) {
-        headers.Referer = referer;
+        headers.Referer = safeReferer;
       }
     } catch {
       // Ignore origin parse errors
     }
   }
+  const safeCookie = sanitizeHeaderValue(cookie);
+  if (safeCookie) headers.Cookie = safeCookie;
+  const safeAuth = sanitizeHeaderValue(authHeader);
+  if (safeAuth) headers.Authorization = safeAuth;
   return headers;
+}
+
+function buildFfmpegHeaderString(
+  referer?: string,
+  cookie?: string,
+  authHeader?: string
+): string {
+  const lines = [`User-Agent: ${BROWSER_USER_AGENT}`];
+  const safeReferer = sanitizeHeaderValue(referer);
+  if (safeReferer && isSafeExternalHttpUrl(safeReferer)) {
+    lines.push(`Referer: ${safeReferer}`);
+  }
+  const safeCookie = sanitizeHeaderValue(cookie);
+  if (safeCookie) lines.push(`Cookie: ${safeCookie}`);
+  const safeAuth = sanitizeHeaderValue(authHeader);
+  if (safeAuth) lines.push(`Authorization: ${safeAuth}`);
+  return `${lines.join('\r\n')}\r\n`;
 }
 
 async function fetchWithRefererFallback(
   url: string,
   referer?: string,
   extraHeaders?: Record<string, string>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  cookie?: string,
+  authHeader?: string
 ): Promise<Response> {
-  const firstHeaders = { ...buildUpstreamHeaders(url, referer), ...extraHeaders };
+  const firstHeaders = {
+    ...buildUpstreamHeaders(url, referer, cookie, authHeader),
+    ...extraHeaders,
+  };
   const firstRes = await fetch(url, {
     method: 'GET',
     redirect: 'follow',
@@ -60,7 +98,7 @@ async function fetchWithRefererFallback(
       method: 'GET',
       redirect: 'follow',
       signal,
-      headers: { ...buildUpstreamHeaders(url), ...extraHeaders },
+      headers: { ...buildUpstreamHeaders(url, undefined, cookie, authHeader), ...extraHeaders },
     });
   }
   return firstRes;
@@ -68,7 +106,9 @@ async function fetchWithRefererFallback(
 
 async function fetchUrlMetadataAndHtml(
   url: string,
-  referer?: string
+  referer?: string,
+  cookie?: string,
+  authHeader?: string
 ): Promise<{
   finalUrl: string;
   contentType: string;
@@ -78,10 +118,22 @@ async function fetchUrlMetadataAndHtml(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
-    const response = await fetchWithRefererFallback(url, referer, undefined, controller.signal);
+    const response = await fetchWithRefererFallback(
+      url,
+      referer,
+      undefined,
+      controller.signal,
+      cookie,
+      authHeader
+    );
 
     if (!response.ok) {
       await response.body?.cancel();
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          `Access denied (HTTP ${response.status}). For paid/member videos, provide your Cookie or Authorization header.`
+        );
+      }
       throw new Error(`Upstream returned HTTP ${response.status}`);
     }
 
@@ -90,12 +142,13 @@ async function fetchUrlMetadataAndHtml(
     const contentLength = lenHeader ? Number(lenHeader) : undefined;
     const finalUrl = response.url || url;
 
-    // If upstream is already a direct video/audio/HLS stream, cancel body and return directly
+    // If upstream is already a direct video/audio/HLS/DASH stream, cancel body and return directly
     const lowerType = contentType.toLowerCase();
     if (
       lowerType.startsWith('video/') ||
       lowerType.startsWith('audio/') ||
       lowerType.includes('mpegurl') ||
+      lowerType.includes('dash+xml') ||
       lowerType.includes('octet-stream')
     ) {
       await response.body?.cancel();
@@ -118,6 +171,9 @@ async function startServer() {
   app.post('/api/extract-video', async (req, res) => {
     try {
       const rawInput = typeof req.body?.input === 'string' ? req.body.input : '';
+      const cookie = sanitizeHeaderValue(req.body?.cookie);
+      const authHeader = sanitizeHeaderValue(req.body?.authHeader);
+
       const { targetUrl, wasEmbedSnippet } = parseDownloaderInput(rawInput);
       if (!targetUrl) {
         res.status(400).json({
@@ -126,18 +182,21 @@ async function startServer() {
         return;
       }
 
-      const firstPass = await fetchUrlMetadataAndHtml(targetUrl, targetUrl);
+      const firstPass = await fetchUrlMetadataAndHtml(targetUrl, targetUrl, cookie, authHeader);
       const lowerCt = firstPass.contentType.toLowerCase();
       const isTextDocument =
         lowerCt.includes('text/html') ||
         lowerCt.includes('application/xhtml') ||
-        lowerCt.includes('xml');
+        (lowerCt.includes('xml') && !lowerCt.includes('dash+xml'));
       const looksDirectMedia =
         lowerCt.startsWith('video/') ||
         lowerCt.startsWith('audio/') ||
         lowerCt.includes('mpegurl') ||
+        lowerCt.includes('dash+xml') ||
         (!isTextDocument &&
-          /\.(mp4|m4v|webm|mkv|mov|m3u8|mpd|mp3|m4a|opus|flac)(\?|$)/i.test(firstPass.finalUrl));
+          /\.(mp4|m4v|webm|mkv|mov|avi|flv|wmv|ts|m2ts|3gp|m3u8|mpd|mp3|m4a|opus|flac|aac|ogg|wav)(\?|$)/i.test(
+            firstPass.finalUrl
+          ));
 
       if (!firstPass.html || looksDirectMedia) {
         const format = inferStreamFormat(firstPass.finalUrl, firstPass.contentType);
@@ -174,7 +233,12 @@ async function startServer() {
       // Recursively inspect up to 3 embedded iframe URLs to extract hidden player streams
       for (const embedUrl of extracted.embedUrls.slice(0, 3)) {
         try {
-          const nested = await fetchUrlMetadataAndHtml(embedUrl, firstPass.finalUrl);
+          const nested = await fetchUrlMetadataAndHtml(
+            embedUrl,
+            firstPass.finalUrl,
+            cookie,
+            authHeader
+          );
           if (!nested.html) {
             const fmt = inferStreamFormat(nested.finalUrl, nested.contentType);
             if (!seen.has(nested.finalUrl)) {
@@ -213,17 +277,20 @@ async function startServer() {
         }
       }
 
+      const mentionsDrm = /widevine|fairplay|playready|eme|drm/i.test(firstPass.html);
       res.json({
         sourceUrl: firstPass.finalUrl,
         pageTitle: extracted.pageTitle,
         embedUrls: Array.from(allEmbeds),
         streams: allStreams,
         note:
-          allStreams.length === 0 && allEmbeds.size > 0
-            ? 'Embedded player detected. Some DRM or JS-encrypted hosts block automated server extraction; use Preview Embed or direct stream URLs.'
-            : allStreams.length === 0
-              ? 'No direct downloadable video streams found on this URL. Protected DRM streams cannot be downloaded without host authorization.'
-              : undefined,
+          allStreams.length === 0 && mentionsDrm
+            ? 'This page uses encrypted hardware DRM (Widevine/FairPlay) or requires a logged-in session Cookie. Hardware DRM streams cannot be decrypted.'
+            : allStreams.length === 0 && allEmbeds.size > 0
+              ? 'Embedded player detected. Add Session Cookie / Auth Header above if it is a paid/member stream, or use Preview Embed.'
+              : allStreams.length === 0
+                ? 'No direct downloadable streams found. For paid/member pages, paste your session Cookie or Authorization header above.'
+                : undefined,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Extraction failed';
@@ -231,11 +298,15 @@ async function startServer() {
     }
   });
 
-  // Direct Binary Download & HLS-to-MP4 FFmpeg Remux Endpoint
+  // Inbuilt FFmpeg Downloader: Supports Video (MP4/HLS/DASH/MKV/WebM/AVI/FLV/TS) + Audio Only (MP3/M4A) + Auth Cookies
   app.get('/api/download-video', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawTitle = typeof req.query.title === 'string' ? req.query.title : 'mx_studio_video';
     const rawReferer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
+    const rawCookie = typeof req.query.cookie === 'string' ? req.query.cookie : undefined;
+    const rawAuth = typeof req.query.authHeader === 'string' ? req.query.authHeader : undefined;
+    const mode = req.query.mode === 'audio' ? 'audio' : 'video';
+    const audioFormat = req.query.audioFormat === 'm4a' ? 'm4a' : 'mp3';
 
     if (!isSafeExternalHttpUrl(rawUrl)) {
       res.status(400).json({ error: 'Invalid or restricted video URL.' });
@@ -243,33 +314,97 @@ async function startServer() {
     }
 
     const format = inferStreamFormat(rawUrl);
-    const filename = sanitizeDownloadFilename(rawTitle, format.kind);
+    const cleanSourcePath = rawUrl.split('?')[0].split('#')[0].toLowerCase();
+    const isLegacyTranscodeContainer = /\.(avi|flv|wmv)$/.test(cleanSourcePath);
+    const isTsContainer = /\.(ts|m2ts)$/.test(cleanSourcePath);
+    const filename = sanitizeDownloadFilename(
+      rawTitle,
+      format.kind,
+      mode === 'audio' ? audioFormat : undefined
+    );
+    const ffHeaders = buildFfmpegHeaderString(rawReferer, rawCookie, rawAuth);
 
-    if (format.kind === 'hls') {
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    const needsFfmpegVideoTransmux =
+      mode === 'video' &&
+      (format.kind === 'hls' ||
+        format.kind === 'dash' ||
+        isTsContainer ||
+        isLegacyTranscodeContainer);
 
-      const headersArg = rawReferer && isSafeExternalHttpUrl(rawReferer)
-        ? `Referer: ${rawReferer}\r\nUser-Agent: ${BROWSER_USER_AGENT}\r\n`
-        : `User-Agent: ${BROWSER_USER_AGENT}\r\n`;
-
-      const ff = spawn('ffmpeg', [
+    if (mode === 'audio' || needsFfmpegVideoTransmux) {
+      const ffArgs: string[] = [
         '-loglevel',
         'error',
         '-headers',
-        headersArg,
+        ffHeaders,
         '-i',
         rawUrl,
-        '-c',
-        'copy',
-        '-bsf:a',
-        'aac_adtstoasc',
-        '-movflags',
-        'frag_keyframe+empty_moov',
-        '-f',
-        'mp4',
-        'pipe:1',
-      ]);
+      ];
+
+      if (mode === 'audio') {
+        if (audioFormat === 'mp3') {
+          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+          ffArgs.push('-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
+        } else {
+          res.setHeader('Content-Type', 'audio/mp4');
+          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+          ffArgs.push(
+            '-vn',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-movflags',
+            'frag_keyframe+empty_moov',
+            '-f',
+            'mp4',
+            'pipe:1'
+          );
+        }
+      } else {
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        if (isLegacyTranscodeContainer) {
+          ffArgs.push(
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '22',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-movflags',
+            'frag_keyframe+empty_moov',
+            '-f',
+            'mp4',
+            'pipe:1'
+          );
+        } else {
+          ffArgs.push(
+            '-c:v',
+            'copy',
+            '-c:a',
+            'aac',
+            '-b:a',
+            '192k',
+            '-movflags',
+            'frag_keyframe+empty_moov',
+            '-f',
+            'mp4',
+            'pipe:1'
+          );
+        }
+      }
+
+      const ff = spawn('ffmpeg', ffArgs);
+      let stderrMsg = '';
+      ff.stderr.on('data', (chunk: Buffer) => {
+        if (stderrMsg.length < 1000) stderrMsg += chunk.toString();
+      });
 
       req.on('close', () => {
         if (!ff.killed) ff.kill('SIGTERM');
@@ -278,23 +413,37 @@ async function startServer() {
       ff.stdout.pipe(res);
       ff.on('error', () => {
         if (!res.headersSent) {
-          res.status(500).json({ error: 'HLS remuxer unavailable.' });
+          res.status(500).json({ error: 'FFmpeg engine unavailable.' });
         }
       });
       ff.on('close', (code) => {
         if (code !== 0 && !res.headersSent) {
-          res.status(502).json({ error: 'Failed to remux HLS video stream.' });
+          res.status(502).json({
+            error: stderrMsg.trim()
+              ? `FFmpeg failed: ${stderrMsg.trim()}`
+              : 'FFmpeg could not process this stream. Check auth cookies or DRM protection.',
+          });
         }
       });
       return;
     }
 
     try {
-      const upstream = await fetchWithRefererFallback(rawUrl, rawReferer);
+      const upstream = await fetchWithRefererFallback(
+        rawUrl,
+        rawReferer,
+        undefined,
+        undefined,
+        rawCookie,
+        rawAuth
+      );
 
       if (!upstream.ok || !upstream.body) {
         res.status(upstream.status || 502).json({
-          error: `Upstream returned HTTP ${upstream.status}`,
+          error:
+            upstream.status === 401 || upstream.status === 403
+              ? `Access denied (HTTP ${upstream.status}). Add your Session Cookie or Authorization header.`
+              : `Upstream returned HTTP ${upstream.status}`,
         });
         return;
       }
@@ -316,10 +465,12 @@ async function startServer() {
     }
   });
 
-  // Range-Aware Stream Proxy so CORS-restricted MP4/WebM links play inside MX Studio's PlayerModal
+  // Range-Aware Stream Proxy so CORS-restricted & authenticated MP4/WebM links play inside MX Studio's PlayerModal
   app.get('/api/proxy-stream', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
+    const rawCookie = typeof req.query.cookie === 'string' ? req.query.cookie : undefined;
+    const rawAuth = typeof req.query.authHeader === 'string' ? req.query.authHeader : undefined;
     if (!isSafeExternalHttpUrl(rawUrl)) {
       res.status(400).end();
       return;
@@ -331,7 +482,14 @@ async function startServer() {
         extraHeaders.Range = req.headers.range;
       }
 
-      const upstream = await fetchWithRefererFallback(rawUrl, rawReferer, extraHeaders);
+      const upstream = await fetchWithRefererFallback(
+        rawUrl,
+        rawReferer,
+        extraHeaders,
+        undefined,
+        rawCookie,
+        rawAuth
+      );
       res.status(upstream.status);
       for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
         const v = upstream.headers.get(h);

@@ -70,7 +70,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Extracts direct MP4, WebM, MKV, HLS (.m3u8), HTML5 &lt;video&gt;, and embedded &lt;iframe&gt; players."
+                    android:text="Supports MP4, MKV, WebM, AVI, FLV, TS, HLS (.m3u8), DASH (.mpd), Audio Extraction (M4A), and Paid/Member logins."
                     android:textColor="@color/mx_text_muted"
                     android:textSize="12sp" />
 
@@ -81,7 +81,7 @@
                     android:layout_marginTop="10dp"
                     android:background="@drawable/bg_search_rounded"
                     android:gravity="top|start"
-                    android:hint="https://example.com/video.mp4 or &lt;iframe src=&quot;...&quot;&gt;"
+                    android:hint="https://example.com/video.mp4 or .m3u8 / &lt;iframe src=&quot;...&quot;&gt;"
                     android:inputType="textMultiLine|textUri"
                     android:maxLines="5"
                     android:minLines="3"
@@ -90,18 +90,69 @@
                     android:textColorHint="@color/mx_text_muted"
                     android:textSize="13sp" />
 
+                <!-- Collapsible Paid / Member Cookie & Authorization Header Inputs -->
+                <LinearLayout
+                    android:id="@+id/layoutAuthHeaders"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <EditText
+                        android:id="@+id/etCustomCookie"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:background="@drawable/bg_search_rounded"
+                        android:hint="Optional Cookie Header (auto-captured if logged in below)"
+                        android:inputType="textNoSuggestions"
+                        android:paddingHorizontal="12dp"
+                        android:singleLine="true"
+                        android:textColor="@color/mx_text_primary"
+                        android:textColorHint="@color/mx_text_muted"
+                        android:textSize="12sp" />
+
+                    <EditText
+                        android:id="@+id/etCustomAuth"
+                        android:layout_width="match_parent"
+                        android:layout_height="40dp"
+                        android:layout_marginTop="6dp"
+                        android:background="@drawable/bg_search_rounded"
+                        android:hint="Optional Authorization Header (Bearer token...)"
+                        android:inputType="textNoSuggestions"
+                        android:paddingHorizontal="12dp"
+                        android:singleLine="true"
+                        android:textColor="@color/mx_text_primary"
+                        android:textColorHint="@color/mx_text_muted"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:gravity="end"
+                    android:gravity="end|center_vertical"
                     android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnToggleAuth"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="40dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:text="Paid Auth"
+                        android:textColor="@color/mx_amber"
+                        android:textSize="11.5sp"
+                        app:cornerRadius="12dp"
+                        app:strokeColor="@color/mx_divider" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnPaste"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="wrap_content"
                         android:layout_height="40dp"
+                        android:layout_marginStart="6dp"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:text="Paste"
@@ -114,10 +165,10 @@
                         android:id="@+id/btnExtract"
                         android:layout_width="wrap_content"
                         android:layout_height="40dp"
-                        android:layout_marginStart="8dp"
+                        android:layout_marginStart="6dp"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
-                        android:text="Extract &amp; Sniff"
+                        android:text="Extract"
                         android:textSize="12sp"
                         app:backgroundTint="@color/mx_amber"
                         app:cornerRadius="12dp"
@@ -177,7 +228,7 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- Inbuilt WebView Embed Sniffer -->
+            <!-- Inbuilt WebView Login & Stream Sniffer Browser -->
             <LinearLayout
                 android:id="@+id/cardEmbedBrowser"
                 android:layout_width="match_parent"
@@ -193,13 +244,13 @@
                     android:layout_height="wrap_content"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
-                    android:paddingBottom="8dp">
+                    android:paddingBottom="6dp">
 
                     <TextView
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Embed Stream Sniffer (Play video to detect stream)"
+                        android:text="Inbuilt Login &amp; Stream Sniffer (Sign in &amp; play video)"
                         android:textColor="@color/mx_text_primary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -216,10 +267,47 @@
                         app:tint="@color/mx_text_muted" />
                 </LinearLayout>
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingBottom="8dp">
+
+                    <EditText
+                        android:id="@+id/etBrowserUrl"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_search_rounded"
+                        android:hint="https://..."
+                        android:imeOptions="actionGo"
+                        android:inputType="textUri"
+                        android:paddingHorizontal="10dp"
+                        android:singleLine="true"
+                        android:textColor="@color/mx_text_primary"
+                        android:textColorHint="@color/mx_text_muted"
+                        android:textSize="12sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBrowserGo"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="6dp"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:minWidth="52dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="Go"
+                        android:textSize="11.5sp"
+                        app:backgroundTint="@color/mx_primary"
+                        app:cornerRadius="10dp" />
+                </LinearLayout>
+
                 <WebView
                     android:id="@+id/snifferWebView"
                     android:layout_width="match_parent"
-                    android:layout_height="220dp" />
+                    android:layout_height="260dp" />
             </LinearLayout>
 
             <!-- Detected Streams Container -->

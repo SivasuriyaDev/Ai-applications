@@ -4,7 +4,9 @@ import {
   Download,
   ExternalLink,
   Globe,
+  KeyRound,
   Loader2,
+  Music,
   Play,
   ShieldAlert,
   Trash2,
@@ -35,10 +37,14 @@ const HISTORY_STORAGE_KEY = 'mx_studio_downloader_history_v1';
 
 export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
   const [inputValue, setInputValue] = useState('');
+  const [showAuthOptions, setShowAuthOptions] = useState(false);
+  const [cookieHeader, setCookieHeader] = useState('');
+  const [authHeader, setAuthHeader] = useState('');
+
   const [isExtracting, setIsExtracting] = useState(false);
   const [extractError, setExtractError] = useState<string | null>(null);
   const [result, setResult] = useState<VideoExtractionResult | null>(null);
-  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
   const [downloadProgressPct, setDownloadProgressPct] = useState<number | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [activeEmbedPreviewUrl, setActiveEmbedPreviewUrl] = useState<string | null>(null);
@@ -66,7 +72,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
     const trimmed = inputValue.trim();
     if (!trimmed) {
       setExtractError(
-        'Paste a direct video URL (.mp4, .m3u8, .webm), webpage link, or <iframe src="..."> embed code.'
+        'Paste a direct video/audio URL (.mp4, .mkv, .webm, .m3u8, .mpd, .avi, .flv), webpage link, or <iframe> embed code.'
       );
       return;
     }
@@ -80,20 +86,24 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       const response = await fetch('/api/extract-video', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: trimmed }),
+        body: JSON.stringify({
+          input: trimmed,
+          cookie: cookieHeader.trim() || undefined,
+          authHeader: authHeader.trim() || undefined,
+        }),
       });
 
       const payload = (await response.json()) as VideoExtractionResult & { error?: string };
       if (!response.ok) {
         setResult(null);
-        setExtractError(payload.error || 'Could not extract video streams from this input.');
+        setExtractError(payload.error || 'Could not extract streams from this input.');
         return;
       }
 
       setResult(payload);
       if (payload.streams.length > 0) {
         setStatusNotice(
-          `Found ${payload.streams.length} playable stream${payload.streams.length > 1 ? 's' : ''} ready to download or play inside MX Studio.`
+          `Found ${payload.streams.length} stream${payload.streams.length > 1 ? 's' : ''}. Choose Video or FFmpeg Audio (MP3/M4A) download.`
         );
       } else if (payload.embedUrls.length > 0) {
         setActiveEmbedPreviewUrl(payload.embedUrls[0]);
@@ -108,21 +118,22 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
   const buildMediaItemForStream = (
     stream: ExtractedVideoStream,
-    sourceUrl: string
+    sourceUrl: string,
+    audioOutputFormat?: 'mp3' | 'm4a'
   ): MediaItem => {
-    const filename = sanitizeDownloadFilename(stream.title, stream.kind);
-    const isAudio = stream.kind === 'audio';
+    const filename = sanitizeDownloadFilename(stream.title, stream.kind, audioOutputFormat);
+    const isAudio = Boolean(audioOutputFormat) || stream.kind === 'audio';
     return {
       id: `dl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       title: stream.title,
       filename,
-      folder: 'Downloaded Videos',
+      folder: isAudio ? 'Downloaded Music' : 'Downloaded Videos',
       kind: isAudio ? 'audio' : 'video',
       durationSec: 0,
       resumeSec: 0,
       sizeBytes: stream.sizeBytes ?? 0,
-      resolution: stream.qualityLabel,
-      codec: stream.formatLabel,
+      resolution: audioOutputFormat ? `${audioOutputFormat.toUpperCase()} Audio` : stream.qualityLabel,
+      codec: audioOutputFormat ? audioOutputFormat.toUpperCase() : stream.formatLabel,
       dateAdded: new Date().toISOString().slice(0, 10),
       sourceUrl,
       isLocalUpload: sourceUrl.startsWith('blob:'),
@@ -133,35 +144,51 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
     };
   };
 
+  const buildAuthQuerySuffix = () => {
+    const params = new URLSearchParams();
+    if (cookieHeader.trim()) params.set('cookie', cookieHeader.trim());
+    if (authHeader.trim()) params.set('authHeader', authHeader.trim());
+    const qs = params.toString();
+    return qs ? `&${qs}` : '';
+  };
+
   const handlePlayInMx = (stream: ExtractedVideoStream) => {
+    const authSuffix = buildAuthQuerySuffix();
     const playableUrl =
-      stream.kind === 'hls'
+      stream.kind === 'hls' && !authSuffix
         ? stream.url
         : `/api/proxy-stream?url=${encodeURIComponent(stream.url)}${
             stream.referer ? `&referer=${encodeURIComponent(stream.referer)}` : ''
-          }`;
+          }${authSuffix}`;
 
     const item = buildMediaItemForStream(stream, playableUrl);
     onImportAndPlay(item, true);
   };
 
-  const handleDownloadStream = async (stream: ExtractedVideoStream) => {
-    if (!stream.isDirectDownload) {
-      setExtractError(
-        'DASH (.mpd) manifests are multi-stream descriptors; use "Play in MX" or extract a direct MP4/HLS source.'
-      );
-      return;
-    }
-
-    setDownloadingId(stream.id);
+  const handleDownloadStream = async (
+    stream: ExtractedVideoStream,
+    mode: 'video' | 'audio',
+    audioFormat?: 'mp3' | 'm4a'
+  ) => {
+    const key = `${stream.id}-${mode}-${audioFormat ?? 'src'}`;
+    setDownloadingKey(key);
     setDownloadProgressPct(0);
     setExtractError(null);
     setStatusNotice(null);
 
-    const filename = sanitizeDownloadFilename(stream.title, stream.kind);
-    const endpoint = `/api/download-video?url=${encodeURIComponent(stream.url)}&title=${encodeURIComponent(
-      stream.title
-    )}${stream.referer ? `&referer=${encodeURIComponent(stream.referer)}` : ''}`;
+    const resolvedAudioFmt = mode === 'audio' ? audioFormat ?? 'mp3' : undefined;
+    const filename = sanitizeDownloadFilename(stream.title, stream.kind, resolvedAudioFmt);
+    const params = new URLSearchParams({
+      url: stream.url,
+      title: stream.title,
+      mode,
+    });
+    if (resolvedAudioFmt) params.set('audioFormat', resolvedAudioFmt);
+    if (stream.referer) params.set('referer', stream.referer);
+    if (cookieHeader.trim()) params.set('cookie', cookieHeader.trim());
+    if (authHeader.trim()) params.set('authHeader', authHeader.trim());
+
+    const endpoint = `/api/download-video?${params.toString()}`;
 
     try {
       const response = await fetch(endpoint);
@@ -200,9 +227,15 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         }
       }
 
-      const blob = new Blob(chunks, {
-        type: stream.kind === 'audio' ? 'audio/mp4' : 'video/mp4',
-      });
+      const mimeType =
+        mode === 'audio'
+          ? resolvedAudioFmt === 'mp3'
+            ? 'audio/mpeg'
+            : 'audio/mp4'
+          : stream.kind === 'audio'
+            ? 'audio/mp4'
+            : 'video/mp4';
+      const blob = new Blob(chunks, { type: mimeType });
       const blobUrl = URL.createObjectURL(blob);
 
       const anchor = document.createElement('a');
@@ -214,7 +247,8 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
       const importedItem = buildMediaItemForStream(
         { ...stream, sizeBytes: blob.size },
-        blobUrl
+        blobUrl,
+        resolvedAudioFmt
       );
       onImportAndPlay(importedItem, false);
 
@@ -222,27 +256,27 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         id: importedItem.id,
         title: filename,
         url: stream.url,
-        formatLabel: stream.formatLabel,
+        formatLabel: resolvedAudioFmt ? `FFmpeg ${resolvedAudioFmt.toUpperCase()}` : stream.formatLabel,
         qualityLabel: stream.qualityLabel,
         savedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         localPlayable: true,
       };
-      persistHistory([historyEntry, ...history.filter((h) => h.url !== stream.url)]);
+      persistHistory([historyEntry, ...history.filter((h) => h.title !== filename)]);
       setDownloadProgressPct(100);
       setStatusNotice(
-        `Downloaded "${filename}" (${formatFileSize(blob.size)}) and added to your "Downloaded Videos" folder.`
+        `Saved "${filename}" (${formatFileSize(blob.size)}) to "${importedItem.folder}".`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Download failed';
       setExtractError(msg);
     } finally {
-      setDownloadingId(null);
+      setDownloadingKey(null);
     }
   };
 
   return (
     <section
-      aria-label="Inbuilt Video and Embed Downloader"
+      aria-label="Inbuilt FFmpeg Video and Audio Downloader"
       className="mx-panel-enter mx-auto max-w-4xl space-y-5"
     >
       {/* Header & Input Panel */}
@@ -253,14 +287,10 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
           </div>
           <div>
             <h1 className="font-display text-lg font-semibold text-white">
-              Inbuilt Video &amp; Embed Downloader
+              Inbuilt FFmpeg Video &amp; Audio Downloader
             </h1>
             <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
-              Paste any direct video link (.mp4, .webm, .mkv, .m3u8), webpage URL, or{' '}
-              <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
-                &lt;iframe src=&quot;...&quot;&gt;
-              </code>{' '}
-              embed snippet to extract, download, and play inside MX Studio.
+              Download any video or extract MP3/M4A audio via inbuilt FFmpeg (.mp4, .mkv, .webm, .avi, .flv, .ts, .m3u8 HLS, .mpd DASH), plus authenticated member links.
             </p>
           </div>
         </div>
@@ -270,7 +300,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
             htmlFor="downloader-url-input"
             className="block text-xs font-medium text-slate-200"
           >
-            Video Link or Embedded &lt;iframe&gt; Code
+            Video, Audio, Paid Member Page URL, or &lt;iframe&gt; Code
           </label>
           <textarea
             id="downloader-url-input"
@@ -281,14 +311,65 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
               setInputValue(e.target.value);
             }}
             placeholder={
-              'https://example.com/video.mp4\nor <iframe src="https://example.com/embed/123"></iframe>'
+              'https://example.com/video.mp4 or .m3u8 / .mpd\nor <iframe src="https://example.com/embed/123"></iframe>'
             }
             className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none"
           />
 
+          {/* Collapsible Paid / Member Session Headers Drawer */}
+          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+            <button
+              type="button"
+              onClick={() => setShowAuthOptions((prev) => !prev)}
+              className="flex w-full items-center justify-between text-left text-xs font-medium text-amber-200 hover:text-amber-100 cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                Paid / Member Session Headers (Cookie &amp; Authorization)
+              </span>
+              <span className="font-mono text-[11px] text-slate-300">
+                {showAuthOptions ? 'Hide' : 'Optional'}
+              </span>
+            </button>
+
+            {showAuthOptions && (
+              <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+                <div>
+                  <label htmlFor="dl-cookie" className="block text-[11px] text-slate-300">
+                    Cookie Header (for member / paid courses &amp; private portals)
+                  </label>
+                  <input
+                    id="dl-cookie"
+                    type="text"
+                    value={cookieHeader}
+                    onChange={(e) => setCookieHeader(e.target.value)}
+                    placeholder="session_id=...; cf_clearance=..."
+                    className="glass-input mt-1 h-9 w-full rounded-lg px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="dl-auth" className="block text-[11px] text-slate-300">
+                    Authorization Header (Bearer Token)
+                  </label>
+                  <input
+                    id="dl-auth"
+                    type="text"
+                    value={authHeader}
+                    onChange={(e) => setAuthHeader(e.target.value)}
+                    placeholder="Bearer eyJhbGciOi..."
+                    className="glass-input mt-1 h-9 w-full rounded-lg px-3 font-mono text-xs text-white placeholder:text-slate-500 focus:outline-none"
+                  />
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Works on authenticated/member HTTP, HLS &amp; DASH streams. Hardware-encrypted Widevine/FairPlay DRM cannot be bypassed without license keys.
+                </p>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p className="font-mono text-[11px] text-slate-300">
-              Direct MP4 · MKV · WebM · HTML &lt;iframe&gt; Embeds · HLS (.m3u8) → MP4
+              FFmpeg Engine · MP4 · MKV · AVI · FLV · HLS · DASH → Video &amp; MP3/M4A
             </p>
 
             <button
@@ -356,11 +437,17 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
           {result.streams.length > 0 && (
             <ul className="divide-y divide-white/10">
               {result.streams.map((stream) => {
-                const isBusy = downloadingId === stream.id;
+                const videoKey = `${stream.id}-video-src`;
+                const mp3Key = `${stream.id}-audio-mp3`;
+                const m4aKey = `${stream.id}-audio-m4a`;
+                const isVideoBusy = downloadingKey === videoKey;
+                const isMp3Busy = downloadingKey === mp3Key;
+                const isM4aBusy = downloadingKey === m4aKey;
+
                 return (
                   <li
                     key={stream.id}
-                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-white/[0.04] sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-white/[0.04] lg:flex-row lg:items-center lg:justify-between sm:px-6"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="font-mono text-xs font-medium text-cyan-300 tabular-nums">
@@ -378,31 +465,61 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                       <button
                         type="button"
                         onClick={() => handlePlayInMx(stream)}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
                       >
                         <Play className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
-                        Play in MX
+                        Play
+                      </button>
+
+                      {stream.kind !== 'audio' && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadStream(stream, 'video')}
+                          disabled={downloadingKey !== null}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                        >
+                          {isVideoBusy ? (
+                            <>
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              {downloadProgressPct !== null
+                                ? `${downloadProgressPct}%`
+                                : 'Muxing...'}
+                            </>
+                          ) : (
+                            <>
+                              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                              Video MP4
+                            </>
+                          )}
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadStream(stream, 'audio', 'mp3')}
+                        disabled={downloadingKey !== null}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                      >
+                        {isMp3Busy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        {isMp3Busy ? 'FFmpeg...' : 'Audio MP3'}
                       </button>
 
                       <button
                         type="button"
-                        onClick={() => handleDownloadStream(stream)}
-                        disabled={downloadingId !== null}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                        onClick={() => handleDownloadStream(stream, 'audio', 'm4a')}
+                        disabled={downloadingKey !== null}
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
                       >
-                        {isBusy ? (
-                          <>
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                            {downloadProgressPct !== null
-                              ? `Saving ${downloadProgressPct}%`
-                              : 'Downloading...'}
-                          </>
+                        {isM4aBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                         ) : (
-                          <>
-                            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-                            Download File
-                          </>
+                          <Music className="h-3.5 w-3.5" aria-hidden="true" />
                         )}
+                        {isM4aBusy ? 'FFmpeg...' : 'Audio M4A'}
                       </button>
                     </div>
                   </li>

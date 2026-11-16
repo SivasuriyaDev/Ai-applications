@@ -39,21 +39,49 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+export type GestureDragMode = 'undecided' | 'brightness' | 'volume' | 'seek';
+
 /**
- * Computes updated screen brightness (0.2 to 1.5) from a vertical drag delta in pixels.
+ * Locks a touch/pointer drag gesture to either horizontal seek or left/right vertical slider
+ * once movement exceeds a clean deadzone so brightness, volume, and seek never overlap mid-drag.
+ */
+export function resolveDragGestureMode(
+  dx: number,
+  dy: number,
+  startX: number,
+  stageLeft: number,
+  stageWidth: number,
+  deadzonePx = 12
+): GestureDragMode {
+  const absX = Math.abs(dx);
+  const absY = Math.abs(dy);
+  if (absX < deadzonePx && absY < deadzonePx) {
+    return 'undecided';
+  }
+  if (absX > absY * 1.45) {
+    return 'seek';
+  }
+  const relX = (startX - stageLeft) / Math.max(1, stageWidth);
+  return relX < 0.5 ? 'brightness' : 'volume';
+}
+
+/**
+ * Computes updated screen brightness (0.2 to 1.5) from a vertical drag delta in pixels
+ * with smooth fine-tuning sensitivity (~80% of stage height covers 100% range).
  */
 export function computeBrightnessFromDrag(
   startBrightness: number,
   deltaY: number,
   viewportHeight: number
 ): number {
-  const safeHeight = Math.max(200, viewportHeight);
-  const deltaNormalized = (-deltaY / safeHeight) * 1.4;
+  const effectiveSpan = Math.max(200, viewportHeight * 0.8);
+  const deltaNormalized = -deltaY / effectiveSpan;
   return Number(clamp(startBrightness + deltaNormalized, 0.2, 1.5).toFixed(2));
 }
 
 /**
- * Computes updated volume (0 to 200%, supporting MX Player HW+/SW boost) from a vertical drag delta.
+ * Computes updated volume (0 to 200%, supporting MX Player HW+/SW boost) from a vertical drag delta
+ * with smooth fine-tuning granularity across ~80% of stage height.
  */
 export function computeVolumeFromDrag(
   startVolumePercent: number,
@@ -62,8 +90,8 @@ export function computeVolumeFromDrag(
   decoder: DecoderMode
 ): number {
   const maxVolume = decoder === 'HW' ? 100 : 200;
-  const safeHeight = Math.max(200, viewportHeight);
-  const deltaPercent = (-deltaY / safeHeight) * maxVolume;
+  const effectiveSpan = Math.max(200, viewportHeight * 0.8);
+  const deltaPercent = (-deltaY / effectiveSpan) * maxVolume;
   return Math.round(clamp(startVolumePercent + deltaPercent, 0, maxVolume));
 }
 

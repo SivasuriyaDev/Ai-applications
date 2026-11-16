@@ -7,7 +7,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.webkit.CookieManager
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -19,7 +21,9 @@ data class DetectedStream(
     val formatLabel: String,
     val qualityLabel: String,
     val referer: String?,
-    val isDirectDownload: Boolean
+    val isDirectDownload: Boolean,
+    val cookie: String? = null,
+    val authHeader: String? = null
 )
 
 data class ExtractionOutcome(
@@ -37,7 +41,7 @@ data class DownloadedMediaResult(
 
 object VideoDownloader {
 
-    private const val BROWSER_UA =
+    const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val BLOCKED_HOST_REGEX =
@@ -64,7 +68,7 @@ object VideoDownloader {
         val trimmed = rawInput.trim()
         if (trimmed.isEmpty()) return null to false
 
-        val srcRegex = Regex("<(?:iframe|video|source)\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+        val srcRegex = Regex("<(?:iframe|video|source|audio)\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
         val match = srcRegex.find(trimmed)
         if (match != null) {
             val rawSrc = decodeHtml(match.groupValues[1].trim())
@@ -92,12 +96,22 @@ object VideoDownloader {
             lower.endsWith(".webm") ||
             lower.endsWith(".mkv") ||
             lower.endsWith(".mov") ||
+            lower.endsWith(".avi") ||
+            lower.endsWith(".flv") ||
+            lower.endsWith(".wmv") ||
+            lower.endsWith(".ts") ||
+            lower.endsWith(".m2ts") ||
+            lower.endsWith(".3gp") ||
             lower.endsWith(".m3u8") ||
             lower.endsWith(".mpd") ||
             lower.endsWith(".mp3") ||
             lower.endsWith(".m4a") ||
             lower.endsWith(".aac") ||
-            lower.endsWith(".flac")
+            lower.endsWith(".flac") ||
+            lower.endsWith(".opus") ||
+            lower.endsWith(".ogg") ||
+            lower.endsWith(".wav") ||
+            lower.endsWith(".wma")
     }
 
     fun inferFormatLabel(url: String, mime: String = ""): Pair<String, Boolean> {
@@ -108,7 +122,14 @@ object VideoDownloader {
             clean.endsWith(".mpd") || m.contains("dash") -> "DASH Stream" to false
             clean.endsWith(".webm") || m.contains("webm") -> "WEBM" to true
             clean.endsWith(".mkv") || m.contains("matroska") -> "MKV" to true
-            clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".flac") || m.startsWith("audio/") -> "AUDIO" to true
+            clean.endsWith(".mov") || m.contains("quicktime") -> "MOV" to true
+            clean.endsWith(".avi") -> "AVI" to false
+            clean.endsWith(".flv") -> "FLV" to false
+            clean.endsWith(".wmv") -> "WMV" to false
+            clean.endsWith(".ts") || clean.endsWith(".m2ts") -> "MPEG-TS" to false
+            clean.endsWith(".mp3") || clean.endsWith(".m4a") || clean.endsWith(".flac") ||
+                clean.endsWith(".opus") || clean.endsWith(".aac") || clean.endsWith(".ogg") ||
+                clean.endsWith(".wav") || m.startsWith("audio/") -> "AUDIO" to true
             else -> "MP4" to true
         }
     }
@@ -125,16 +146,43 @@ object VideoDownloader {
         }
     }
 
-    fun extractFromUrl(targetUrl: String, referer: String? = null): ExtractionOutcome {
-        val (contentType, finalUrl, bodyText) = fetchUrl(targetUrl, referer ?: targetUrl)
+    fun resolveMergedCookie(url: String, customCookie: String?): String? {
+        val webViewCookie = try {
+            CookieManager.getInstance().getCookie(url)?.trim()
+        } catch (_: Exception) {
+            null
+        }
+        val manual = customCookie?.trim()?.takeIf { it.isNotEmpty() }
+        return when {
+            !manual.isNullOrEmpty() && !webViewCookie.isNullOrEmpty() -> "$webViewCookie; $manual"
+            !manual.isNullOrEmpty() -> manual
+            !webViewCookie.isNullOrEmpty() -> webViewCookie
+            else -> null
+        }
+    }
+
+    fun extractFromUrl(
+        targetUrl: String,
+        referer: String? = null,
+        customCookie: String? = null,
+        authHeader: String? = null
+    ): ExtractionOutcome {
+        val mergedCookie = resolveMergedCookie(targetUrl, customCookie)
+        val (contentType, finalUrl, bodyText) = fetchUrl(
+            url = targetUrl,
+            referer = referer ?: targetUrl,
+            cookie = mergedCookie,
+            authHeader = authHeader
+        )
         val lowerCt = contentType.lowercase()
         val isDirectBinary = lowerCt.startsWith("video/") ||
             lowerCt.startsWith("audio/") ||
             lowerCt.contains("mpegurl") ||
+            lowerCt.contains("dash+xml") ||
             bodyText == null
 
         if (isDirectBinary) {
-            val fileTitle = URI(finalUrl).path.substringAfterLast('/').ifEmpty { "MX_Video" }
+            val fileTitle = URI(finalUrl).path.substringAfterLast('/').ifEmpty { "MX_Media" }
             val (fmtLabel, isDirect) = inferFormatLabel(finalUrl, contentType)
             return ExtractionOutcome(
                 sourceUrl = finalUrl,
@@ -147,20 +195,28 @@ object VideoDownloader {
                         formatLabel = fmtLabel,
                         qualityLabel = inferQuality(finalUrl),
                         referer = referer ?: targetUrl,
-                        isDirectDownload = isDirect
+                        isDirectDownload = isDirect,
+                        cookie = mergedCookie,
+                        authHeader = authHeader
                     )
                 )
             )
         }
 
-        val parsed = extractFromHtml(bodyText, finalUrl)
+        val parsed = extractFromHtml(bodyText, finalUrl, mergedCookie, authHeader)
         val combinedStreams = parsed.streams.toMutableList()
         val seenUrls = combinedStreams.map { it.url }.toMutableSet()
 
         // Inspect up to 2 nested iframe pages for direct video sources
         parsed.embedUrls.take(2).forEach { embedUrl ->
             try {
-                val (nestedCt, nestedFinal, nestedHtml) = fetchUrl(embedUrl, finalUrl)
+                val embedCookie = resolveMergedCookie(embedUrl, customCookie)
+                val (nestedCt, nestedFinal, nestedHtml) = fetchUrl(
+                    url = embedUrl,
+                    referer = finalUrl,
+                    cookie = embedCookie,
+                    authHeader = authHeader
+                )
                 if (nestedHtml == null) {
                     if (seenUrls.add(nestedFinal)) {
                         val (fmt, direct) = inferFormatLabel(nestedFinal, nestedCt)
@@ -171,12 +227,14 @@ object VideoDownloader {
                                 formatLabel = fmt,
                                 qualityLabel = inferQuality(nestedFinal),
                                 referer = embedUrl,
-                                isDirectDownload = direct
+                                isDirectDownload = direct,
+                                cookie = embedCookie,
+                                authHeader = authHeader
                             )
                         )
                     }
                 } else {
-                    val nestedParsed = extractFromHtml(nestedHtml, nestedFinal)
+                    val nestedParsed = extractFromHtml(nestedHtml, nestedFinal, embedCookie, authHeader)
                     nestedParsed.streams.forEach { s ->
                         if (seenUrls.add(s.url)) {
                             combinedStreams.add(s)
@@ -190,12 +248,17 @@ object VideoDownloader {
         return parsed.copy(streams = combinedStreams)
     }
 
-    private fun extractFromHtml(html: String, baseUrl: String): ExtractionOutcome {
+    private fun extractFromHtml(
+        html: String,
+        baseUrl: String,
+        cookie: String?,
+        authHeader: String?
+    ): ExtractionOutcome {
         val ogTitle = Regex("<meta[^>]+property=[\"']og:title[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.getOrNull(1)
         val htmlTitle = Regex("<title[^>]*>([^<]+)</title>", RegexOption.IGNORE_CASE)
             .find(html)?.groupValues?.getOrNull(1)
-        val pageTitle = decodeHtml((ogTitle ?: htmlTitle ?: "Extracted Video").trim())
+        val pageTitle = decodeHtml((ogTitle ?: htmlTitle ?: "Extracted Media").trim())
 
         val streams = mutableListOf<DetectedStream>()
         val seen = mutableSetOf<String>()
@@ -212,19 +275,24 @@ object VideoDownloader {
                     formatLabel = fmt,
                     qualityLabel = inferQuality(resolved),
                     referer = baseUrl,
-                    isDirectDownload = isDirect
+                    isDirectDownload = isDirect,
+                    cookie = cookie,
+                    authHeader = authHeader
                 )
             )
         }
 
-        val ogVideoRegex = Regex("<meta[^>]+(?:property|name)=[\"'](?:og:video(?::url|:secure_url)?|twitter:player:stream)[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-        ogVideoRegex.findAll(html).forEach { addCandidate(it.groupValues[1]) }
+        val ogMediaRegex = Regex("<meta[^>]+(?:property|name)=[\"'](?:og:video(?::url|:secure_url)?|og:audio(?::url|:secure_url)?|twitter:player:stream)[\"'][^>]+content=[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+        ogMediaRegex.findAll(html).forEach { addCandidate(it.groupValues[1]) }
 
-        val videoTagRegex = Regex("<(?:video|source)\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
-        videoTagRegex.findAll(html).forEach { addCandidate(it.groupValues[1]) }
+        val mediaTagRegex = Regex("<(?:video|audio|source)\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
+        mediaTagRegex.findAll(html).forEach { addCandidate(it.groupValues[1]) }
 
         val unescaped = html.replace("\\/", "/").replace("\\u002F", "/", ignoreCase = true)
-        val rawMediaRegex = Regex("https?://[^\\s\"'<>\\\\`]+?\\.(?:mp4|m4v|webm|mkv|mov|m3u8|mpd|mp3|m4a)(?:\\?[^\\s\"'<>\\\\`]*)?", RegexOption.IGNORE_CASE)
+        val rawMediaRegex = Regex(
+            "https?://[^\\s\"'<>\\\\`]+?\\.(?:mp4|m4v|webm|mkv|mov|avi|flv|wmv|ts|m2ts|3gp|m3u8|mpd|mp3|m4a|aac|flac|opus|ogg|wav)(?:\\?[^\\s\"'<>\\\\`]*)?",
+            RegexOption.IGNORE_CASE
+        )
         rawMediaRegex.findAll(unescaped).forEach { addCandidate(it.value) }
 
         val iframeRegex = Regex("<iframe\\b[^>]*\\bsrc\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
@@ -240,11 +308,23 @@ object VideoDownloader {
         )
     }
 
+    fun buildCleanFilename(rawTitle: String, ext: String): String {
+        val safeBase = rawTitle
+            .replace(Regex("[^a-zA-Z0-9._\\-\\s]"), "")
+            .trim()
+            .replace(Regex("\\s+"), "_")
+            .replace(Regex("\\.[a-z0-9]{2,5}$", RegexOption.IGNORE_CASE), "")
+            .take(48)
+            .ifEmpty { "MX_Download_${System.currentTimeMillis()}" }
+        return "$safeBase.$ext"
+    }
+
     fun downloadDirectStream(
         context: Context,
         stream: DetectedStream,
         onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): DownloadedMediaResult {
+        val effectiveCookie = resolveMergedCookie(stream.url, stream.cookie)
         val conn = (URL(stream.url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 20_000
@@ -253,11 +333,20 @@ object VideoDownloader {
             if (!stream.referer.isNullOrBlank()) {
                 setRequestProperty("Referer", stream.referer)
             }
+            if (!effectiveCookie.isNullOrBlank()) {
+                setRequestProperty("Cookie", effectiveCookie)
+            }
+            if (!stream.authHeader.isNullOrBlank()) {
+                setRequestProperty("Authorization", stream.authHeader)
+            }
         }
 
         try {
             val code = conn.responseCode
             if (code !in 200..299) {
+                if (code == 401 || code == 403) {
+                    throw IllegalStateException("Auth required (HTTP $code). Sign in inside Embed Browser or add Cookie.")
+                }
                 throw IllegalStateException("Server returned HTTP $code")
             }
 
@@ -265,19 +354,32 @@ object VideoDownloader {
             val ext = when (stream.formatLabel) {
                 "WEBM" -> "webm"
                 "MKV" -> "mkv"
-                "AUDIO" -> "m4a"
+                "MOV" -> "mov"
+                "AUDIO" -> {
+                    val lower = stream.url.substringBefore('?').lowercase()
+                    when {
+                        lower.endsWith(".mp3") -> "mp3"
+                        lower.endsWith(".flac") -> "flac"
+                        lower.endsWith(".opus") -> "opus"
+                        lower.endsWith(".ogg") -> "ogg"
+                        lower.endsWith(".aac") -> "aac"
+                        lower.endsWith(".wav") -> "wav"
+                        else -> "m4a"
+                    }
+                }
                 else -> "mp4"
             }
-            val safeBase = stream.title
-                .replace(Regex("[^a-zA-Z0-9._\\-\\s]"), "")
-                .trim()
-                .replace(Regex("\\s+"), "_")
-                .take(48)
-                .ifEmpty { "MX_Download_${System.currentTimeMillis()}" }
-            val filename = if (safeBase.lowercase().endsWith(".$ext")) safeBase else "$safeBase.$ext"
+            val filename = buildCleanFilename(stream.title, ext)
             val mimeType = when (ext) {
                 "webm" -> "video/webm"
                 "mkv" -> "video/x-matroska"
+                "mov" -> "video/quicktime"
+                "mp3" -> "audio/mpeg"
+                "flac" -> "audio/flac"
+                "opus" -> "audio/opus"
+                "ogg" -> "audio/ogg"
+                "wav" -> "audio/wav"
+                "aac" -> "audio/aac"
                 "m4a" -> "audio/mp4"
                 else -> "video/mp4"
             }
@@ -350,7 +452,65 @@ object VideoDownloader {
         }
     }
 
-    private fun fetchUrl(url: String, referer: String): Triple<String, String, String?> {
+    fun saveTempFileToDownloads(
+        context: Context,
+        sourceFile: File,
+        filename: String,
+        mimeType: String
+    ): DownloadedMediaResult {
+        val totalBytes = sourceFile.length()
+        val buffer = ByteArray(16 * 1024)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, filename)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MXStudio")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val destUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create output file in Downloads")
+
+            try {
+                resolver.openOutputStream(destUri)?.use { output ->
+                    FileInputStream(sourceFile).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                        }
+                    }
+                } ?: throw IllegalStateException("Unable to write to Downloads")
+
+                resolver.update(destUri, ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }, null, null)
+                return DownloadedMediaResult(destUri, filename, totalBytes)
+            } catch (err: Exception) {
+                resolver.delete(destUri, null, null)
+                throw err
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val downloadsDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "MXStudio"
+            )
+            if (!downloadsDir.exists()) downloadsDir.mkdirs()
+            val outFile = File(downloadsDir, filename)
+            sourceFile.copyTo(outFile, overwrite = true)
+            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+            return DownloadedMediaResult(Uri.fromFile(outFile), filename, totalBytes)
+        }
+    }
+
+    private fun fetchUrl(
+        url: String,
+        referer: String,
+        cookie: String? = null,
+        authHeader: String? = null
+    ): Triple<String, String, String?> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             instanceFollowRedirects = true
             connectTimeout = 15_000
@@ -358,12 +518,22 @@ object VideoDownloader {
             setRequestProperty("User-Agent", BROWSER_UA)
             setRequestProperty("Referer", referer)
             setRequestProperty("Accept", "*/*")
+            if (!cookie.isNullOrBlank()) {
+                setRequestProperty("Cookie", cookie)
+            }
+            if (!authHeader.isNullOrBlank()) {
+                setRequestProperty("Authorization", authHeader)
+            }
         }
         try {
+            val code = conn.responseCode
+            if (code == 401 || code == 403) {
+                throw IllegalStateException("HTTP $code (Sign in via Embed Browser or provide Cookie/Auth)")
+            }
             val ct = conn.contentType ?: ""
             val finalUrl = conn.url?.toString() ?: url
             val lower = ct.lowercase()
-            if (lower.startsWith("video/") || lower.startsWith("audio/") || lower.contains("mpegurl")) {
+            if (lower.startsWith("video/") || lower.startsWith("audio/") || lower.contains("mpegurl") || lower.contains("dash+xml")) {
                 return Triple(ct, finalUrl, null)
             }
             val html = conn.inputStream.bufferedReader().use { reader ->

@@ -6,7 +6,11 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -16,9 +20,23 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExoPlayerAssetLoader
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
 import com.google.android.material.button.MaterialButton
 import com.mxclone.player.R
 import com.mxclone.player.data.DetectedStream
@@ -28,13 +46,17 @@ import com.mxclone.player.model.MediaFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
+@OptIn(UnstableApi::class)
 class DownloaderActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityDownloaderBinding
     private val detectedStreams = mutableListOf<DetectedStream>()
     private val seenStreamUrls = mutableSetOf<String>()
     private var isDownloading = false
+    private var activeTransformer: Transformer? = null
+    private val handler = Handler(Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -50,6 +72,24 @@ class DownloaderActivity : AppCompatActivity() {
 
         binding.btnCloseBrowser.setOnClickListener {
             binding.cardEmbedBrowser.visibility = View.GONE
+        }
+
+        binding.btnToggleAuth.setOnClickListener {
+            val next = if (binding.layoutAuthHeaders.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            binding.layoutAuthHeaders.visibility = next
+        }
+
+        binding.btnBrowserGo.setOnClickListener {
+            navigateSnifferBrowser(binding.etBrowserUrl.text.toString())
+        }
+
+        binding.etBrowserUrl.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_GO) {
+                navigateSnifferBrowser(binding.etBrowserUrl.text.toString())
+                true
+            } else {
+                false
+            }
         }
 
         binding.btnPaste.setOnClickListener {
@@ -83,21 +123,44 @@ class DownloaderActivity : AppCompatActivity() {
         }
     }
 
+    private fun navigateSnifferBrowser(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return
+        val normalized = if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
+        if (!VideoDownloader.isSafeHttpUrl(normalized)) {
+            Toast.makeText(this, "Enter a valid public https:// URL", Toast.LENGTH_SHORT).show()
+            return
+        }
+        binding.cardEmbedBrowser.visibility = View.VISIBLE
+        binding.snifferWebView.loadUrl(normalized)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupSnifferWebView() {
         val wv = binding.snifferWebView
         wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = true
             useWideViewPort = true
             loadWithOverviewMode = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString =
-                "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            userAgentString = VideoDownloader.BROWSER_UA
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
         }
         wv.webChromeClient = WebChromeClient()
         wv.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!url.isNullOrBlank()) {
+                    binding.etBrowserUrl.setText(url)
+                }
+            }
+
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -105,15 +168,24 @@ class DownloaderActivity : AppCompatActivity() {
                 val url = request?.url?.toString()
                 if (url != null && VideoDownloader.isSafeHttpUrl(url) && VideoDownloader.looksLikeVideoOrAudioUrl(url)) {
                     val referer = request.requestHeaders["Referer"]
+                    val auth = request.requestHeaders["Authorization"]
+                        ?: binding.etCustomAuth.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    val cookie = VideoDownloader.resolveMergedCookie(
+                        url,
+                        binding.etCustomCookie.text?.toString()
+                    )
+                    val (fmt, direct) = VideoDownloader.inferFormatLabel(url)
                     runOnUiThread {
                         addDetectedStream(
                             DetectedStream(
                                 url = url,
-                                title = url.substringAfterLast('/').substringBefore('?').ifEmpty { "Sniffed Video" },
-                                formatLabel = VideoDownloader.inferFormatLabel(url).first,
+                                title = url.substringAfterLast('/').substringBefore('?').ifEmpty { "Sniffed Media" },
+                                formatLabel = fmt,
                                 qualityLabel = VideoDownloader.inferQuality(url),
                                 referer = referer,
-                                isDirectDownload = VideoDownloader.inferFormatLabel(url).second
+                                isDirectDownload = direct,
+                                cookie = cookie,
+                                authHeader = auth
                             )
                         )
                     }
@@ -130,34 +202,42 @@ class DownloaderActivity : AppCompatActivity() {
             return
         }
 
+        val customCookie = binding.etCustomCookie.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val customAuth = binding.etCustomAuth.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+
         detectedStreams.clear()
         seenStreamUrls.clear()
         renderStreams()
-        showStatus("Inspecting link & embedded players...")
+        showStatus("Inspecting link, cookies & embedded players...")
 
         lifecycleScope.launch {
             try {
                 val outcome = withContext(Dispatchers.IO) {
-                    VideoDownloader.extractFromUrl(targetUrl)
+                    VideoDownloader.extractFromUrl(
+                        targetUrl = targetUrl,
+                        customCookie = customCookie,
+                        authHeader = customAuth
+                    )
                 }
 
                 outcome.streams.forEach { addDetectedStream(it) }
 
-                // Also load the page/embed inside the inbuilt sniffer WebView so dynamic JS streams get caught
                 val sniffTarget = outcome.embedUrls.firstOrNull() ?: outcome.sourceUrl
                 if (outcome.streams.isEmpty() || outcome.embedUrls.isNotEmpty()) {
                     binding.cardEmbedBrowser.visibility = View.VISIBLE
+                    binding.etBrowserUrl.setText(sniffTarget)
                     binding.snifferWebView.loadUrl(sniffTarget)
                 }
 
                 if (detectedStreams.isNotEmpty()) {
-                    showStatus("Found ${detectedStreams.size} stream(s) ready to download or play.")
+                    showStatus("Found ${detectedStreams.size} stream(s). Choose Video or Audio M4A download.")
                 } else {
-                    showStatus("Loaded page in Embed Sniffer. Tap play inside the preview above if video loads dynamically.")
+                    showStatus("Opened inside Inbuilt Login Browser. Sign in & tap Play to sniff protected streams.")
                 }
             } catch (err: Exception) {
-                showStatus("Could not parse directly: ${err.message}. Opening in Embed Sniffer...")
+                showStatus("Opening inside Login Browser (${err.message}). Sign in & tap Play to sniff streams.")
                 binding.cardEmbedBrowser.visibility = View.VISIBLE
+                binding.etBrowserUrl.setText(targetUrl)
                 binding.snifferWebView.loadUrl(targetUrl)
             }
         }
@@ -209,35 +289,47 @@ class DownloaderActivity : AppCompatActivity() {
 
             val playBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = "Play"
-                textSize = 12f
+                textSize = 11.5f
                 setTextColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_text_primary))
                 setOnClickListener {
                     launchInPlayer(Uri.parse(stream.url), stream.title)
                 }
             }
 
-            val dlBtn = MaterialButton(this).apply {
-                text = if (stream.isDirectDownload) "Download" else "Stream in MX"
-                textSize = 12f
+            val dlVideoBtn = MaterialButton(this).apply {
+                text = if (stream.formatLabel == "AUDIO") "Audio Src" else "Video"
+                textSize = 11.5f
                 setBackgroundColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_primary))
                 setOnClickListener {
-                    if (stream.isDirectDownload) {
-                        downloadStream(stream)
-                    } else {
-                        launchInPlayer(Uri.parse(stream.url), stream.title)
-                    }
+                    downloadStream(stream, audioOnly = false)
                 }
             }
 
+            val dlAudioBtn = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Audio M4A"
+                textSize = 11.5f
+                setTextColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_emerald))
+                setOnClickListener {
+                    downloadStream(stream, audioOnly = true)
+                }
+            }
+
+            val gap = (6 * resources.displayMetrics.density).toInt()
             rowBtns.addView(
                 playBtn,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = (8 * resources.displayMetrics.density).toInt()
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+                    marginEnd = gap
                 }
             )
             rowBtns.addView(
-                dlBtn,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                dlVideoBtn,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = gap
+                }
+            )
+            rowBtns.addView(
+                dlAudioBtn,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f)
             )
 
             card.addView(meta)
@@ -247,50 +339,158 @@ class DownloaderActivity : AppCompatActivity() {
         }
     }
 
-    private fun downloadStream(stream: DetectedStream) {
+    private fun downloadStream(stream: DetectedStream, audioOnly: Boolean) {
         if (isDownloading) {
             Toast.makeText(this, "A download is already in progress", Toast.LENGTH_SHORT).show()
             return
         }
+
+        // Progressive direct download when keeping source video/audio file without transcoding
+        if (!audioOnly && stream.isDirectDownload) {
+            isDownloading = true
+            binding.cardDownloadProgress.visibility = View.VISIBLE
+            binding.tvDownloadTitle.text = stream.title
+            binding.progressDownload.isIndeterminate = true
+            binding.tvDownloadPercent.text = "Connecting..."
+
+            lifecycleScope.launch {
+                try {
+                    val result = withContext(Dispatchers.IO) {
+                        VideoDownloader.downloadDirectStream(this@DownloaderActivity, stream) { pct, doneBytes, totalBytes ->
+                            runOnUiThread {
+                                if (pct >= 0) {
+                                    binding.progressDownload.isIndeterminate = false
+                                    binding.progressDownload.progress = pct
+                                    val doneLabel = MediaFormatter.formatSize(doneBytes)
+                                    val totalLabel = if (totalBytes > 0) " / ${MediaFormatter.formatSize(totalBytes)}" else ""
+                                    binding.tvDownloadPercent.text = "$pct% ($doneLabel$totalLabel)"
+                                } else {
+                                    binding.progressDownload.isIndeterminate = true
+                                    binding.tvDownloadPercent.text = "Downloaded ${MediaFormatter.formatSize(doneBytes)}..."
+                                }
+                            }
+                        }
+                    }
+
+                    binding.progressDownload.isIndeterminate = false
+                    binding.progressDownload.progress = 100
+                    binding.tvDownloadPercent.text =
+                        "Saved to Downloads/MXStudio (${MediaFormatter.formatSize(result.bytesSaved)})"
+                    showStatus("Saved ${result.filename} into Downloads/MXStudio!")
+                    Toast.makeText(this@DownloaderActivity, "Download complete!", Toast.LENGTH_LONG).show()
+                    launchInPlayer(result.uri, result.filename)
+                } catch (err: Exception) {
+                    binding.tvDownloadPercent.text = "Download failed: ${err.message}"
+                    Toast.makeText(this@DownloaderActivity, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isDownloading = false
+                }
+            }
+            return
+        }
+
+        // Media3 Transformer + FFmpeg decoder pipeline for HLS (.m3u8), DASH (.mpd), AVI/FLV/TS, and Audio-Only M4A extraction
+        startMedia3TransformerDownload(stream, audioOnly)
+    }
+
+    private fun startMedia3TransformerDownload(stream: DetectedStream, audioOnly: Boolean) {
         isDownloading = true
         binding.cardDownloadProgress.visibility = View.VISIBLE
-        binding.tvDownloadTitle.text = stream.title
+        binding.tvDownloadTitle.text = if (audioOnly) "Extracting Audio: ${stream.title}" else "Transmuxing Video: ${stream.title}"
         binding.progressDownload.isIndeterminate = true
-        binding.tvDownloadPercent.text = "Connecting..."
+        binding.tvDownloadPercent.text = "Initializing Media3 FFmpeg engine..."
 
-        lifecycleScope.launch {
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    VideoDownloader.downloadDirectStream(this@DownloaderActivity, stream) { pct, doneBytes, totalBytes ->
-                        runOnUiThread {
-                            if (pct >= 0) {
-                                binding.progressDownload.isIndeterminate = false
-                                binding.progressDownload.progress = pct
-                                val doneLabel = MediaFormatter.formatSize(doneBytes)
-                                val totalLabel = if (totalBytes > 0) " / ${MediaFormatter.formatSize(totalBytes)}" else ""
-                                binding.tvDownloadPercent.text = "$pct% ($doneLabel$totalLabel)"
-                            } else {
-                                binding.progressDownload.isIndeterminate = true
-                                binding.tvDownloadPercent.text = "Downloaded ${MediaFormatter.formatSize(doneBytes)}..."
+        val ext = if (audioOnly) "m4a" else "mp4"
+        val mimeType = if (audioOnly) "audio/mp4" else "video/mp4"
+        val finalFilename = VideoDownloader.buildCleanFilename(stream.title, ext)
+        val tempFile = File(cacheDir, "mx_export_${System.currentTimeMillis()}.$ext")
+
+        val headers = HashMap<String, String>()
+        val cookie = VideoDownloader.resolveMergedCookie(stream.url, stream.cookie)
+        if (!cookie.isNullOrBlank()) headers["Cookie"] = cookie
+        if (!stream.referer.isNullOrBlank()) headers["Referer"] = stream.referer
+        val customAuth = stream.authHeader ?: binding.etCustomAuth.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        if (!customAuth.isNullOrBlank()) headers["Authorization"] = customAuth
+
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(VideoDownloader.BROWSER_UA)
+            .setAllowCrossProtocolRedirects(true)
+            .setDefaultRequestProperties(headers)
+        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, DefaultExtractorsFactory())
+
+        val progressHolder = ProgressHolder()
+        val pollProgress = object : Runnable {
+            override fun run() {
+                val active = activeTransformer ?: return
+                val state = active.getProgress(progressHolder)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    binding.progressDownload.isIndeterminate = false
+                    binding.progressDownload.progress = progressHolder.progress
+                    binding.tvDownloadPercent.text =
+                        if (audioOnly) "Extracting audio ${progressHolder.progress}%..."
+                        else "Muxing video ${progressHolder.progress}%..."
+                }
+                handler.postDelayed(this, 300L)
+            }
+        }
+
+        val transformer = Transformer.Builder(this)
+            .setAssetLoaderFactory(ExoPlayerAssetLoader.Factory(mediaSourceFactory))
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    handler.removeCallbacks(pollProgress)
+                    activeTransformer = null
+                    lifecycleScope.launch {
+                        try {
+                            val saved = withContext(Dispatchers.IO) {
+                                VideoDownloader.saveTempFileToDownloads(
+                                    this@DownloaderActivity,
+                                    tempFile,
+                                    finalFilename,
+                                    mimeType
+                                )
                             }
+                            tempFile.delete()
+                            binding.progressDownload.isIndeterminate = false
+                            binding.progressDownload.progress = 100
+                            binding.tvDownloadPercent.text =
+                                "Saved to Downloads/MXStudio (${MediaFormatter.formatSize(saved.bytesSaved)})"
+                            showStatus("Saved ${saved.filename} into Downloads/MXStudio!")
+                            Toast.makeText(this@DownloaderActivity, "Saved ${saved.filename}!", Toast.LENGTH_LONG).show()
+                            launchInPlayer(saved.uri, saved.filename)
+                        } catch (err: Exception) {
+                            binding.tvDownloadPercent.text = "Save failed: ${err.message}"
+                            Toast.makeText(this@DownloaderActivity, "Save failed: ${err.message}", Toast.LENGTH_LONG).show()
+                        } finally {
+                            isDownloading = false
                         }
                     }
                 }
 
-                binding.progressDownload.isIndeterminate = false
-                binding.progressDownload.progress = 100
-                binding.tvDownloadPercent.text =
-                    "Saved to Downloads/MXStudio (${MediaFormatter.formatSize(result.bytesSaved)})"
-                showStatus("Saved ${result.filename} into Downloads/MXStudio!")
-                Toast.makeText(this@DownloaderActivity, "Download complete! Tap to play.", Toast.LENGTH_LONG).show()
-                launchInPlayer(result.uri, result.filename)
-            } catch (err: Exception) {
-                binding.tvDownloadPercent.text = "Download failed: ${err.message}"
-                Toast.makeText(this@DownloaderActivity, "Failed: ${err.message}", Toast.LENGTH_LONG).show()
-            } finally {
-                isDownloading = false
-            }
-        }
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    handler.removeCallbacks(pollProgress)
+                    activeTransformer = null
+                    tempFile.delete()
+                    isDownloading = false
+                    val msg = exportException.message ?: "Stream error or DRM protected"
+                    binding.tvDownloadPercent.text = "Failed: $msg"
+                    Toast.makeText(this@DownloaderActivity, "Conversion failed: $msg", Toast.LENGTH_LONG).show()
+                }
+            })
+            .build()
+
+        activeTransformer = transformer
+        val editedItem = EditedMediaItem.Builder(MediaItem.fromUri(stream.url))
+            .setRemoveVideo(audioOnly)
+            .build()
+
+        transformer.start(editedItem, tempFile.absolutePath)
+        handler.post(pollProgress)
     }
 
     private fun launchInPlayer(uri: Uri, title: String) {
@@ -310,6 +510,9 @@ class DownloaderActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        activeTransformer?.cancel()
+        activeTransformer = null
         binding.snifferWebView.stopLoading()
         binding.snifferWebView.destroy()
         super.onDestroy()

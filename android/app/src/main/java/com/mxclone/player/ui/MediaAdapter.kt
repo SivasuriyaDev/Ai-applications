@@ -147,16 +147,32 @@ class MediaAdapter(
                     binding.ivThumb.visibility = View.GONE
                     binding.ivThumb.setImageBitmap(null)
                     binding.ivTypeIcon.visibility = View.VISIBLE
-                    binding.ivTypeIcon.setImageResource(R.drawable.ic_folder)
+                    val isAudioOnlyFolder = bucket.videoCount == 0 && bucket.audioCount > 0
+                    binding.ivTypeIcon.setImageResource(
+                        if (isAudioOnlyFolder) R.drawable.ic_music else R.drawable.ic_folder
+                    )
                     binding.ivTypeIcon.setColorFilter(
-                        ContextCompat.getColor(ctx, R.color.mx_primary_light)
+                        ContextCompat.getColor(
+                            ctx,
+                            if (isAudioOnlyFolder) R.color.mx_emerald else R.color.mx_primary_light
+                        )
                     )
                     binding.tvBadgeType.visibility = View.GONE
 
                     binding.tvTitle.text = bucket.name
-                    val videoWord = if (bucket.videoCount == 1) "video" else "videos"
-                    binding.tvMeta.text =
-                        "${bucket.videoCount} $videoWord · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
+                    val summary = when {
+                        bucket.videoCount > 0 && bucket.audioCount > 0 ->
+                            "${bucket.videoCount} videos · ${bucket.audioCount} tracks"
+                        isAudioOnlyFolder -> {
+                            val trackWord = if (bucket.audioCount == 1) "track" else "tracks"
+                            "${bucket.audioCount} $trackWord"
+                        }
+                        else -> {
+                            val videoWord = if (bucket.videoCount == 1) "video" else "videos"
+                            "${bucket.videoCount} $videoWord"
+                        }
+                    }
+                    binding.tvMeta.text = "$summary · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
 
                     binding.btnEditAction.visibility = View.VISIBLE
                     binding.btnEditAction.setOnClickListener { onEditFolderClick(bucket) }

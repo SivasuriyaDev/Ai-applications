@@ -115,8 +115,9 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('folders');
-  const [musicSubTab, setMusicSubTab] = useState<'spotify' | 'local'>('spotify');
+  const [musicSubTab, setMusicSubTab] = useState<'spotify' | 'local'>('local');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [selectedMusicFolder, setSelectedMusicFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('date');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
@@ -286,6 +287,7 @@ export default function App() {
   const handleSelectTab = (tab: ActiveTab) => {
     setActiveTab(tab);
     setSelectedFolder(null);
+    setSelectedMusicFolder(null);
     setSelectionMode(false);
     setSelectedIds(new Set());
   };
@@ -573,6 +575,9 @@ export default function App() {
     if (selectedFolder === editingFolderName) {
       setSelectedFolder(nextName);
     }
+    if (selectedMusicFolder === editingFolderName) {
+      setSelectedMusicFolder(nextName);
+    }
     showTimedNotice(`Renamed folder to "${nextName}".`);
     setEditingFolderName(null);
     setConfirmFolderDelete(false);
@@ -589,6 +594,9 @@ export default function App() {
     setMediaList(remaining);
     if (selectedFolder === editingFolderName) {
       setSelectedFolder(null);
+    }
+    if (selectedMusicFolder === editingFolderName) {
+      setSelectedMusicFolder(null);
     }
     showTimedNotice(`Deleted folder "${editingFolderName}" (${removedIds.length} files).`);
     setEditingFolderName(null);
@@ -660,10 +668,20 @@ export default function App() {
         !item.isPrivate &&
         (queryLower === '' ||
           item.title.toLowerCase().includes(queryLower) ||
+          item.folder.toLowerCase().includes(queryLower) ||
           item.codec.toLowerCase().includes(queryLower))
     );
     return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
   }, [mediaList, queryLower, sortField]);
+
+  const musicFolderGroups = useMemo(() => {
+    return groupMediaByFolder(visibleMusic);
+  }, [visibleMusic]);
+
+  const activeMusicFolderItems = useMemo(() => {
+    if (!selectedMusicFolder) return [];
+    return visibleMusic.filter((item) => item.folder === selectedMusicFolder);
+  }, [visibleMusic, selectedMusicFolder]);
 
   const vaultItems = useMemo(() => {
     const filtered = mediaList.filter(
@@ -711,24 +729,27 @@ export default function App() {
   const currentSelectableItems = useMemo(() => {
     if (activeTab === 'videos') return visibleVideos;
     if (activeTab === 'folders' && selectedFolder !== null) return activeFolderItems;
-    if (activeTab === 'music' && musicSubTab === 'local') return visibleMusic;
+    if (activeTab === 'music' && musicSubTab === 'local' && selectedMusicFolder !== null) {
+      return activeMusicFolderItems;
+    }
     if (activeTab === 'vault' && isVaultUnlocked) return vaultItems;
     return [];
   }, [
     activeTab,
     selectedFolder,
+    selectedMusicFolder,
     musicSubTab,
     isVaultUnlocked,
     visibleVideos,
     activeFolderItems,
-    visibleMusic,
+    activeMusicFolderItems,
     vaultItems,
   ]);
 
   const canSelectInCurrentView =
     activeTab === 'videos' ||
     (activeTab === 'folders' && selectedFolder !== null) ||
-    (activeTab === 'music' && musicSubTab === 'local') ||
+    (activeTab === 'music' && musicSubTab === 'local' && selectedMusicFolder !== null) ||
     (activeTab === 'vault' && isVaultUnlocked);
 
   const handleBatchSelectAll = () => {
@@ -745,15 +766,17 @@ export default function App() {
       case 'videos':
         return { title: strings.localVideosTitle, count: `${visibleVideos.length} videos` };
       case 'music':
-        return {
-          title: strings.navMusic,
-          count:
-            musicSubTab === 'spotify'
-              ? 'Spotify Web & Live Search'
-              : `${visibleMusic.length} tracks`,
-        };
+        if (musicSubTab === 'spotify') {
+          return { title: strings.navMusic, count: 'Spotify Web & Live Search' };
+        }
+        return selectedMusicFolder
+          ? { title: selectedMusicFolder, count: `${activeMusicFolderItems.length} tracks` }
+          : {
+              title: strings.navMusic,
+              count: `${musicFolderGroups.length} folders · ${visibleMusic.length} tracks`,
+            };
       case 'downloader':
-        return { title: 'Video & Embed Downloader', count: 'MP4 · HLS · Embeds' };
+        return { title: 'FFmpeg Video & Audio Downloader', count: 'All Formats · Paid Auth' };
       case 'vault':
         return {
           title: 'Private Vault',
@@ -765,8 +788,11 @@ export default function App() {
   }, [
     activeTab,
     selectedFolder,
+    selectedMusicFolder,
     activeFolderItems.length,
+    activeMusicFolderItems.length,
     folderGroups.length,
+    musicFolderGroups.length,
     visibleVideos.length,
     visibleMusic.length,
     musicSubTab,
@@ -1126,22 +1152,103 @@ export default function App() {
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="space-y-3">
-                {visibleMusic.map((item) => (
-                  <MediaCard
-                    key={item.id}
-                    item={item}
-                    viewMode="list"
-                    selectionMode={selectionMode}
-                    isSelected={selectedIds.has(item.id)}
-                    onToggleSelect={handleToggleSelectItem}
-                    onPlay={handlePlayItem}
-                    onToggleVault={handleToggleVault}
-                    onEdit={setEditingItem}
-                    onDelete={(id) => handleDeleteFiles([id])}
-                  />
+            ) : selectedMusicFolder === null ? (
+              <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                {musicFolderGroups.map((folder) => (
+                  <div
+                    key={folder.name}
+                    className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-emerald-400/40 hover:bg-white/[0.09] sm:p-3.5"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMusicFolder(folder.name)}
+                      className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
+                    >
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/25 via-teal-500/20 to-cyan-500/20 text-emerald-200">
+                        <Music className="h-6 w-6" aria-hidden="true" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-emerald-300">
+                          {folder.name}
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300 tabular-nums">
+                          <span>
+                            {folder.audioCount} {folder.audioCount === 1 ? 'track' : 'tracks'}
+                          </span>
+                          <span>· {formatFileSize(folder.totalSizeBytes)}</span>
+                          {folder.totalDurationSec > 0 && (
+                            <span>· {formatDuration(folder.totalDurationSec)}</span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingFolderName(folder.name);
+                        setFolderRenameInput(folder.name);
+                        setConfirmFolderDelete(false);
+                      }}
+                      aria-label={`Edit music folder ${folder.name}`}
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-slate-300 transition-colors hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMusicFolder(folder.name)}
+                      aria-label={`Open music folder ${folder.name}`}
+                      className="flex h-9 w-8 shrink-0 items-center justify-center text-slate-400 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white cursor-pointer"
+                    >
+                      <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
                 ))}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-3">
+                  {activeMusicFolderItems.map((item) => (
+                    <MediaCard
+                      key={item.id}
+                      item={item}
+                      viewMode="list"
+                      selectionMode={selectionMode}
+                      isSelected={selectedIds.has(item.id)}
+                      onToggleSelect={handleToggleSelectItem}
+                      onPlay={handlePlayItem}
+                      onToggleVault={handleToggleVault}
+                      onEdit={setEditingItem}
+                      onDelete={(id) => handleDeleteFiles([id])}
+                    />
+                  ))}
+                </div>
+
+                {/* Bottom-placed Music Folder Navigation & Edit Controls */}
+                <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMusicFolder(null)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.14] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                    All Music Folders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFolderName(selectedMusicFolder);
+                      setFolderRenameInput(selectedMusicFolder);
+                      setConfirmFolderDelete(false);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    Edit Folder
+                  </button>
+                </div>
               </div>
             )}
 
@@ -1162,7 +1269,10 @@ export default function App() {
                   type="button"
                   role="tab"
                   aria-selected={musicSubTab === 'spotify'}
-                  onClick={() => setMusicSubTab('spotify')}
+                  onClick={() => {
+                    setMusicSubTab('spotify');
+                    setSelectedMusicFolder(null);
+                  }}
                   className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     musicSubTab === 'spotify'
                       ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
@@ -1176,7 +1286,10 @@ export default function App() {
                   type="button"
                   role="tab"
                   aria-selected={musicSubTab === 'local'}
-                  onClick={() => setMusicSubTab('local')}
+                  onClick={() => {
+                    setMusicSubTab('local');
+                    setSelectedMusicFolder(null);
+                  }}
                   className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     musicSubTab === 'local'
                       ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
@@ -1184,7 +1297,7 @@ export default function App() {
                   }`}
                 >
                   <Music className="h-3.5 w-3.5" aria-hidden="true" />
-                  Local Audio ({visibleMusic.length})
+                  Local Audio ({musicFolderGroups.length} folders)
                 </button>
               </div>
             </div>

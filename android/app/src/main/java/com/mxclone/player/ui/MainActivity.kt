@@ -62,9 +62,10 @@ class MainActivity : AppCompatActivity() {
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
     private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Videos, 2 = Music, 3 = Vault
-    private var musicSubMode: Int = 1 // 0 = Local Audio, 1 = Inbuilt Spotify Web
+    private var musicSubMode: Int = 0 // 0 = Local Audio (folder-wise), 1 = Inbuilt Spotify Web
     private var spotifyLoadedOnce: Boolean = false
     private var selectedFolder: String? = null
+    private var selectedMusicFolder: String? = null
     private var vaultUnlocked: Boolean = false
     private var vaultPinBuffer: String = ""
     private var searchQuery: String = ""
@@ -200,7 +201,11 @@ class MainActivity : AppCompatActivity() {
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayer(item.uri, item.title) },
             onFolderClick = { bucket ->
-                selectedFolder = bucket.name
+                if (currentTabIndex == 2 && musicSubMode == 0) {
+                    selectedMusicFolder = bucket.name
+                } else {
+                    selectedFolder = bucket.name
+                }
                 renderTab()
             },
             onEditMediaClick = { item -> showFileEditBottomSheet(item) },
@@ -284,27 +289,45 @@ class MainActivity : AppCompatActivity() {
         binding.btnGrantPermission.setOnClickListener { requestFullStorageAccess() }
 
         binding.btnBackFolder.setOnClickListener {
-            selectedFolder = null
+            if (currentTabIndex == 2 && musicSubMode == 0) {
+                selectedMusicFolder = null
+            } else {
+                selectedFolder = null
+            }
             renderTab()
         }
 
         binding.btnEditFolder.setOnClickListener {
-            val folderName = selectedFolder ?: return@setOnClickListener
-            val items = allVideos.filter { !it.isPrivate && it.folderName == folderName }
-            val bucket = FolderBucket(
-                name = folderName,
-                count = items.size,
-                videoCount = items.size,
-                audioCount = 0,
-                totalSizeBytes = items.sumOf { it.sizeBytes }
-            )
-            showFolderEditDialog(bucket)
+            if (currentTabIndex == 2 && musicSubMode == 0) {
+                val folderName = selectedMusicFolder ?: return@setOnClickListener
+                val items = allAudio.filter { !it.isPrivate && it.folderName == folderName }
+                val bucket = FolderBucket(
+                    name = folderName,
+                    count = items.size,
+                    videoCount = 0,
+                    audioCount = items.size,
+                    totalSizeBytes = items.sumOf { it.sizeBytes }
+                )
+                showFolderEditDialog(bucket)
+            } else {
+                val folderName = selectedFolder ?: return@setOnClickListener
+                val items = allVideos.filter { !it.isPrivate && it.folderName == folderName }
+                val bucket = FolderBucket(
+                    name = folderName,
+                    count = items.size,
+                    videoCount = items.size,
+                    audioCount = 0,
+                    totalSizeBytes = items.sumOf { it.sizeBytes }
+                )
+                showFolderEditDialog(bucket)
+            }
         }
 
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 currentTabIndex = tab.position
                 selectedFolder = null
+                selectedMusicFolder = null
                 closeDrawers()
                 if (currentTabIndex != 3) {
                     vaultPinBuffer = ""
@@ -324,10 +347,12 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnMusicSpotify.setOnClickListener {
             musicSubMode = 1
+            selectedMusicFolder = null
             renderTab()
         }
         binding.btnMusicLocal.setOnClickListener {
             musicSubMode = 0
+            selectedMusicFolder = null
             renderTab()
         }
         binding.btnSpotifyHome.setOnClickListener {
@@ -350,6 +375,9 @@ class MainActivity : AppCompatActivity() {
                     binding.spotifyWebView.goBack()
                 } else if (currentTabIndex == 0 && selectedFolder != null) {
                     selectedFolder = null
+                    renderTab()
+                } else if (currentTabIndex == 2 && musicSubMode == 0 && selectedMusicFolder != null) {
+                    selectedMusicFolder = null
                     renderTab()
                 } else {
                     isEnabled = false
@@ -573,6 +601,12 @@ class MainActivity : AppCompatActivity() {
                     selectedFolder = null
                 }
             }
+            if (selectedMusicFolder != null) {
+                val stillExists = audio.any { !it.isPrivate && it.folderName == selectedMusicFolder }
+                if (!stillExists) {
+                    selectedMusicFolder = null
+                }
+            }
             renderTab()
             if (showToast) {
                 val folders = MediaScanner.groupByFolder(videos).size
@@ -593,9 +627,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderTab() {
-        val isFolderInside = currentTabIndex == 0 && selectedFolder != null
+        val isVideoFolderInside = currentTabIndex == 0 && selectedFolder != null
+        val isMusicFolderInside = currentTabIndex == 2 && musicSubMode == 0 && selectedMusicFolder != null
+        val isFolderInside = isVideoFolderInside || isMusicFolderInside
         binding.folderBreadcrumbBar.visibility = if (isFolderInside) View.VISIBLE else View.GONE
-        binding.tvCurrentFolder.text = selectedFolder ?: ""
+        binding.tvCurrentFolder.text = if (isMusicFolderInside) selectedMusicFolder ?: "" else selectedFolder ?: ""
 
         val isMusicTab = currentTabIndex == 2
         binding.musicSubBar.visibility = if (isMusicTab) View.VISIBLE else View.GONE
@@ -632,8 +668,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             1 -> binding.tvSectionTitle.text = "All Videos"
-            2 -> binding.tvSectionTitle.text =
-                if (musicSubMode == 1) "Spotify Web" else "Local Music"
+            2 -> binding.tvSectionTitle.text = when {
+                musicSubMode == 1 -> "Spotify Web"
+                selectedMusicFolder != null -> selectedMusicFolder
+                else -> "Music Folders"
+            }
             3 -> binding.tvSectionTitle.text =
                 if (vaultUnlocked) "Private Vault" else "Vault Locked"
         }
@@ -691,9 +730,25 @@ class MainActivity : AppCompatActivity() {
                 items.map { LibraryRow.MediaRow(it) }
             }
             2 -> {
-                val items = sortMediaList(allAudio.filter { !it.isPrivate && matchesSearch(it) })
-                binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "track" else "tracks"}"
-                items.map { LibraryRow.MediaRow(it) }
+                val folder = selectedMusicFolder
+                if (folder == null) {
+                    val buckets = MediaScanner.groupByFolder(emptyList(), allAudio)
+                        .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
+                        .let { list ->
+                            when (sortMode) {
+                                "size" -> list.sortedByDescending { it.totalSizeBytes }
+                                else -> list.sortedBy { it.name.lowercase() }
+                            }
+                        }
+                    binding.tvSectionCount.text = "${buckets.size} ${if (buckets.size == 1) "folder" else "folders"}"
+                    buckets.map { LibraryRow.FolderRow(it) }
+                } else {
+                    val items = sortMediaList(
+                        allAudio.filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
+                    )
+                    binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "track" else "tracks"}"
+                    items.map { LibraryRow.MediaRow(it) }
+                }
             }
             3 -> {
                 val vaultItems = sortMediaList(
@@ -965,7 +1020,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showFolderEditDialog(bucket: FolderBucket) {
-        val options = arrayOf("Rename Folder", "Delete All Videos in Folder")
+        val deleteLabel = if (bucket.videoCount == 0) "Delete All Tracks in Folder" else "Delete All Files in Folder"
+        val options = arrayOf("Rename Folder", deleteLabel)
         AlertDialog.Builder(this)
             .setTitle(bucket.name)
             .setItems(options) { _, which ->
@@ -993,10 +1049,14 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Folder name cannot be empty", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val items = allVideos.filter { !it.isPrivate && it.folderName == bucket.name }
+                val sourcePool = if (currentTabIndex == 2) allAudio else allVideos
+                val items = sourcePool.filter { !it.isPrivate && it.folderName == bucket.name }
                 items.forEach { MediaScanner.setCustomFolder(this, it.uri, newName) }
                 if (selectedFolder == bucket.name) {
                     selectedFolder = newName
+                }
+                if (selectedMusicFolder == bucket.name) {
+                    selectedMusicFolder = newName
                 }
                 Toast.makeText(this, "Folder renamed to \"$newName\"", Toast.LENGTH_SHORT).show()
                 loadLibraryAsync()
@@ -1006,7 +1066,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteFolder(bucket: FolderBucket) {
-        val folderItems = allVideos.filter { !it.isPrivate && it.folderName == bucket.name }
+        val sourcePool = if (currentTabIndex == 2) allAudio else allVideos
+        val folderItems = sourcePool.filter { !it.isPrivate && it.folderName == bucket.name }
         if (folderItems.isEmpty()) return
 
         AlertDialog.Builder(this)

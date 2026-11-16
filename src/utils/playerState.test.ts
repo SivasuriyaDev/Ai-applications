@@ -23,6 +23,7 @@ import {
   moveMediaItemsToFolder,
   renameFolderGroup,
   renameMediaItem,
+  resolveDragGestureMode,
   setVaultStateForItems,
   sortMediaItems,
   validatePinCode,
@@ -96,6 +97,11 @@ test('computes gesture brightness, 200% HW+ volume boost, and seek scrub', () =>
 
   const seekForward = computeSeekFromDrag(20, 200, 1000, 120);
   assert.ok(seekForward > 20 && seekForward <= 120);
+
+  assert.equal(resolveDragGestureMode(5, 8, 100, 0, 1000, 12), 'undecided');
+  assert.equal(resolveDragGestureMode(40, 10, 500, 0, 1000, 12), 'seek');
+  assert.equal(resolveDragGestureMode(4, -30, 200, 0, 1000, 12), 'brightness');
+  assert.equal(resolveDragGestureMode(4, -30, 800, 0, 1000, 12), 'volume');
 });
 
 test('evaluates A-B repeat, 10-band EQ, speed steps, and aspect cycling', () => {
@@ -347,10 +353,18 @@ test('extracts HTML5 video sources, OpenGraph tags, JSON-LD, escaped JS URLs, an
 
   assert.deepEqual(inferStreamFormat('https://cdn.example.com/live/index.m3u8'), {
     kind: 'hls',
-    formatLabel: 'HLS -> MP4',
+    formatLabel: 'HLS -> MP4 (FFmpeg)',
+    isDirectDownload: true,
+  });
+  assert.deepEqual(inferStreamFormat('https://cdn.example.com/dash/manifest.mpd'), {
+    kind: 'dash',
+    formatLabel: 'DASH -> MP4 (FFmpeg)',
     isDirectDownload: true,
   });
   assert.equal(sanitizeDownloadFilename('My Video: 4K! (2026)', 'mp4'), 'My_Video_4K_2026.mp4');
   assert.equal(sanitizeDownloadFilename('Stream Clip', 'hls'), 'Stream_Clip.mp4');
+  assert.equal(sanitizeDownloadFilename('Concert_Clip.mp4', 'mp4', 'mp3'), 'Concert_Clip.mp3');
+  assert.equal(sanitizeDownloadFilename('Live_Set', 'hls', 'm4a'), 'Live_Set.m4a');
 });
+
 
