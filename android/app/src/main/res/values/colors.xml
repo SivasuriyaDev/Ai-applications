@@ -1,13 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mx_bg">#090B10</color>
-    <color name="mx_surface">#11151E</color>
-    <color name="mx_surface_elevated">#171D2B</color>
-    <color name="mx_primary">#2563EB</color>
-    <color name="mx_primary_light">#60A5FA</color>
+    <color name="mx_bg">#060914</color>
+    <color name="mx_surface">#121830</color>
+    <color name="mx_surface_elevated">#1A2342</color>
+    <color name="mx_primary">#06B6D4</color>
+    <color name="mx_primary_light">#67E8F9</color>
+    <color name="mx_violet">#8B5CF6</color>
+    <color name="mx_fuchsia">#D946EF</color>
+    <color name="mx_emerald">#10B981</color>
+    <color name="mx_rose">#F43F5E</color>
+    <color name="mx_amber">#F59E0B</color>
+    <color name="mx_glass_stroke">#28FFFFFF</color>
+    <color name="mx_glass_fill">#18FFFFFF</color>
     <color name="mx_text_primary">#F8FAFC</color>
     <color name="mx_text_muted">#94A3B8</color>
-    <color name="mx_divider">#1F2737</color>
+    <color name="mx_divider">#24FFFFFF</color>
     <color name="mx_error">#F43F5E</color>
     <color name="black">#000000</color>
 </resources>

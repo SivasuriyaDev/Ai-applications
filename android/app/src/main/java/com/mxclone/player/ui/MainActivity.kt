@@ -3,6 +3,7 @@ package com.mxclone.player.ui
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
@@ -10,6 +11,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -26,6 +28,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -34,16 +37,22 @@ import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayout
 import com.mxclone.player.R
-import java.io.ByteArrayInputStream
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.DeleteOutcome
 import com.mxclone.player.data.MediaScanner
+import com.mxclone.player.data.RenameOutcome
 import com.mxclone.player.databinding.ActivityMainBinding
+import com.mxclone.player.databinding.BottomSheetFileEditBinding
+import com.mxclone.player.model.FolderBucket
+import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.model.MediaItemModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -59,6 +68,13 @@ class MainActivity : AppCompatActivity() {
     private var vaultUnlocked: Boolean = false
     private var vaultPinBuffer: String = ""
     private var searchQuery: String = ""
+    private var sortMode: String = "recent" // "recent" | "name" | "size"
+    private var activeDrawer: String? = null // "tools" | "add" | null
+
+    private var pendingDeleteItems: List<MediaItemModel> = emptyList()
+    private var pendingRenameItem: MediaItemModel? = null
+    private var pendingRenameTargetTitle: String? = null
+    private var pendingRenameFolderName: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -67,9 +83,7 @@ class MainActivity : AppCompatActivity() {
             currentTabIndex = 0
             binding.tabLayout.getTabAt(0)?.select()
             loadLibraryAsync(showToast = true)
-            if (!MediaScanner.hasFullAllFilesAccess()) {
-                binding.bannerFullStorage.visibility = View.VISIBLE
-            }
+            updateStorageBanner()
         } else {
             renderTab()
         }
@@ -101,6 +115,81 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val vaultImportLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            for (uri in uris) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: SecurityException) {
+                }
+            }
+            MediaScanner.addVaultImportedUris(this, uris)
+            Toast.makeText(
+                this,
+                "Added ${uris.size} file${if (uris.size == 1) "" else "s"} to Private Vault",
+                Toast.LENGTH_SHORT
+            ).show()
+            loadLibraryAsync()
+        }
+    }
+
+    private val deleteConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val items = pendingDeleteItems
+        pendingDeleteItems = emptyList()
+        if (result.resultCode == RESULT_OK && items.isNotEmpty()) {
+            for (item in items) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                    try {
+                        contentResolver.delete(item.uri, null, null)
+                    } catch (_: Exception) {
+                    }
+                }
+                MediaScanner.removeUriMetadata(this, item.uri)
+            }
+            val msg = if (items.size == 1) {
+                "Deleted \"${items.first().title}\""
+            } else {
+                "Deleted ${items.size} files"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            loadLibraryAsync()
+        }
+    }
+
+    private val writeConsentLauncher = registerForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        val item = pendingRenameItem
+        val targetTitle = pendingRenameTargetTitle
+        val targetFolder = pendingRenameFolderName
+        pendingRenameItem = null
+        pendingRenameTargetTitle = null
+        pendingRenameFolderName = null
+
+        if (result.resultCode == RESULT_OK && item != null && !targetTitle.isNullOrBlank()) {
+            try {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, targetTitle)
+                }
+                contentResolver.update(item.uri, values, null, null)
+            } catch (_: Exception) {
+            }
+            MediaScanner.setCustomTitle(this, item.uri, targetTitle)
+            if (!targetFolder.isNullOrBlank() && targetFolder != item.folderName) {
+                MediaScanner.setCustomFolder(this, item.uri, targetFolder)
+            }
+            Toast.makeText(this, "Renamed to \"$targetTitle\"", Toast.LENGTH_SHORT).show()
+            loadLibraryAsync()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val savedLang = AppPreferences.getAppLanguage(this)
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(savedLang))
@@ -114,15 +203,18 @@ class MainActivity : AppCompatActivity() {
                 selectedFolder = bucket.name
                 renderTab()
             },
+            onEditMediaClick = { item -> showFileEditBottomSheet(item) },
+            onEditFolderClick = { bucket -> showFolderEditDialog(bucket) },
             onVaultToggle = { item ->
                 val movedToPrivate = MediaScanner.togglePrivateUri(this, item.uri)
                 Toast.makeText(
                     this,
-                    if (movedToPrivate) "Moved to Private Vault" else "Removed from Private Vault",
+                    if (movedToPrivate) "Moved to Private Vault" else "Restored from Private Vault",
                     Toast.LENGTH_SHORT
                 ).show()
                 loadLibraryAsync()
-            }
+            },
+            onDeleteMediaClick = { item -> confirmAndDeleteMedia(item) }
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
@@ -132,20 +224,43 @@ class MainActivity : AppCompatActivity() {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 searchQuery = s?.toString()?.trim()?.lowercase() ?: ""
+                binding.btnClearSearch.visibility =
+                    if (searchQuery.isNotEmpty()) View.VISIBLE else View.GONE
                 renderTab()
             }
             override fun afterTextChanged(s: Editable?) {}
         })
 
-        binding.btnOpenFile.setOnClickListener {
-            filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+        binding.btnClearSearch.setOnClickListener {
+            binding.etSearch.setText("")
         }
 
+        binding.btnDockTools.setOnClickListener { toggleDrawer("tools") }
+        binding.btnDockAdd.setOnClickListener { toggleDrawer("add") }
+
+        binding.btnSortRecent.setOnClickListener { setSortMode("recent") }
+        binding.btnSortName.setOnClickListener { setSortMode("name") }
+        binding.btnSortSize.setOnClickListener { setSortMode("size") }
+
+        binding.btnScanStorage.setOnClickListener {
+            closeDrawers()
+            requestFullStorageAccess()
+        }
+
+        val openFileClick = View.OnClickListener {
+            closeDrawers()
+            filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+        }
+        binding.btnOpenFile.setOnClickListener(openFileClick)
+        binding.btnEmptyOpenFile.setOnClickListener(openFileClick)
+
         binding.btnDownloader.setOnClickListener {
+            closeDrawers()
             startActivity(Intent(this, DownloaderActivity::class.java))
         }
 
         binding.btnSettings.setOnClickListener {
+            closeDrawers()
             startActivity(Intent(this, SettingsActivity::class.java))
         }
 
@@ -161,17 +276,36 @@ class MainActivity : AppCompatActivity() {
             requestAllFilesAccessIntent()
         }
 
-        binding.btnStreamUrl.setOnClickListener { showStreamUrlDialog() }
+        binding.btnStreamUrl.setOnClickListener {
+            closeDrawers()
+            showStreamUrlDialog()
+        }
+
         binding.btnGrantPermission.setOnClickListener { requestFullStorageAccess() }
+
         binding.btnBackFolder.setOnClickListener {
             selectedFolder = null
             renderTab()
+        }
+
+        binding.btnEditFolder.setOnClickListener {
+            val folderName = selectedFolder ?: return@setOnClickListener
+            val items = allVideos.filter { !it.isPrivate && it.folderName == folderName }
+            val bucket = FolderBucket(
+                name = folderName,
+                count = items.size,
+                videoCount = items.size,
+                audioCount = 0,
+                totalSizeBytes = items.sumOf { it.sizeBytes }
+            )
+            showFolderEditDialog(bucket)
         }
 
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
                 currentTabIndex = tab.position
                 selectedFolder = null
+                closeDrawers()
                 if (currentTabIndex != 3) {
                     vaultPinBuffer = ""
                     updatePinDots()
@@ -181,6 +315,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
+                closeDrawers()
                 if (tab.position == 3 && !vaultUnlocked) {
                     renderTab()
                 }
@@ -202,11 +337,16 @@ class MainActivity : AppCompatActivity() {
             binding.spotifyWebView.reload()
         }
 
-        setupVaultKeypad()
+        setupVaultControls()
         setupSpotifyWebView()
+        updateSortButtonsUi()
+        updateDrawerUi()
+
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (currentTabIndex == 2 && musicSubMode == 1 && binding.spotifyWebView.canGoBack()) {
+                if (activeDrawer != null) {
+                    closeDrawers()
+                } else if (currentTabIndex == 2 && musicSubMode == 1 && binding.spotifyWebView.canGoBack()) {
                     binding.spotifyWebView.goBack()
                 } else if (currentTabIndex == 0 && selectedFolder != null) {
                     selectedFolder = null
@@ -223,6 +363,70 @@ class MainActivity : AppCompatActivity() {
             loadLibraryAsync()
         } else {
             requestFullStorageAccess()
+        }
+    }
+
+    private fun toggleDrawer(target: String) {
+        activeDrawer = if (activeDrawer == target) null else target
+        updateDrawerUi()
+    }
+
+    private fun closeDrawers() {
+        if (activeDrawer != null) {
+            activeDrawer = null
+            updateDrawerUi()
+        }
+    }
+
+    private fun updateDrawerUi() {
+        binding.drawerTools.visibility = if (activeDrawer == "tools") View.VISIBLE else View.GONE
+        binding.drawerAdd.visibility = if (activeDrawer == "add") View.VISIBLE else View.GONE
+
+        binding.btnDockTools.setBackgroundResource(
+            if (activeDrawer == "tools") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnDockTools.setColorFilter(
+            ContextCompat.getColor(
+                this,
+                if (activeDrawer == "tools") R.color.mx_text_primary else R.color.mx_primary_light
+            )
+        )
+        binding.btnDockAdd.setBackgroundResource(
+            if (activeDrawer == "add") R.drawable.bg_btn_gradient_rose else R.drawable.bg_btn_gradient_cyan
+        )
+    }
+
+    private fun setSortMode(mode: String) {
+        sortMode = mode
+        updateSortButtonsUi()
+        renderTab()
+    }
+
+    private fun updateSortButtonsUi() {
+        val activeColor = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
+
+        binding.btnSortRecent.setBackgroundResource(
+            if (sortMode == "recent") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnSortRecent.setTextColor(if (sortMode == "recent") activeColor else mutedColor)
+
+        binding.btnSortName.setBackgroundResource(
+            if (sortMode == "name") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnSortName.setTextColor(if (sortMode == "name") activeColor else mutedColor)
+
+        binding.btnSortSize.setBackgroundResource(
+            if (sortMode == "size") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnSortSize.setTextColor(if (sortMode == "size") activeColor else mutedColor)
+    }
+
+    private fun sortMediaList(items: List<MediaItemModel>): List<MediaItemModel> {
+        return when (sortMode) {
+            "name" -> items.sortedBy { it.title.lowercase() }
+            "size" -> items.sortedByDescending { it.sizeBytes }
+            else -> items.sortedByDescending { it.dateAddedSec }
         }
     }
 
@@ -308,8 +512,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStorageBanner() {
+        val showSpotify = currentTabIndex == 2 && musicSubMode == 1
+        val isLockedVault = currentTabIndex == 3 && !vaultUnlocked
         binding.bannerFullStorage.visibility =
-            if (!MediaScanner.hasFullAllFilesAccess()) View.VISIBLE else View.GONE
+            if (!showSpotify && !isLockedVault && !MediaScanner.hasFullAllFilesAccess()) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
     }
 
     private fun requiredPermissions(): Array<String> {
@@ -357,9 +567,15 @@ class MainActivity : AppCompatActivity() {
             }
             allVideos = videos
             allAudio = audio
+            if (selectedFolder != null) {
+                val stillExists = videos.any { !it.isPrivate && it.folderName == selectedFolder }
+                if (!stillExists) {
+                    selectedFolder = null
+                }
+            }
             renderTab()
             if (showToast) {
-                val folders = MediaScanner.groupByFolder(videos, audio).size
+                val folders = MediaScanner.groupByFolder(videos).size
                 Toast.makeText(
                     this@MainActivity,
                     "Auto-detected ${videos.size} videos in $folders folders & ${audio.size} audio files",
@@ -377,31 +593,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderTab() {
-        binding.folderBreadcrumbBar.visibility =
-            if (currentTabIndex == 0 && selectedFolder != null) View.VISIBLE else View.GONE
+        val isFolderInside = currentTabIndex == 0 && selectedFolder != null
+        binding.folderBreadcrumbBar.visibility = if (isFolderInside) View.VISIBLE else View.GONE
         binding.tvCurrentFolder.text = selectedFolder ?: ""
 
         val isMusicTab = currentTabIndex == 2
         binding.musicSubBar.visibility = if (isMusicTab) View.VISIBLE else View.GONE
 
         if (isMusicTab) {
-            val activeBg = ContextCompat.getColor(this, R.color.mx_primary)
+            val activeEmerald = ContextCompat.getColor(this, R.color.mx_emerald)
+            val activeCyan = ContextCompat.getColor(this, R.color.mx_primary)
             val inactiveBg = Color.TRANSPARENT
             binding.btnMusicSpotify.backgroundTintList =
-                ColorStateList.valueOf(if (musicSubMode == 1) activeBg else inactiveBg)
+                ColorStateList.valueOf(if (musicSubMode == 1) activeEmerald else inactiveBg)
             binding.btnMusicLocal.backgroundTintList =
-                ColorStateList.valueOf(if (musicSubMode == 0) activeBg else inactiveBg)
+                ColorStateList.valueOf(if (musicSubMode == 0) activeCyan else inactiveBg)
         }
 
         val showSpotify = isMusicTab && musicSubMode == 1
         val isLockedVault = currentTabIndex == 3 && !vaultUnlocked
-        binding.searchBarContainer.visibility = if (showSpotify || isLockedVault) View.GONE else View.VISIBLE
         binding.spotifyContainer.visibility = if (showSpotify) View.VISIBLE else View.GONE
         binding.vaultLockContainer.visibility = if (isLockedVault) View.VISIBLE else View.GONE
         binding.vaultUnlockedBar.visibility =
             if (currentTabIndex == 3 && vaultUnlocked) View.VISIBLE else View.GONE
 
+        if (isLockedVault) {
+            binding.btnResetVaultPin.visibility =
+                if (MediaScanner.getVaultPin(this) != "1234") View.VISIBLE else View.GONE
+        }
+
+        // Update read-only top header typography
+        when (currentTabIndex) {
+            0 -> {
+                if (selectedFolder != null) {
+                    binding.tvSectionTitle.text = selectedFolder
+                } else {
+                    binding.tvSectionTitle.text = "Auto-Detected Folders"
+                }
+            }
+            1 -> binding.tvSectionTitle.text = "All Videos"
+            2 -> binding.tvSectionTitle.text =
+                if (musicSubMode == 1) "Spotify Web" else "Local Music"
+            3 -> binding.tvSectionTitle.text =
+                if (vaultUnlocked) "Private Vault" else "Vault Locked"
+        }
+
         if (showSpotify) {
+            binding.tvSectionCount.text = "Web Stream"
             binding.bannerFullStorage.visibility = View.GONE
             binding.recyclerMedia.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
@@ -413,6 +651,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (isLockedVault) {
+            val privateTotal = (allVideos + allAudio).count { it.isPrivate }
+            binding.tvSectionCount.text = "$privateTotal hidden"
             binding.bannerFullStorage.visibility = View.GONE
             binding.recyclerMedia.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
@@ -425,24 +665,41 @@ class MainActivity : AppCompatActivity() {
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
             0 -> {
-                // Folders tab shows ONLY video folders and video files inside them
                 val folder = selectedFolder
                 if (folder == null) {
-                    MediaScanner.groupByFolder(allVideos)
+                    val buckets = MediaScanner.groupByFolder(allVideos)
                         .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
-                        .map { LibraryRow.FolderRow(it) }
+                        .let { list ->
+                            when (sortMode) {
+                                "size" -> list.sortedByDescending { it.totalSizeBytes }
+                                else -> list.sortedBy { it.name.lowercase() }
+                            }
+                        }
+                    binding.tvSectionCount.text = "${buckets.size} ${if (buckets.size == 1) "folder" else "folders"}"
+                    buckets.map { LibraryRow.FolderRow(it) }
                 } else {
-                    allVideos
-                        .filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
-                        .map { LibraryRow.MediaRow(it) }
+                    val items = sortMediaList(
+                        allVideos.filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
+                    )
+                    binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "video" else "videos"}"
+                    items.map { LibraryRow.MediaRow(it) }
                 }
             }
-            1 -> allVideos.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
-            2 -> allAudio.filter { !it.isPrivate && matchesSearch(it) }.map { LibraryRow.MediaRow(it) }
+            1 -> {
+                val items = sortMediaList(allVideos.filter { !it.isPrivate && matchesSearch(it) })
+                binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "video" else "videos"}"
+                items.map { LibraryRow.MediaRow(it) }
+            }
+            2 -> {
+                val items = sortMediaList(allAudio.filter { !it.isPrivate && matchesSearch(it) })
+                binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "track" else "tracks"}"
+                items.map { LibraryRow.MediaRow(it) }
+            }
             3 -> {
-                val vaultItems = (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }
-                binding.tvVaultSummary.text =
-                    "${vaultItems.size} Encrypted ${if (vaultItems.size == 1) "File" else "Files"}"
+                val vaultItems = sortMediaList(
+                    (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }
+                )
+                binding.tvSectionCount.text = "${vaultItems.size} hidden"
                 vaultItems.map { LibraryRow.MediaRow(it) }
             }
             else -> emptyList()
@@ -453,14 +710,15 @@ class MainActivity : AppCompatActivity() {
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
         binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 3) View.VISIBLE else View.GONE
+        binding.btnEmptyOpenFile.visibility = if (currentTabIndex == 3) View.GONE else View.VISIBLE
         binding.tvEmptyMessage.text = when {
-            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap the lock icon on any video or audio item to hide it securely here."
+            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or tap the lock icon on any video or track."
             missingPermission -> getString(R.string.empty_media)
-            else -> "No media files found in this view. Tap 'Scan' or grant All Files Access above."
+            else -> "No media files found in this view.\nTap \"+ Scan Folders\" in the bottom dock or pick a file."
         }
     }
 
-    private fun setupVaultKeypad() {
+    private fun setupVaultControls() {
         val digitButtons = listOf(
             binding.btnPin0 to "0",
             binding.btnPin1 to "1",
@@ -488,6 +746,21 @@ class MainActivity : AppCompatActivity() {
             binding.tvVaultPinError.visibility = View.INVISIBLE
             updatePinDots()
         }
+        binding.btnResetVaultPin.setOnClickListener {
+            AlertDialog.Builder(this)
+                .setTitle("Reset Vault PIN?")
+                .setMessage("This resets your Private Vault PIN back to the default 1234.")
+                .setPositiveButton("Reset to 1234") { _, _ ->
+                    MediaScanner.setVaultPin(this, "1234")
+                    vaultPinBuffer = ""
+                    binding.tvVaultPinError.visibility = View.INVISIBLE
+                    updatePinDots()
+                    binding.btnResetVaultPin.visibility = View.GONE
+                    Toast.makeText(this, "Vault PIN reset to 1234", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
         binding.btnLockVault.setOnClickListener {
             vaultUnlocked = false
             vaultPinBuffer = ""
@@ -495,6 +768,10 @@ class MainActivity : AppCompatActivity() {
             renderTab()
         }
         binding.btnChangeVaultPin.setOnClickListener { showChangePinDialog() }
+        binding.btnVaultImport.setOnClickListener {
+            vaultImportLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+        }
+        binding.btnVaultAddLib.setOnClickListener { showAddLibraryToVaultDialog() }
     }
 
     private fun appendVaultDigit(digit: String) {
@@ -553,6 +830,268 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showAddLibraryToVaultDialog() {
+        val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
+        if (publicItems.isEmpty()) {
+            Toast.makeText(this, "All detected media files are already in the Vault.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = publicItems.map { "${it.title} (${it.codec})" }.toTypedArray()
+        val checked = BooleanArray(publicItems.size)
+
+        AlertDialog.Builder(this)
+            .setTitle("Hide Files in Private Vault")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Hide Selected") { _, _ ->
+                var addedCount = 0
+                for (i in publicItems.indices) {
+                    if (checked[i]) {
+                        MediaScanner.setUriPrivate(this, publicItems[i].uri, true)
+                        addedCount++
+                    }
+                }
+                if (addedCount > 0) {
+                    Toast.makeText(
+                        this,
+                        "Moved $addedCount file${if (addedCount == 1) "" else "s"} to Private Vault",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    loadLibraryAsync()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showFileEditBottomSheet(item: MediaItemModel) {
+        val sheetBinding = BottomSheetFileEditBinding.inflate(layoutInflater)
+        val dialog = BottomSheetDialog(this)
+        dialog.setContentView(sheetBinding.root)
+        dialog.setOnShowListener {
+            val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            bottomSheet?.setBackgroundColor(Color.TRANSPARENT)
+        }
+
+        sheetBinding.ivSheetTypeIcon.setImageResource(
+            if (item.isAudio) R.drawable.ic_music else R.drawable.ic_video
+        )
+        sheetBinding.ivSheetTypeIcon.setColorFilter(
+            ContextCompat.getColor(
+                this,
+                if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+            )
+        )
+        val dur = if (item.durationMs > 0) "${MediaFormatter.formatDuration(item.durationMs)} · " else ""
+        sheetBinding.tvSheetMeta.text =
+            "${item.codec} · $dur${MediaFormatter.formatSize(item.sizeBytes)}"
+
+        sheetBinding.etSheetRename.setText(item.title)
+        sheetBinding.etSheetRename.setSelection(item.title.length)
+        sheetBinding.etSheetFolder.setText(item.folderName)
+
+        sheetBinding.btnSheetVault.text =
+            if (item.isPrivate) "Unhide from Vault" else "Move to Vault"
+
+        sheetBinding.btnSheetSave.setOnClickListener {
+            val newTitle = sheetBinding.etSheetRename.text.toString().trim()
+            val newFolder = sheetBinding.etSheetFolder.text.toString().trim()
+            if (newTitle.isEmpty()) {
+                Toast.makeText(this, "File name cannot be empty", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+
+            var targetUri = item.uri
+            var didAnything = false
+
+            if (newTitle != item.title) {
+                when (val outcome = MediaScanner.renameMediaItem(this, item, newTitle)) {
+                    is RenameOutcome.Renamed -> {
+                        targetUri = outcome.updatedUri ?: item.uri
+                        didAnything = true
+                    }
+                    is RenameOutcome.RequiresUserConsent -> {
+                        pendingRenameItem = item
+                        pendingRenameTargetTitle = outcome.targetTitle
+                        pendingRenameFolderName = if (newFolder.isNotEmpty() && newFolder != item.folderName) newFolder else null
+                        dialog.dismiss()
+                        writeConsentLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.intentSender).build()
+                        )
+                        return@setOnClickListener
+                    }
+                    is RenameOutcome.Failed -> {
+                        Toast.makeText(this, outcome.reason, Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
+                }
+            }
+
+            if (newFolder.isNotEmpty() && newFolder != item.folderName) {
+                MediaScanner.setCustomFolder(this, targetUri, newFolder)
+                didAnything = true
+            }
+
+            dialog.dismiss()
+            if (didAnything) {
+                Toast.makeText(this, "File updated", Toast.LENGTH_SHORT).show()
+                loadLibraryAsync()
+            }
+        }
+
+        sheetBinding.btnSheetPlay.setOnClickListener {
+            dialog.dismiss()
+            launchPlayer(item.uri, item.title)
+        }
+
+        sheetBinding.btnSheetVault.setOnClickListener {
+            val movedToPrivate = MediaScanner.togglePrivateUri(this, item.uri)
+            dialog.dismiss()
+            Toast.makeText(
+                this,
+                if (movedToPrivate) "Moved to Private Vault" else "Restored from Private Vault",
+                Toast.LENGTH_SHORT
+            ).show()
+            loadLibraryAsync()
+        }
+
+        sheetBinding.btnSheetDelete.setOnClickListener {
+            dialog.dismiss()
+            confirmAndDeleteMedia(item)
+        }
+
+        dialog.show()
+    }
+
+    private fun showFolderEditDialog(bucket: FolderBucket) {
+        val options = arrayOf("Rename Folder", "Delete All Videos in Folder")
+        AlertDialog.Builder(this)
+            .setTitle(bucket.name)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showRenameFolderDialog(bucket)
+                    1 -> confirmDeleteFolder(bucket)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showRenameFolderDialog(bucket: FolderBucket) {
+        val input = EditText(this).apply {
+            setText(bucket.name)
+            setSelection(bucket.name.length)
+            hint = "New folder name"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Rename Folder")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ ->
+                val newName = input.text.toString().trim()
+                if (newName.isEmpty()) {
+                    Toast.makeText(this, "Folder name cannot be empty", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val items = allVideos.filter { !it.isPrivate && it.folderName == bucket.name }
+                items.forEach { MediaScanner.setCustomFolder(this, it.uri, newName) }
+                if (selectedFolder == bucket.name) {
+                    selectedFolder = newName
+                }
+                Toast.makeText(this, "Folder renamed to \"$newName\"", Toast.LENGTH_SHORT).show()
+                loadLibraryAsync()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmDeleteFolder(bucket: FolderBucket) {
+        val folderItems = allVideos.filter { !it.isPrivate && it.folderName == bucket.name }
+        if (folderItems.isEmpty()) return
+
+        AlertDialog.Builder(this)
+            .setTitle("Delete Folder Contents?")
+            .setMessage("Delete ${folderItems.size} file${if (folderItems.size == 1) "" else "s"} in \"${bucket.name}\"? This cannot be undone.")
+            .setPositiveButton("Delete All") { _, _ ->
+                deleteMultipleMedia(folderItems)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun confirmAndDeleteMedia(item: MediaItemModel) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete File?")
+            .setMessage("Delete \"${item.title}\" permanently from device storage?")
+            .setPositiveButton("Delete") { _, _ ->
+                when (val outcome = MediaScanner.deleteMediaItem(this, item)) {
+                    is DeleteOutcome.Deleted -> {
+                        Toast.makeText(this, "Deleted \"${item.title}\"", Toast.LENGTH_SHORT).show()
+                        loadLibraryAsync()
+                    }
+                    is DeleteOutcome.RequiresUserConsent -> {
+                        pendingDeleteItems = listOf(item)
+                        deleteConsentLauncher.launch(
+                            IntentSenderRequest.Builder(outcome.intentSender).build()
+                        )
+                    }
+                    is DeleteOutcome.Failed -> {
+                        Toast.makeText(this, outcome.reason, Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun deleteMultipleMedia(items: List<MediaItemModel>) {
+        var deletedDirectly = 0
+        val needsConsent = mutableListOf<MediaItemModel>()
+        var firstConsentSender: android.content.IntentSender? = null
+
+        for (item in items) {
+            when (val outcome = MediaScanner.deleteMediaItem(this, item)) {
+                is DeleteOutcome.Deleted -> deletedDirectly++
+                is DeleteOutcome.RequiresUserConsent -> {
+                    needsConsent.add(item)
+                    if (firstConsentSender == null) {
+                        firstConsentSender = outcome.intentSender
+                    }
+                }
+                is DeleteOutcome.Failed -> Unit
+            }
+        }
+
+        if (needsConsent.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val mediaStoreUris = needsConsent.map { it.uri }
+                try {
+                    val pending = MediaStore.createDeleteRequest(contentResolver, mediaStoreUris)
+                    pendingDeleteItems = needsConsent
+                    deleteConsentLauncher.launch(
+                        IntentSenderRequest.Builder(pending.intentSender).build()
+                    )
+                    return
+                } catch (_: Exception) {
+                }
+            }
+            if (firstConsentSender != null) {
+                pendingDeleteItems = listOf(needsConsent.first())
+                deleteConsentLauncher.launch(
+                    IntentSenderRequest.Builder(firstConsentSender).build()
+                )
+                return
+            }
+        }
+
+        if (deletedDirectly > 0) {
+            Toast.makeText(this, "Deleted $deletedDirectly file(s)", Toast.LENGTH_SHORT).show()
+            loadLibraryAsync()
+        } else {
+            Toast.makeText(this, "Storage permission required to delete files.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     private fun showStreamUrlDialog() {
         val input = EditText(this).apply {
             hint = "https://... (.mp4, .m3u8, .mpd, .flac, .mp3)"
@@ -564,7 +1103,10 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Play") { _, _ ->
                 val rawUrl = input.text.toString().trim()
                 if (rawUrl.isNotEmpty()) {
-                    launchPlayer(Uri.parse(rawUrl), rawUrl.substringAfterLast('/').ifEmpty { "Network Stream" })
+                    launchPlayer(
+                        Uri.parse(rawUrl),
+                        rawUrl.substringAfterLast('/').ifEmpty { "Network Stream" }
+                    )
                 }
             }
             .setNegativeButton("Cancel", null)

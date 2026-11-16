@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Deep obsidian-indigo base -->
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#060914" />
+        </shape>
+    </item>
+    <!-- Top-left cyan ambient bloom -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.12"
+                android:centerY="0.10"
+                android:gradientRadius="480dp"
+                android:startColor="#3306B6D4"
+                android:endColor="#00060914" />
+        </shape>
+    </item>
+    <!-- Top-right fuchsia ambient bloom -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.90"
+                android:centerY="0.18"
+                android:gradientRadius="460dp"
+                android:startColor="#30D946EF"
+                android:endColor="#00060914" />
+        </shape>
+    </item>
+    <!-- Bottom-left violet ambient bloom -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.28"
+                android:centerY="0.82"
+                android:gradientRadius="440dp"
+                android:startColor="#2E7C3AED"
+                android:endColor="#00060914" />
+        </shape>
+    </item>
+    <!-- Bottom-right emerald ambient bloom -->
+    <item>
+        <shape android:shape="rectangle">
+            <gradient
+                android:type="radial"
+                android:centerX="0.82"
+                android:centerY="0.88"
+                android:gradientRadius="400dp"
+                android:startColor="#2410B981"
+                android:endColor="#00060914" />
+        </shape>
+    </item>
+</layer-list>

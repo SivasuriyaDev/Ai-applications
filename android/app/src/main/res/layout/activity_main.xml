@@ -4,324 +4,57 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:animateLayoutChanges="true"
-    android:background="@color/mx_bg"
+    android:background="@drawable/bg_glass_root"
     android:orientation="vertical">
 
-    <!-- Refined MX Studio Top Header -->
+    <!-- Pure Read-Only Top Title Header (ZERO buttons, inputs, or options at the top) -->
     <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="62dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp">
-
-        <ImageView
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="@drawable/bg_vault_icon_badge"
-            android:contentDescription="@string/app_name"
-            android:padding="7dp"
-            android:src="@drawable/ic_play"
-            app:tint="@color/mx_primary_light" />
-
-        <TextView
-            android:id="@+id/tvAppTitle"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="11dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:letterSpacing="-0.02"
-            android:maxLines="1"
-            android:text="@string/app_name"
-            android:textColor="@color/mx_text_primary"
-            android:textSize="20sp"
-            android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/btnDownloader"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="@string/action_video_downloader"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_download"
-            app:tint="@color/mx_primary_light" />
-
-        <ImageButton
-            android:id="@+id/btnRescan"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="Scan Storage"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_refresh"
-            app:tint="@color/mx_text_primary" />
-
-        <ImageButton
-            android:id="@+id/btnStreamUrl"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="@string/action_open_stream"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_globe"
-            app:tint="@color/mx_text_primary" />
-
-        <ImageButton
-            android:id="@+id/btnOpenFile"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="@string/action_pick_file"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_file_open"
-            app:tint="@color/mx_primary_light" />
-
-        <ImageButton
-            android:id="@+id/btnSettings"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="Settings"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_settings"
-            app:tint="@color/mx_text_primary" />
-    </LinearLayout>
-
-    <!-- Sleek Obsidian Search Bar -->
-    <LinearLayout
-        android:id="@+id/searchBarContainer"
-        android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_search_rounded"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="14dp">
-
-        <ImageView
-            android:layout_width="18dp"
-            android:layout_height="18dp"
-            android:contentDescription="Search"
-            android:src="@drawable/ic_search"
-            app:tint="@color/mx_text_muted" />
-
-        <EditText
-            android:id="@+id/etSearch"
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:background="@android:color/transparent"
-            android:hint="Search video folders, codecs..."
-            android:imeOptions="actionSearch"
-            android:inputType="text"
-            android:singleLine="true"
-            android:textColor="@color/mx_text_primary"
-            android:textColorHint="@color/mx_text_muted"
-            android:textSize="13sp" />
-    </LinearLayout>
-
-    <!-- All-Files Full Storage Access Prompt Banner -->
-    <LinearLayout
-        android:id="@+id/bannerFullStorage"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_banner_rounded"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="12dp"
-        android:visibility="gone">
+        android:paddingHorizontal="18dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="10dp">
 
-        <ImageView
-            android:layout_width="22dp"
-            android:layout_height="22dp"
-            android:contentDescription="Storage Access"
-            android:src="@drawable/ic_folder"
-            app:tint="@color/mx_primary_light" />
-
-        <TextView
-            android:id="@+id/tvStorageBanner"
+        <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
             android:layout_weight="1"
-            android:text="Allow Full Storage Access to auto-detect every video folder."
-            android:textColor="@color/mx_text_primary"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="0.14"
+                android:text="MX STUDIO"
+                android:textColor="@color/mx_primary_light"
+                android:textSize="10.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvSectionTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:ellipsize="end"
+                android:letterSpacing="-0.02"
+                android:maxLines="1"
+                android:text="Auto-Detected Folders"
+                android:textColor="@color/mx_text_primary"
+                android:textSize="21sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvSectionCount"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:fontFamily="monospace"
+            android:text="0 folders"
+            android:textColor="@color/mx_text_muted"
             android:textSize="12sp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnAllowAllFiles"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginStart="8dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="14dp"
-            android:text="Allow"
-            android:textSize="12sp"
-            app:backgroundTint="@color/mx_primary"
-            app:cornerRadius="10dp" />
-    </LinearLayout>
-
-    <!-- Unlocked Private Vault Action Bar -->
-    <LinearLayout
-        android:id="@+id/vaultUnlockedBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_banner_rounded"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="14dp"
-        android:paddingVertical="10dp"
-        android:visibility="gone">
-
-        <ImageView
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:contentDescription="Unlocked Vault"
-            android:src="@drawable/ic_lock_open"
-            app:tint="@color/mx_primary_light" />
-
-        <TextView
-            android:id="@+id/tvVaultSummary"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:text="Private Vault Unlocked"
-            android:textColor="@color/mx_text_primary"
-            android:textSize="13sp"
-            android:textStyle="bold" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnChangeVaultPin"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="PIN"
-            android:textColor="@color/mx_text_primary"
-            android:textSize="11sp"
-            app:cornerRadius="9dp"
-            app:strokeColor="@color/mx_divider" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnLockVault"
-            android:layout_width="wrap_content"
-            android:layout_height="34dp"
-            android:layout_marginStart="6dp"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
-            android:text="Lock"
-            android:textSize="11sp"
-            app:backgroundTint="@color/mx_primary"
-            app:cornerRadius="9dp"
-            app:icon="@drawable/ic_lock"
-            app:iconSize="13dp" />
-    </LinearLayout>
-
-    <!-- Music Tab Switcher: Spotify Web vs Local Audio -->
-    <LinearLayout
-        android:id="@+id/musicSubBar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_card_rounded"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:padding="4dp"
-        android:visibility="gone">
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnMusicSpotify"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="Spotify Web"
-            android:textSize="12sp"
-            app:backgroundTint="@color/mx_primary"
-            app:cornerRadius="11dp"
-            app:icon="@drawable/ic_music"
-            app:iconSize="16dp" />
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnMusicLocal"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="0dp"
-            android:layout_height="38dp"
-            android:layout_weight="1"
-            android:insetTop="0dp"
-            android:insetBottom="0dp"
-            android:text="Local Audio"
-            android:textColor="@color/mx_text_primary"
-            android:textSize="12sp"
-            app:cornerRadius="11dp"
-            app:icon="@drawable/ic_audiotrack"
-            app:iconSize="16dp"
-            app:iconTint="@color/mx_text_primary" />
-    </LinearLayout>
-
-    <!-- Folder Breadcrumb Navigation -->
-    <LinearLayout
-        android:id="@+id/folderBreadcrumbBar"
-        android:layout_width="match_parent"
-        android:layout_height="46dp"
-        android:layout_marginHorizontal="16dp"
-        android:layout_marginBottom="10dp"
-        android:background="@drawable/bg_card_rounded"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:visibility="gone">
-
-        <ImageButton
-            android:id="@+id/btnBackFolder"
-            android:layout_width="34dp"
-            android:layout_height="34dp"
-            android:background="@android:color/transparent"
-            android:contentDescription="Back to folders"
-            android:padding="6dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_back"
-            app:tint="@color/mx_primary_light" />
-
-        <TextView
-            android:id="@+id/tvCurrentFolder"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:textColor="@color/mx_text_primary"
-            android:textSize="14sp"
-            android:textStyle="bold" />
     </LinearLayout>
 
     <!-- Main Content Viewport -->
@@ -335,11 +68,11 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:clipToPadding="false"
-            android:paddingHorizontal="16dp"
-            android:paddingTop="2dp"
+            android:paddingHorizontal="14dp"
+            android:paddingTop="4dp"
             android:paddingBottom="14dp" />
 
-        <!-- Sleek In-Screen Private Vault PIN Keypad Lock Screen -->
+        <!-- Glassmorphic Private Vault PIN Keypad Lock Screen -->
         <ScrollView
             android:id="@+id/vaultLockContainer"
             android:layout_width="match_parent"
@@ -352,277 +85,308 @@
                 android:layout_height="wrap_content"
                 android:gravity="center"
                 android:orientation="vertical"
-                android:paddingHorizontal="28dp"
-                android:paddingVertical="20dp">
+                android:paddingHorizontal="20dp"
+                android:paddingVertical="16dp">
 
-                <ImageView
-                    android:layout_width="60dp"
-                    android:layout_height="60dp"
-                    android:background="@drawable/bg_vault_icon_badge"
-                    android:contentDescription="Private Vault"
-                    android:padding="15dp"
-                    android:src="@drawable/ic_lock"
-                    app:tint="@color/mx_primary_light" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="16dp"
-                    android:letterSpacing="-0.02"
-                    android:text="Private Vault"
-                    android:textColor="@color/mx_text_primary"
-                    android:textSize="21sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Enter 4-digit PIN · Default 1234"
-                    android:textColor="@color/mx_text_muted"
-                    android:textSize="12sp" />
-
-                <!-- Animated 4-dot PIN State Row -->
                 <LinearLayout
-                    android:id="@+id/vaultDotsRow"
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp"
+                    android:background="@drawable/bg_card_rounded"
                     android:gravity="center"
-                    android:orientation="horizontal">
+                    android:orientation="vertical"
+                    android:paddingHorizontal="20dp"
+                    android:paddingVertical="24dp">
 
-                    <View
-                        android:id="@+id/pinDot1"
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:layout_marginHorizontal="9dp"
-                        android:background="@drawable/bg_pin_dot_empty" />
-
-                    <View
-                        android:id="@+id/pinDot2"
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:layout_marginHorizontal="9dp"
-                        android:background="@drawable/bg_pin_dot_empty" />
-
-                    <View
-                        android:id="@+id/pinDot3"
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:layout_marginHorizontal="9dp"
-                        android:background="@drawable/bg_pin_dot_empty" />
-
-                    <View
-                        android:id="@+id/pinDot4"
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:layout_marginHorizontal="9dp"
-                        android:background="@drawable/bg_pin_dot_empty" />
-                </LinearLayout>
-
-                <TextView
-                    android:id="@+id/tvVaultPinError"
-                    android:layout_width="wrap_content"
-                    android:layout_height="20dp"
-                    android:layout_marginTop="8dp"
-                    android:gravity="center"
-                    android:textColor="@color/mx_error"
-                    android:textSize="12sp"
-                    android:visibility="invisible" />
-
-                <!-- 3x4 Tactile Dark PIN Keypad -->
-                <GridLayout
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:columnCount="3"
-                    android:rowCount="4">
+                    <ImageView
+                        android:layout_width="56dp"
+                        android:layout_height="56dp"
+                        android:background="@drawable/bg_vault_icon_badge"
+                        android:contentDescription="Private Vault"
+                        android:padding="14dp"
+                        android:src="@drawable/ic_lock"
+                        app:tint="@color/mx_rose" />
 
                     <TextView
-                        android:id="@+id/btnPin1"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="1"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:letterSpacing="-0.02"
+                        android:text="Private Vault"
                         android:textColor="@color/mx_text_primary"
                         android:textSize="20sp"
                         android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/btnPin2"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="Enter 4-digit PIN · Default 1234"
+                        android:textColor="@color/mx_text_muted"
+                        android:textSize="12sp" />
+
+                    <!-- Animated 4-dot PIN State Row -->
+                    <LinearLayout
+                        android:id="@+id/vaultDotsRow"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="18dp"
                         android:gravity="center"
-                        android:text="2"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
+                        android:orientation="horizontal">
+
+                        <View
+                            android:id="@+id/pinDot1"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:layout_marginHorizontal="9dp"
+                            android:background="@drawable/bg_pin_dot_empty" />
+
+                        <View
+                            android:id="@+id/pinDot2"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:layout_marginHorizontal="9dp"
+                            android:background="@drawable/bg_pin_dot_empty" />
+
+                        <View
+                            android:id="@+id/pinDot3"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:layout_marginHorizontal="9dp"
+                            android:background="@drawable/bg_pin_dot_empty" />
+
+                        <View
+                            android:id="@+id/pinDot4"
+                            android:layout_width="14dp"
+                            android:layout_height="14dp"
+                            android:layout_marginHorizontal="9dp"
+                            android:background="@drawable/bg_pin_dot_empty" />
+                    </LinearLayout>
 
                     <TextView
-                        android:id="@+id/btnPin3"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
+                        android:id="@+id/tvVaultPinError"
+                        android:layout_width="wrap_content"
+                        android:layout_height="20dp"
+                        android:layout_marginTop="8dp"
                         android:gravity="center"
-                        android:text="3"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
+                        android:textColor="@color/mx_error"
+                        android:textSize="12sp"
+                        android:visibility="invisible" />
+
+                    <!-- 3x4 Tactile Glass Keypad -->
+                    <GridLayout
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:columnCount="3"
+                        android:rowCount="4">
+
+                        <TextView
+                            android:id="@+id/btnPin1"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="1"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin2"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="2"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin3"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="3"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin4"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="4"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin5"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="5"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin6"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="6"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin7"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="7"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin8"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="8"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin9"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="9"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPinClear"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="CLR"
+                            android:textColor="@color/mx_text_muted"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/btnPin0"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:text="0"
+                            android:textColor="@color/mx_text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+
+                        <ImageButton
+                            android:id="@+id/btnPinBackspace"
+                            android:layout_width="76dp"
+                            android:layout_height="54dp"
+                            android:layout_margin="5dp"
+                            android:background="@drawable/bg_keypad_btn"
+                            android:contentDescription="Backspace"
+                            android:padding="15dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_backspace"
+                            app:tint="@color/mx_text_muted" />
+                    </GridLayout>
 
                     <TextView
-                        android:id="@+id/btnPin4"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
+                        android:id="@+id/btnResetVaultPin"
+                        android:layout_width="wrap_content"
+                        android:layout_height="36dp"
+                        android:layout_marginTop="12dp"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center"
-                        android:text="4"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin5"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="5"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin6"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="6"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin7"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="7"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin8"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="8"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin9"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="9"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPinClear"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="CLR"
+                        android:paddingHorizontal="12dp"
+                        android:text="Forgot PIN? Reset to 1234"
                         android:textColor="@color/mx_text_muted"
                         android:textSize="12sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/btnPin0"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:clickable="true"
-                        android:focusable="true"
-                        android:gravity="center"
-                        android:text="0"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="20sp"
-                        android:textStyle="bold" />
-
-                    <ImageButton
-                        android:id="@+id/btnPinBackspace"
-                        android:layout_width="76dp"
-                        android:layout_height="58dp"
-                        android:layout_margin="6dp"
-                        android:background="@drawable/bg_keypad_btn"
-                        android:contentDescription="Backspace"
-                        android:padding="17dp"
-                        android:scaleType="centerInside"
-                        android:src="@drawable/ic_backspace"
-                        app:tint="@color/mx_text_muted" />
-                </GridLayout>
+                        android:visibility="gone" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
 
-        <!-- Inbuilt Spotify Web Player Container -->
+        <!-- Inbuilt Spotify Web Player Container (controls anchored at bottom of WebView) -->
         <LinearLayout
             android:id="@+id/spotifyContainer"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:background="@color/mx_bg"
             android:orientation="vertical"
+            android:paddingHorizontal="14dp"
             android:visibility="gone">
+
+            <WebView
+                android:id="@+id/spotifyWebView"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="44dp"
-                android:background="@color/mx_surface"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_card_rounded"
                 android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="16dp">
+                android:paddingHorizontal="14dp">
 
                 <TextView
                     android:id="@+id/tvSpotifyStatus"
@@ -632,125 +396,633 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:text="Spotify Web · Mobile Player"
-                    android:textColor="@color/mx_text_muted"
-                    android:textSize="12sp" />
+                    android:textColor="@color/mx_emerald"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
 
                 <ImageButton
                     android:id="@+id/btnSpotifyHome"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:background="@android:color/transparent"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:background="@drawable/bg_icon_btn"
                     android:contentDescription="Spotify Home"
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_music"
-                    app:tint="@color/mx_primary_light" />
+                    app:tint="@color/mx_emerald" />
 
                 <ImageButton
                     android:id="@+id/btnSpotifyReload"
-                    android:layout_width="36dp"
-                    android:layout_height="36dp"
-                    android:layout_marginStart="4dp"
-                    android:background="@android:color/transparent"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_icon_btn"
                     android:contentDescription="Reload Spotify"
                     android:padding="7dp"
                     android:scaleType="centerInside"
                     android:src="@drawable/ic_refresh"
                     app:tint="@color/mx_text_primary" />
             </LinearLayout>
-
-            <WebView
-                android:id="@+id/spotifyWebView"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
         </LinearLayout>
 
+        <!-- Glassmorphic Empty State Card -->
         <LinearLayout
             android:id="@+id/emptyContainer"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:gravity="center"
             android:orientation="vertical"
-            android:padding="28dp"
+            android:padding="20dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_card_rounded"
+                android:gravity="center"
+                android:orientation="vertical"
+                android:padding="24dp">
+
+                <ImageView
+                    android:layout_width="56dp"
+                    android:layout_height="56dp"
+                    android:background="@drawable/bg_badge_codec"
+                    android:contentDescription="Empty library"
+                    android:padding="14dp"
+                    android:src="@drawable/ic_folder"
+                    app:tint="@color/mx_primary_light" />
+
+                <TextView
+                    android:id="@+id/tvEmptyMessage"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="@string/empty_media"
+                    android:textColor="@color/mx_text_muted"
+                    android:textSize="13sp" />
+
+                <TextView
+                    android:id="@+id/btnGrantPermission"
+                    android:layout_width="wrap_content"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="16dp"
+                    android:background="@drawable/bg_btn_gradient_cyan"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="20dp"
+                    android:text="@string/grant_permission"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="12.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnEmptyOpenFile"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="18dp"
+                    android:text="@string/action_pick_file"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- Bottom-Only Controls Stack (ALL tools, search, storage, folder, music, vault & tabs live HERE) -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp">
+
+        <!-- Bottom Storage Permission Banner (Never at top) -->
+        <LinearLayout
+            android:id="@+id/bannerFullStorage"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_banner_rounded"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="10dp"
             android:visibility="gone">
 
             <ImageView
-                android:layout_width="56dp"
-                android:layout_height="56dp"
-                android:background="@drawable/bg_vault_icon_badge"
-                android:contentDescription="Empty library"
-                android:padding="14dp"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:contentDescription="Storage Access"
                 android:src="@drawable/ic_folder"
                 app:tint="@color/mx_primary_light" />
 
             <TextView
-                android:id="@+id/tvEmptyMessage"
-                android:layout_width="wrap_content"
+                android:id="@+id/tvStorageBanner"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:text="Allow Full Storage Access for all folders."
+                android:textColor="@color/mx_text_primary"
+                android:textSize="11.5sp" />
+
+            <TextView
+                android:id="@+id/btnAllowAllFiles"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_btn_gradient_cyan"
+                android:clickable="true"
+                android:focusable="true"
                 android:gravity="center"
-                android:lineSpacingExtra="3dp"
-                android:text="@string/empty_media"
-                android:textColor="@color/mx_text_muted"
-                android:textSize="13sp" />
+                android:paddingHorizontal="14dp"
+                android:text="Allow"
+                android:textColor="@color/mx_text_primary"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Bottom Folder Breadcrumb & Folder Edit Bar (Never at top) -->
+        <LinearLayout
+            android:id="@+id/folderBreadcrumbBar"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_glass_dock"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/btnBackFolder"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_icon_btn"
+                android:clickable="true"
+                android:drawablePadding="4dp"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="All Folders"
+                android:textColor="@color/mx_primary_light"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvCurrentFolder"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginHorizontal="10dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/mx_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnEditFolder"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:background="@drawable/bg_icon_btn"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingHorizontal="12dp"
+                android:text="Edit Folder"
+                android:textColor="@color/mx_violet"
+                android:textSize="11.5sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Bottom Music Switcher: Spotify Web vs Local Audio (Never at top) -->
+        <LinearLayout
+            android:id="@+id/musicSubBar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_glass_dock"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="4dp"
+            android:visibility="gone">
 
             <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnGrantPermission"
-                android:layout_width="wrap_content"
-                android:layout_height="46dp"
-                android:layout_marginTop="18dp"
-                android:text="@string/grant_permission"
-                app:backgroundTint="@color/mx_primary"
-                app:cornerRadius="12dp"
-                app:icon="@drawable/ic_folder" />
+                android:id="@+id/btnMusicSpotify"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Spotify Web"
+                android:textSize="12sp"
+                app:backgroundTint="@color/mx_emerald"
+                app:cornerRadius="14dp"
+                app:icon="@drawable/ic_music"
+                app:iconSize="16dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnMusicLocal"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="Local Audio"
+                android:textColor="@color/mx_text_primary"
+                android:textSize="12sp"
+                app:cornerRadius="14dp"
+                app:icon="@drawable/ic_audiotrack"
+                app:iconSize="16dp"
+                app:iconTint="@color/mx_text_primary" />
         </LinearLayout>
-    </FrameLayout>
 
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/mx_divider" />
-
-    <!-- Sleek Bottom Icon + Label Navigation Tabs -->
-    <com.google.android.material.tabs.TabLayout
-        android:id="@+id/tabLayout"
-        android:layout_width="match_parent"
-        android:layout_height="62dp"
-        android:background="@color/mx_surface"
-        app:tabIconTint="@color/tab_tint_selector"
-        app:tabIndicatorColor="@color/mx_primary_light"
-        app:tabIndicatorGravity="top"
-        app:tabIndicatorHeight="2.5dp"
-        app:tabInlineLabel="false"
-        app:tabMode="fixed"
-        app:tabSelectedTextColor="@color/mx_text_primary"
-        app:tabTextAppearance="@style/TextAppearance.Material3.LabelSmall"
-        app:tabTextColor="@color/mx_text_muted">
-
-        <com.google.android.material.tabs.TabItem
-            android:layout_width="wrap_content"
+        <!-- Bottom Unlocked Private Vault Action Bar (Single compact row above dock) -->
+        <HorizontalScrollView
+            android:id="@+id/vaultUnlockedBar"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:icon="@drawable/ic_folder"
-            android:text="@string/tab_folders" />
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_glass_dock"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="6dp"
+            android:scrollbars="none"
+            android:visibility="gone">
 
-        <com.google.android.material.tabs.TabItem
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:icon="@drawable/ic_video"
-            android:text="@string/tab_videos" />
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
 
-        <com.google.android.material.tabs.TabItem
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:icon="@drawable/ic_music"
-            android:text="@string/tab_music" />
+                <TextView
+                    android:id="@+id/btnVaultImport"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:background="@drawable/bg_btn_gradient_rose"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="+ Import"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
 
-        <com.google.android.material.tabs.TabItem
-            android:layout_width="wrap_content"
+                <TextView
+                    android:id="@+id/btnVaultAddLib"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="Add from Library"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnChangeVaultPin"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="PIN"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnLockVault"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="12dp"
+                    android:text="Lock"
+                    android:textColor="@color/mx_rose"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </HorizontalScrollView>
+
+        <!-- Expandable Bottom Tools Drawer (Search, Sort, Rescan, Settings) -->
+        <LinearLayout
+            android:id="@+id/drawerTools"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:icon="@drawable/ic_lock"
-            android:text="@string/tab_vault" />
-    </com.google.android.material.tabs.TabLayout>
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_glass_dock"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_search_rounded"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <ImageView
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:contentDescription="Search"
+                    android:src="@drawable/ic_search"
+                    app:tint="@color/mx_primary_light" />
+
+                <EditText
+                    android:id="@+id/etSearch"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:hint="Search folders, videos, codecs..."
+                    android:imeOptions="actionSearch"
+                    android:inputType="text"
+                    android:singleLine="true"
+                    android:textColor="@color/mx_text_primary"
+                    android:textColorHint="@color/mx_text_muted"
+                    android:textSize="13sp" />
+
+                <ImageButton
+                    android:id="@+id/btnClearSearch"
+                    android:layout_width="32dp"
+                    android:layout_height="32dp"
+                    android:background="@android:color/transparent"
+                    android:contentDescription="Clear search"
+                    android:padding="6dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_close"
+                    android:visibility="gone"
+                    app:tint="@color/mx_text_muted" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnSortRecent"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_gradient_cyan"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="Recent"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnSortName"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="Name"
+                    android:textColor="@color/mx_text_muted"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnSortSize"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="Size"
+                    android:textColor="@color/mx_text_muted"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/btnRescan"
+                    android:layout_width="38dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:contentDescription="Rescan Storage"
+                    android:padding="8dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_refresh"
+                    app:tint="@color/mx_emerald" />
+
+                <ImageButton
+                    android:id="@+id/btnSettings"
+                    android:layout_width="38dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_icon_btn"
+                    android:contentDescription="Settings"
+                    android:padding="8dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_settings"
+                    app:tint="@color/mx_primary_light" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Expandable Bottom Add / Import Drawer (Scan, Open File, Stream URL, Downloader) -->
+        <LinearLayout
+            android:id="@+id/drawerAdd"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_glass_dock"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnScanStorage"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_gradient_cyan"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="Scan Folders"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOpenFile"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="@string/action_pick_file"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/btnStreamUrl"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="@string/action_open_stream"
+                    android:textColor="@color/mx_amber"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnDownloader"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_icon_btn"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:text="Downloader"
+                    android:textColor="@color/mx_fuchsia"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Floating Colorful Glass Bottom Navigation & Quick Action Dock -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="62dp"
+            android:background="@drawable/bg_glass_dock"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="4dp">
+
+            <com.google.android.material.tabs.TabLayout
+                android:id="@+id/tabLayout"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@android:color/transparent"
+                app:tabIconTint="@color/tab_tint_selector"
+                app:tabIndicatorColor="@color/mx_primary_light"
+                app:tabIndicatorGravity="top"
+                app:tabIndicatorHeight="2.5dp"
+                app:tabInlineLabel="false"
+                app:tabMode="fixed"
+                app:tabPaddingEnd="2dp"
+                app:tabPaddingStart="2dp"
+                app:tabSelectedTextColor="@color/mx_primary_light"
+                app:tabTextAppearance="@style/TextAppearance.Material3.LabelSmall"
+                app:tabTextColor="@color/mx_text_muted">
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:icon="@drawable/ic_folder"
+                    android:text="@string/tab_folders" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:icon="@drawable/ic_video"
+                    android:text="@string/tab_videos" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:icon="@drawable/ic_music"
+                    android:text="@string/tab_music" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:icon="@drawable/ic_lock"
+                    android:text="@string/tab_vault" />
+            </com.google.android.material.tabs.TabLayout>
+
+            <View
+                android:layout_width="1dp"
+                android:layout_height="28dp"
+                android:layout_marginHorizontal="4dp"
+                android:background="@color/mx_divider" />
+
+            <ImageButton
+                android:id="@+id/btnDockTools"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Search, Sort and Settings"
+                android:padding="9dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_sliders"
+                app:tint="@color/mx_primary_light" />
+
+            <ImageButton
+                android:id="@+id/btnDockAdd"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:layout_marginStart="5dp"
+                android:background="@drawable/bg_btn_gradient_cyan"
+                android:contentDescription="Add Media, Scan or Download"
+                android:padding="9dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_plus"
+                app:tint="@color/mx_text_primary" />
+        </LinearLayout>
+    </LinearLayout>
 
 </LinearLayout>

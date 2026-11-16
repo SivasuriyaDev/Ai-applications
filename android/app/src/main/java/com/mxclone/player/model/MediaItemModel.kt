@@ -12,7 +12,9 @@ data class MediaItemModel(
     val sizeBytes: Long,
     val isAudio: Boolean,
     val codec: String = "",
-    val isPrivate: Boolean = false
+    val isPrivate: Boolean = false,
+    val filePath: String? = null,
+    val dateAddedSec: Long = 0L
 )
 
 data class FolderBucket(

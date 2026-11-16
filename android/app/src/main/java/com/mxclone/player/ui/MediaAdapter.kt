@@ -32,7 +32,10 @@ sealed class LibraryRow {
 class MediaAdapter(
     private val onMediaClick: (MediaItemModel) -> Unit,
     private val onFolderClick: (FolderBucket) -> Unit,
-    private val onVaultToggle: (MediaItemModel) -> Unit
+    private val onEditMediaClick: (MediaItemModel) -> Unit,
+    private val onEditFolderClick: (FolderBucket) -> Unit,
+    private val onVaultToggle: (MediaItemModel) -> Unit,
+    private val onDeleteMediaClick: (MediaItemModel) -> Unit
 ) : RecyclerView.Adapter<MediaAdapter.ViewHolder>() {
 
     private var rows: List<LibraryRow> = emptyList()
@@ -72,14 +75,20 @@ class MediaAdapter(
                     boundUri = uriKey
 
                     binding.ivChevron.visibility = View.GONE
+                    binding.btnEditAction.visibility = View.VISIBLE
                     binding.btnVaultAction.visibility = View.VISIBLE
+                    binding.btnDeleteAction.visibility = View.VISIBLE
+
+                    binding.btnEditAction.setOnClickListener { onEditMediaClick(item) }
+                    binding.btnDeleteAction.setOnClickListener { onDeleteMediaClick(item) }
+
                     binding.btnVaultAction.setImageResource(
                         if (item.isPrivate) R.drawable.ic_lock_open else R.drawable.ic_lock
                     )
                     binding.btnVaultAction.setColorFilter(
                         ContextCompat.getColor(
                             ctx,
-                            if (item.isPrivate) R.color.mx_primary_light else R.color.mx_text_muted
+                            if (item.isPrivate) R.color.mx_amber else R.color.mx_rose
                         )
                     )
                     binding.btnVaultAction.setOnClickListener { onVaultToggle(item) }
@@ -93,6 +102,12 @@ class MediaAdapter(
 
                     binding.ivTypeIcon.setImageResource(
                         if (item.isAudio) R.drawable.ic_music else R.drawable.ic_video
+                    )
+                    binding.ivTypeIcon.setColorFilter(
+                        ContextCompat.getColor(
+                            ctx,
+                            if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+                        )
                     )
                     binding.ivTypeIcon.visibility = View.VISIBLE
                     binding.ivThumb.visibility = View.GONE
@@ -120,6 +135,10 @@ class MediaAdapter(
                     }
 
                     binding.root.setOnClickListener { onMediaClick(item) }
+                    binding.root.setOnLongClickListener {
+                        onEditMediaClick(item)
+                        true
+                    }
                 }
 
                 is LibraryRow.FolderRow -> {
@@ -129,6 +148,9 @@ class MediaAdapter(
                     binding.ivThumb.setImageBitmap(null)
                     binding.ivTypeIcon.visibility = View.VISIBLE
                     binding.ivTypeIcon.setImageResource(R.drawable.ic_folder)
+                    binding.ivTypeIcon.setColorFilter(
+                        ContextCompat.getColor(ctx, R.color.mx_primary_light)
+                    )
                     binding.tvBadgeType.visibility = View.GONE
 
                     binding.tvTitle.text = bucket.name
@@ -136,9 +158,16 @@ class MediaAdapter(
                     binding.tvMeta.text =
                         "${bucket.videoCount} $videoWord · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
 
+                    binding.btnEditAction.visibility = View.VISIBLE
+                    binding.btnEditAction.setOnClickListener { onEditFolderClick(bucket) }
                     binding.btnVaultAction.visibility = View.GONE
+                    binding.btnDeleteAction.visibility = View.GONE
                     binding.ivChevron.visibility = View.VISIBLE
                     binding.root.setOnClickListener { onFolderClick(bucket) }
+                    binding.root.setOnLongClickListener {
+                        onEditFolderClick(bucket)
+                        true
+                    }
                 }
             }
         }

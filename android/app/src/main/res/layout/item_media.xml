@@ -6,15 +6,15 @@
     android:layout_marginBottom="10dp"
     android:background="@drawable/bg_card_rounded"
     android:gravity="center_vertical"
-    android:minHeight="76dp"
+    android:minHeight="78dp"
     android:orientation="horizontal"
-    android:padding="13dp">
+    android:padding="12dp">
 
     <!-- Thumbnail or Folder Icon Frame -->
     <FrameLayout
         android:id="@+id/thumbContainer"
-        android:layout_width="84dp"
-        android:layout_height="56dp"
+        android:layout_width="80dp"
+        android:layout_height="54dp"
         android:background="@drawable/bg_badge_codec"
         android:clipToOutline="true">
 
@@ -28,8 +28,8 @@
 
         <ImageView
             android:id="@+id/ivTypeIcon"
-            android:layout_width="26dp"
-            android:layout_height="26dp"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
             android:layout_gravity="center"
             android:contentDescription="Media type"
             android:src="@drawable/ic_folder"
@@ -41,7 +41,7 @@
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|end"
             android:layout_margin="4dp"
-            android:background="#D9090B10"
+            android:background="#CC060914"
             android:fontFamily="monospace"
             android:paddingHorizontal="5dp"
             android:paddingVertical="1dp"
@@ -54,7 +54,8 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="14dp"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="6dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -65,7 +66,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/mx_text_primary"
-            android:textSize="15sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
@@ -76,25 +77,50 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/mx_text_muted"
-            android:textSize="12sp" />
+            android:textSize="11.5sp" />
     </LinearLayout>
+
+    <!-- File & Folder Edit Actions (Rename / Move / Vault / Delete) -->
+    <ImageButton
+        android:id="@+id/btnEditAction"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:background="@drawable/bg_icon_btn"
+        android:contentDescription="Edit or rename"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_edit"
+        app:tint="@color/mx_primary_light" />
 
     <ImageButton
         android:id="@+id/btnVaultAction"
-        android:layout_width="40dp"
-        android:layout_height="40dp"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="6dp"
         android:background="@drawable/bg_icon_btn"
         android:contentDescription="Toggle Private Vault"
-        android:padding="9dp"
+        android:padding="8dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_lock"
-        app:tint="@color/mx_text_muted" />
+        app:tint="@color/mx_amber" />
+
+    <ImageButton
+        android:id="@+id/btnDeleteAction"
+        android:layout_width="36dp"
+        android:layout_height="36dp"
+        android:layout_marginStart="6dp"
+        android:background="@drawable/bg_icon_btn"
+        android:contentDescription="Delete file"
+        android:padding="8dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_delete"
+        app:tint="@color/mx_rose" />
 
     <ImageView
         android:id="@+id/ivChevron"
-        android:layout_width="22dp"
-        android:layout_height="22dp"
-        android:layout_marginStart="4dp"
+        android:layout_width="20dp"
+        android:layout_height="20dp"
+        android:layout_marginStart="6dp"
         android:contentDescription="Open folder"
         android:src="@drawable/ic_chevron_right"
         android:visibility="gone"

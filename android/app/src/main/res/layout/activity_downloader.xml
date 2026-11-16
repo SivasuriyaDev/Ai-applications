@@ -3,58 +3,39 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/mx_bg"
+    android:background="@drawable/bg_glass_root"
     android:orientation="vertical">
 
-    <!-- Top Header -->
+    <!-- Read-Only Top Header (Zero buttons at top) -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="62dp"
-        android:background="@color/mx_surface"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp">
-
-        <ImageButton
-            android:id="@+id/btnBack"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="Back"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_back"
-            app:tint="@color/mx_text_primary" />
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingHorizontal="18dp"
+        android:paddingTop="14dp"
+        android:paddingBottom="10dp">
 
         <TextView
-            android:layout_width="0dp"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_weight="1"
+            android:letterSpacing="0.14"
+            android:text="MX STUDIO"
+            android:textColor="@color/mx_amber"
+            android:textSize="10.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
-            android:letterSpacing="-0.015"
+            android:letterSpacing="-0.02"
             android:maxLines="1"
             android:text="@string/action_video_downloader"
             android:textColor="@color/mx_text_primary"
-            android:textSize="18sp"
+            android:textSize="21sp"
             android:textStyle="bold" />
-
-        <ImageButton
-            android:id="@+id/btnToggleBrowser"
-            android:layout_width="40dp"
-            android:layout_height="40dp"
-            android:background="@drawable/bg_icon_btn"
-            android:contentDescription="Toggle Embed Browser Sniffer"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_globe"
-            app:tint="@color/mx_primary_light" />
     </LinearLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/mx_divider" />
 
     <ScrollView
         android:layout_width="match_parent"
@@ -67,7 +48,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="14dp"
-            android:paddingBottom="24dp">
+            android:paddingBottom="16dp">
 
             <!-- Input Card -->
             <LinearLayout
@@ -102,8 +83,8 @@
                     android:gravity="top|start"
                     android:hint="https://example.com/video.mp4 or &lt;iframe src=&quot;...&quot;&gt;"
                     android:inputType="textMultiLine|textUri"
-                    android:minLines="3"
                     android:maxLines="5"
+                    android:minLines="3"
                     android:padding="12dp"
                     android:textColor="@color/mx_text_primary"
                     android:textColorHint="@color/mx_text_muted"
@@ -126,7 +107,7 @@
                         android:text="Paste"
                         android:textColor="@color/mx_text_primary"
                         android:textSize="12sp"
-                        app:cornerRadius="10dp"
+                        app:cornerRadius="12dp"
                         app:strokeColor="@color/mx_divider" />
 
                     <com.google.android.material.button.MaterialButton
@@ -138,8 +119,8 @@
                         android:insetBottom="0dp"
                         android:text="Extract &amp; Sniff"
                         android:textSize="12sp"
-                        app:backgroundTint="@color/mx_primary"
-                        app:cornerRadius="10dp"
+                        app:backgroundTint="@color/mx_amber"
+                        app:cornerRadius="12dp"
                         app:icon="@drawable/ic_download"
                         app:iconSize="16dp" />
                 </LinearLayout>
@@ -196,7 +177,7 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
-            <!-- Inbuilt WebView Embed Sniffer (Catches JS-loaded MP4/M3U8 streams inside embeds) -->
+            <!-- Inbuilt WebView Embed Sniffer -->
             <LinearLayout
                 android:id="@+id/cardEmbedBrowser"
                 android:layout_width="match_parent"
@@ -261,4 +242,53 @@
                 android:orientation="vertical" />
         </LinearLayout>
     </ScrollView>
+
+    <!-- Bottom Glass Action Dock -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingHorizontal="12dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:background="@drawable/bg_glass_dock"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <ImageButton
+                android:id="@+id/btnBack"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Back"
+                android:padding="9dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_back"
+                app:tint="@color/mx_primary_light" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:text="Back to Library"
+                android:textColor="@color/mx_text_muted"
+                android:textSize="13sp" />
+
+            <ImageButton
+                android:id="@+id/btnToggleBrowser"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_icon_btn"
+                android:contentDescription="Toggle Embed Browser Sniffer"
+                android:padding="9dp"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_globe"
+                app:tint="@color/mx_amber" />
+        </LinearLayout>
+    </LinearLayout>
 </LinearLayout>
