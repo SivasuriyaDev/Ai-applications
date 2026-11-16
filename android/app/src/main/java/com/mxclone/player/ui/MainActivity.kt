@@ -279,6 +279,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             @Deprecated("Required for API 23 WebView fallback")
+            @Suppress("DEPRECATION")
             override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                 val safeUrl = url ?: return false
                 return !(safeUrl.startsWith("https://") || safeUrl.startsWith("http://"))
