@@ -23,6 +23,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -30,6 +34,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -39,6 +44,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.databinding.ActivityPlayerBinding
 import com.mxclone.player.model.MediaFormatter
@@ -65,6 +71,8 @@ class PlayerActivity : AppCompatActivity() {
     private var subtitleUri: Uri? = null
     private var externalAudioUri: Uri? = null
     private var isLandscapeLocked: Boolean = false
+    private var hasAutoRotatedForVideo: Boolean = false
+    private var userOverrodeOrientation: Boolean = false
 
     private var decoderMode: String = "HW+"
     private var seekStepMs: Long = 10_000L
@@ -133,6 +141,12 @@ class PlayerActivity : AppCompatActivity() {
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        setImmersiveSystemBars(hidden = false)
+
+        // Allow automatic sensor rotation immediately when video launches
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         decoderMode = AppPreferences.getDecoderMode(this)
         seekStepMs = AppPreferences.getSeekSeconds(this) * 1000L
@@ -147,6 +161,17 @@ class PlayerActivity : AppCompatActivity() {
         setupControls()
         setupTouchGestures()
         initPlayer()
+    }
+
+    private fun setImmersiveSystemBars(hidden: Boolean) {
+        val controller = WindowInsetsControllerCompat(window, binding.playerRoot)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (hidden) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     private fun initPlayer() {
@@ -214,7 +239,24 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                binding.btnPlayPause.text = if (isPlaying) "Pause" else "Play"
+                binding.btnPlayPause.setImageResource(
+                    if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+                )
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0 &&
+                    !hasAutoRotatedForVideo && !userOverrodeOrientation
+                ) {
+                    hasAutoRotatedForVideo = true
+                    if (videoSize.width >= videoSize.height) {
+                        isLandscapeLocked = true
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    } else {
+                        isLandscapeLocked = false
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    }
+                }
             }
         })
 
@@ -280,6 +322,18 @@ class PlayerActivity : AppCompatActivity() {
             if (exo.isPlaying) exo.pause() else exo.play()
         }
 
+        binding.btnRewind.setOnClickListener {
+            val exo = player ?: return@setOnClickListener
+            exo.seekTo((exo.currentPosition - seekStepMs).coerceAtLeast(0L))
+            showHud("-${seekStepMs / 1000}s")
+        }
+
+        binding.btnForward.setOnClickListener {
+            val exo = player ?: return@setOnClickListener
+            exo.seekTo((exo.currentPosition + seekStepMs).coerceAtMost(exo.duration.coerceAtLeast(0L)))
+            showHud("+${seekStepMs / 1000}s")
+        }
+
         binding.btnDecoder.setOnClickListener {
             decoderMode = when (decoderMode) {
                 "HW" -> "HW+"
@@ -294,12 +348,14 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
 
         binding.btnRotate.setOnClickListener {
+            userOverrodeOrientation = true
             isLandscapeLocked = !isLandscapeLocked
             requestedOrientation = if (isLandscapeLocked) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             }
+            showHud(if (isLandscapeLocked) "Landscape" else "Portrait")
         }
 
         binding.btnSpeed.setOnClickListener {
@@ -319,7 +375,7 @@ class PlayerActivity : AppCompatActivity() {
             currentAspectIndex = (currentAspectIndex + 1) % modes.size
             val (mode, label) = modes[currentAspectIndex]
             binding.playerView.resizeMode = mode
-            binding.btnAspect.text = label
+            showHud("Aspect: $label")
         }
 
         binding.btnAbLoop.setOnClickListener {
@@ -327,21 +383,27 @@ class PlayerActivity : AppCompatActivity() {
             when {
                 pointAMs == null -> {
                     pointAMs = pos
-                    binding.btnAbLoop.text = "A Set"
-                    Toast.makeText(this, "Loop Point A set", Toast.LENGTH_SHORT).show()
+                    binding.btnAbLoop.setColorFilter(
+                        ContextCompat.getColor(this, R.color.mx_primary_light)
+                    )
+                    showHud("Loop A Set")
                 }
                 pointBMs == null -> {
                     if (pos > (pointAMs ?: 0L)) {
                         pointBMs = pos
-                        binding.btnAbLoop.text = "A-B On"
-                        Toast.makeText(this, "A-B Loop active", Toast.LENGTH_SHORT).show()
+                        binding.btnAbLoop.setColorFilter(
+                            ContextCompat.getColor(this, R.color.mx_primary_light)
+                        )
+                        showHud("A-B Loop Active")
                     }
                 }
                 else -> {
                     pointAMs = null
                     pointBMs = null
-                    binding.btnAbLoop.text = "A-B"
-                    Toast.makeText(this, "A-B Loop cleared", Toast.LENGTH_SHORT).show()
+                    binding.btnAbLoop.setColorFilter(
+                        ContextCompat.getColor(this, R.color.mx_text_primary)
+                    )
+                    showHud("A-B Loop Off")
                 }
             }
         }
@@ -364,15 +426,20 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnLock.setOnClickListener {
             isLocked = true
             binding.topControls.visibility = View.GONE
+            binding.centerControls.visibility = View.GONE
             binding.bottomControls.visibility = View.GONE
             binding.btnUnlock.visibility = View.VISIBLE
+            setImmersiveSystemBars(hidden = true)
         }
 
         binding.btnUnlock.setOnClickListener {
             isLocked = false
+            controlsVisible = true
             binding.btnUnlock.visibility = View.GONE
             binding.topControls.visibility = View.VISIBLE
+            binding.centerControls.visibility = View.VISIBLE
             binding.bottomControls.visibility = View.VISIBLE
+            setImmersiveSystemBars(hidden = false)
         }
 
         binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -467,7 +534,9 @@ class PlayerActivity : AppCompatActivity() {
                     controlsVisible = !controlsVisible
                     val vis = if (controlsVisible) View.VISIBLE else View.GONE
                     binding.topControls.visibility = vis
+                    binding.centerControls.visibility = vis
                     binding.bottomControls.visibility = vis
+                    setImmersiveSystemBars(hidden = !controlsVisible)
                 }
                 return true
             }
@@ -565,6 +634,8 @@ class PlayerActivity : AppCompatActivity() {
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
         binding.tvVideoTitle.text = mediaTitle
         externalAudioUri = null
+        hasAutoRotatedForVideo = false
+        userOverrodeOrientation = false
         reloadMediaWithTracks()
     }
 

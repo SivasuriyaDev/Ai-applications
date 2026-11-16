@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -376,7 +377,7 @@ class MainActivity : AppCompatActivity() {
 
         if (isMusicTab) {
             val activeBg = ContextCompat.getColor(this, R.color.mx_primary)
-            val inactiveBg = ContextCompat.getColor(this, R.color.mx_surface)
+            val inactiveBg = Color.TRANSPARENT
             binding.btnMusicSpotify.backgroundTintList =
                 ColorStateList.valueOf(if (musicSubMode == 1) activeBg else inactiveBg)
             binding.btnMusicLocal.backgroundTintList =
@@ -384,8 +385,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val showSpotify = isMusicTab && musicSubMode == 1
+        binding.searchBarContainer.visibility = if (showSpotify) View.GONE else View.VISIBLE
         binding.spotifyContainer.visibility = if (showSpotify) View.VISIBLE else View.GONE
         if (showSpotify) {
+            binding.bannerFullStorage.visibility = View.GONE
             binding.recyclerMedia.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
             if (!spotifyLoadedOnce) {
@@ -395,17 +398,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        updateStorageBanner()
         binding.recyclerMedia.visibility = View.VISIBLE
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
             0 -> {
+                // Folders tab shows ONLY video folders and video files inside them
                 val folder = selectedFolder
                 if (folder == null) {
-                    MediaScanner.groupByFolder(allVideos, allAudio)
+                    MediaScanner.groupByFolder(allVideos)
                         .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
                         .map { LibraryRow.FolderRow(it) }
                 } else {
-                    (allVideos + allAudio)
+                    allVideos
                         .filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
                         .map { LibraryRow.MediaRow(it) }
                 }

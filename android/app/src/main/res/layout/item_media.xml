@@ -1,34 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:background="?attr/selectableItemBackground"
+    android:layout_marginBottom="10dp"
+    android:background="@drawable/bg_card_rounded"
+    android:foreground="?attr/selectableItemBackground"
     android:gravity="center_vertical"
-    android:minHeight="68dp"
+    android:minHeight="72dp"
     android:orientation="horizontal"
-    android:paddingHorizontal="16dp"
-    android:paddingVertical="10dp">
+    android:padding="12dp">
 
+    <!-- Thumbnail or Folder Icon Frame -->
     <FrameLayout
-        android:layout_width="56dp"
-        android:layout_height="42dp"
-        android:background="@color/mx_surface_elevated">
+        android:id="@+id/thumbContainer"
+        android:layout_width="78dp"
+        android:layout_height="52dp"
+        android:background="@drawable/bg_badge_codec"
+        android:clipToOutline="true">
+
+        <ImageView
+            android:id="@+id/ivThumb"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="Media preview"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
+        <ImageView
+            android:id="@+id/ivTypeIcon"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_gravity="center"
+            android:contentDescription="Media type"
+            android:src="@drawable/ic_folder"
+            app:tint="@color/mx_primary_light" />
 
         <TextView
             android:id="@+id/tvBadgeType"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="4dp"
+            android:background="#CC0D0F14"
+            android:paddingHorizontal="5dp"
+            android:paddingVertical="1dp"
             android:text="VID"
-            android:textColor="@color/mx_primary_light"
-            android:textSize="12sp"
+            android:textColor="@color/mx_text_primary"
+            android:textSize="9sp"
             android:textStyle="bold" />
     </FrameLayout>
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="14dp"
+        android:layout_marginStart="12dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -46,20 +72,31 @@
             android:id="@+id/tvMeta"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="3dp"
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="@color/mx_text_muted"
             android:textSize="12sp" />
     </LinearLayout>
 
-    <com.google.android.material.button.MaterialButton
+    <ImageButton
         android:id="@+id/btnVaultAction"
-        style="@style/Widget.Material3.Button.TextButton"
-        android:layout_width="wrap_content"
-        android:layout_height="40dp"
-        android:text="Hide"
-        android:textColor="@color/mx_text_muted"
-        android:textSize="12sp" />
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@drawable/bg_icon_btn"
+        android:contentDescription="Toggle Private Vault"
+        android:padding="9dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_lock"
+        app:tint="@color/mx_text_muted" />
+
+    <ImageView
+        android:id="@+id/ivChevron"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:contentDescription="Open folder"
+        android:src="@drawable/ic_chevron_right"
+        android:visibility="gone"
+        app:tint="@color/mx_text_muted" />
 
 </LinearLayout>

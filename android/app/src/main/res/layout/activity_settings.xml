@@ -8,24 +8,27 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="58dp"
         android:background="@color/mx_surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp">
+        android:paddingHorizontal="14dp">
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnSettingsBack"
-            style="@style/Widget.Material3.Button.TextButton"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:text="Back"
-            android:textColor="@color/mx_primary_light" />
+            android:layout_width="38dp"
+            android:layout_height="38dp"
+            android:background="@drawable/bg_icon_btn"
+            android:contentDescription="Back"
+            android:padding="8dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_back"
+            app:tint="@color/mx_primary_light" />
 
         <TextView
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="12dp"
             android:layout_weight="1"
             android:text="Player Settings"
             android:textColor="@color/mx_text_primary"
@@ -57,7 +60,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="@color/mx_surface"
+                android:background="@drawable/bg_card_rounded"
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
@@ -85,8 +88,8 @@
                 android:id="@+id/rowAudioLanguage"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@color/mx_surface"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card_rounded"
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
@@ -113,7 +116,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="22dp"
                 android:text="Smooth Video &amp; Audio Engine"
                 android:textColor="@color/mx_primary_light"
                 android:textSize="13sp"
@@ -124,7 +127,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="@color/mx_surface"
+                android:background="@drawable/bg_card_rounded"
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
@@ -152,8 +155,8 @@
                 android:id="@+id/rowBufferProfile"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@color/mx_surface"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card_rounded"
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
@@ -181,8 +184,8 @@
                 android:id="@+id/rowSeekStep"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@color/mx_surface"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card_rounded"
                 android:clickable="true"
                 android:focusable="true"
                 android:orientation="vertical"
@@ -209,7 +212,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="20dp"
+                android:layout_marginTop="22dp"
                 android:text="Storage &amp; Auto-Scan"
                 android:textColor="@color/mx_primary_light"
                 android:textSize="13sp"
@@ -220,9 +223,9 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:background="@color/mx_surface"
+                android:background="@drawable/bg_card_rounded"
                 android:padding="16dp"
-                android:text="Auto-detect storage video &amp; audio folders"
+                android:text="Auto-detect storage video folders"
                 android:textColor="@color/mx_text_primary"
                 android:textSize="14sp" />
 
@@ -230,8 +233,8 @@
                 android:id="@+id/switchResume"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="@color/mx_surface"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/bg_card_rounded"
                 android:padding="16dp"
                 android:text="Resume playback from last position"
                 android:textColor="@color/mx_text_primary"
