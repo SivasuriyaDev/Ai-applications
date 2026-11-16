@@ -37,14 +37,19 @@ jobs:
         working-directory: android
         run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Rename APK Artifacts
+      - name: Rename & Verify Signed APKs
         working-directory: android
         run: |
           mkdir -p build/outputs/apk-artifacts
           cp app/build/outputs/apk/debug/app-debug.apk build/outputs/apk-artifacts/MXClone-debug.apk
-          if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
-            cp app/build/outputs/apk/release/app-release-unsigned.apk build/outputs/apk-artifacts/MXClone-release-unsigned.apk
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk build/outputs/apk-artifacts/MXClone-release.apk
+          elif [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            cp app/build/outputs/apk/release/app-release-unsigned.apk build/outputs/apk-artifacts/MXClone-release.apk
           fi
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs build/outputs/apk-artifacts/MXClone-debug.apk
+          "$APKSIGNER" verify --print-certs build/outputs/apk-artifacts/MXClone-release.apk
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
@@ -53,12 +58,12 @@ jobs:
           path: android/build/outputs/apk-artifacts/MXClone-debug.apk
           if-no-files-found: error
 
-      - name: Upload Release Unsigned APK Artifact
+      - name: Upload Signed Release APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: mx-clone-release-unsigned-apk
-          path: android/build/outputs/apk-artifacts/MXClone-release-unsigned.apk
-          if-no-files-found: ignore
+          name: mx-clone-release-apk
+          path: android/build/outputs/apk-artifacts/MXClone-release.apk
+          if-no-files-found: error
 
       - name: Publish GitHub Release on Tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -68,7 +73,7 @@ jobs:
           TAG_NAME="${GITHUB_REF_NAME}"
           gh release create "$TAG_NAME" \
             android/build/outputs/apk-artifacts/MXClone-debug.apk \
-            android/build/outputs/apk-artifacts/MXClone-release-unsigned.apk \
+            android/build/outputs/apk-artifacts/MXClone-release.apk \
             --title "MX Studio $TAG_NAME" \
-            --notes "Automated Android APK build for $TAG_NAME" \
+            --notes "Automated signed Android APK build for $TAG_NAME" \
             --clobber

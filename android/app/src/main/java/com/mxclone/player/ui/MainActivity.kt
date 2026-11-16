@@ -1,8 +1,10 @@
 package com.mxclone.player.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,8 +13,17 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
+import android.webkit.CookieManager
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -23,6 +34,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.tabs.TabLayout
 import com.mxclone.player.R
+import java.io.ByteArrayInputStream
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.data.MediaScanner
 import com.mxclone.player.databinding.ActivityMainBinding
@@ -39,6 +51,8 @@ class MainActivity : AppCompatActivity() {
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
     private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Videos, 2 = Music, 3 = Vault
+    private var musicSubMode: Int = 1 // 0 = Local Audio, 1 = Inbuilt Spotify Web
+    private var spotifyLoadedOnce: Boolean = false
     private var selectedFolder: String? = null
     private var vaultUnlocked: Boolean = false
     private var searchQuery: String = ""
@@ -166,11 +180,107 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        binding.btnMusicSpotify.setOnClickListener {
+            musicSubMode = 1
+            renderTab()
+        }
+        binding.btnMusicLocal.setOnClickListener {
+            musicSubMode = 0
+            renderTab()
+        }
+        binding.btnSpotifyHome.setOnClickListener {
+            binding.spotifyWebView.loadUrl("https://open.spotify.com")
+        }
+        binding.btnSpotifyReload.setOnClickListener {
+            binding.spotifyWebView.reload()
+        }
+
+        setupSpotifyWebView()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (currentTabIndex == 2 && musicSubMode == 1 && binding.spotifyWebView.canGoBack()) {
+                    binding.spotifyWebView.goBack()
+                } else if (currentTabIndex == 0 && selectedFolder != null) {
+                    selectedFolder = null
+                    renderTab()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
         updateStorageBanner()
         if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
             loadLibraryAsync()
         } else {
             requestFullStorageAccess()
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupSpotifyWebView() {
+        val blockedHosts = setOf(
+            "doubleclick.net",
+            "googlesyndication.com",
+            "google-analytics.com",
+            "googletagmanager.com",
+            "scorecardresearch.com",
+            "pubmatic.com",
+            "adnxs.com",
+            "criteo.com"
+        )
+        val wv = binding.spotifyWebView
+        wv.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            userAgentString =
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        }
+        CookieManager.getInstance().apply {
+            setAcceptCookie(true)
+            setAcceptThirdPartyCookies(wv, true)
+        }
+        wv.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                val protectedMedia = request.resources.filter {
+                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                }.toTypedArray()
+                if (protectedMedia.isNotEmpty()) {
+                    request.grant(protectedMedia)
+                } else {
+                    request.deny()
+                }
+            }
+        }
+        wv.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val host = request?.url?.host?.lowercase() ?: ""
+                if (blockedHosts.any { host == it || host.endsWith(".$it") }) {
+                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                return if (url.startsWith("https://") || url.startsWith("http://")) {
+                    false // Keep all Spotify auth & web navigation inside our app WebView
+                } else {
+                    true
+                }
+            }
         }
     }
 
@@ -257,6 +367,32 @@ class MainActivity : AppCompatActivity() {
         binding.folderBreadcrumbBar.visibility =
             if (currentTabIndex == 0 && selectedFolder != null) View.VISIBLE else View.GONE
         binding.tvCurrentFolder.text = selectedFolder ?: ""
+
+        val isMusicTab = currentTabIndex == 2
+        binding.musicSubBar.visibility = if (isMusicTab) View.VISIBLE else View.GONE
+
+        if (isMusicTab) {
+            val activeBg = ContextCompat.getColor(this, R.color.mx_primary)
+            val inactiveBg = ContextCompat.getColor(this, R.color.mx_surface)
+            binding.btnMusicSpotify.backgroundTintList =
+                ColorStateList.valueOf(if (musicSubMode == 1) activeBg else inactiveBg)
+            binding.btnMusicLocal.backgroundTintList =
+                ColorStateList.valueOf(if (musicSubMode == 0) activeBg else inactiveBg)
+        }
+
+        val showSpotify = isMusicTab && musicSubMode == 1
+        binding.spotifyContainer.visibility = if (showSpotify) View.VISIBLE else View.GONE
+        if (showSpotify) {
+            binding.recyclerMedia.visibility = View.GONE
+            binding.emptyContainer.visibility = View.GONE
+            if (!spotifyLoadedOnce) {
+                spotifyLoadedOnce = true
+                binding.spotifyWebView.loadUrl("https://open.spotify.com")
+            }
+            return
+        }
+
+        binding.recyclerMedia.visibility = View.VISIBLE
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
             0 -> {

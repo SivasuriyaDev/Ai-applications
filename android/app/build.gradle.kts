@@ -15,8 +15,26 @@ android {
         versionName = "1.1.0"
     }
 
+    val customKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val hasCustomKeystore = !customKeystorePath.isNullOrBlank() && file(customKeystorePath).exists()
+    if (hasCustomKeystore) {
+        signingConfigs {
+            create("release") {
+                storeFile = file(customKeystorePath!!)
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: "android"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "mxstudio"
+                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = if (hasCustomKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

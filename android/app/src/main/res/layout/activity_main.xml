@@ -152,6 +152,37 @@
             android:text="@string/tab_vault" />
     </com.google.android.material.tabs.TabLayout>
 
+    <!-- Music Tab Switcher: Spotify Web (Inbuilt) vs Local Audio -->
+    <LinearLayout
+        android:id="@+id/musicSubBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/mx_surface_elevated"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMusicSpotify"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:text="Spotify Web"
+            app:backgroundTint="@color/mx_primary" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMusicLocal"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:text="Local Audio"
+            android:textColor="@color/mx_text_primary" />
+    </LinearLayout>
+
     <LinearLayout
         android:id="@+id/folderBreadcrumbBar"
         android:layout_width="match_parent"
@@ -194,6 +225,60 @@
             android:layout_height="match_parent"
             android:clipToPadding="false"
             android:paddingVertical="8dp" />
+
+        <!-- Inbuilt Spotify Web Player Container -->
+        <LinearLayout
+            android:id="@+id/spotifyContainer"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/mx_bg"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:background="@color/mx_surface"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="12dp">
+
+                <TextView
+                    android:id="@+id/tvSpotifyStatus"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Inbuilt Spotify Web · Ad-Filter Active"
+                    android:textColor="@color/mx_text_muted"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSpotifyHome"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="Home"
+                    android:textColor="@color/mx_primary_light"
+                    android:textSize="11sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSpotifyReload"
+                    style="@style/Widget.Material3.Button.TextButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:text="Reload"
+                    android:textColor="@color/mx_text_primary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <WebView
+                android:id="@+id/spotifyWebView"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+        </LinearLayout>
 
         <LinearLayout
             android:id="@+id/emptyContainer"

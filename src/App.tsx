@@ -11,7 +11,7 @@ import {
   List,
   Lock,
   Music,
-  Play,
+  Radio,
   RefreshCw,
   Search,
   Upload,
@@ -41,6 +41,7 @@ import { MediaCard } from './components/MediaCard';
 import { PlayerModal } from './components/PlayerModal';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
+import { SpotifyMusicView } from './components/SpotifyMusicView';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -95,6 +96,7 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('folders');
+  const [musicSubTab, setMusicSubTab] = useState<'spotify' | 'local'>('spotify');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('date');
@@ -473,8 +475,6 @@ export default function App() {
     );
   }, [mediaList, selectedFolder, queryLower, sortField]);
 
-  const featuredItem = visibleVideos[0] ?? null;
-
   return (
     <div
       onDragOver={(e) => {
@@ -547,88 +547,22 @@ export default function App() {
           </div>
         )}
 
-        {/* Featured Cinema Hero on Folders & Videos Root Views */}
-        {(activeTab === 'folders' || activeTab === 'videos') &&
-          selectedFolder === null &&
-          featuredItem &&
-          searchQuery === '' && (
-            <section className="relative mb-6 overflow-hidden rounded-2xl border border-slate-800/90 bg-gradient-to-br from-[#161A22] via-[#131720] to-[#0F1219] shadow-2xl shadow-black/40 sm:mb-8">
-              <div className="grid items-stretch lg:grid-cols-12">
-                <div className="relative aspect-video overflow-hidden bg-slate-900 lg:col-span-7 lg:aspect-auto lg:min-h-[280px]">
-                  {featuredItem.thumbnailUrl && (
-                    <img
-                      src={featuredItem.thumbnailUrl}
-                      alt={featuredItem.title}
-                      referrerPolicy="no-referrer"
-                      className="h-full w-full object-cover"
-                    />
-                  )}
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#161A22] via-black/25 to-transparent lg:bg-gradient-to-r lg:from-transparent lg:via-black/25 lg:to-[#161A22]" />
-                </div>
-
-                <div className="flex flex-col justify-center p-4 sm:p-6 lg:col-span-5 lg:p-8">
-                  <span className="text-xs font-medium text-blue-400">
-                    {strings.continueWatching} · {featuredItem.folder}
-                  </span>
-                  <h1 className="mt-1.5 font-display text-xl font-bold tracking-tight text-white [text-wrap:balance] sm:mt-2 sm:text-2xl lg:text-3xl">
-                    {featuredItem.title}
-                  </h1>
-                  <p className="mt-1.5 text-xs text-slate-400 tabular-nums">
-                    {formatDuration(featuredItem.resumeSec)} /{' '}
-                    {formatDuration(featuredItem.durationSec)} · {featuredItem.resolution} ·{' '}
-                    {featuredItem.codec}
-                  </p>
-                  <p className="mt-1.5 text-xs text-slate-400">
-                    Audio: {featuredItem.audioTracks.join(' / ')}
-                  </p>
-
-                  <div className="mt-5 flex flex-wrap items-center gap-2 sm:mt-6 sm:gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => handlePlayItem(featuredItem)}
-                      className="inline-flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-sm font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer sm:w-auto"
-                    >
-                      <Play className="h-4 w-4 fill-current" aria-hidden="true" />
-                      {featuredItem.resumeSec > 0 ? strings.resumePlayback : strings.playNow}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-[#0D0F14]/80 px-3.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 cursor-pointer sm:flex-none"
-                    >
-                      <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      {strings.openFileBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowStreamDialog(true)}
-                      className="inline-flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-xl border border-slate-700/80 bg-[#0D0F14]/80 px-3.5 text-xs font-medium text-slate-200 transition-colors hover:bg-slate-800 cursor-pointer sm:flex-none"
-                    >
-                      <Globe className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                      {strings.streamUrlBtn}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </section>
-          )}
-
-        {/* Full Storage Access & Auto-Folder Detection Banner */}
+        {/* Authentic MX Player Storage & Quick-Import Header on Folders & Videos */}
         {(activeTab === 'folders' || activeTab === 'videos') && selectedFolder === null && (
-          <section className="mb-6 flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#141821] px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+          <section className="mb-5 flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#141821] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
             <div className="flex items-start gap-3">
               <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-blue-600/15 text-blue-400">
                 <FolderSearch className="h-4 w-4" aria-hidden="true" />
               </div>
               <div>
-                <h2 className="font-display text-sm font-semibold text-white">
+                <h1 className="font-display text-sm font-semibold text-white">
                   {connectedFolderName
-                    ? `Storage Active: "${connectedFolderName}"`
+                    ? `Storage Connected: "${connectedFolderName}"`
                     : strings.storageBannerTitle}
-                </h2>
+                </h1>
                 <p className="mt-0.5 text-xs text-slate-400">
                   {connectedFolderName
-                    ? `${folderGroups.length} auto-detected folders · ${detectedFileCount} scanned media files.`
+                    ? `${folderGroups.length} folders · ${detectedFileCount} media files detected automatically`
                     : strings.storageBannerDesc}
                 </p>
               </div>
@@ -640,7 +574,7 @@ export default function App() {
                   type="button"
                   onClick={handleRescanSavedStorage}
                   disabled={isScanning}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0D0F14] px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-slate-700 bg-[#0D0F14] px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 cursor-pointer disabled:opacity-50"
                 >
                   <RefreshCw
                     className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`}
@@ -653,17 +587,33 @@ export default function App() {
                 type="button"
                 onClick={handleScanStorageFolder}
                 disabled={isScanning}
-                className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl border border-blue-500/40 bg-blue-600/15 px-4 text-xs font-semibold text-blue-300 transition-colors hover:bg-blue-600 hover:text-white cursor-pointer sm:w-auto"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
               >
                 <FolderSearch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 {strings.connectStorageBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0D0F14] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                {strings.openFileBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowStreamDialog(true)}
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0D0F14] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+              >
+                <Globe className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                {strings.streamUrlBtn}
               </button>
             </div>
           </section>
         )}
 
         {/* Responsive Search, Language Selector, Batch Mode & View Toolbar */}
-        {activeTab !== 'settings' && (
+        {activeTab !== 'settings' && !(activeTab === 'music' && musicSubTab === 'spotify') && (
           <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
             <div className="relative w-full lg:max-w-sm">
               <Search
@@ -814,10 +764,36 @@ export default function App() {
                 </div>
 
                 {folderGroups.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-800 bg-[#161A22] p-10 text-center">
-                    <p className="text-sm text-slate-400">
-                      No folders match your search. Allow storage access above to auto-detect device folders.
+                  <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
+                    <Folder className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
+                    <h3 className="mt-3 font-display text-base font-semibold text-white">
+                      {searchQuery
+                        ? 'No matching folders'
+                        : 'No device folders scanned yet'}
+                    </h3>
+                    <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                      {searchQuery
+                        ? 'Try clearing your search filter or scanning another directory.'
+                        : 'Grant storage folder permission once to automatically detect all video folders and audio tracks, or open any local file directly.'}
                     </p>
+                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleScanStorageFolder}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                      >
+                        <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                        {strings.connectStorageBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      >
+                        <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                        {strings.openFileBtn}
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -930,10 +906,34 @@ export default function App() {
             </div>
 
             {visibleVideos.length === 0 ? (
-              <div className="rounded-2xl border border-slate-800 bg-[#161A22] p-10 text-center">
-                <p className="text-sm text-slate-400">
-                  No matching videos found. Clear your filter or connect a storage folder.
+              <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
+                <Film className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
+                <h3 className="mt-3 font-display text-base font-semibold text-white">
+                  {searchQuery ? 'No matching videos' : 'No local videos loaded'}
+                </h3>
+                <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                  {searchQuery
+                    ? 'Clear your search query or scan additional device folders.'
+                    : 'Scan your storage folder to populate all videos automatically, open a video file, or launch a network stream.'}
                 </p>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleScanStorageFolder}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                  >
+                    <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                    {strings.connectStorageBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    {strings.openFileBtn}
+                  </button>
+                </div>
               </div>
             ) : (
               <div
@@ -960,28 +960,86 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 3: Music / All Audio Formats */}
+        {/* Tab 3: Music — Inbuilt Spotify Web & All-Format Local Audio */}
         {activeTab === 'music' && (
-          <section aria-label="Music library" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <section aria-label="Music library" className="space-y-5">
+            <div className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#161A22] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <div>
-                <h2 className="font-display text-lg font-semibold text-white">
-                  {strings.localMusicTitle}
-                </h2>
-                <p className="mt-0.5 font-mono text-xs text-slate-400">
-                  {ALL_AUDIO_FORMATS_LABEL.join(' · ')}
+                <h1 className="font-display text-lg font-semibold text-white">
+                  {strings.navMusic}
+                </h1>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {musicSubTab === 'spotify'
+                    ? 'Spotify Web in-app player & stream search inside MX Studio'
+                    : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
                 </p>
               </div>
-              <span className="font-mono text-xs text-slate-400 tabular-nums">
-                {visibleMusic.length} tracks
-              </span>
+
+              <div
+                role="tablist"
+                aria-label="Music source switch"
+                className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-[#0D0F14] p-1 sm:w-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={musicSubTab === 'spotify'}
+                  onClick={() => setMusicSubTab('spotify')}
+                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    musicSubTab === 'spotify'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                  Spotify Web
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={musicSubTab === 'local'}
+                  onClick={() => setMusicSubTab('local')}
+                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    musicSubTab === 'local'
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                  Local Audio ({visibleMusic.length})
+                </button>
+              </div>
             </div>
 
-            {visibleMusic.length === 0 ? (
-              <div className="rounded-2xl border border-slate-800 bg-[#161A22] p-10 text-center">
-                <p className="text-sm text-slate-400">
-                  No audio tracks found. Scan storage or open any FLAC, OPUS, MP3, WAV, AAC, AC3, DTS, or WMA file.
+            {musicSubTab === 'spotify' ? (
+              <SpotifyMusicView onPlayStreamTrack={handlePlayItem} />
+            ) : visibleMusic.length === 0 ? (
+              <div className="rounded-2xl border border-slate-800 bg-[#161A22] px-6 py-12 text-center">
+                <Music className="mx-auto h-10 w-10 text-blue-400/80" aria-hidden="true" />
+                <h3 className="mt-3 font-display text-base font-semibold text-white">
+                  No local audio tracks scanned yet
+                </h3>
+                <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
+                  Scan your device storage to import FLAC, OPUS, MP3, WAV, AAC, AC3, E-AC3, DTS, TrueHD, ALAC, and WMA files, or open any audio file directly.
                 </p>
+                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handleScanStorageFolder}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                  >
+                    <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                    {strings.connectStorageBtn}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-slate-700 bg-[#0D0F14] px-4 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    {strings.openFileBtn}
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="space-y-3">

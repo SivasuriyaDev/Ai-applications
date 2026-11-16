@@ -22,6 +22,7 @@ import {
   validatePinCode,
 } from './playerState';
 import { classifyMediaExtension } from './storageScanner';
+import { buildSpotifyEmbedUrl, parseSpotifyUrlToEmbed } from './spotify';
 import type { MediaItem } from '../types/media';
 
 test('parses SRT and WebVTT subtitles accurately', () => {
@@ -190,3 +191,32 @@ test('classifies all supported video and audio formats accurately', () => {
   assert.deepEqual(classifyMediaExtension('matroska.mka'), { kind: 'audio', codec: 'MKA' });
   assert.deepEqual(classifyMediaExtension('notes.txt'), null);
 });
+
+test('parses Spotify Web URLs and URIs into dark theme embed URLs', () => {
+  const track = parseSpotifyUrlToEmbed(
+    'https://open.spotify.com/track/4cOdK2wGLETKBW3PvgPWqT?si=abc123'
+  );
+  assert.equal(track?.type, 'track');
+  assert.equal(track?.id, '4cOdK2wGLETKBW3PvgPWqT');
+  assert.equal(
+    track?.embedUrl,
+    'https://open.spotify.com/embed/track/4cOdK2wGLETKBW3PvgPWqT?utm_source=generator&theme=0'
+  );
+
+  const intlPlaylist = parseSpotifyUrlToEmbed(
+    'https://open.spotify.com/intl-ta/playlist/37i9dQZF1DX1i3hvzHpcQV'
+  );
+  assert.equal(intlPlaylist?.type, 'playlist');
+  assert.equal(intlPlaylist?.id, '37i9dQZF1DX1i3hvzHpcQV');
+
+  const uri = parseSpotifyUrlToEmbed('spotify:album:1ATL5GLyefJaxhQzSPVrLX');
+  assert.equal(uri?.type, 'album');
+  assert.equal(uri?.id, '1ATL5GLyefJaxhQzSPVrLX');
+
+  assert.equal(parseSpotifyUrlToEmbed('https://example.com/not-spotify'), null);
+  assert.equal(
+    buildSpotifyEmbedUrl('playlist', '37i9dQZF1DXcBWIGoYBM5M'),
+    'https://open.spotify.com/embed/playlist/37i9dQZF1DXcBWIGoYBM5M?utm_source=generator&theme=0'
+  );
+});
+
