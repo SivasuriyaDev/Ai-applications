@@ -25,12 +25,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.Clock
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExoPlayerAssetLoader
 import androidx.media3.transformer.ExportException
@@ -435,8 +437,18 @@ class DownloaderActivity : AppCompatActivity() {
             }
         }
 
+        val decoderFactory = DefaultDecoderFactory.Builder(this)
+            .setEnableDecoderFallback(true)
+            .build()
+        val assetLoaderFactory = ExoPlayerAssetLoader.Factory(
+            this,
+            decoderFactory,
+            Clock.DEFAULT,
+            mediaSourceFactory
+        )
+
         val transformer = Transformer.Builder(this)
-            .setAssetLoaderFactory(ExoPlayerAssetLoader.Factory(mediaSourceFactory))
+            .setAssetLoaderFactory(assetLoaderFactory)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                     handler.removeCallbacks(pollProgress)
