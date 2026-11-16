@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="mx_bg">#0D0F14</color>
+    <color name="mx_surface">#161A22</color>
+    <color name="mx_surface_elevated">#1E2430</color>
+    <color name="mx_primary">#2563EB</color>
+    <color name="mx_primary_light">#3B82F6</color>
+    <color name="mx_text_primary">#F1F5F9</color>
+    <color name="mx_text_muted">#94A3B8</color>
+    <color name="mx_divider">#262D3B</color>
+    <color name="black">#000000</color>
+</resources>

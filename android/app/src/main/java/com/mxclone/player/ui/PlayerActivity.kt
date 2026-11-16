@@ -1,0 +1,463 @@
+package com.mxclone.player.ui
+
+import android.app.PictureInPictureParams
+import android.content.Context
+import android.content.Intent
+import android.media.AudioManager
+import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Rational
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import android.widget.SeekBar
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import com.mxclone.player.databinding.ActivityPlayerBinding
+import com.mxclone.player.model.MediaFormatter
+import kotlin.math.abs
+
+@OptIn(UnstableApi::class)
+class PlayerActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_TITLE = "extra_title"
+    }
+
+    private lateinit var binding: ActivityPlayerBinding
+    private var player: ExoPlayer? = null
+    private lateinit var audioManager: AudioManager
+
+    private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
+
+    private var mediaUri: Uri? = null
+    private var mediaTitle: String = "MX Studio Player"
+    private var subtitleUri: Uri? = null
+
+    private var decoderMode: String = "HW+"
+    private var currentSpeed: Float = 1.0f
+    private var currentAspectIndex: Int = 0
+    private var isLocked: Boolean = false
+    private var controlsVisible: Boolean = true
+
+    private var pointAMs: Long? = null
+    private var pointBMs: Long? = null
+    private var currentBoostPercent: Int = 100
+
+    private val handler = Handler(Looper.getMainLooper())
+    private var isSeekingByUser = false
+
+    private val subtitlePickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            subtitleUri = uri
+            reloadMediaWithSubtitle()
+            Toast.makeText(this, "Subtitle loaded", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val progressRunnable = object : Runnable {
+        override fun run() {
+            val exo = player
+            if (exo != null && exo.duration > 0) {
+                val pos = exo.currentPosition
+                val dur = exo.duration
+
+                if (!isSeekingByUser) {
+                    binding.seekBar.max = dur.toInt().coerceAtLeast(1)
+                    binding.seekBar.progress = pos.toInt().coerceAtLeast(0)
+                    binding.tvPosition.text = MediaFormatter.formatDuration(pos)
+                    binding.tvDuration.text = MediaFormatter.formatDuration(dur)
+                }
+
+                val a = pointAMs
+                val b = pointBMs
+                if (a != null && b != null && b > a && pos >= b) {
+                    exo.seekTo(a)
+                }
+            }
+            handler.postDelayed(this, 250L)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityPlayerBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        mediaUri = intent.data
+        mediaTitle = intent.getStringExtra(EXTRA_TITLE)
+            ?: mediaUri?.lastPathSegment
+            ?: "Media Playback"
+        binding.tvVideoTitle.text = mediaTitle
+
+        setupControls()
+        setupTouchGestures()
+        initPlayer()
+    }
+
+    private fun initPlayer() {
+        if (mediaUri == null) {
+            Toast.makeText(this, "No media source provided", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+
+        val renderersFactory = DefaultRenderersFactory(this).apply {
+            val mode = when (decoderMode) {
+                "SW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+            }
+            setExtensionRendererMode(mode)
+        }
+
+        val exo = ExoPlayer.Builder(this, renderersFactory).build()
+        player = exo
+        binding.playerView.player = exo
+
+        exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    attachAudioEffects(exo.audioSessionId)
+                }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                binding.btnPlayPause.text = if (isPlaying) "Pause" else "Play"
+            }
+        })
+
+        reloadMediaWithSubtitle()
+        exo.prepare()
+        exo.playWhenReady = true
+        handler.post(progressRunnable)
+    }
+
+    private fun reloadMediaWithSubtitle() {
+        val exo = player ?: return
+        val uri = mediaUri ?: return
+        val resumePosition = exo.currentPosition.coerceAtLeast(0L)
+
+        val builder = MediaItem.Builder().setUri(uri)
+        subtitleUri?.let { sub ->
+            val subMime = when {
+                sub.toString().endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                sub.toString().endsWith(".ass", true) || sub.toString().endsWith(".ssa", true) ->
+                    MimeTypes.TEXT_SSA
+                else -> MimeTypes.APPLICATION_SUBRIP
+            }
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(sub)
+                .setMimeType(subMime)
+                .setLanguage("en")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            builder.setSubtitleConfigurations(listOf(subConfig))
+        }
+
+        exo.setMediaItem(builder.build(), resumePosition)
+        exo.prepare()
+    }
+
+    private fun attachAudioEffects(sessionId: Int) {
+        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        try {
+            equalizer?.release()
+            equalizer = Equalizer(0, sessionId).apply { enabled = true }
+
+            loudnessEnhancer?.release()
+            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
+                val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * 18
+                setTargetGain(gainMb)
+                enabled = currentBoostPercent > 100
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun setupControls() {
+        binding.btnBack.setOnClickListener { finish() }
+
+        binding.btnPlayPause.setOnClickListener {
+            val exo = player ?: return@setOnClickListener
+            if (exo.isPlaying) exo.pause() else exo.play()
+        }
+
+        binding.btnDecoder.setOnClickListener {
+            decoderMode = when (decoderMode) {
+                "HW" -> "HW+"
+                "HW+" -> "SW"
+                else -> "HW"
+            }
+            binding.btnDecoder.text = decoderMode
+            Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnSpeed.setOnClickListener {
+            val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+            val nextIdx = (speeds.indexOf(currentSpeed) + 1) % speeds.size
+            currentSpeed = speeds[nextIdx]
+            binding.btnSpeed.text = "${currentSpeed}x"
+            player?.playbackParameters = PlaybackParameters(currentSpeed)
+        }
+
+        binding.btnAspect.setOnClickListener {
+            val modes = listOf(
+                AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit",
+                AspectRatioFrameLayout.RESIZE_MODE_FILL to "Stretch",
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Crop"
+            )
+            currentAspectIndex = (currentAspectIndex + 1) % modes.size
+            val (mode, label) = modes[currentAspectIndex]
+            binding.playerView.resizeMode = mode
+            binding.btnAspect.text = label
+        }
+
+        binding.btnAbLoop.setOnClickListener {
+            val pos = player?.currentPosition ?: 0L
+            when {
+                pointAMs == null -> {
+                    pointAMs = pos
+                    binding.btnAbLoop.text = "A Set"
+                    Toast.makeText(this, "Loop Point A set", Toast.LENGTH_SHORT).show()
+                }
+                pointBMs == null -> {
+                    if (pos > (pointAMs ?: 0L)) {
+                        pointBMs = pos
+                        binding.btnAbLoop.text = "A-B On"
+                        Toast.makeText(this, "A-B Loop active", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                else -> {
+                    pointAMs = null
+                    pointBMs = null
+                    binding.btnAbLoop.text = "A-B"
+                    Toast.makeText(this, "A-B Loop cleared", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        binding.btnSubtitle.setOnClickListener {
+            subtitlePickerLauncher.launch(arrayOf("*/*"))
+        }
+
+        binding.btnEqualizer.setOnClickListener { showEqualizerDialog() }
+
+        binding.btnPip.setOnClickListener {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
+        }
+
+        binding.btnLock.setOnClickListener {
+            isLocked = true
+            binding.topControls.visibility = View.GONE
+            binding.bottomControls.visibility = View.GONE
+            binding.btnUnlock.visibility = View.VISIBLE
+        }
+
+        binding.btnUnlock.setOnClickListener {
+            isLocked = false
+            binding.btnUnlock.visibility = View.GONE
+            binding.topControls.visibility = View.VISIBLE
+            binding.bottomControls.visibility = View.VISIBLE
+        }
+
+        binding.seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    binding.tvPosition.text = MediaFormatter.formatDuration(progress.toLong())
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isSeekingByUser = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isSeekingByUser = false
+                player?.seekTo(seekBar?.progress?.toLong() ?: 0L)
+            }
+        })
+    }
+
+    private fun showEqualizerDialog() {
+        val eq = equalizer
+        val presets = if (eq != null) {
+            (0 until eq.numberOfPresets).map { idx -> eq.getPresetName(idx.toShort()) }.toTypedArray()
+        } else {
+            arrayOf("Normal", "Bass Boost", "Cinema", "Vocal")
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Audio Equalizer & Boost")
+            .setItems(presets) { _, which ->
+                eq?.let {
+                    try {
+                        it.usePreset(which.toShort())
+                    } catch (_: Exception) {
+                    }
+                }
+                Toast.makeText(this, "EQ Preset: ${presets[which]}", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Toggle 150% Boost") { _, _ ->
+                currentBoostPercent = if (currentBoostPercent > 100) 100 else 150
+                loudnessEnhancer?.apply {
+                    setTargetGain(if (currentBoostPercent > 100) 900 else 0)
+                    enabled = currentBoostPercent > 100
+                }
+                Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun setupTouchGestures() {
+        val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (!isLocked) {
+                    controlsVisible = !controlsVisible
+                    val vis = if (controlsVisible) View.VISIBLE else View.GONE
+                    binding.topControls.visibility = vis
+                    binding.bottomControls.visibility = vis
+                }
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (isLocked) return true
+                val exo = player ?: return true
+                val width = binding.playerRoot.width.coerceAtLeast(1)
+                when {
+                    e.x < width * 0.35f -> {
+                        exo.seekTo((exo.currentPosition - 10_000L).coerceAtLeast(0L))
+                        showHud("-10s")
+                    }
+                    e.x > width * 0.65f -> {
+                        exo.seekTo((exo.currentPosition + 10_000L).coerceAtMost(exo.duration.coerceAtLeast(0L)))
+                        showHud("+10s")
+                    }
+                    else -> {
+                        if (exo.isPlaying) exo.pause() else exo.play()
+                        showHud(if (exo.isPlaying) "Playing" else "Paused")
+                    }
+                }
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+                if (isLocked || e1 == null) return false
+                val width = binding.playerRoot.width.coerceAtLeast(1)
+                val height = binding.playerRoot.height.coerceAtLeast(1)
+
+                if (abs(distanceX) > abs(distanceY) * 1.4f) {
+                    val exo = player ?: return true
+                    val deltaMs = (-distanceX / width * 90_000f).toLong()
+                    val target = (exo.currentPosition + deltaMs).coerceIn(0L, exo.duration.coerceAtLeast(0L))
+                    exo.seekTo(target)
+                    showHud(MediaFormatter.formatDuration(target))
+                } else if (e1.x < width * 0.5f) {
+                    val lp = window.attributes
+                    val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                    val updated = (current + (distanceY / height) * 1.2f).coerceIn(0.05f, 1.0f)
+                    lp.screenBrightness = updated
+                    window.attributes = lp
+                    showHud("Brightness ${(updated * 100).toInt()}%")
+                } else {
+                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                    val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                    val step = if (distanceY > 0) 1 else -1
+                    val nextVol = (curVol + step).coerceIn(0, maxVol)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextVol, 0)
+                    val pct = if (maxVol > 0) (nextVol * 100 / maxVol) else 0
+                    showHud("Volume $pct%")
+                }
+                return true
+            }
+        })
+
+        val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                if (isLocked) return false
+                binding.playerView.resizeMode = if (detector.scaleFactor > 1.05f) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else if (detector.scaleFactor < 0.95f) {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                } else {
+                    binding.playerView.resizeMode
+                }
+                return true
+            }
+        })
+
+        binding.playerRoot.setOnTouchListener { _, event ->
+            scaleDetector.onTouchEvent(event)
+            gestureDetector.onTouchEvent(event)
+            if (event.action == MotionEvent.ACTION_UP || event.action == MotionEvent.ACTION_CANCEL) {
+                handler.postDelayed({ binding.tvGestureHud.visibility = View.GONE }, 700L)
+            }
+            true
+        }
+    }
+
+    private fun showHud(text: String) {
+        binding.tvGestureHud.text = text
+        binding.tvGestureHud.visibility = View.VISIBLE
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        mediaUri = intent.data
+        mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
+        binding.tvVideoTitle.text = mediaTitle
+        reloadMediaWithSubtitle()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && player?.isPlaying == true) {
+            enterPictureInPictureMode(
+                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
+            )
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacks(progressRunnable)
+        equalizer?.release()
+        loudnessEnhancer?.release()
+        player?.release()
+        player = null
+    }
+}

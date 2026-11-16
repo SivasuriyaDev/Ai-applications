@@ -1,0 +1,43 @@
+package com.mxclone.player.model
+
+import android.net.Uri
+
+data class MediaItemModel(
+    val id: Long,
+    val title: String,
+    val uri: Uri,
+    val folderName: String,
+    val durationMs: Long,
+    val sizeBytes: Long,
+    val isAudio: Boolean,
+    val isPrivate: Boolean = false
+)
+
+data class FolderBucket(
+    val name: String,
+    val count: Int,
+    val totalSizeBytes: Long
+)
+
+object MediaFormatter {
+    fun formatDuration(ms: Long): String {
+        val totalSeconds = (ms / 1000).coerceAtLeast(0)
+        val hours = totalSeconds / 3600
+        val minutes = (totalSeconds % 3600) / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            String.format("%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format("%02d:%02d", minutes, seconds)
+        }
+    }
+
+    fun formatSize(bytes: Long): String {
+        val mb = bytes / (1024.0 * 1024.0)
+        return if (mb >= 1024.0) {
+            String.format("%.2f GB", mb / 1024.0)
+        } else {
+            String.format("%.1f MB", mb.coerceAtLeast(0.1))
+        }
+    }
+}

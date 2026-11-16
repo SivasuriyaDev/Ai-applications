@@ -1,0 +1,6 @@
+{
+  "name": "MX Studio",
+  "description": "MX Player clone with gesture-driven web media player, subtitle sync, Web Audio equalizer, private vault, native Android Kotlin/Media3 project, and GitHub Actions auto-APK build workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

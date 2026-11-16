@@ -1,0 +1,141 @@
+import type {
+  AspectMode,
+  DecoderMode,
+  EqPreset,
+  FolderGroup,
+  MediaItem,
+  SortField,
+} from '../types/media';
+
+export const EQ_BANDS = ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz'] as const;
+
+export const EQ_PRESETS: EqPreset[] = [
+  { id: 'flat', name: 'Flat', gains: [0, 0, 0, 0, 0] },
+  { id: 'bass', name: 'Bass Boost', gains: [7, 5, 1, -1, 0] },
+  { id: 'vocal', name: 'Clear Vocal', gains: [-2, 1, 5, 4, 2] },
+  { id: 'cinema', name: 'Cinema', gains: [5, 3, 0, 3, 4] },
+  { id: 'rock', name: 'Rock', gains: [5, 3, -1, 3, 5] },
+];
+
+export const SPEED_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0] as const;
+
+export function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * Computes updated screen brightness (0.2 to 1.5) from a vertical drag delta in pixels.
+ */
+export function computeBrightnessFromDrag(
+  startBrightness: number,
+  deltaY: number,
+  viewportHeight: number
+): number {
+  const safeHeight = Math.max(200, viewportHeight);
+  const deltaNormalized = (-deltaY / safeHeight) * 1.4;
+  return Number(clamp(startBrightness + deltaNormalized, 0.2, 1.5).toFixed(2));
+}
+
+/**
+ * Computes updated volume (0 to 200%, supporting MX Player HW+/SW boost) from a vertical drag delta.
+ */
+export function computeVolumeFromDrag(
+  startVolumePercent: number,
+  deltaY: number,
+  viewportHeight: number,
+  decoder: DecoderMode
+): number {
+  const maxVolume = decoder === 'HW' ? 100 : 200;
+  const safeHeight = Math.max(200, viewportHeight);
+  const deltaPercent = (-deltaY / safeHeight) * maxVolume;
+  return Math.round(clamp(startVolumePercent + deltaPercent, 0, maxVolume));
+}
+
+/**
+ * Computes target seek timestamp from horizontal drag delta in pixels.
+ */
+export function computeSeekFromDrag(
+  startSec: number,
+  deltaX: number,
+  viewportWidth: number,
+  durationSec: number
+): number {
+  const safeWidth = Math.max(240, viewportWidth);
+  const scrubSpanSec = Math.min(Math.max(30, durationSec * 0.45), 180);
+  const deltaSec = (deltaX / safeWidth) * scrubSpanSec;
+  return Number(clamp(startSec + deltaSec, 0, Math.max(0, durationSec)).toFixed(2));
+}
+
+/**
+ * Evaluates whether playback should jump back to point A during A-B Repeat.
+ */
+export function evaluateAbRepeat(
+  currentTimeSec: number,
+  pointA: number | null,
+  pointB: number | null
+): number | null {
+  if (pointA === null || pointB === null) return null;
+  if (pointB <= pointA) return null;
+  if (currentTimeSec >= pointB) {
+    return pointA;
+  }
+  return null;
+}
+
+export function cycleAspectMode(current: AspectMode): AspectMode {
+  const order: AspectMode[] = ['fit', 'fill', 'crop', '100%'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+export function cycleDecoderMode(current: DecoderMode): DecoderMode {
+  const order: DecoderMode[] = ['HW', 'HW+', 'SW'];
+  const idx = order.indexOf(current);
+  return order[(idx + 1) % order.length];
+}
+
+export function groupMediaByFolder(items: MediaItem[]): FolderGroup[] {
+  const map = new Map<string, MediaItem[]>();
+
+  for (const item of items) {
+    const existing = map.get(item.folder) ?? [];
+    existing.push(item);
+    map.set(item.folder, existing);
+  }
+
+  return Array.from(map.entries())
+    .map(([name, folderItems]) => ({
+      name,
+      itemCount: folderItems.length,
+      totalSizeBytes: folderItems.reduce((acc, item) => acc + item.sizeBytes, 0),
+      totalDurationSec: folderItems.reduce((acc, item) => acc + item.durationSec, 0),
+      items: folderItems,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function sortMediaItems(
+  items: MediaItem[],
+  field: SortField,
+  direction: 'asc' | 'desc' = 'asc'
+): MediaItem[] {
+  const mult = direction === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    switch (field) {
+      case 'title':
+        return a.title.localeCompare(b.title) * mult;
+      case 'duration':
+        return (a.durationSec - b.durationSec) * mult;
+      case 'size':
+        return (a.sizeBytes - b.sizeBytes) * mult;
+      case 'date':
+        return a.dateAdded.localeCompare(b.dateAdded) * mult;
+      default:
+        return 0;
+    }
+  });
+}
+
+export function validatePinCode(pin: string): boolean {
+  return /^\d{4}$/.test(pin);
+}
