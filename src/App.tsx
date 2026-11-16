@@ -1,32 +1,44 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  CheckSquare,
+  Check,
   ChevronRight,
   Film,
   Folder,
   FolderSearch,
-  Globe,
-  Languages,
-  LayoutGrid,
-  List,
   Lock,
   Music,
+  Pencil,
   Radio,
-  RefreshCw,
-  Search,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { DEMO_MEDIA } from './data/demoMedia';
-import { APP_LANGUAGES, TRANSLATIONS } from './i18n/translations';
+import { TRANSLATIONS } from './i18n/translations';
 import type {
   ActiveTab,
-  AppLanguage,
   MediaItem,
   PlayerSettings,
   SortField,
 } from './types/media';
-import { groupMediaByFolder, sortMediaItems } from './utils/playerState';
+import {
+  deleteFolderGroup,
+  deleteMediaItems,
+  groupMediaByFolder,
+  moveMediaItemsToFolder,
+  renameFolderGroup,
+  renameMediaItem,
+  setVaultStateForItems,
+  sortMediaItems,
+} from './utils/playerState';
+import {
+  deleteMediaBlobs,
+  loadMediaBlobUrl,
+  loadSavedMediaLibrary,
+  saveMediaBlob,
+  saveMediaLibrary,
+} from './utils/mediaStorage';
 import {
   ALL_AUDIO_FORMATS_LABEL,
   buildMediaItemsFromScannedFiles,
@@ -37,7 +49,8 @@ import {
   type ScannedFileEntry,
 } from './utils/storageScanner';
 import { formatDuration, formatFileSize } from './utils/subtitles';
-import { TopBar } from './components/TopBar';
+import { BottomDock } from './components/BottomDock';
+import { FileEditModal } from './components/FileEditModal';
 import { MediaCard } from './components/MediaCard';
 import { PlayerModal } from './components/PlayerModal';
 import { VaultGate } from './components/VaultGate';
@@ -67,7 +80,9 @@ interface PermissionDirectoryHandle extends FileSystemDirectoryHandle {
 
 export default function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const vaultFileInputRef = useRef<HTMLInputElement | null>(null);
   const folderInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
   const [settings, setSettings] = useState<PlayerSettings>(() => {
     try {
@@ -80,6 +95,8 @@ export default function App() {
 
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => {
     try {
+      const savedLibrary = loadSavedMediaLibrary();
+      const baseList = savedLibrary.length > 0 ? savedLibrary : DEMO_MEDIA;
       const savedProgress = JSON.parse(
         localStorage.getItem(STORAGE_PROGRESS_KEY) || '{}'
       ) as Record<string, number>;
@@ -87,7 +104,7 @@ export default function App() {
         localStorage.getItem(STORAGE_VAULT_IDS_KEY) || 'null'
       ) as string[] | null;
 
-      return DEMO_MEDIA.map((item) => ({
+      return baseList.map((item) => ({
         ...item,
         resumeSec: savedProgress[item.id] ?? item.resumeSec,
         isPrivate: savedVaultIds ? savedVaultIds.includes(item.id) : item.isPrivate,
@@ -108,6 +125,16 @@ export default function App() {
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
+  // File & Folder Edit modals
+  const [editingItem, setEditingItem] = useState<MediaItem | null>(null);
+  const [editingFolderName, setEditingFolderName] = useState<string | null>(null);
+  const [folderRenameInput, setFolderRenameInput] = useState('');
+  const [confirmFolderDelete, setConfirmFolderDelete] = useState(false);
+
+  // Batch Move Folder modal
+  const [showBatchMoveModal, setShowBatchMoveModal] = useState(false);
+  const [batchFolderInput, setBatchFolderInput] = useState('');
+
   // Persistent storage folder handle & auto-scan state
   const [savedDirHandle, setSavedDirHandle] = useState<PermissionDirectoryHandle | null>(null);
   const [connectedFolderName, setConnectedFolderName] = useState<string | null>(null);
@@ -115,6 +142,7 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
+  // Vault state & modals
   const [vaultPin, setVaultPin] = useState<string>(() => {
     try {
       return localStorage.getItem(STORAGE_VAULT_PIN_KEY) || '1234';
@@ -123,6 +151,8 @@ export default function App() {
     }
   });
   const [isVaultUnlocked, setIsVaultUnlocked] = useState(false);
+  const [showChangePinModal, setShowChangePinModal] = useState(false);
+  const [showVaultLibraryPicker, setShowVaultLibraryPicker] = useState(false);
 
   const [activePlayerItem, setActivePlayerItem] = useState<MediaItem | null>(null);
   const [playerMinimized, setPlayerMinimized] = useState(false);
@@ -138,6 +168,39 @@ export default function App() {
       folderInputRef.current.setAttribute('webkitdirectory', '');
       folderInputRef.current.setAttribute('directory', '');
     }
+  }, []);
+
+  // Rehydrate locally persisted IndexedDB blobs for saved library & vaulted files
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const itemsNeedingBlob = mediaList.filter((m) => m.isLocalUpload && !m.sourceUrl);
+      if (itemsNeedingBlob.length === 0) return;
+
+      const resolvedEntries = await Promise.all(
+        itemsNeedingBlob.map(async (item) => ({
+          id: item.id,
+          url: await loadMediaBlobUrl(item.id),
+        }))
+      );
+      if (cancelled) return;
+
+      const urlMap = new Map<string, string>();
+      for (const entry of resolvedEntries) {
+        if (entry.url) urlMap.set(entry.id, entry.url);
+      }
+      if (urlMap.size > 0) {
+        setMediaList((prev) =>
+          prev.map((item) => {
+            const url = urlMap.get(item.id);
+            return url ? { ...item, sourceUrl: url } : item;
+          })
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Load any previously granted storage directory handle on mount and auto-scan if permission persists
@@ -178,6 +241,7 @@ export default function App() {
   }, [settings]);
 
   useEffect(() => {
+    saveMediaLibrary(mediaList);
     try {
       const progressMap: Record<string, number> = {};
       const vaultIds: string[] = [];
@@ -204,6 +268,17 @@ export default function App() {
     }
   }, [vaultPin]);
 
+  const showTimedNotice = (msg: string, ms = 4000) => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    setScanNotice(msg);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setScanNotice(null);
+      noticeTimerRef.current = null;
+    }, ms);
+  };
+
   const updateSettings = (patch: Partial<PlayerSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
   };
@@ -222,7 +297,7 @@ export default function App() {
   ) => {
     const newItems = buildMediaItemsFromScannedFiles(entries);
     if (newItems.length === 0) {
-      setScanNotice(`Scanned "${rootName}" — no supported video or audio files found.`);
+      showTimedNotice(`Scanned "${rootName}" — no supported video or audio files found.`);
       return;
     }
     setConnectedFolderName(rootName);
@@ -239,10 +314,10 @@ export default function App() {
       setSelectedFolder(null);
     }
     const folderCount = new Set(newItems.map((i) => i.folder)).size;
-    setScanNotice(
-      `Auto-detected ${newItems.length} files across ${folderCount} folders in "${rootName}".`
+    showTimedNotice(
+      `Auto-detected ${newItems.length} files across ${folderCount} folders in "${rootName}".`,
+      5000
     );
-    window.setTimeout(() => setScanNotice(null), 5000);
   };
 
   const handleScanStorageFolder = async () => {
@@ -299,8 +374,7 @@ export default function App() {
     setSavedDirHandle(null);
     setConnectedFolderName(null);
     setDetectedFileCount(0);
-    setScanNotice('Saved storage connection cleared.');
-    window.setTimeout(() => setScanNotice(null), 3000);
+    showTimedNotice('Saved storage connection cleared.');
   };
 
   const handleFolderInputFiles = (files: FileList | null) => {
@@ -320,17 +394,37 @@ export default function App() {
     mergeScannedEntries(entries, rootFolder, true);
   };
 
-  const addLocalFiles = (files: FileList | null) => {
+  const addLocalFiles = async (files: FileList | null, targetPrivate = false) => {
     if (!files || files.length === 0) return;
-    const entries: ScannedFileEntry[] = Array.from(files).map((file) => ({
+    const fileArray = Array.from(files);
+    const entries: ScannedFileEntry[] = fileArray.map((file) => ({
       file,
-      folderName: file.type.startsWith('audio/') ? 'Local Audio' : 'Local Imports',
+      folderName: targetPrivate
+        ? 'Private Vault'
+        : file.type.startsWith('audio/')
+          ? 'Local Audio'
+          : 'Local Imports',
     }));
-    const added = buildMediaItemsFromScannedFiles(entries);
+    const added = buildMediaItemsFromScannedFiles(entries).map((item) => ({
+      ...item,
+      isPrivate: targetPrivate,
+    }));
+
     if (added.length > 0) {
+      // Persist uploaded blobs to IndexedDB so files & Vault survive reloads
+      await Promise.all(
+        added.map((item, idx) => {
+          const matchingFile = fileArray[idx];
+          return matchingFile ? saveMediaBlob(item.id, matchingFile) : Promise.resolve();
+        })
+      );
       setMediaList((prev) => [...added, ...prev]);
-      setActivePlayerItem(added[0]);
-      setPlayerMinimized(false);
+      if (targetPrivate) {
+        showTimedNotice(`Added ${added.length} file${added.length > 1 ? 's' : ''} directly to Private Vault.`);
+      } else {
+        setActivePlayerItem(added[0]);
+        setPlayerMinimized(false);
+      }
     }
   };
 
@@ -379,12 +473,52 @@ export default function App() {
     }
   };
 
-  const handleToggleVault = (target: MediaItem) => {
-    setMediaList((prev) =>
-      prev.map((item) =>
-        item.id === target.id ? { ...item, isPrivate: !item.isPrivate } : item
-      )
+  // File & Folder Edit Handlers
+  const handleRenameFile = (itemId: string, newTitle: string) => {
+    setMediaList((prev) => renameMediaItem(prev, itemId, newTitle));
+    setActivePlayerItem((prev) =>
+      prev && prev.id === itemId ? { ...prev, title: newTitle.trim() } : prev
     );
+    showTimedNotice(`Renamed to "${newTitle.trim()}".`);
+  };
+
+  const handleMoveFileFolder = (itemId: string, newFolder: string) => {
+    setMediaList((prev) => moveMediaItemsToFolder(prev, [itemId], newFolder));
+    showTimedNotice(`Moved to "${newFolder.trim()}".`);
+  };
+
+  const handleDeleteFiles = (ids: string[]) => {
+    const idSet = new Set(ids);
+    mediaList.forEach((item) => {
+      if (idSet.has(item.id) && item.sourceUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(item.sourceUrl);
+      }
+    });
+    void deleteMediaBlobs(ids);
+    setMediaList((prev) => deleteMediaItems(prev, idSet));
+    if (activePlayerItem && idSet.has(activePlayerItem.id)) {
+      setActivePlayerItem(null);
+      setPlayerMinimized(false);
+    }
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+    showTimedNotice(`Deleted ${ids.length} ${ids.length === 1 ? 'file' : 'files'}.`);
+  };
+
+  const handleToggleVault = (target: MediaItem) => {
+    const nextPrivate = !target.isPrivate;
+    setMediaList((prev) => setVaultStateForItems(prev, [target.id], nextPrivate));
+    showTimedNotice(
+      nextPrivate
+        ? `Moved "${target.title}" to Private Vault.`
+        : `Unhid "${target.title}" back to library.`
+    );
+  };
+
+  const handleAddLibraryItemsToVault = (ids: string[]) => {
+    if (ids.length === 0) return;
+    setMediaList((prev) => setVaultStateForItems(prev, ids, true));
+    showTimedNotice(`Locked ${ids.length} ${ids.length === 1 ? 'file' : 'files'} in Private Vault.`);
   };
 
   const handleToggleSelectItem = (target: MediaItem) => {
@@ -396,13 +530,69 @@ export default function App() {
     });
   };
 
-  const handleBatchMoveToVault = () => {
+  const handleBatchVaultToggle = (moveToVault: boolean) => {
     if (selectedIds.size === 0) return;
-    setMediaList((prev) =>
-      prev.map((item) => (selectedIds.has(item.id) ? { ...item, isPrivate: true } : item))
-    );
+    const count = selectedIds.size;
+    setMediaList((prev) => setVaultStateForItems(prev, selectedIds, moveToVault));
     setSelectedIds(new Set());
     setSelectionMode(false);
+    showTimedNotice(
+      moveToVault ? `Moved ${count} files to Private Vault.` : `Unhid ${count} files from Vault.`
+    );
+  };
+
+  const handleBatchRename = () => {
+    if (selectedIds.size !== 1) return;
+    const targetId = Array.from(selectedIds)[0];
+    const target = mediaList.find((m) => m.id === targetId);
+    if (target) {
+      setEditingItem(target);
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+    }
+  };
+
+  const handleBatchMoveSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetFolder = batchFolderInput.trim();
+    if (!targetFolder || selectedIds.size === 0) return;
+    setMediaList((prev) => moveMediaItemsToFolder(prev, selectedIds, targetFolder));
+    showTimedNotice(`Moved ${selectedIds.size} files to "${targetFolder}".`);
+    setShowBatchMoveModal(false);
+    setBatchFolderInput('');
+    setSelectedIds(new Set());
+    setSelectionMode(false);
+  };
+
+  const handleFolderRenameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFolderName) return;
+    const nextName = folderRenameInput.trim();
+    if (!nextName) return;
+    setMediaList((prev) => renameFolderGroup(prev, editingFolderName, nextName));
+    if (selectedFolder === editingFolderName) {
+      setSelectedFolder(nextName);
+    }
+    showTimedNotice(`Renamed folder to "${nextName}".`);
+    setEditingFolderName(null);
+    setConfirmFolderDelete(false);
+  };
+
+  const handleFolderDeleteConfirm = () => {
+    if (!editingFolderName) return;
+    const { remaining, removedIds } = deleteFolderGroup(mediaList, editingFolderName);
+    removedIds.forEach((id) => {
+      const found = mediaList.find((m) => m.id === id);
+      if (found?.sourceUrl?.startsWith('blob:')) URL.revokeObjectURL(found.sourceUrl);
+    });
+    void deleteMediaBlobs(removedIds);
+    setMediaList(remaining);
+    if (selectedFolder === editingFolderName) {
+      setSelectedFolder(null);
+    }
+    showTimedNotice(`Deleted folder "${editingFolderName}" (${removedIds.length} files).`);
+    setEditingFolderName(null);
+    setConfirmFolderDelete(false);
   };
 
   const handlePlayItem = (item: MediaItem) => {
@@ -459,6 +649,10 @@ export default function App() {
     );
   }, [mediaList, queryLower]);
 
+  const existingFolderNames = useMemo(() => {
+    return Array.from(new Set(mediaList.map((m) => m.folder))).sort();
+  }, [mediaList]);
+
   const visibleMusic = useMemo(() => {
     const filtered = mediaList.filter(
       (item) =>
@@ -472,12 +666,33 @@ export default function App() {
   }, [mediaList, queryLower, sortField]);
 
   const vaultItems = useMemo(() => {
-    return mediaList.filter((item) => item.isPrivate);
+    const filtered = mediaList.filter(
+      (item) =>
+        item.isPrivate &&
+        (queryLower === '' ||
+          item.title.toLowerCase().includes(queryLower) ||
+          item.folder.toLowerCase().includes(queryLower) ||
+          item.codec.toLowerCase().includes(queryLower))
+    );
+    return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
+  }, [mediaList, queryLower, sortField]);
+
+  const publicLibraryItems = useMemo(() => {
+    return mediaList.filter((item) => !item.isPrivate);
   }, [mediaList]);
 
   const vaultTotalSizeBytes = useMemo(() => {
     return vaultItems.reduce((sum, item) => sum + item.sizeBytes, 0);
   }, [vaultItems]);
+
+  const vaultVideoCount = useMemo(
+    () => vaultItems.filter((i) => i.kind === 'video').length,
+    [vaultItems]
+  );
+  const vaultAudioCount = useMemo(
+    () => vaultItems.filter((i) => i.kind === 'audio').length,
+    [vaultItems]
+  );
 
   const activeFolderItems = useMemo(() => {
     if (!selectedFolder) return [];
@@ -493,6 +708,73 @@ export default function App() {
     );
   }, [mediaList, selectedFolder, queryLower, sortField]);
 
+  const currentSelectableItems = useMemo(() => {
+    if (activeTab === 'videos') return visibleVideos;
+    if (activeTab === 'folders' && selectedFolder !== null) return activeFolderItems;
+    if (activeTab === 'music' && musicSubTab === 'local') return visibleMusic;
+    if (activeTab === 'vault' && isVaultUnlocked) return vaultItems;
+    return [];
+  }, [
+    activeTab,
+    selectedFolder,
+    musicSubTab,
+    isVaultUnlocked,
+    visibleVideos,
+    activeFolderItems,
+    visibleMusic,
+    vaultItems,
+  ]);
+
+  const canSelectInCurrentView =
+    activeTab === 'videos' ||
+    (activeTab === 'folders' && selectedFolder !== null) ||
+    (activeTab === 'music' && musicSubTab === 'local') ||
+    (activeTab === 'vault' && isVaultUnlocked);
+
+  const handleBatchSelectAll = () => {
+    setSelectedIds(new Set(currentSelectableItems.map((i) => i.id)));
+  };
+
+  // Pure read-only top section title metadata (NO buttons/options at the top!)
+  const topTitleInfo = useMemo(() => {
+    switch (activeTab) {
+      case 'folders':
+        return selectedFolder
+          ? { title: selectedFolder, count: `${activeFolderItems.length} files` }
+          : { title: strings.mediaFoldersTitle, count: `${folderGroups.length} folders` };
+      case 'videos':
+        return { title: strings.localVideosTitle, count: `${visibleVideos.length} videos` };
+      case 'music':
+        return {
+          title: strings.navMusic,
+          count:
+            musicSubTab === 'spotify'
+              ? 'Spotify Web & Live Search'
+              : `${visibleMusic.length} tracks`,
+        };
+      case 'downloader':
+        return { title: 'Video & Embed Downloader', count: 'MP4 · HLS · Embeds' };
+      case 'vault':
+        return {
+          title: 'Private Vault',
+          count: isVaultUnlocked ? `${vaultItems.length} hidden` : 'PIN Protected',
+        };
+      case 'settings':
+        return { title: strings.settingsTitle, count: 'Engine & APK' };
+    }
+  }, [
+    activeTab,
+    selectedFolder,
+    activeFolderItems.length,
+    folderGroups.length,
+    visibleVideos.length,
+    visibleMusic.length,
+    musicSubTab,
+    isVaultUnlocked,
+    vaultItems.length,
+    strings,
+  ]);
+
   return (
     <div
       onDragOver={(e) => {
@@ -503,21 +785,38 @@ export default function App() {
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingFile(false);
-        addLocalFiles(e.dataTransfer.files);
+        void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
-      className="relative min-h-screen bg-[#090B10] pb-24 text-slate-100 md:pb-12"
+      className="relative min-h-screen overflow-x-hidden bg-[#060914] pb-44 text-slate-100"
     >
-      <div
-        aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 h-72 bg-[radial-gradient(ellipse_75%_220px_at_50%_-20px,rgba(37,99,235,0.11),transparent)]"
-      />
+      {/* Colorful Ambient Light Blooms behind Frosted Glass Panels */}
+      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+        <div className="absolute -left-28 -top-24 h-96 w-96 rounded-full bg-cyan-500/20 blur-[110px]" />
+        <div className="absolute -right-24 top-10 h-[420px] w-[420px] rounded-full bg-fuchsia-500/20 blur-[120px]" />
+        <div className="absolute bottom-10 left-1/3 h-96 w-96 rounded-full bg-violet-600/20 blur-[130px]" />
+        <div className="absolute -bottom-24 right-1/4 h-80 w-80 rounded-full bg-emerald-500/15 blur-[110px]" />
+      </div>
+
+      {/* Hidden File Pickers */}
       <input
         ref={fileInputRef}
         type="file"
         multiple
         accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff"
         onChange={(e) => {
-          addLocalFiles(e.target.files);
+          void addLocalFiles(e.target.files, false);
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
+      <input
+        ref={vaultFileInputRef}
+        type="file"
+        multiple
+        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff"
+        onChange={(e) => {
+          void addLocalFiles(e.target.files, true);
           e.target.value = '';
         }}
         className="hidden"
@@ -534,304 +833,85 @@ export default function App() {
         className="hidden"
       />
 
-      <TopBar
-        activeTab={activeTab}
-        strings={strings}
-        onSelectTab={handleSelectTab}
-        onScanStorage={handleScanStorageFolder}
-      />
-
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-40 flex items-center justify-center border-2 border-dashed border-blue-500 bg-[#0D0F14]/85 backdrop-blur-sm">
-          <div className="text-center">
-            <Upload className="mx-auto h-10 w-10 text-blue-400" aria-hidden="true" />
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center border-2 border-dashed border-cyan-400 bg-[#060914]/80 backdrop-blur-md">
+          <div className="glass-panel rounded-3xl px-8 py-6 text-center">
+            <Upload className="mx-auto h-10 w-10 text-cyan-300" aria-hidden="true" />
             <p className="mt-2 font-display text-lg font-semibold text-white">
-              Drop video or audio files to play
+              {activeTab === 'vault' && isVaultUnlocked
+                ? 'Drop media files to lock inside Private Vault'
+                : 'Drop video or audio files to play'}
             </p>
           </div>
         </div>
       )}
 
-      <main className="relative mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-6">
-        {scanNotice && (
-          <div
-            role="status"
-            className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-500/30 bg-blue-600/10 px-4 py-3 text-xs font-medium text-blue-300"
-          >
-            <span>{scanNotice}</span>
-            <button
-              type="button"
-              onClick={() => setScanNotice(null)}
-              className="text-slate-300 hover:text-white cursor-pointer"
-            >
-              Dismiss
-            </button>
+      <main className="relative mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-7">
+        {/* Clean Read-Only Top Header (ZERO buttons, dropdowns, or options at the top) */}
+        <header className="mb-6 flex flex-wrap items-baseline justify-between gap-2 px-1">
+          <div className="min-w-0">
+            <p className="bg-gradient-to-r from-cyan-300 via-violet-300 to-fuchsia-300 bg-clip-text font-display text-xs font-bold uppercase tracking-widest text-transparent">
+              MX Studio
+            </p>
+            <h1 className="mt-0.5 font-display text-xl font-bold text-white sm:text-2xl truncate">
+              {topTitleInfo.title}
+            </h1>
           </div>
-        )}
+          <span className="font-mono text-xs text-slate-300 tabular-nums">
+            {topTitleInfo.count}
+            {connectedFolderName ? ` · ${connectedFolderName}` : ''}
+          </span>
+        </header>
 
-        {/* Authentic MX Player Storage & Quick-Import Header on Folders & Videos */}
-        {(activeTab === 'folders' || activeTab === 'videos') && selectedFolder === null && (
-          <section className="mx-panel-enter mb-5 flex flex-col gap-3 rounded-2xl border border-white/[0.07] bg-[#11151E] px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-            <div className="flex items-start gap-3">
-              <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
-                <FolderSearch className="h-4 w-4" aria-hidden="true" />
-              </div>
-              <div>
-                <h1 className="font-display text-sm font-semibold text-white">
-                  {connectedFolderName
-                    ? `Storage Connected: "${connectedFolderName}"`
-                    : strings.storageBannerTitle}
-                </h1>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {connectedFolderName
-                    ? `${folderGroups.length} folders · ${detectedFileCount} media files detected automatically`
-                    : strings.storageBannerDesc}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {savedDirHandle && (
-                <button
-                  type="button"
-                  onClick={handleRescanSavedStorage}
-                  disabled={isScanning}
-                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${isScanning ? 'animate-spin' : ''}`}
-                    aria-hidden="true"
-                  />
-                  {strings.rescanStorageBtn}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleScanStorageFolder}
-                disabled={isScanning}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
-              >
-                <FolderSearch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                {strings.connectStorageBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
-              >
-                <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                {strings.openFileBtn}
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowStreamDialog(true)}
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
-              >
-                <Globe className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                {strings.streamUrlBtn}
-              </button>
-            </div>
-          </section>
-        )}
-
-        {/* Responsive Search, Language Selector, Batch Mode & View Toolbar */}
-        {activeTab !== 'settings' &&
-          activeTab !== 'downloader' &&
-          !(activeTab === 'vault' && !isVaultUnlocked) &&
-          !(activeTab === 'music' && musicSubTab === 'spotify') && (
-          <div className="mb-6 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-            <div className="relative w-full lg:max-w-sm">
-              <Search
-                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500"
-                aria-hidden="true"
-              />
-              <label htmlFor="media-search" className="sr-only">
-                Search media library
-              </label>
-              <input
-                id="media-search"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={strings.searchPlaceholder}
-                className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#11151E] pl-9 pr-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative inline-flex min-w-[118px] flex-1 items-center sm:flex-none">
-                <Languages
-                  className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-blue-400"
-                  aria-hidden="true"
-                />
-                <label htmlFor="quick-lang-select" className="sr-only">
-                  App Language
-                </label>
-                <select
-                  id="quick-lang-select"
-                  value={settings.language}
-                  onChange={(e) =>
-                    updateSettings({ language: e.target.value as AppLanguage })
-                  }
-                  className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#11151E] pl-8 pr-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:w-auto"
-                >
-                  {APP_LANGUAGES.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.nativeLabel}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <label htmlFor="sort-select" className="sr-only">
-                Sort media
-              </label>
-              <select
-                id="sort-select"
-                value={sortField}
-                onChange={(e) => setSortField(e.target.value as SortField)}
-                className="h-10 min-w-[118px] flex-1 rounded-xl border border-white/[0.08] bg-[#11151E] px-3 text-xs font-medium text-slate-200 focus:border-blue-500 focus:outline-none sm:flex-none"
-              >
-                <option value="date">Sort: Recent</option>
-                <option value="title">Sort: Name</option>
-                <option value="duration">Sort: Length</option>
-                <option value="size">Sort: Size</option>
-              </select>
-
-              {(activeTab === 'videos' || selectedFolder !== null || activeTab === 'music') && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectionMode((prev) => !prev);
-                    setSelectedIds(new Set());
-                  }}
-                  aria-pressed={selectionMode}
-                  className={`inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium transition-colors cursor-pointer ${
-                    selectionMode
-                      ? 'border-blue-500 bg-blue-600 text-white'
-                      : 'border-white/[0.08] bg-[#11151E] text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <CheckSquare className="h-3.5 w-3.5" aria-hidden="true" />
-                  Select
-                </button>
-              )}
-
-              <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#11151E] p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setViewMode('grid')}
-                  aria-label="Grid view"
-                  aria-pressed={viewMode === 'grid'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                    viewMode === 'grid' ? 'bg-[#1D2434] text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <LayoutGrid className="h-4 w-4" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('list')}
-                  aria-label="List view"
-                  aria-pressed={viewMode === 'list'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
-                    viewMode === 'list' ? 'bg-[#1D2434] text-white' : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <List className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Batch Multi-Select Action Bar */}
-        {selectionMode && selectedIds.size > 0 && (
-          <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-blue-500/40 bg-blue-600/10 px-4 py-3">
-            <span className="text-xs font-semibold text-blue-200 tabular-nums">
-              {selectedIds.size} selected
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleBatchMoveToVault}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
-              >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                Move to Vault
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectionMode(false);
-                  setSelectedIds(new Set());
-                }}
-                className="min-h-[36px] rounded-lg border border-slate-700 px-3 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Tab 1: Auto-Detected Folders (Default MX Player Folder View) */}
+        {/* Tab 1: Auto-Detected Folders */}
         {activeTab === 'folders' && (
           <section aria-label="Folders library">
             {selectedFolder === null ? (
-              <>
-                <div className="mb-4 flex items-center justify-between">
-                  <h2 className="font-display text-lg font-semibold text-white">
-                    {strings.mediaFoldersTitle}
-                  </h2>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {folderGroups.length} folders
-                  </span>
-                </div>
-
-                {folderGroups.length === 0 ? (
-                  <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
-                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
-                      <Folder className="h-6 w-6" aria-hidden="true" />
-                    </div>
-                    <h3 className="mt-4 font-display text-base font-semibold text-white">
-                      {searchQuery
-                        ? 'No matching folders'
-                        : 'No device folders scanned yet'}
-                    </h3>
-                    <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-                      {searchQuery
-                        ? 'Try clearing your search filter or scanning another directory.'
-                        : 'Grant storage folder permission once to automatically detect all video folders and audio tracks, or open any local file directly.'}
-                    </p>
-                    <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                      <button
-                        type="button"
-                        onClick={handleScanStorageFolder}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
-                      >
-                        <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
-                        {strings.connectStorageBtn}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => fileInputRef.current?.click()}
-                        className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
-                      >
-                        <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                        {strings.openFileBtn}
-                      </button>
-                    </div>
+              folderGroups.length === 0 ? (
+                <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-400/35 bg-gradient-to-br from-cyan-500/25 via-blue-500/20 to-violet-500/25 text-cyan-200">
+                    <Folder className="h-7 w-7" aria-hidden="true" />
                   </div>
-                ) : (
-                  <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-                    {folderGroups.map((folder) => (
+                  <h2 className="mt-4 font-display text-lg font-bold text-white">
+                    {searchQuery ? 'No matching folders' : 'No device folders scanned yet'}
+                  </h2>
+                  <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
+                    {searchQuery
+                      ? 'Clear your search filter inside Tools in the bottom dock or scan another folder.'
+                      : 'Use the Add button in the bottom dock to scan your storage folders, open local video/audio files, or play a network stream.'}
+                  </p>
+                  <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                    <button
+                      type="button"
+                      onClick={handleScanStorageFolder}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-semibold text-white shadow-md shadow-cyan-500/25 transition-all hover:brightness-110 cursor-pointer"
+                    >
+                      <FolderSearch className="h-4 w-4" aria-hidden="true" />
+                      {strings.connectStorageBtn}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
+                    >
+                      <Upload className="h-4 w-4 text-violet-300" aria-hidden="true" />
+                      {strings.openFileBtn}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {folderGroups.map((folder) => (
+                    <div
+                      key={folder.name}
+                      className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-cyan-400/40 hover:bg-white/[0.09] sm:p-3.5"
+                    >
                       <button
-                        key={folder.name}
                         type="button"
                         onClick={() => setSelectedFolder(folder.name)}
-                        className="group flex items-center gap-3.5 rounded-2xl border border-white/[0.07] bg-[#11151E] p-3.5 text-left transition-all duration-150 hover:border-white/[0.15] hover:bg-[#161B26] active:scale-[0.99] cursor-pointer sm:gap-4 sm:p-4"
+                        className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                       >
-                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-blue-500/20 bg-gradient-to-br from-blue-500/15 to-[#0B0E14] text-blue-400">
+                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/25 via-blue-500/20 to-violet-500/25 text-cyan-200">
                           {folder.previewThumbnailUrl ? (
                             <img
                               src={folder.previewThumbnailUrl}
@@ -841,7 +921,7 @@ export default function App() {
                           ) : (
                             <Folder className="h-6 w-6" aria-hidden="true" />
                           )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/50 to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
                           <Folder
                             className="absolute bottom-1 left-1.5 h-3.5 w-3.5 text-white drop-shadow"
                             aria-hidden="true"
@@ -849,19 +929,19 @@ export default function App() {
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-blue-400">
+                          <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-cyan-300">
                             {folder.name}
                           </div>
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300 tabular-nums">
                             {folder.videoCount > 0 && (
                               <span className="inline-flex items-center gap-1">
-                                <Film className="h-3 w-3 text-blue-400" aria-hidden="true" />
+                                <Film className="h-3 w-3 text-cyan-300" aria-hidden="true" />
                                 {folder.videoCount}
                               </span>
                             )}
                             {folder.audioCount > 0 && (
                               <span className="inline-flex items-center gap-1">
-                                <Music className="h-3 w-3 text-slate-300" aria-hidden="true" />
+                                <Music className="h-3 w-3 text-emerald-300" aria-hidden="true" />
                                 {folder.audioCount}
                               </span>
                             )}
@@ -869,37 +949,35 @@ export default function App() {
                             <span>· {formatDuration(folder.totalDurationSec)}</span>
                           </div>
                         </div>
-
-                        <ChevronRight
-                          className="h-4 w-4 shrink-0 text-slate-500 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-slate-200"
-                          aria-hidden="true"
-                        />
                       </button>
-                    ))}
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedFolder(null)}
-                      className="inline-flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-800 bg-[#161A22] px-3 text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
-                    >
-                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      All Folders
-                    </button>
-                    <h2 className="font-display text-lg font-semibold text-white truncate">
-                      {selectedFolder}
-                    </h2>
-                  </div>
-                  <span className="font-mono text-xs text-slate-400 tabular-nums">
-                    {activeFolderItems.length} files
-                  </span>
-                </div>
 
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingFolderName(folder.name);
+                          setFolderRenameInput(folder.name);
+                          setConfirmFolderDelete(false);
+                        }}
+                        aria-label={`Edit folder ${folder.name}`}
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-slate-300 transition-colors hover:border-cyan-400/40 hover:bg-cyan-500/15 hover:text-cyan-200 cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFolder(folder.name)}
+                        aria-label={`Open folder ${folder.name}`}
+                        className="flex h-9 w-8 shrink-0 items-center justify-center text-slate-400 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-white cursor-pointer"
+                      >
+                        <ChevronRight className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : (
+              <div className="space-y-4">
                 <div
                   className={
                     viewMode === 'grid'
@@ -917,10 +995,36 @@ export default function App() {
                       onToggleSelect={handleToggleSelectItem}
                       onPlay={handlePlayItem}
                       onToggleVault={handleToggleVault}
+                      onEdit={setEditingItem}
+                      onDelete={(id) => handleDeleteFiles([id])}
                     />
                   ))}
                 </div>
-              </>
+
+                {/* Bottom-placed Folder Navigation & Edit Controls (Never at Top) */}
+                <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolder(null)}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.14] cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                    All Folders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingFolderName(selectedFolder);
+                      setFolderRenameInput(selectedFolder);
+                      setConfirmFolderDelete(false);
+                    }}
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-500/15 px-3.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                  >
+                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                    Edit Folder
+                  </button>
+                </div>
+              </div>
             )}
           </section>
         )}
@@ -928,43 +1032,34 @@ export default function App() {
         {/* Tab 2: All Videos */}
         {activeTab === 'videos' && (
           <section aria-label="Video library">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold text-white">
-                {strings.localVideosTitle}
-              </h2>
-              <span className="font-mono text-xs text-slate-400 tabular-nums">
-                {visibleVideos.length} items
-              </span>
-            </div>
-
             {visibleVideos.length === 0 ? (
-              <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
-                  <Film className="h-6 w-6" aria-hidden="true" />
+              <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-400/35 bg-gradient-to-br from-violet-500/25 to-fuchsia-500/20 text-violet-200">
+                  <Film className="h-7 w-7" aria-hidden="true" />
                 </div>
-                <h3 className="mt-4 font-display text-base font-semibold text-white">
+                <h2 className="mt-4 font-display text-lg font-bold text-white">
                   {searchQuery ? 'No matching videos' : 'No local videos loaded'}
-                </h3>
-                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
                   {searchQuery
-                    ? 'Clear your search query or scan additional device folders.'
+                    ? 'Clear your search query inside Tools in the bottom dock or scan additional device folders.'
                     : 'Scan your storage folder to populate all videos automatically, open a video file, or launch a network stream.'}
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition-all hover:brightness-110 cursor-pointer"
                   >
-                    <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <FolderSearch className="h-4 w-4" aria-hidden="true" />
                     {strings.connectStorageBtn}
                   </button>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
                   >
-                    <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    <Upload className="h-4 w-4 text-cyan-300" aria-hidden="true" />
                     {strings.openFileBtn}
                   </button>
                 </div>
@@ -987,6 +1082,8 @@ export default function App() {
                     onToggleSelect={handleToggleSelectItem}
                     onPlay={handlePlayItem}
                     onToggleVault={handleToggleVault}
+                    onEdit={setEditingItem}
+                    onDelete={(id) => handleDeleteFiles([id])}
                   />
                 ))}
               </div>
@@ -994,85 +1091,37 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 3: Music — Inbuilt Spotify Web & All-Format Local Audio */}
+        {/* Tab 3: Music — Spotify Web & All-Format Local Audio (Switcher at bottom, zero top options) */}
         {activeTab === 'music' && (
           <section aria-label="Music library" className="space-y-5">
-            <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.07] bg-[#11151E] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-              <div>
-                <h1 className="font-display text-lg font-semibold text-white">
-                  {strings.navMusic}
-                </h1>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {musicSubTab === 'spotify'
-                    ? 'Spotify Web in-app player & stream search inside MX Studio'
-                    : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
-                </p>
-              </div>
-
-              <div
-                role="tablist"
-                aria-label="Music source switch"
-                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.07] bg-[#0B0E14] p-1 sm:w-auto"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={musicSubTab === 'spotify'}
-                  onClick={() => setMusicSubTab('spotify')}
-                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    musicSubTab === 'spotify'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                  Spotify Web
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={musicSubTab === 'local'}
-                  onClick={() => setMusicSubTab('local')}
-                  className={`inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    musicSubTab === 'local'
-                      ? 'bg-blue-600 text-white'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
-                  Local Audio ({visibleMusic.length})
-                </button>
-              </div>
-            </div>
-
             {musicSubTab === 'spotify' ? (
               <SpotifyMusicView onPlayStreamTrack={handlePlayItem} />
             ) : visibleMusic.length === 0 ? (
-              <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
-                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
-                  <Music className="h-6 w-6" aria-hidden="true" />
+              <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/25 to-teal-500/20 text-emerald-200">
+                  <Music className="h-7 w-7" aria-hidden="true" />
                 </div>
-                <h3 className="mt-4 font-display text-base font-semibold text-white">
+                <h2 className="mt-4 font-display text-lg font-bold text-white">
                   No local audio tracks scanned yet
-                </h3>
-                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-                  Scan your device storage to import FLAC, OPUS, MP3, WAV, AAC, AC3, E-AC3, DTS, TrueHD, ALAC, and WMA files, or open any audio file directly.
+                </h2>
+                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
+                  {ALL_AUDIO_FORMATS_LABEL.join(' · ')}
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-semibold text-white shadow-md shadow-emerald-500/20 transition-all hover:brightness-110 cursor-pointer"
                   >
-                    <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
+                    <FolderSearch className="h-4 w-4" aria-hidden="true" />
                     {strings.connectStorageBtn}
                   </button>
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] items-center gap-2 rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
                   >
-                    <Upload className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    <Upload className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                     {strings.openFileBtn}
                   </button>
                 </div>
@@ -1089,10 +1138,56 @@ export default function App() {
                     onToggleSelect={handleToggleSelectItem}
                     onPlay={handlePlayItem}
                     onToggleVault={handleToggleVault}
+                    onEdit={setEditingItem}
+                    onDelete={(id) => handleDeleteFiles([id])}
                   />
                 ))}
               </div>
             )}
+
+            {/* Bottom-anchored Music Source Switcher (Zero options at top) */}
+            <div className="glass-panel flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+              <p className="text-xs text-slate-300">
+                {musicSubTab === 'spotify'
+                  ? 'Spotify Web in-app player & stream search inside MX Studio'
+                  : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
+              </p>
+
+              <div
+                role="tablist"
+                aria-label="Music source switch"
+                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/30 p-1 sm:w-auto"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={musicSubTab === 'spotify'}
+                  onClick={() => setMusicSubTab('spotify')}
+                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                    musicSubTab === 'spotify'
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+                  Spotify Web
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={musicSubTab === 'local'}
+                  onClick={() => setMusicSubTab('local')}
+                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                    musicSubTab === 'local'
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                  Local Audio ({visibleMusic.length})
+                </button>
+              </div>
+            </div>
           </section>
         )}
 
@@ -1101,37 +1196,52 @@ export default function App() {
           <DownloaderView onImportAndPlay={handleImportDownloadedMedia} />
         )}
 
-        {/* Tab 5: Private Vault */}
+        {/* Tab 5: Usable Private Vault */}
         {activeTab === 'vault' && (
           <section aria-label="Private Vault">
             <VaultGate
               expectedPin={vaultPin}
               isUnlocked={isVaultUnlocked}
               itemCount={vaultItems.length}
+              videoCount={vaultVideoCount}
+              audioCount={vaultAudioCount}
               totalSizeBytes={vaultTotalSizeBytes}
+              showChangePinModal={showChangePinModal}
+              showLibraryPickerModal={showVaultLibraryPicker}
+              publicLibraryItems={publicLibraryItems}
+              onCloseChangePinModal={() => setShowChangePinModal(false)}
+              onCloseLibraryPickerModal={() => setShowVaultLibraryPicker(false)}
+              onAddLibraryItemsToVault={handleAddLibraryItemsToVault}
               onUnlock={() => setIsVaultUnlocked(true)}
-              onLock={() => setIsVaultUnlocked(false)}
               onUpdatePin={setVaultPin}
             >
               {vaultItems.length === 0 ? (
-                <div className="rounded-2xl border border-white/[0.07] bg-[#11151E] px-6 py-12 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
-                    <Lock className="h-5 w-5" aria-hidden="true" />
+                <div className="glass-panel rounded-3xl px-6 py-12 text-center">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 to-fuchsia-500/20 text-rose-200">
+                    <Lock className="h-6 w-6" aria-hidden="true" />
                   </div>
-                  <h3 className="mt-4 font-display text-base font-semibold text-white">
+                  <h3 className="mt-4 font-display text-lg font-bold text-white">
                     Your Private Vault is empty
                   </h3>
-                  <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-400">
-                    Tap Vault on any video or audio card—or use Select mode—to hide private media away from the main library.
+                  <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
+                    Import private videos or audio directly into the Vault using the bottom bar, or move files from your public library.
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     <button
                       type="button"
-                      onClick={() => handleSelectTab('videos')}
-                      className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
+                      onClick={() => vaultFileInputRef.current?.click()}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-500/25 transition-all hover:brightness-110 cursor-pointer"
                     >
-                      <Film className="h-3.5 w-3.5" aria-hidden="true" />
-                      Browse Videos to Hide
+                      <Upload className="h-4 w-4" aria-hidden="true" />
+                      Import to Vault
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowVaultLibraryPicker(true)}
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
+                    >
+                      <Film className="h-4 w-4 text-violet-300" aria-hidden="true" />
+                      Add from Library
                     </button>
                   </div>
                 </div>
@@ -1148,8 +1258,13 @@ export default function App() {
                       key={item.id}
                       item={item}
                       viewMode={viewMode}
+                      selectionMode={selectionMode}
+                      isSelected={selectedIds.has(item.id)}
+                      onToggleSelect={handleToggleSelectItem}
                       onPlay={handlePlayItem}
                       onToggleVault={handleToggleVault}
+                      onEdit={setEditingItem}
+                      onDelete={(id) => handleDeleteFiles([id])}
                     />
                   ))}
                 </div>
@@ -1158,7 +1273,7 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 5: Dedicated Settings + Android APK & CI Build */}
+        {/* Tab 6: Dedicated Settings + Android APK & CI Build */}
         {activeTab === 'settings' && (
           <SettingsView
             settings={settings}
@@ -1174,25 +1289,238 @@ export default function App() {
         )}
       </main>
 
+      {/* Bottom Dock: All navigation, search, sort, view, language, storage scan, import, stream & vault controls */}
+      <BottomDock
+        activeTab={activeTab}
+        strings={strings}
+        searchQuery={searchQuery}
+        sortField={sortField}
+        viewMode={viewMode}
+        language={settings.language}
+        selectionMode={selectionMode}
+        selectedCount={selectedIds.size}
+        canSelectInCurrentView={canSelectInCurrentView}
+        isVaultUnlocked={isVaultUnlocked}
+        vaultItemCount={vaultItems.length}
+        hasSavedStorage={Boolean(savedDirHandle)}
+        isScanning={isScanning}
+        onSelectTab={handleSelectTab}
+        onSearchChange={setSearchQuery}
+        onSortChange={setSortField}
+        onViewModeChange={setViewMode}
+        onLanguageChange={(lang) => updateSettings({ language: lang })}
+        onToggleSelectionMode={() => {
+          setSelectionMode((prev) => !prev);
+          setSelectedIds(new Set());
+        }}
+        onScanStorage={handleScanStorageFolder}
+        onRescanStorage={handleRescanSavedStorage}
+        onOpenFiles={() => fileInputRef.current?.click()}
+        onOpenStreamDialog={() => setShowStreamDialog(true)}
+        onBatchRename={handleBatchRename}
+        onBatchMoveFolder={() => {
+          setBatchFolderInput('');
+          setShowBatchMoveModal(true);
+        }}
+        onBatchVaultToggle={handleBatchVaultToggle}
+        onBatchDelete={() => handleDeleteFiles(Array.from(selectedIds))}
+        onBatchSelectAll={handleBatchSelectAll}
+        onClearSelection={() => {
+          setSelectionMode(false);
+          setSelectedIds(new Set());
+        }}
+        batchIsPrivateContext={activeTab === 'vault'}
+        onVaultImportFiles={() => vaultFileInputRef.current?.click()}
+        onVaultOpenLibraryPicker={() => setShowVaultLibraryPicker(true)}
+        onVaultOpenChangePin={() => setShowChangePinModal(true)}
+        onVaultLock={() => {
+          setIsVaultUnlocked(false);
+          setSelectionMode(false);
+          setSelectedIds(new Set());
+        }}
+        notice={scanNotice}
+        onDismissNotice={() => setScanNotice(null)}
+      />
+
+      {/* File Edit Bottom Sheet (Rename, Move Folder, Vault Toggle, Delete) */}
+      {editingItem && (
+        <FileEditModal
+          item={editingItem}
+          existingFolders={existingFolderNames}
+          onClose={() => setEditingItem(null)}
+          onPlay={handlePlayItem}
+          onRename={handleRenameFile}
+          onMoveFolder={handleMoveFileFolder}
+          onToggleVault={handleToggleVault}
+          onDelete={(id) => handleDeleteFiles([id])}
+        />
+      )}
+
+      {/* Folder Edit Modal (Rename Folder / Delete Folder) */}
+      {editingFolderName && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Edit folder ${editingFolderName}`}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          onClick={() => setEditingFolderName(null)}
+        >
+          <div
+            className="mx-sheet-enter glass-dock w-full max-w-sm rounded-t-3xl p-5 sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-white">Edit Folder</h2>
+              <button
+                type="button"
+                onClick={() => setEditingFolderName(null)}
+                aria-label="Close folder editor"
+                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <form onSubmit={handleFolderRenameSubmit} className="mt-4 space-y-4">
+              <div>
+                <label
+                  htmlFor="edit-folder-name"
+                  className="block text-xs font-medium text-slate-200"
+                >
+                  Folder Name
+                </label>
+                <input
+                  id="edit-folder-name"
+                  type="text"
+                  value={folderRenameInput}
+                  onChange={(e) => setFolderRenameInput(e.target.value)}
+                  className="glass-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm text-white focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                {confirmFolderDelete ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleFolderDeleteConfirm}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Confirm Delete
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmFolderDelete(false)}
+                      className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-3 text-xs text-slate-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmFolderDelete(true)}
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/15 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Delete Folder
+                  </button>
+                )}
+
+                <button
+                  type="submit"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-semibold text-white shadow-md shadow-blue-600/25 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  Save
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Batch Move Folder Modal */}
+      {showBatchMoveModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Move selected files to folder"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          onClick={() => setShowBatchMoveModal(false)}
+        >
+          <div
+            className="mx-sheet-enter glass-dock w-full max-w-sm rounded-t-3xl p-5 sm:rounded-3xl sm:p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
+            <h2 className="font-display text-base font-bold text-white">
+              Move {selectedIds.size} Files to Folder
+            </h2>
+            <form onSubmit={handleBatchMoveSubmit} className="mt-4 space-y-4">
+              <input
+                type="text"
+                value={batchFolderInput}
+                onChange={(e) => setBatchFolderInput(e.target.value)}
+                placeholder="Enter destination folder name"
+                className="glass-input h-11 w-full rounded-xl px-3.5 text-sm text-white focus:outline-none"
+              />
+              {existingFolderNames.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {existingFolderNames.slice(0, 6).map((f) => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setBatchFolderInput(f)}
+                      className="rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-xs text-slate-200 hover:bg-white/15 cursor-pointer"
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowBatchMoveModal(false)}
+                  className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs text-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="min-h-[40px] rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 px-4 text-xs font-semibold text-white cursor-pointer"
+                >
+                  Move Files
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Network Stream URL Dialog */}
       {showStreamDialog && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label="Open Network Stream"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="mx-panel-enter w-full max-w-md rounded-2xl border border-white/[0.08] bg-[#11151E] p-5 shadow-2xl sm:p-6">
-            <h2 className="font-display text-lg font-semibold text-white">
+          <div className="mx-sheet-enter glass-dock w-full max-w-md rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl sm:p-6">
+            <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
+            <h2 className="font-display text-lg font-bold text-white">
               Open Network Stream
             </h2>
-            <p className="mt-1 text-xs text-slate-400">
+            <p className="mt-1 text-xs text-slate-300">
               Paste a direct MP4, WebM, HLS (.m3u8), or audio stream URL to launch playback.
             </p>
 
             <form onSubmit={handleOpenStreamSubmit} className="mt-4 space-y-4">
               <div>
-                <label htmlFor="stream-url-input" className="block text-xs font-medium text-slate-300">
+                <label htmlFor="stream-url-input" className="block text-xs font-medium text-slate-200">
                   Stream URL
                 </label>
                 <input
@@ -1204,12 +1532,12 @@ export default function App() {
                     setStreamUrlInput(e.target.value);
                   }}
                   placeholder="https://example.com/movie.mp4"
-                  className="mt-1.5 h-11 w-full rounded-xl border border-white/[0.08] bg-[#0B0E14] px-3 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                  className="glass-input mt-1.5 h-11 w-full rounded-xl px-3.5 text-sm text-white placeholder:text-slate-400 focus:outline-none"
                 />
               </div>
 
               {streamError && (
-                <p className="text-xs font-medium text-rose-400" role="alert">
+                <p className="text-xs font-medium text-rose-300" role="alert">
                   {streamError}
                 </p>
               )}
@@ -1221,13 +1549,13 @@ export default function App() {
                     setShowStreamDialog(false);
                     setStreamError(null);
                   }}
-                  className="min-h-[40px] rounded-xl border border-white/[0.08] bg-[#171C28] px-4 text-xs font-medium text-slate-300 transition-colors hover:bg-[#1E2536] cursor-pointer"
+                  className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
+                  className="min-h-[40px] rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-4 text-xs font-semibold text-white transition-all hover:brightness-110 cursor-pointer"
                 >
                   Play Stream
                 </button>

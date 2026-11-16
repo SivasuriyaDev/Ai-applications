@@ -246,18 +246,18 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       className="mx-panel-enter mx-auto max-w-4xl space-y-5"
     >
       {/* Header & Input Panel */}
-      <div className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6">
+      <div className="glass-panel rounded-2xl p-5 sm:p-6">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/25 to-rose-500/20 text-amber-200">
             <Download className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
             <h1 className="font-display text-lg font-semibold text-white">
               Inbuilt Video &amp; Embed Downloader
             </h1>
-            <p className="mt-0.5 text-xs leading-relaxed text-slate-400">
+            <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
               Paste any direct video link (.mp4, .webm, .mkv, .m3u8), webpage URL, or{' '}
-              <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-slate-200">
+              <code className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[11px] text-amber-200">
                 &lt;iframe src=&quot;...&quot;&gt;
               </code>{' '}
               embed snippet to extract, download, and play inside MX Studio.
@@ -268,7 +268,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         <form onSubmit={handleExtractSubmit} className="mt-5 space-y-3">
           <label
             htmlFor="downloader-url-input"
-            className="block text-xs font-medium text-slate-300"
+            className="block text-xs font-medium text-slate-200"
           >
             Video Link or Embedded &lt;iframe&gt; Code
           </label>
@@ -283,18 +283,18 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
             placeholder={
               'https://example.com/video.mp4\nor <iframe src="https://example.com/embed/123"></iframe>'
             }
-            className="w-full rounded-xl border border-white/[0.08] bg-[#0B0E14] px-3.5 py-2.5 text-sm text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+            className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="font-mono text-[11px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-300">
               Direct MP4 · MKV · WebM · HTML &lt;iframe&gt; Embeds · HLS (.m3u8) → MP4
             </p>
 
             <button
               type="submit"
               disabled={isExtracting}
-              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-blue-600 px-5 text-xs font-semibold text-white shadow-sm shadow-blue-600/20 transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-5 text-xs font-semibold text-white shadow-md shadow-rose-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
             >
               {isExtracting ? (
                 <>
@@ -332,44 +332,44 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         )}
       </div>
 
-      {/* Extracted Streams List (Flat Clean Dividers) */}
+      {/* Extracted Streams List */}
       {result && (
-        <div className="mx-panel-enter rounded-2xl border border-white/[0.07] bg-[#11151E]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-5 py-4 sm:px-6">
+        <div className="mx-panel-enter glass-panel rounded-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-4 sm:px-6">
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-white truncate">
                 {result.pageTitle}
               </h2>
-              <p className="mt-0.5 text-xs text-slate-400 truncate">{result.sourceUrl}</p>
+              <p className="mt-0.5 text-xs text-slate-300 truncate">{result.sourceUrl}</p>
             </div>
-            <span className="font-mono text-xs text-blue-400 tabular-nums">
+            <span className="font-mono text-xs text-amber-300 tabular-nums">
               {result.streams.length} stream{result.streams.length === 1 ? '' : 's'}
             </span>
           </div>
 
           {result.note && (
-            <p className="mx-5 mt-4 rounded-xl border border-amber-500/25 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200 sm:mx-6">
+            <p className="mx-5 mt-4 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-100 sm:mx-6">
               {result.note}
             </p>
           )}
 
           {result.streams.length > 0 && (
-            <ul className="divide-y divide-white/[0.06]">
+            <ul className="divide-y divide-white/10">
               {result.streams.map((stream) => {
                 const isBusy = downloadingId === stream.id;
                 return (
                   <li
                     key={stream.id}
-                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-[#151A25] sm:flex-row sm:items-center sm:justify-between sm:px-6"
+                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-white/[0.04] sm:flex-row sm:items-center sm:justify-between sm:px-6"
                   >
                     <div className="min-w-0 flex-1">
-                      <div className="font-mono text-xs font-medium text-blue-400 tabular-nums">
+                      <div className="font-mono text-xs font-medium text-cyan-300 tabular-nums">
                         {stream.formatLabel} · {stream.qualityLabel}
                         {stream.sizeBytes && stream.sizeBytes > 0
                           ? ` · ${formatFileSize(stream.sizeBytes)}`
                           : ''}
                       </div>
-                      <p className="mt-1 font-mono text-xs text-slate-300 truncate">
+                      <p className="mt-1 font-mono text-xs text-slate-200 truncate">
                         {stream.url}
                       </p>
                     </div>
@@ -378,9 +378,9 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                       <button
                         type="button"
                         onClick={() => handlePlayInMx(stream)}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3.5 text-xs font-medium text-slate-200 transition-colors hover:border-white/[0.15] hover:bg-[#1E2536] cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
                       >
-                        <Play className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                        <Play className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
                         Play in MX
                       </button>
 
@@ -388,7 +388,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                         type="button"
                         onClick={() => handleDownloadStream(stream)}
                         disabled={downloadingId !== null}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
                       >
                         {isBusy ? (
                           <>
@@ -413,16 +413,16 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
           {/* Embedded Frame Inspector & Preview */}
           {result.embedUrls.length > 0 && (
-            <div className="border-t border-white/[0.06] px-5 py-4 sm:px-6">
+            <div className="border-t border-white/10 px-5 py-4 sm:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                   Detected Embedded Player Frames ({result.embedUrls.length})
                 </h3>
                 {activeEmbedPreviewUrl && (
                   <button
                     type="button"
                     onClick={() => setActiveEmbedPreviewUrl(null)}
-                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                    className="text-xs text-slate-300 hover:text-white cursor-pointer"
                   >
                     Hide Frame
                   </button>
@@ -439,8 +439,8 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                     }
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
                       activeEmbedPreviewUrl === embedUrl
-                        ? 'border-blue-500 bg-blue-600/15 text-blue-200'
-                        : 'border-white/[0.08] bg-[#171C28] text-slate-300 hover:text-white'
+                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
+                        : 'border-white/15 bg-white/[0.06] text-slate-200 hover:text-white'
                     }`}
                   >
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -450,7 +450,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
               </div>
 
               {activeEmbedPreviewUrl && (
-                <div className="mt-3 overflow-hidden rounded-xl border border-white/[0.08] bg-black">
+                <div className="mt-3 overflow-hidden rounded-xl border border-white/15 bg-black">
                   <iframe
                     src={activeEmbedPreviewUrl}
                     title="Embedded Video Preview"
@@ -466,8 +466,8 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       )}
 
       {/* Download History */}
-      <div className="rounded-2xl border border-white/[0.07] bg-[#11151E]">
-        <div className="flex items-center justify-between border-b border-white/[0.06] px-5 py-4 sm:px-6">
+      <div className="glass-panel rounded-2xl">
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 sm:px-6">
           <h2 className="font-display text-sm font-semibold text-white">
             Recent Downloads ({history.length})
           </h2>
@@ -475,7 +475,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
             <button
               type="button"
               onClick={() => persistHistory([])}
-              className="inline-flex items-center gap-1 text-xs text-slate-400 transition-colors hover:text-rose-400 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs text-slate-300 transition-colors hover:text-rose-300 cursor-pointer"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               Clear History
@@ -484,26 +484,26 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         </div>
 
         {history.length === 0 ? (
-          <p className="px-5 py-5 text-xs text-slate-400 sm:px-6">
+          <p className="px-5 py-5 text-xs text-slate-300 sm:px-6">
             Downloaded videos and audio files will appear here and in your &quot;Downloaded Videos&quot; folder.
           </p>
         ) : (
-          <ul className="divide-y divide-white/[0.06]">
+          <ul className="divide-y divide-white/10">
             {history.map((entry) => (
               <li
                 key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-[#151A25] sm:px-6"
+                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-white/[0.04] sm:px-6"
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium text-white truncate">{entry.title}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
+                  <div className="mt-0.5 text-[11px] text-slate-300">
                     {entry.formatLabel} · {entry.qualityLabel} · Saved at {entry.savedAt}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setInputValue(entry.url)}
-                  className="rounded-xl border border-white/[0.08] bg-[#171C28] px-3 py-1.5 text-[11px] font-medium text-slate-300 transition-colors hover:border-white/[0.15] hover:text-white cursor-pointer"
+                  className="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/[0.14] cursor-pointer"
                 >
                   Load URL
                 </button>

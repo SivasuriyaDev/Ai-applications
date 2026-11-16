@@ -16,8 +16,14 @@ import {
   computeVolumeFromDrag,
   cycleAspectMode,
   cycleDecoderMode,
+  deleteFolderGroup,
+  deleteMediaItems,
   evaluateAbRepeat,
   groupMediaByFolder,
+  moveMediaItemsToFolder,
+  renameFolderGroup,
+  renameMediaItem,
+  setVaultStateForItems,
   sortMediaItems,
   validatePinCode,
 } from './playerState';
@@ -182,6 +188,71 @@ test('groups media by folder with video/audio counts and sorts cleanly', () => {
   assert.equal(validatePinCode('123'), false);
 });
 
+test('renames, moves, vaults, and deletes media items and folders safely', () => {
+  const sample: MediaItem[] = [
+    {
+      id: 'a1',
+      title: 'Old Clip',
+      filename: 'old_clip.mp4',
+      folder: 'Camera',
+      kind: 'video',
+      durationSec: 90,
+      resumeSec: 12,
+      sizeBytes: 1024,
+      resolution: '1920x1080',
+      codec: 'MP4',
+      dateAdded: '2026-11-16',
+      isPrivate: false,
+      audioTracks: ['Tamil'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'a2',
+      title: 'Secret Song',
+      filename: 'secret.mp3',
+      folder: 'Camera',
+      kind: 'audio',
+      durationSec: 180,
+      resumeSec: 0,
+      sizeBytes: 2048,
+      resolution: 'MP3 Audio',
+      codec: 'MP3',
+      dateAdded: '2026-11-16',
+      isPrivate: true,
+      audioTracks: ['Tamil'],
+      defaultSubtitles: [],
+    },
+  ];
+
+  const renamed = renameMediaItem(sample, 'a1', 'Sunset Ride');
+  assert.equal(renamed[0].title, 'Sunset Ride');
+  assert.equal(renamed[0].filename, 'Sunset Ride.mp4');
+  assert.equal(renameMediaItem(sample, 'a1', '   ')[0].title, 'Old Clip');
+
+  const moved = moveMediaItemsToFolder(renamed, ['a1'], 'Favorites');
+  assert.equal(moved[0].folder, 'Favorites');
+  assert.equal(moved[1].folder, 'Camera');
+
+  const vaulted = setVaultStateForItems(moved, ['a1'], true);
+  assert.equal(vaulted[0].isPrivate, true);
+  const unvaulted = setVaultStateForItems(vaulted, ['a1'], false);
+  assert.equal(unvaulted[0].isPrivate, false);
+
+  const folderRenamed = renameFolderGroup(unvaulted, 'Favorites', 'Trips');
+  assert.equal(folderRenamed[0].folder, 'Trips');
+  // Private item in Camera shouldn't be affected when Camera isn't targeted
+  assert.equal(folderRenamed[1].folder, 'Camera');
+
+  const { remaining, removedIds } = deleteFolderGroup(folderRenamed, 'Trips');
+  assert.deepEqual(removedIds, ['a1']);
+  assert.equal(remaining.length, 1);
+  assert.equal(remaining[0].id, 'a2');
+
+  const deleted = deleteMediaItems(sample, ['a1']);
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0].id, 'a2');
+});
+
 test('classifies all supported video and audio formats accurately', () => {
   assert.deepEqual(classifyMediaExtension('movie.mkv'), { kind: 'video', codec: 'MKV' });
   assert.deepEqual(classifyMediaExtension('clip.m2ts'), { kind: 'video', codec: 'M2TS' });
@@ -282,5 +353,4 @@ test('extracts HTML5 video sources, OpenGraph tags, JSON-LD, escaped JS URLs, an
   assert.equal(sanitizeDownloadFilename('My Video: 4K! (2026)', 'mp4'), 'My_Video_4K_2026.mp4');
   assert.equal(sanitizeDownloadFilename('Stream Clip', 'hls'), 'Stream_Clip.mp4');
 });
-
 

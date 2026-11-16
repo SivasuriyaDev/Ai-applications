@@ -88,73 +88,73 @@ export function ApkBuildPanel() {
 
   return (
     <div className="space-y-5">
-      <section className="rounded-2xl border border-white/[0.07] bg-[#11151E]">
-        <div className="flex flex-col gap-4 border-b border-white/[0.06] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+      <section className="glass-panel rounded-2xl">
+        <div className="flex flex-col gap-4 border-b border-white/10 p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-lg font-bold text-white">
               Native Android APK + GitHub Actions Auto-Build
             </h2>
-            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-400 sm:text-sm">
+            <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-300 sm:text-sm">
               A complete native Kotlin + Jetpack Media3 (ExoPlayer) Android project is included in{' '}
-              <span className="font-mono text-slate-200">android/</span> along with an automated
+              <span className="font-mono text-cyan-200">android/</span> along with an automated
               GitHub Actions workflow at{' '}
-              <span className="font-mono text-slate-200">.github/workflows/build-apk.yml</span>.
+              <span className="font-mono text-cyan-200">.github/workflows/build-apk.yml</span>.
             </p>
           </div>
-          <div className="flex items-center gap-3 text-xs text-slate-300 shrink-0">
+          <div className="flex items-center gap-3 text-xs text-slate-200 shrink-0">
             <span className="inline-flex items-center gap-1.5 font-mono">
-              <Smartphone className="h-4 w-4 text-blue-400" aria-hidden="true" />
+              <Smartphone className="h-4 w-4 text-cyan-300" aria-hidden="true" />
               Min SDK 24 · Target SDK 35
             </span>
           </div>
         </div>
 
-        <div className="grid divide-y divide-white/[0.06] md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="grid divide-y divide-white/10 md:grid-cols-3 md:divide-x md:divide-y-0">
           <div className="p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-blue-400">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
               <GitBranch className="h-4 w-4" aria-hidden="true" />
               01. Push to GitHub
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Push this repository to your GitHub <span className="font-mono text-slate-200">main</span> branch or trigger{' '}
-              <span className="font-mono text-slate-200">Build Android APK</span> manually under the Actions tab.
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              Push this repository to your GitHub <span className="font-mono text-white">main</span> branch or trigger{' '}
+              <span className="font-mono text-white">Build Android APK</span> manually under the Actions tab.
             </p>
           </div>
           <div className="p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-blue-400">
+            <div className="flex items-center gap-2 text-xs font-semibold text-violet-300">
               <Terminal className="h-4 w-4" aria-hidden="true" />
               02. Automated Gradle Build
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
               GitHub Actions provisions JDK 17, Android SDK 35, and Gradle 8.10.2, then compiles{' '}
-              <span className="font-mono text-slate-200">MXClone-debug.apk</span> and release APKs automatically.
+              <span className="font-mono text-white">MXClone-debug.apk</span> and release APKs automatically.
             </p>
           </div>
           <div className="p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-blue-400">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
               <FileCode2 className="h-4 w-4" aria-hidden="true" />
               03. Download APK Artifact
             </div>
-            <p className="mt-2 text-xs leading-relaxed text-slate-400">
-              Download <span className="font-mono text-slate-200">mx-clone-debug-apk</span> directly from the workflow run artifacts (or GitHub Releases on <span className="font-mono text-slate-200">v*</span> tags) and install on Android.
+            <p className="mt-2 text-xs leading-relaxed text-slate-300">
+              Download <span className="font-mono text-white">mx-clone-debug-apk</span> directly from the workflow run artifacts (or GitHub Releases on <span className="font-mono text-white">v*</span> tags) and install on Android.
             </p>
           </div>
         </div>
       </section>
 
       <div className="grid gap-5 lg:grid-cols-12">
-        <section className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6 lg:col-span-5">
+        <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-5">
           <h3 className="font-display text-sm font-semibold text-white">
             Included Android &amp; CI Files
           </h3>
-          <p className="mt-1 text-xs leading-relaxed text-slate-400">
+          <p className="mt-1 text-xs leading-relaxed text-slate-300">
             Native Media3 ExoPlayer with gesture brightness/volume/seek, Equalizer, LoudnessEnhancer, `.srt`/`.vtt` picker, Kids/Screen Lock, PiP, and PIN Vault.
           </p>
-          <ul className="mt-4 divide-y divide-white/[0.06]">
+          <ul className="mt-4 divide-y divide-white/10">
             {ANDROID_FILES.map((filePath) => (
               <li
                 key={filePath}
-                className="py-2.5 font-mono text-xs text-slate-300 truncate"
+                className="py-2.5 font-mono text-xs text-slate-200 truncate"
               >
                 {filePath}
               </li>
@@ -162,16 +162,16 @@ export function ApkBuildPanel() {
           </ul>
         </section>
 
-        <section className="rounded-2xl border border-white/[0.07] bg-[#11151E] p-5 sm:p-6 lg:col-span-7">
+        <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 rounded-xl bg-[#0B0E14] p-1">
+            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1">
               <button
                 type="button"
                 onClick={() => setSelectedSnippet('workflow')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   selectedSnippet === 'workflow'
-                    ? 'bg-[#1C2333] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
                 build-apk.yml
@@ -181,8 +181,8 @@ export function ApkBuildPanel() {
                 onClick={() => setSelectedSnippet('gradle')}
                 className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   selectedSnippet === 'gradle'
-                    ? 'bg-[#1C2333] text-white'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
+                    : 'text-slate-300 hover:text-white'
                 }`}
               >
                 app/build.gradle.kts
@@ -192,11 +192,11 @@ export function ApkBuildPanel() {
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-[#1E2536] cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
                   Copied
                 </>
               ) : (
@@ -208,7 +208,7 @@ export function ApkBuildPanel() {
             </button>
           </div>
 
-          <pre className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/[0.06] bg-[#0B0E14] p-4 font-mono text-xs leading-relaxed text-slate-300">
+          <pre className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10 bg-black/40 p-4 font-mono text-xs leading-relaxed text-slate-200">
             <code>{activeText}</code>
           </pre>
         </section>

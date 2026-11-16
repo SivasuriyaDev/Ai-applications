@@ -163,3 +163,77 @@ export function sortMediaItems(
 export function validatePinCode(pin: string): boolean {
   return /^\d{4}$/.test(pin);
 }
+
+export function renameMediaItem(
+  items: MediaItem[],
+  targetId: string,
+  rawTitle: string
+): MediaItem[] {
+  const trimmed = rawTitle.trim();
+  if (!trimmed) return items;
+
+  return items.map((item) => {
+    if (item.id !== targetId) return item;
+    const extMatch = item.filename.match(/(\.[a-zA-Z0-9]{1,8})$/);
+    const ext = extMatch ? extMatch[1] : '';
+    const safeBase = trimmed.replace(/[\\/:*?"<>|]/g, '_');
+    return {
+      ...item,
+      title: trimmed,
+      filename: ext && !safeBase.toLowerCase().endsWith(ext.toLowerCase()) ? `${safeBase}${ext}` : safeBase,
+    };
+  });
+}
+
+export function deleteMediaItems(items: MediaItem[], targetIds: Set<string> | string[]): MediaItem[] {
+  const idSet = targetIds instanceof Set ? targetIds : new Set(targetIds);
+  if (idSet.size === 0) return items;
+  return items.filter((item) => !idSet.has(item.id));
+}
+
+export function moveMediaItemsToFolder(
+  items: MediaItem[],
+  targetIds: Set<string> | string[],
+  rawFolder: string
+): MediaItem[] {
+  const trimmedFolder = rawFolder.trim();
+  const idSet = targetIds instanceof Set ? targetIds : new Set(targetIds);
+  if (!trimmedFolder || idSet.size === 0) return items;
+  return items.map((item) => (idSet.has(item.id) ? { ...item, folder: trimmedFolder } : item));
+}
+
+export function setVaultStateForItems(
+  items: MediaItem[],
+  targetIds: Set<string> | string[],
+  isPrivate: boolean
+): MediaItem[] {
+  const idSet = targetIds instanceof Set ? targetIds : new Set(targetIds);
+  if (idSet.size === 0) return items;
+  return items.map((item) => (idSet.has(item.id) ? { ...item, isPrivate } : item));
+}
+
+export function renameFolderGroup(
+  items: MediaItem[],
+  oldFolderName: string,
+  rawNewFolderName: string
+): MediaItem[] {
+  const trimmed = rawNewFolderName.trim();
+  if (!trimmed || trimmed === oldFolderName) return items;
+  return items.map((item) =>
+    !item.isPrivate && item.folder === oldFolderName ? { ...item, folder: trimmed } : item
+  );
+}
+
+export function deleteFolderGroup(items: MediaItem[], folderName: string): {
+  remaining: MediaItem[];
+  removedIds: string[];
+} {
+  const removedIds: string[] = [];
+  const remaining = items.filter((item) => {
+    const shouldRemove = !item.isPrivate && item.folder === folderName;
+    if (shouldRemove) removedIds.push(item.id);
+    return !shouldRemove;
+  });
+  return { remaining, removedIds };
+}
+

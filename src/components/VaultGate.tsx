@@ -4,21 +4,32 @@ import {
   Delete,
   Eye,
   EyeOff,
+  Film,
   KeyRound,
   Lock,
   LockOpen,
+  RotateCcw,
   ShieldCheck,
+  X,
 } from 'lucide-react';
+import type { MediaItem } from '../types/media';
 import { validatePinCode } from '../utils/playerState';
-import { formatFileSize } from '../utils/subtitles';
+import { formatDuration, formatFileSize } from '../utils/subtitles';
 
 interface VaultGateProps {
   expectedPin: string;
   isUnlocked: boolean;
   itemCount?: number;
+  videoCount?: number;
+  audioCount?: number;
   totalSizeBytes?: number;
+  showChangePinModal: boolean;
+  showLibraryPickerModal: boolean;
+  publicLibraryItems: MediaItem[];
+  onCloseChangePinModal: () => void;
+  onCloseLibraryPickerModal: () => void;
+  onAddLibraryItemsToVault: (ids: string[]) => void;
   onUnlock: () => void;
-  onLock: () => void;
   onUpdatePin: (newPin: string) => void;
   children: React.ReactNode;
 }
@@ -27,19 +38,29 @@ export function VaultGate({
   expectedPin,
   isUnlocked,
   itemCount = 0,
+  videoCount = 0,
+  audioCount = 0,
   totalSizeBytes = 0,
+  showChangePinModal,
+  showLibraryPickerModal,
+  publicLibraryItems,
+  onCloseChangePinModal,
+  onCloseLibraryPickerModal,
+  onAddLibraryItemsToVault,
   onUnlock,
-  onLock,
   onUpdatePin,
   children,
 }: VaultGateProps) {
   const [pinInput, setPinInput] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
-  const [showChangePin, setShowChangePin] = useState(false);
+  const [confirmResetPin, setConfirmResetPin] = useState(false);
+
   const [newPinInput, setNewPinInput] = useState('');
   const [showNewPin, setShowNewPin] = useState(false);
   const [pinSavedMsg, setPinSavedMsg] = useState<string | null>(null);
+
+  const [pickedIds, setPickedIds] = useState<Set<string>>(new Set());
 
   const triggerPinError = (message: string) => {
     setErrorMsg(message);
@@ -51,9 +72,14 @@ export function VaultGate({
     if (candidate === expectedPin) {
       setErrorMsg(null);
       setPinInput('');
+      setConfirmResetPin(false);
       onUnlock();
     } else {
-      triggerPinError('Incorrect PIN. Default PIN is 1234.');
+      triggerPinError(
+        expectedPin === '1234'
+          ? 'Incorrect PIN. Default PIN is 1234.'
+          : 'Incorrect PIN. Try again or reset to 1234 below.'
+      );
     }
   };
 
@@ -90,136 +116,280 @@ export function VaultGate({
     }
     onUpdatePin(newPinInput);
     setNewPinInput('');
-    setShowChangePin(false);
     setShowNewPin(false);
-    setPinSavedMsg('Vault PIN updated successfully.');
+    setPinSavedMsg('Vault PIN updated.');
+    onCloseChangePinModal();
+  };
+
+  const togglePicked = (id: string) => {
+    setPickedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   };
 
   if (isUnlocked) {
     return (
-      <div className="mx-panel-enter space-y-6">
-        <div className="rounded-2xl border border-white/[0.07] bg-[#11151E]">
-          <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-6">
+      <div className="mx-panel-enter space-y-5">
+        {/* Pure Read-Only Glass Vault Summary (Zero buttons at the top) */}
+        <div className="glass-panel rounded-2xl px-5 py-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-blue-500/25 bg-blue-500/10 text-blue-400">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 via-fuchsia-500/20 to-violet-500/25 text-rose-200">
                 <ShieldCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
-                <div className="flex items-center gap-2.5">
-                  <h2 className="font-display text-base font-semibold text-white">
-                    Private Vault
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-white">
+                    Private Vault Unlocked
                   </h2>
-                  <span className="font-mono text-[11px] font-medium text-blue-400 tabular-nums">
+                  <span className="font-mono text-xs text-rose-300 tabular-nums">
                     {itemCount} {itemCount === 1 ? 'file' : 'files'}
                     {totalSizeBytes > 0 ? ` · ${formatFileSize(totalSizeBytes)}` : ''}
                   </span>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  Hidden from Folders, Videos, and Music libraries until you unhide them.
+                <p className="mt-0.5 text-xs text-slate-300">
+                  {videoCount} videos · {audioCount} audio tracks hidden from public libraries and persisted locally.
                 </p>
               </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowChangePin((prev) => !prev);
-                  setPinSavedMsg(null);
-                }}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#171C28] px-3.5 text-xs font-medium text-slate-200 transition-all duration-150 hover:border-white/[0.16] hover:bg-[#1D2434] active:scale-[0.97] cursor-pointer"
-              >
-                <KeyRound className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                Change PIN
-              </button>
-              <button
-                type="button"
-                onClick={onLock}
-                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-blue-500 active:scale-[0.97] cursor-pointer"
-              >
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                Lock Vault
-              </button>
-            </div>
           </div>
-
-          {showChangePin && (
-            <form
-              onSubmit={handleChangePinSubmit}
-              className="mx-panel-enter flex flex-wrap items-end gap-3 border-t border-white/[0.06] bg-[#0D1017]/60 px-5 py-4 sm:px-6"
-            >
-              <div>
-                <label
-                  htmlFor="new-vault-pin"
-                  className="block text-xs font-medium text-slate-300"
-                >
-                  New 4-Digit PIN
-                </label>
-                <div className="relative mt-1.5 w-44">
-                  <input
-                    id="new-vault-pin"
-                    type={showNewPin ? 'text' : 'password'}
-                    inputMode="numeric"
-                    maxLength={4}
-                    value={newPinInput}
-                    onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
-                    placeholder="e.g. 4321"
-                    className="h-10 w-full rounded-xl border border-white/[0.08] bg-[#171C28] pl-3.5 pr-9 font-mono text-sm tracking-[0.25em] text-white focus:border-blue-500 focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowNewPin((prev) => !prev)}
-                    aria-label={showNewPin ? 'Hide new PIN' : 'Show new PIN'}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white cursor-pointer"
-                  >
-                    {showNewPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-                  </button>
-                </div>
-              </div>
-              <button
-                type="submit"
-                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-blue-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-blue-500 cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                Save PIN
-              </button>
-            </form>
-          )}
         </div>
 
         {pinSavedMsg && (
-          <p className="px-1 text-xs font-medium text-blue-400" role="status">
+          <p className="px-1 text-xs font-semibold text-emerald-300" role="status">
             {pinSavedMsg}
           </p>
         )}
 
         {children}
+
+        {/* Bottom-Sheet Change PIN Modal */}
+        {showChangePinModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Change Vault PIN"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            onClick={onCloseChangePinModal}
+          >
+            <div
+              className="mx-sheet-enter glass-dock w-full max-w-sm rounded-t-3xl p-5 sm:rounded-3xl sm:p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  <KeyRound className="h-4 w-4 text-rose-300" aria-hidden="true" />
+                  <h3 className="font-display text-base font-bold text-white">
+                    Change Vault PIN
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={onCloseChangePinModal}
+                  aria-label="Close PIN modal"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <form onSubmit={handleChangePinSubmit} className="mt-4 space-y-4">
+                <div>
+                  <label
+                    htmlFor="new-vault-pin"
+                    className="block text-xs font-medium text-slate-200"
+                  >
+                    New 4-Digit PIN
+                  </label>
+                  <div className="relative mt-1.5">
+                    <input
+                      id="new-vault-pin"
+                      type={showNewPin ? 'text' : 'password'}
+                      inputMode="numeric"
+                      maxLength={4}
+                      value={newPinInput}
+                      onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
+                      placeholder="Enter 4 digits"
+                      className="glass-input h-11 w-full rounded-xl pl-3.5 pr-10 font-mono text-sm tracking-[0.25em] text-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPin((prev) => !prev)}
+                      aria-label={showNewPin ? 'Hide new PIN' : 'Show new PIN'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      {showNewPin ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                    </button>
+                  </div>
+                </div>
+
+                {pinSavedMsg && (
+                  <p className="text-xs font-medium text-rose-300" role="alert">
+                    {pinSavedMsg}
+                  </p>
+                )}
+
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onCloseChangePinModal}
+                    className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 cursor-pointer"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    Save PIN
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom-Sheet Add Existing Library Files to Vault Picker */}
+        {showLibraryPickerModal && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Add files from library to Vault"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            onClick={() => {
+              setPickedIds(new Set());
+              onCloseLibraryPickerModal();
+            }}
+          >
+            <div
+              className="mx-sheet-enter glass-dock flex max-h-[80vh] w-full max-w-lg flex-col rounded-t-3xl p-5 sm:rounded-3xl sm:p-6"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-bold text-white">
+                    Move Library Files to Vault
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-300">
+                    Select videos or audio tracks to lock inside your Private Vault.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickedIds(new Set());
+                    onCloseLibraryPickerModal();
+                  }}
+                  aria-label="Close library picker"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="mt-4 flex-1 space-y-2 overflow-y-auto pr-1">
+                {publicLibraryItems.length === 0 ? (
+                  <div className="rounded-2xl border border-white/10 bg-black/25 px-4 py-8 text-center text-xs text-slate-300">
+                    No public library files available to move. Use &quot;Import to Vault&quot; in the bottom bar to add files directly from your device.
+                  </div>
+                ) : (
+                  publicLibraryItems.map((item) => {
+                    const checked = pickedIds.has(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => togglePicked(item.id)}
+                        aria-pressed={checked}
+                        className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-rose-400/60 bg-rose-500/20'
+                            : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.09]'
+                        }`}
+                      >
+                        <span
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                            checked
+                              ? 'border-rose-300 bg-rose-500 text-white'
+                              : 'border-white/25 bg-black/30 text-transparent'
+                          }`}
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                        </span>
+                        <Film className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-xs font-semibold text-white">
+                            {item.title}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-300 tabular-nums">
+                            {item.folder} · {formatFileSize(item.sizeBytes)} · {formatDuration(item.durationSec)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="mt-4 flex items-center justify-end gap-2 border-t border-white/10 pt-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickedIds(new Set());
+                    onCloseLibraryPickerModal();
+                  }}
+                  className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={pickedIds.size === 0}
+                  onClick={() => {
+                    onAddLibraryItemsToVault(Array.from(pickedIds));
+                    setPickedIds(new Set());
+                    onCloseLibraryPickerModal();
+                  }}
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 disabled:opacity-45 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Lock Selected ({pickedIds.size})
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
   return (
-    <div className="mx-panel-enter mx-auto max-w-sm py-1 sm:py-6">
-      <div className="relative overflow-hidden rounded-3xl border border-white/[0.08] bg-[#11151E] px-5 py-6 shadow-2xl shadow-black/50 sm:px-8 sm:py-8">
-        {/* Subtle atmospheric top glow */}
+    <div className="mx-panel-enter mx-auto max-w-sm py-2 sm:py-6">
+      <div className="glass-panel relative overflow-hidden rounded-3xl px-5 py-6 sm:px-8 sm:py-8">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(37,99,235,0.18),transparent_70%)]"
+          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.28),transparent_70%)]"
         />
 
         <div className="relative flex flex-col items-center text-center">
-          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-blue-500/25 bg-gradient-to-b from-blue-500/20 to-blue-600/5 text-blue-400 shadow-inner sm:h-14 sm:w-14">
-            <Lock className="h-5 w-5 sm:h-6 sm:w-6" aria-hidden="true" />
+          <div className="flex h-13 w-13 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 via-fuchsia-500/20 to-violet-500/25 text-rose-200 shadow-lg shadow-rose-500/15 sm:h-14 sm:w-14">
+            <Lock className="h-6 w-6" aria-hidden="true" />
           </div>
-          <h2 className="mt-3 font-display text-xl font-bold text-white sm:mt-4">
+          <h2 className="mt-3.5 font-display text-xl font-bold text-white">
             Private Vault
           </h2>
-          <p className="mt-1 text-xs text-slate-400">
-            Enter 4-digit PIN to decrypt hidden media · Default 1234
+          <p className="mt-1 text-xs text-slate-300">
+            {itemCount} hidden {itemCount === 1 ? 'file' : 'files'} · Default PIN: 1234
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="relative mt-5 sm:mt-6">
+        <form onSubmit={handleSubmit} className="relative mt-5">
           {/* Animated 4-dot visual PIN indicator */}
           <div
             key={shakeTick}
@@ -235,17 +405,16 @@ export function VaultGate({
                   key={slot}
                   className={`h-3.5 w-3.5 rounded-full transition-all duration-150 ${
                     filled
-                      ? 'scale-110 bg-blue-500 shadow-[0_0_12px_rgba(59,130,246,0.65)]'
+                      ? 'scale-115 bg-gradient-to-r from-rose-400 to-fuchsia-400 shadow-[0_0_14px_rgba(244,63,94,0.75)]'
                       : errorMsg
-                        ? 'border border-rose-500/60 bg-rose-500/15'
-                        : 'border border-slate-600 bg-[#171C28]'
+                        ? 'border border-rose-400/70 bg-rose-500/20'
+                        : 'border border-white/30 bg-white/10'
                   }`}
                 />
               );
             })}
           </div>
 
-          {/* Direct keyboard PIN input (accessible & compact) */}
           <div className="mt-3">
             <label htmlFor="vault-pin-input" className="sr-only">
               4-digit Vault PIN
@@ -265,26 +434,26 @@ export function VaultGate({
                 }
               }}
               placeholder="Type or tap 4 digits"
-              className="h-10 w-full rounded-xl border border-white/[0.06] bg-[#0B0E14] text-center font-mono text-sm tracking-[0.4em] text-slate-200 placeholder:tracking-normal placeholder:text-slate-500 focus:border-blue-500/70 focus:outline-none"
+              className="glass-input h-10 w-full rounded-xl text-center font-mono text-sm tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none"
             />
           </div>
 
           <div className="mt-2 min-h-[18px] text-center">
             {errorMsg && (
-              <p className="text-xs font-medium text-rose-400" role="alert">
+              <p className="text-xs font-medium text-rose-300" role="alert">
                 {errorMsg}
               </p>
             )}
           </div>
 
-          {/* Sleek tactile biometric keypad */}
+          {/* Glassy Keypad */}
           <div className="mt-2 grid grid-cols-3 gap-2 sm:mt-3 sm:gap-2.5">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
               <button
                 key={digit}
                 type="button"
                 onClick={() => handleDigit(digit)}
-                className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.06] bg-[#171C28] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-white/[0.14] hover:bg-[#1E2536] active:scale-[0.94] cursor-pointer tabular-nums sm:h-13"
+                className="flex h-12 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.07] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/40 hover:bg-white/[0.14] active:scale-[0.94] cursor-pointer tabular-nums"
               >
                 {digit}
               </button>
@@ -296,7 +465,7 @@ export function VaultGate({
                 setPinInput('');
                 setErrorMsg(null);
               }}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.05] bg-[#121620] text-xs font-medium text-slate-400 transition-all duration-150 hover:border-white/[0.12] hover:text-white active:scale-[0.95] cursor-pointer sm:h-13"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/25 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
             >
               Clear
             </button>
@@ -304,7 +473,7 @@ export function VaultGate({
             <button
               type="button"
               onClick={() => handleDigit('0')}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.06] bg-[#171C28] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-white/[0.14] hover:bg-[#1E2536] active:scale-[0.94] cursor-pointer tabular-nums sm:h-13"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.07] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/40 hover:bg-white/[0.14] active:scale-[0.94] cursor-pointer tabular-nums"
             >
               0
             </button>
@@ -313,7 +482,7 @@ export function VaultGate({
               type="button"
               onClick={handleBackspace}
               aria-label="Backspace PIN digit"
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.05] bg-[#121620] text-slate-300 transition-all duration-150 hover:border-white/[0.12] hover:text-white active:scale-[0.95] cursor-pointer sm:h-13"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/25 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
             >
               <Delete className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -321,11 +490,48 @@ export function VaultGate({
 
           <button
             type="submit"
-            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-blue-600 text-xs font-semibold text-white shadow-md shadow-blue-600/20 transition-all duration-150 hover:bg-blue-500 active:scale-[0.98] cursor-pointer"
+            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-fuchsia-500 to-violet-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition-all duration-150 hover:brightness-110 active:scale-[0.98] cursor-pointer"
           >
-            <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+            <LockOpen className="h-4 w-4" aria-hidden="true" />
             Unlock Vault
           </button>
+
+          {expectedPin !== '1234' && (
+            <div className="mt-3 text-center">
+              {confirmResetPin ? (
+                <div className="flex items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onUpdatePin('1234');
+                      setPinInput('');
+                      setErrorMsg(null);
+                      setConfirmResetPin(false);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-xl bg-amber-500/25 border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/35 cursor-pointer"
+                  >
+                    Confirm Reset to 1234
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetPin(false)}
+                    className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetPin(true)}
+                  className="inline-flex items-center gap-1 text-xs text-slate-400 transition-colors hover:text-rose-300 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                  Forgot PIN? Reset to 1234
+                </button>
+              )}
+            </div>
+          )}
         </form>
       </div>
     </div>
