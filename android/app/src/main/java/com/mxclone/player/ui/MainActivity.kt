@@ -275,11 +275,13 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
-                return if (url.startsWith("https://") || url.startsWith("http://")) {
-                    false // Keep all Spotify auth & web navigation inside our app WebView
-                } else {
-                    true
-                }
+                return !(url.startsWith("https://") || url.startsWith("http://"))
+            }
+
+            @Deprecated("Required for API 23 WebView fallback")
+            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                val safeUrl = url ?: return false
+                return !(safeUrl.startsWith("https://") || safeUrl.startsWith("http://"))
             }
         }
     }
@@ -476,9 +478,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchPlayer(uri: Uri, title: String) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
-            data = uri
+            if (uri.scheme != "file") {
+                data = uri
+            }
+            putExtra(PlayerActivity.EXTRA_MEDIA_URI, uri.toString())
             putExtra(PlayerActivity.EXTRA_TITLE, title)
         }
         startActivity(intent)
+    }
+
+    override fun onDestroy() {
+        binding.spotifyWebView.stopLoading()
+        binding.spotifyWebView.destroy()
+        super.onDestroy()
     }
 }

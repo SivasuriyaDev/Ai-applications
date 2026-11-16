@@ -49,6 +49,7 @@ class PlayerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_MEDIA_URI = "extra_media_uri"
     }
 
     private lateinit var binding: ActivityPlayerBinding
@@ -137,7 +138,7 @@ class PlayerActivity : AppCompatActivity() {
         seekStepMs = AppPreferences.getSeekSeconds(this) * 1000L
         binding.btnDecoder.text = decoderMode
 
-        mediaUri = intent.data
+        mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE)
             ?: mediaUri?.lastPathSegment
             ?: "Media Playback"
@@ -560,7 +561,7 @@ class PlayerActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        mediaUri = intent.data
+        mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
         binding.tvVideoTitle.text = mediaTitle
         externalAudioUri = null

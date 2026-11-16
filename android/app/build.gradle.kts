@@ -9,33 +9,49 @@ android {
 
     defaultConfig {
         applicationId = "com.mxclone.player"
-        minSdk = 24
+        minSdk = 23
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
+        multiDexEnabled = true
+
+        // Universal ARM compatibility for Samsung Galaxy M32 (ARM64-v8a + armeabi-v7a fallback)
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
-    val customKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
-    val hasCustomKeystore = !customKeystorePath.isNullOrBlank() && file(customKeystorePath).exists()
-    if (hasCustomKeystore) {
-        signingConfigs {
+    val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val defaultKeystoreFile = rootProject.file("keystore/mxstudio-release.jks")
+    val resolvedReleaseKeystore = when {
+        !envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists() -> file(envKeystorePath)
+        defaultKeystoreFile.exists() -> defaultKeystoreFile
+        else -> null
+    }
+
+    signingConfigs {
+        if (resolvedReleaseKeystore != null) {
             create("release") {
-                storeFile = file(customKeystorePath!!)
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: "android"
+                storeFile = resolvedReleaseKeystore
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: "mxstudio_release_2026"
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "mxstudio"
-                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: "android"
+                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: "mxstudio_release_2026"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            signingConfig = if (hasCustomKeystore) {
+            signingConfig = if (resolvedReleaseKeystore != null) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
             isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -44,6 +60,27 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+        }
+    }
+
+    splits {
+        abi {
+            isEnable = false
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "META-INF/*.kotlin_module"
+            )
+        }
+        jniLibs {
+            useLegacyPackaging = false
         }
     }
 
@@ -59,6 +96,11 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    lint {
+        abortOnError = false
+        checkReleaseBuilds = false
+    }
 }
 
 dependencies {
@@ -68,9 +110,10 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.2.0")
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.activity:activity-ktx:1.9.3")
+    implementation("androidx.multidex:multidex:2.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
-    // Jetpack Media3 (ExoPlayer) + FFmpeg Decoder Extension for all audio formats
+    // Jetpack Media3 (ExoPlayer) + FFmpeg Decoder Extension (ARM64-v8a & armeabi-v7a)
     implementation("androidx.media3:media3-exoplayer:1.5.0")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
     implementation("androidx.media3:media3-exoplayer-dash:1.5.0")

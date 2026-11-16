@@ -1,6 +1,7 @@
 package com.mxclone.player.model
 
 import android.net.Uri
+import java.util.Locale
 
 data class MediaItemModel(
     val id: Long,
@@ -29,18 +30,18 @@ object MediaFormatter {
         val minutes = (totalSeconds % 3600) / 60
         val seconds = totalSeconds % 60
         return if (hours > 0) {
-            String.format("%d:%02d:%02d", hours, minutes, seconds)
+            String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
         } else {
-            String.format("%02d:%02d", minutes, seconds)
+            String.format(Locale.US, "%02d:%02d", minutes, seconds)
         }
     }
 
     fun formatSize(bytes: Long): String {
         val mb = bytes / (1024.0 * 1024.0)
         return if (mb >= 1024.0) {
-            String.format("%.2f GB", mb / 1024.0)
+            String.format(Locale.US, "%.2f GB", mb / 1024.0)
         } else {
-            String.format("%.1f MB", mb.coerceAtLeast(0.1))
+            String.format(Locale.US, "%.1f MB", mb.coerceAtLeast(0.1))
         }
     }
 }
