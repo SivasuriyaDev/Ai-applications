@@ -1,6 +1,13 @@
 package com.mxclone.player.data
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class SceneBookmark(
+    val timeMs: Long,
+    val label: String
+)
 
 object AppPreferences {
     private const val PREFS_NAME = "mx_clone_prefs"
@@ -11,6 +18,7 @@ object AppPreferences {
     private const val KEY_SEEK_SECONDS = "seek_seconds"
     private const val KEY_RESUME_PLAYBACK = "resume_playback"
     private const val KEY_AUDIO_LANGUAGE = "preferred_audio_lang"
+    private const val KEY_FAVORITES = "favorite_media_uris"
 
     fun getAppLanguage(context: Context): String =
         prefs(context).getString(KEY_APP_LANGUAGE, "en") ?: "en"
@@ -59,6 +67,75 @@ object AppPreferences {
 
     fun setPreferredAudioLanguage(context: Context, lang: String) {
         prefs(context).edit().putString(KEY_AUDIO_LANGUAGE, lang).apply()
+    }
+
+    fun isFavorite(context: Context, uriKey: String): Boolean {
+        val current = prefs(context).getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet()
+        return current.contains(uriKey)
+    }
+
+    fun toggleFavorite(context: Context, uriKey: String): Boolean {
+        val current = HashSet(prefs(context).getStringSet(KEY_FAVORITES, emptySet()) ?: emptySet())
+        val added = if (current.contains(uriKey)) {
+            current.remove(uriKey)
+            false
+        } else {
+            current.add(uriKey)
+            true
+        }
+        prefs(context).edit().putStringSet(KEY_FAVORITES, current).apply()
+        return added
+    }
+
+    fun saveResumePosition(context: Context, uriKey: String, positionMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        prefs(context).edit().putLong("resume_pos_${uriKey.hashCode()}", safePos).apply()
+    }
+
+    fun getResumePosition(context: Context, uriKey: String): Long =
+        prefs(context).getLong("resume_pos_${uriKey.hashCode()}", 0L)
+
+    fun getBookmarks(context: Context, uriKey: String): List<SceneBookmark> {
+        val raw = prefs(context).getString("bookmarks_${uriKey.hashCode()}", "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<SceneBookmark>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val timeMs = obj.optLong("t", -1L)
+                val label = obj.optString("l", "")
+                if (timeMs >= 0L) {
+                    list.add(SceneBookmark(timeMs, label.ifBlank { "Scene" }))
+                }
+            }
+            list.sortedBy { it.timeMs }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun addBookmark(context: Context, uriKey: String, timeMs: Long, label: String): List<SceneBookmark> {
+        val updated = (getBookmarks(context, uriKey) + SceneBookmark(timeMs.coerceAtLeast(0L), label))
+            .sortedBy { it.timeMs }
+        saveBookmarks(context, uriKey, updated)
+        return updated
+    }
+
+    fun removeBookmark(context: Context, uriKey: String, index: Int): List<SceneBookmark> {
+        val current = getBookmarks(context, uriKey).toMutableList()
+        if (index in current.indices) {
+            current.removeAt(index)
+            saveBookmarks(context, uriKey, current)
+        }
+        return current
+    }
+
+    private fun saveBookmarks(context: Context, uriKey: String, list: List<SceneBookmark>) {
+        val arr = JSONArray()
+        for (bm in list) {
+            arr.put(JSONObject().put("t", bm.timeMs).put("l", bm.label))
+        }
+        prefs(context).edit().putString("bookmarks_${uriKey.hashCode()}", arr.toString()).apply()
     }
 
     private fun prefs(context: Context) =

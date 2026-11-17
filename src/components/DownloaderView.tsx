@@ -72,7 +72,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
     const trimmed = inputValue.trim();
     if (!trimmed) {
       setExtractError(
-        'Paste a direct video/audio URL (.mp4, .mkv, .webm, .m3u8, .mpd, .avi, .flv), webpage link, or <iframe> embed code.'
+        'Paste a YouTube, Instagram, X/Twitter, Facebook, direct media (.mp4/.mkv/.m3u8/.mpd), or <iframe> embed link.'
       );
       return;
     }
@@ -154,12 +154,25 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
   const handlePlayInMx = (stream: ExtractedVideoStream) => {
     const authSuffix = buildAuthQuerySuffix();
-    const playableUrl =
-      stream.kind === 'hls' && !authSuffix
-        ? stream.url
-        : `/api/proxy-stream?url=${encodeURIComponent(stream.url)}${
-            stream.referer ? `&referer=${encodeURIComponent(stream.referer)}` : ''
-          }${authSuffix}`;
+    let playableUrl: string;
+    if (stream.audioTrackUrl) {
+      const params = new URLSearchParams({
+        url: stream.url,
+        audioUrl: stream.audioTrackUrl,
+        title: stream.title,
+        mode: 'video',
+      });
+      if (stream.referer) params.set('referer', stream.referer);
+      if (cookieHeader.trim()) params.set('cookie', cookieHeader.trim());
+      if (authHeader.trim()) params.set('authHeader', authHeader.trim());
+      playableUrl = `/api/download-video?${params.toString()}`;
+    } else if (stream.kind === 'hls' && !authSuffix) {
+      playableUrl = stream.url;
+    } else {
+      playableUrl = `/api/proxy-stream?url=${encodeURIComponent(stream.url)}${
+        stream.referer ? `&referer=${encodeURIComponent(stream.referer)}` : ''
+      }${authSuffix}`;
+    }
 
     const item = buildMediaItemForStream(stream, playableUrl);
     onImportAndPlay(item, true);
@@ -183,6 +196,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       title: stream.title,
       mode,
     });
+    if (stream.audioTrackUrl) params.set('audioUrl', stream.audioTrackUrl);
     if (resolvedAudioFmt) params.set('audioFormat', resolvedAudioFmt);
     if (stream.referer) params.set('referer', stream.referer);
     if (cookieHeader.trim()) params.set('cookie', cookieHeader.trim());
@@ -282,7 +296,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       {/* Header & Input Panel */}
       <div className="glass-panel rounded-2xl p-5 sm:p-6">
         <div className="flex items-start gap-3.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/25 to-rose-500/20 text-amber-200">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/12 text-amber-300">
             <Download className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
@@ -290,7 +304,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
               Inbuilt FFmpeg Video &amp; Audio Downloader
             </h1>
             <p className="mt-0.5 text-xs leading-relaxed text-slate-300">
-              Download any video or extract MP3/M4A audio via inbuilt FFmpeg (.mp4, .mkv, .webm, .avi, .flv, .ts, .m3u8 HLS, .mpd DASH), plus authenticated member links.
+              Download public YouTube, Instagram, X (Twitter), Facebook, HLS (.m3u8), DASH (.mpd), MKV/MP4 videos or extract MP3/M4A audio via inbuilt FFmpeg — no login required.
             </p>
           </div>
         </div>
@@ -300,7 +314,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
             htmlFor="downloader-url-input"
             className="block text-xs font-medium text-slate-200"
           >
-            Video, Audio, Paid Member Page URL, or &lt;iframe&gt; Code
+            YouTube, Instagram, X/Twitter, Facebook, Direct Stream URL, or &lt;iframe&gt; Code
           </label>
           <textarea
             id="downloader-url-input"
@@ -311,17 +325,17 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
               setInputValue(e.target.value);
             }}
             placeholder={
-              'https://example.com/video.mp4 or .m3u8 / .mpd\nor <iframe src="https://example.com/embed/123"></iframe>'
+              'https://youtube.com/watch?v=... or https://instagram.com/reel/...\nhttps://x.com/user/status/... or https://facebook.com/watch/?v=...\nor direct .mp4 / .m3u8 / <iframe src="..."></iframe>'
             }
             className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm text-white placeholder:text-slate-400 focus:outline-none"
           />
 
           {/* Collapsible Paid / Member Session Headers Drawer */}
-          <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3.5 py-2.5">
+          <div className="rounded-xl border border-white/10 bg-black/30 px-3.5 py-2.5">
             <button
               type="button"
               onClick={() => setShowAuthOptions((prev) => !prev)}
-              className="flex w-full items-center justify-between text-left text-xs font-medium text-amber-200 hover:text-amber-100 cursor-pointer"
+              className="flex w-full items-center justify-between text-left text-xs font-medium text-amber-300 hover:text-amber-200 cursor-pointer"
             >
               <span className="inline-flex items-center gap-1.5">
                 <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
@@ -369,13 +383,13 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <p className="font-mono text-[11px] text-slate-300">
-              FFmpeg Engine · MP4 · MKV · AVI · FLV · HLS · DASH → Video &amp; MP3/M4A
+              FFmpeg Engine · YouTube · IG · X · FB · HLS · DASH → MP4 &amp; MP3/M4A
             </p>
 
             <button
               type="submit"
               disabled={isExtracting}
-              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-5 text-xs font-semibold text-white shadow-md shadow-rose-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+              className="inline-flex min-h-[40px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-xs font-bold text-slate-950 shadow-md shadow-amber-500/20 transition-all duration-150 hover:bg-amber-300 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
             >
               {isExtracting ? (
                 <>
@@ -405,9 +419,9 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
         {statusNotice && (
           <div
             role="status"
-            className="mt-4 flex items-start gap-2 rounded-xl border border-blue-500/35 bg-blue-600/10 px-3.5 py-2.5 text-xs text-blue-200"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-cyan-500/35 bg-cyan-500/10 px-3.5 py-2.5 text-xs text-cyan-200"
           >
-            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-blue-400" aria-hidden="true" />
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
             <span>{statusNotice}</span>
           </div>
         )}
@@ -416,7 +430,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
       {/* Extracted Streams List */}
       {result && (
         <div className="mx-panel-enter glass-panel rounded-2xl">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-4 sm:px-6">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-5 py-4 sm:px-6">
             <div className="min-w-0">
               <h2 className="font-display text-base font-semibold text-white truncate">
                 {result.pageTitle}
@@ -429,13 +443,13 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
           </div>
 
           {result.note && (
-            <p className="mx-5 mt-4 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3.5 py-2.5 text-xs text-amber-100 sm:mx-6">
+            <p className="mx-5 mt-4 rounded-xl border border-amber-400/30 bg-amber-500/12 px-3.5 py-2.5 text-xs text-amber-100 sm:mx-6">
               {result.note}
             </p>
           )}
 
           {result.streams.length > 0 && (
-            <ul className="divide-y divide-white/10">
+            <ul className="divide-y divide-white/[0.08]">
               {result.streams.map((stream) => {
                 const videoKey = `${stream.id}-video-src`;
                 const mp3Key = `${stream.id}-audio-mp3`;
@@ -447,7 +461,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                 return (
                   <li
                     key={stream.id}
-                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-white/[0.04] lg:flex-row lg:items-center lg:justify-between sm:px-6"
+                    className="flex flex-col gap-3 px-5 py-4 transition-colors hover:bg-white/[0.03] lg:flex-row lg:items-center lg:justify-between sm:px-6"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="font-mono text-xs font-medium text-cyan-300 tabular-nums">
@@ -465,9 +479,9 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                       <button
                         type="button"
                         onClick={() => handlePlayInMx(stream)}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.12] cursor-pointer"
                       >
-                        <Play className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                        <Play className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                         Play
                       </button>
 
@@ -476,7 +490,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                           type="button"
                           onClick={() => handleDownloadStream(stream, 'video')}
                           disabled={downloadingKey !== null}
-                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-3.5 text-xs font-semibold text-white transition-all duration-150 hover:brightness-110 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-bold text-slate-950 transition-all duration-150 hover:bg-amber-300 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
                         >
                           {isVideoBusy ? (
                             <>
@@ -498,7 +512,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                         type="button"
                         onClick={() => handleDownloadStream(stream, 'audio', 'mp3')}
                         disabled={downloadingKey !== null}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
                       >
                         {isMp3Busy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -512,7 +526,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                         type="button"
                         onClick={() => handleDownloadStream(stream, 'audio', 'm4a')}
                         disabled={downloadingKey !== null}
-                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
+                        className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/35 bg-cyan-500/15 px-3 text-xs font-semibold text-cyan-300 transition-colors hover:bg-cyan-500/25 disabled:opacity-50 cursor-pointer"
                       >
                         {isM4aBusy ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -530,7 +544,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
           {/* Embedded Frame Inspector & Preview */}
           {result.embedUrls.length > 0 && (
-            <div className="border-t border-white/10 px-5 py-4 sm:px-6">
+            <div className="border-t border-white/[0.08] px-5 py-4 sm:px-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-300">
                   Detected Embedded Player Frames ({result.embedUrls.length})
@@ -556,8 +570,8 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                     }
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
                       activeEmbedPreviewUrl === embedUrl
-                        ? 'border-amber-400/60 bg-amber-500/20 text-amber-100'
-                        : 'border-white/15 bg-white/[0.06] text-slate-200 hover:text-white'
+                        ? 'border-amber-400/60 bg-amber-500/15 text-amber-200'
+                        : 'border-white/12 bg-white/[0.05] text-slate-200 hover:text-white'
                     }`}
                   >
                     <ExternalLink className="h-3 w-3" aria-hidden="true" />
@@ -584,7 +598,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
 
       {/* Download History */}
       <div className="glass-panel rounded-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4 sm:px-6">
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-4 sm:px-6">
           <h2 className="font-display text-sm font-semibold text-white">
             Recent Downloads ({history.length})
           </h2>
@@ -605,11 +619,11 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
             Downloaded videos and audio files will appear here and in your &quot;Downloaded Videos&quot; folder.
           </p>
         ) : (
-          <ul className="divide-y divide-white/10">
+          <ul className="divide-y divide-white/[0.08]">
             {history.map((entry) => (
               <li
                 key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-white/[0.04] sm:px-6"
+                className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-white/[0.03] sm:px-6"
               >
                 <div className="min-w-0 flex-1">
                   <div className="text-xs font-medium text-white truncate">{entry.title}</div>
@@ -620,7 +634,7 @@ export function DownloaderView({ onImportAndPlay }: DownloaderViewProps) {
                 <button
                   type="button"
                   onClick={() => setInputValue(entry.url)}
-                  className="rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/[0.14] cursor-pointer"
+                  className="rounded-xl border border-white/12 bg-white/[0.05] px-3 py-1.5 text-[11px] font-medium text-slate-200 transition-colors hover:bg-white/[0.12] cursor-pointer"
                 >
                   Load URL
                 </button>

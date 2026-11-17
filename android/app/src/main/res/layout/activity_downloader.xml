@@ -70,7 +70,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Supports MP4, MKV, WebM, AVI, FLV, TS, HLS (.m3u8), DASH (.mpd), Audio Extraction (M4A), and Paid/Member logins."
+                    android:text="Supports YouTube, Instagram, X (Twitter), Facebook, HLS (.m3u8), DASH (.mpd), MKV/MP4, Audio M4A extraction, plus optional Auth."
                     android:textColor="@color/mx_text_muted"
                     android:textSize="12sp" />
 
@@ -81,7 +81,7 @@
                     android:layout_marginTop="10dp"
                     android:background="@drawable/bg_search_rounded"
                     android:gravity="top|start"
-                    android:hint="https://example.com/video.mp4 or .m3u8 / &lt;iframe src=&quot;...&quot;&gt;"
+                    android:hint="YouTube, Instagram, X/Twitter, Facebook, .mp4/.m3u8, or &lt;iframe&gt;"
                     android:inputType="textMultiLine|textUri"
                     android:maxLines="5"
                     android:minLines="3"
@@ -169,11 +169,13 @@
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:text="Extract"
+                        android:textColor="@color/mx_ink_dark"
                         android:textSize="12sp"
                         app:backgroundTint="@color/mx_amber"
                         app:cornerRadius="12dp"
                         app:icon="@drawable/ic_download"
-                        app:iconSize="16dp" />
+                        app:iconSize="16dp"
+                        app:iconTint="@color/mx_ink_dark" />
                 </LinearLayout>
 
                 <TextView
@@ -250,7 +252,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Inbuilt Login &amp; Stream Sniffer (Sign in &amp; play video)"
+                        android:text="Inbuilt Browser &amp; Stream Detector (Tap Play if page needs browser)"
                         android:textColor="@color/mx_text_primary"
                         android:textSize="12sp"
                         android:textStyle="bold" />
@@ -299,6 +301,7 @@
                         android:minWidth="52dp"
                         android:paddingHorizontal="10dp"
                         android:text="Go"
+                        android:textColor="@color/mx_ink_dark"
                         android:textSize="11.5sp"
                         app:backgroundTint="@color/mx_primary"
                         app:cornerRadius="10dp" />

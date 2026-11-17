@@ -70,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private var vaultPinBuffer: String = ""
     private var searchQuery: String = ""
     private var sortMode: String = "recent" // "recent" | "name" | "size"
+    private var favoritesOnly: Boolean = false
     private var activeDrawer: String? = null // "tools" | "add" | null
 
     private var pendingDeleteItems: List<MediaItemModel> = emptyList()
@@ -219,7 +220,16 @@ class MainActivity : AppCompatActivity() {
                 ).show()
                 loadLibraryAsync()
             },
-            onDeleteMediaClick = { item -> confirmAndDeleteMedia(item) }
+            onDeleteMediaClick = { item -> confirmAndDeleteMedia(item) },
+            onFavoriteToggle = { item ->
+                val isFav = AppPreferences.toggleFavorite(this, item.uri.toString())
+                Toast.makeText(
+                    this,
+                    if (isFav) "Added to Favorites" else "Removed from Favorites",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderTab()
+            }
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
@@ -246,6 +256,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnSortRecent.setOnClickListener { setSortMode("recent") }
         binding.btnSortName.setOnClickListener { setSortMode("name") }
         binding.btnSortSize.setOnClickListener { setSortMode("size") }
+        binding.btnFilterFavorites.setOnClickListener {
+            favoritesOnly = !favoritesOnly
+            updateDrawerUi()
+            renderTab()
+        }
 
         binding.btnScanStorage.setOnClickListener {
             closeDrawers()
@@ -416,11 +431,29 @@ class MainActivity : AppCompatActivity() {
         binding.btnDockTools.setColorFilter(
             ContextCompat.getColor(
                 this,
-                if (activeDrawer == "tools") R.color.mx_text_primary else R.color.mx_primary_light
+                if (activeDrawer == "tools") R.color.mx_ink_dark else R.color.mx_primary_light
             )
         )
         binding.btnDockAdd.setBackgroundResource(
             if (activeDrawer == "add") R.drawable.bg_btn_gradient_rose else R.drawable.bg_btn_gradient_cyan
+        )
+        binding.btnDockAdd.setColorFilter(
+            ContextCompat.getColor(
+                this,
+                if (activeDrawer == "add") R.color.mx_text_primary else R.color.mx_ink_dark
+            )
+        )
+        binding.btnFilterFavorites.setBackgroundResource(
+            if (favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnFilterFavorites.setImageResource(
+            if (favoritesOnly) R.drawable.ic_star else R.drawable.ic_star_outline
+        )
+        binding.btnFilterFavorites.setColorFilter(
+            ContextCompat.getColor(
+                this,
+                if (favoritesOnly) R.color.mx_ink_dark else R.color.mx_amber
+            )
         )
     }
 
@@ -431,7 +464,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSortButtonsUi() {
-        val activeColor = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val activeColor = ContextCompat.getColor(this, R.color.mx_ink_dark)
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
 
         binding.btnSortRecent.setBackgroundResource(
@@ -620,6 +653,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun matchesSearch(item: MediaItemModel): Boolean {
+        if (favoritesOnly && !AppPreferences.isFavorite(this, item.uri.toString())) return false
         if (searchQuery.isEmpty()) return true
         return item.title.lowercase().contains(searchQuery) ||
             item.folderName.lowercase().contains(searchQuery) ||
@@ -638,12 +672,22 @@ class MainActivity : AppCompatActivity() {
 
         if (isMusicTab) {
             val activeEmerald = ContextCompat.getColor(this, R.color.mx_emerald)
-            val activeCyan = ContextCompat.getColor(this, R.color.mx_primary)
+            val activeAmber = ContextCompat.getColor(this, R.color.mx_primary)
+            val activeInk = ContextCompat.getColor(this, R.color.mx_ink_dark)
+            val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
             val inactiveBg = Color.TRANSPARENT
+
             binding.btnMusicSpotify.backgroundTintList =
                 ColorStateList.valueOf(if (musicSubMode == 1) activeEmerald else inactiveBg)
+            binding.btnMusicSpotify.setTextColor(if (musicSubMode == 1) activeInk else primaryText)
+            binding.btnMusicSpotify.iconTint =
+                ColorStateList.valueOf(if (musicSubMode == 1) activeInk else primaryText)
+
             binding.btnMusicLocal.backgroundTintList =
-                ColorStateList.valueOf(if (musicSubMode == 0) activeCyan else inactiveBg)
+                ColorStateList.valueOf(if (musicSubMode == 0) activeAmber else inactiveBg)
+            binding.btnMusicLocal.setTextColor(if (musicSubMode == 0) activeInk else primaryText)
+            binding.btnMusicLocal.iconTint =
+                ColorStateList.valueOf(if (musicSubMode == 0) activeInk else primaryText)
         }
 
         val showSpotify = isMusicTab && musicSubMode == 1
@@ -706,7 +750,12 @@ class MainActivity : AppCompatActivity() {
             0 -> {
                 val folder = selectedFolder
                 if (folder == null) {
-                    val buckets = MediaScanner.groupByFolder(allVideos)
+                    val sourceVideos = if (favoritesOnly) {
+                        allVideos.filter { AppPreferences.isFavorite(this, it.uri.toString()) }
+                    } else {
+                        allVideos
+                    }
+                    val buckets = MediaScanner.groupByFolder(sourceVideos)
                         .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
                         .let { list ->
                             when (sortMode) {
@@ -732,7 +781,12 @@ class MainActivity : AppCompatActivity() {
             2 -> {
                 val folder = selectedMusicFolder
                 if (folder == null) {
-                    val buckets = MediaScanner.groupByFolder(emptyList(), allAudio)
+                    val sourceAudio = if (favoritesOnly) {
+                        allAudio.filter { AppPreferences.isFavorite(this, it.uri.toString()) }
+                    } else {
+                        allAudio
+                    }
+                    val buckets = MediaScanner.groupByFolder(emptyList(), sourceAudio)
                         .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
                         .let { list ->
                             when (sortMode) {

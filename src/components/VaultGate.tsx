@@ -133,11 +133,11 @@ export function VaultGate({
   if (isUnlocked) {
     return (
       <div className="mx-panel-enter space-y-5">
-        {/* Pure Read-Only Glass Vault Summary (Zero buttons at the top) */}
-        <div className="glass-panel rounded-2xl px-5 py-4 sm:px-6">
+        {/* Read-Only Smoked Obsidian Vault Summary (Zero buttons at top) */}
+        <div className="glass-panel rounded-2xl border-rose-500/20 px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 via-fuchsia-500/20 to-violet-500/25 text-rose-200">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-rose-500/35 bg-rose-500/12 text-rose-300">
                 <ShieldCheck className="h-5 w-5" aria-hidden="true" />
               </div>
               <div>
@@ -172,7 +172,7 @@ export function VaultGate({
             role="dialog"
             aria-modal="true"
             aria-label="Change Vault PIN"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
             onClick={onCloseChangePinModal}
           >
             <div
@@ -182,7 +182,7 @@ export function VaultGate({
               <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2.5">
-                  <KeyRound className="h-4 w-4 text-rose-300" aria-hidden="true" />
+                  <KeyRound className="h-4 w-4 text-rose-400" aria-hidden="true" />
                   <h3 className="font-display text-base font-bold text-white">
                     Change Vault PIN
                   </h3>
@@ -191,7 +191,7 @@ export function VaultGate({
                   type="button"
                   onClick={onCloseChangePinModal}
                   aria-label="Close PIN modal"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -237,13 +237,13 @@ export function VaultGate({
                   <button
                     type="button"
                     onClick={onCloseChangePinModal}
-                    className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                    className="min-h-[40px] rounded-xl border border-white/12 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 hover:bg-rose-500 cursor-pointer"
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     Save PIN
@@ -260,7 +260,7 @@ export function VaultGate({
             role="dialog"
             aria-modal="true"
             aria-label="Add files from library to Vault"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
             onClick={() => {
               setPickedIds(new Set());
               onCloseLibraryPickerModal();
@@ -287,7 +287,7 @@ export function VaultGate({
                     onCloseLibraryPickerModal();
                   }}
                   aria-label="Close library picker"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -295,7 +295,7 @@ export function VaultGate({
 
               <div className="mt-4 flex-1 space-y-2 overflow-y-auto pr-1">
                 {publicLibraryItems.length === 0 ? (
-                  <div className="rounded-2xl border border-white/10 bg-black/25 px-4 py-8 text-center text-xs text-slate-300">
+                  <div className="rounded-2xl border border-white/10 bg-black/30 px-4 py-8 text-center text-xs text-slate-300">
                     No public library files available to move. Use &quot;Import to Vault&quot; in the bottom bar to add files directly from your device.
                   </div>
                 ) : (
@@ -309,20 +309,20 @@ export function VaultGate({
                         aria-pressed={checked}
                         className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
                           checked
-                            ? 'border-rose-400/60 bg-rose-500/20'
-                            : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.09]'
+                            ? 'border-rose-400/60 bg-rose-500/15'
+                            : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
                         }`}
                       >
                         <span
                           className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
                             checked
-                              ? 'border-rose-300 bg-rose-500 text-white'
-                              : 'border-white/25 bg-black/30 text-transparent'
+                              ? 'border-rose-400 bg-rose-500 text-white'
+                              : 'border-white/25 bg-black/40 text-transparent'
                           }`}
                         >
                           <Check className="h-3.5 w-3.5" aria-hidden="true" />
                         </span>
-                        <Film className="h-4 w-4 shrink-0 text-cyan-300" aria-hidden="true" />
+                        <Film className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-xs font-semibold text-white">
                             {item.title}
@@ -344,7 +344,7 @@ export function VaultGate({
                     setPickedIds(new Set());
                     onCloseLibraryPickerModal();
                   }}
-                  className="min-h-[40px] rounded-xl border border-white/15 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                  className="min-h-[40px] rounded-xl border border-white/12 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -356,7 +356,7 @@ export function VaultGate({
                     setPickedIds(new Set());
                     onCloseLibraryPickerModal();
                   }}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 disabled:opacity-45 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-600/25 hover:bg-rose-500 disabled:opacity-45 cursor-pointer"
                 >
                   <Lock className="h-3.5 w-3.5" aria-hidden="true" />
                   Lock Selected ({pickedIds.size})
@@ -371,14 +371,14 @@ export function VaultGate({
 
   return (
     <div className="mx-panel-enter mx-auto max-w-sm py-2 sm:py-6">
-      <div className="glass-panel relative overflow-hidden rounded-3xl px-5 py-6 sm:px-8 sm:py-8">
+      <div className="glass-panel relative overflow-hidden rounded-3xl border-rose-500/20 px-5 py-6 sm:px-8 sm:py-8">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.28),transparent_70%)]"
+          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.18),transparent_70%)]"
         />
 
         <div className="relative flex flex-col items-center text-center">
-          <div className="flex h-13 w-13 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 via-fuchsia-500/20 to-violet-500/25 text-rose-200 shadow-lg shadow-rose-500/15 sm:h-14 sm:w-14">
+          <div className="flex h-13 w-13 items-center justify-center rounded-2xl border border-rose-500/35 bg-rose-500/12 text-rose-300 shadow-lg shadow-rose-500/10 sm:h-14 sm:w-14">
             <Lock className="h-6 w-6" aria-hidden="true" />
           </div>
           <h2 className="mt-3.5 font-display text-xl font-bold text-white">
@@ -405,10 +405,10 @@ export function VaultGate({
                   key={slot}
                   className={`h-3.5 w-3.5 rounded-full transition-all duration-150 ${
                     filled
-                      ? 'scale-115 bg-gradient-to-r from-rose-400 to-fuchsia-400 shadow-[0_0_14px_rgba(244,63,94,0.75)]'
+                      ? 'scale-115 bg-rose-500 shadow-[0_0_12px_rgba(244,63,94,0.7)]'
                       : errorMsg
                         ? 'border border-rose-400/70 bg-rose-500/20'
-                        : 'border border-white/30 bg-white/10'
+                        : 'border border-white/25 bg-white/10'
                   }`}
                 />
               );
@@ -446,14 +446,14 @@ export function VaultGate({
             )}
           </div>
 
-          {/* Glassy Keypad */}
+          {/* Anodized Obsidian Keypad */}
           <div className="mt-2 grid grid-cols-3 gap-2 sm:mt-3 sm:gap-2.5">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
               <button
                 key={digit}
                 type="button"
                 onClick={() => handleDigit(digit)}
-                className="flex h-12 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.07] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/40 hover:bg-white/[0.14] active:scale-[0.94] cursor-pointer tabular-nums"
+                className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] cursor-pointer tabular-nums"
               >
                 {digit}
               </button>
@@ -465,7 +465,7 @@ export function VaultGate({
                 setPinInput('');
                 setErrorMsg(null);
               }}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/25 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
             >
               Clear
             </button>
@@ -473,7 +473,7 @@ export function VaultGate({
             <button
               type="button"
               onClick={() => handleDigit('0')}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/15 bg-white/[0.07] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/40 hover:bg-white/[0.14] active:scale-[0.94] cursor-pointer tabular-nums"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] cursor-pointer tabular-nums"
             >
               0
             </button>
@@ -482,7 +482,7 @@ export function VaultGate({
               type="button"
               onClick={handleBackspace}
               aria-label="Backspace PIN digit"
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/25 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
             >
               <Delete className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -490,7 +490,7 @@ export function VaultGate({
 
           <button
             type="submit"
-            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-fuchsia-500 to-violet-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition-all duration-150 hover:brightness-110 active:scale-[0.98] cursor-pointer"
+            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-all duration-150 hover:bg-rose-500 active:scale-[0.98] cursor-pointer"
           >
             <LockOpen className="h-4 w-4" aria-hidden="true" />
             Unlock Vault
@@ -508,7 +508,7 @@ export function VaultGate({
                       setErrorMsg(null);
                       setConfirmResetPin(false);
                     }}
-                    className="inline-flex items-center gap-1 rounded-xl bg-amber-500/25 border border-amber-400/40 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/35 cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
                   >
                     Confirm Reset to 1234
                   </button>

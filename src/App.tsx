@@ -1,15 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Bookmark,
   Check,
   ChevronRight,
   Film,
   Folder,
   FolderSearch,
+  ListMusic,
   Lock,
   Music,
   Pencil,
+  Play,
   Radio,
+  Star,
   Trash2,
   Upload,
   X,
@@ -19,18 +23,28 @@ import { TRANSLATIONS } from './i18n/translations';
 import type {
   ActiveTab,
   MediaItem,
+  MediaPlaylist,
   PlayerSettings,
   SortField,
 } from './types/media';
 import {
+  addBookmarkToItem,
+  createPlaylist,
   deleteFolderGroup,
   deleteMediaItems,
+  deletePlaylist,
+  enqueueNextItem,
+  getContinueWatchingItems,
   groupMediaByFolder,
   moveMediaItemsToFolder,
+  removeBookmarkFromItem,
+  removeFromQueue,
   renameFolderGroup,
   renameMediaItem,
   setVaultStateForItems,
   sortMediaItems,
+  toggleFavoriteItem,
+  toggleItemInPlaylist,
 } from './utils/playerState';
 import {
   deleteMediaBlobs,
@@ -62,6 +76,9 @@ const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
 const STORAGE_VAULT_PIN_KEY = 'mx_studio_vault_pin_v1';
 const STORAGE_SETTINGS_KEY = 'mx_studio_settings_v1';
+const STORAGE_SEEDED_KEY = 'mx_studio_seeded_v1';
+const STORAGE_PLAYLISTS_KEY = 'mx_studio_playlists_v1';
+const STORAGE_QUEUE_KEY = 'mx_studio_queue_v1';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
@@ -72,6 +89,15 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   resumePlayback: true,
   preferredAudioLanguage: 'Tamil',
 };
+
+const INITIAL_PLAYLISTS: MediaPlaylist[] = [
+  {
+    id: 'pl-midnight-cinema',
+    name: 'Midnight Cinema',
+    itemIds: ['studio-alpine-observatory', 'studio-tokyo-rain'],
+    createdAt: '2026-11-16T00:00:00.000Z',
+  },
+];
 
 interface PermissionDirectoryHandle extends FileSystemDirectoryHandle {
   queryPermission?: (desc: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>;
@@ -96,7 +122,12 @@ export default function App() {
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => {
     try {
       const savedLibrary = loadSavedMediaLibrary();
-      const baseList = savedLibrary.length > 0 ? savedLibrary : DEMO_MEDIA;
+      const alreadySeeded = localStorage.getItem(STORAGE_SEEDED_KEY) === '1';
+      const baseList =
+        savedLibrary.length > 0 ? savedLibrary : alreadySeeded ? [] : DEMO_MEDIA;
+      if (!alreadySeeded) {
+        localStorage.setItem(STORAGE_SEEDED_KEY, '1');
+      }
       const savedProgress = JSON.parse(
         localStorage.getItem(STORAGE_PROGRESS_KEY) || '{}'
       ) as Record<string, number>;
@@ -114,6 +145,32 @@ export default function App() {
     }
   });
 
+  const [playlists, setPlaylists] = useState<MediaPlaylist[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_PLAYLISTS_KEY);
+      if (raw !== null) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return INITIAL_PLAYLISTS;
+    } catch {
+      return INITIAL_PLAYLISTS;
+    }
+  });
+
+  const [queueIds, setQueueIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_QUEUE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
+    } catch {
+      return ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
+    }
+  });
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('folders');
   const [musicSubTab, setMusicSubTab] = useState<'spotify' | 'local'>('local');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
@@ -121,6 +178,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('date');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'favorites' | string>('all');
 
   // Batch multi-select mode
   const [selectionMode, setSelectionMode] = useState(false);
@@ -155,7 +213,8 @@ export default function App() {
   const [showChangePinModal, setShowChangePinModal] = useState(false);
   const [showVaultLibraryPicker, setShowVaultLibraryPicker] = useState(false);
 
-  const [activePlayerItem, setActivePlayerItem] = useState<MediaItem | null>(null);
+  const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
+  const [activePlayerFallback, setActivePlayerFallback] = useState<MediaItem | null>(null);
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [showStreamDialog, setShowStreamDialog] = useState(false);
   const [streamUrlInput, setStreamUrlInput] = useState('');
@@ -163,6 +222,11 @@ export default function App() {
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const strings = TRANSLATIONS[settings.language];
+
+  const activePlayerItem = useMemo(() => {
+    if (!activePlayerId) return null;
+    return mediaList.find((m) => m.id === activePlayerId) ?? activePlayerFallback;
+  }, [activePlayerId, mediaList, activePlayerFallback]);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -240,6 +304,22 @@ export default function App() {
       // Ignore
     }
   }, [settings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_PLAYLISTS_KEY, JSON.stringify(playlists));
+    } catch {
+      // Ignore
+    }
+  }, [playlists]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_QUEUE_KEY, JSON.stringify(queueIds));
+    } catch {
+      // Ignore
+    }
+  }, [queueIds]);
 
   useEffect(() => {
     saveMediaLibrary(mediaList);
@@ -413,7 +493,6 @@ export default function App() {
     }));
 
     if (added.length > 0) {
-      // Persist uploaded blobs to IndexedDB so files & Vault survive reloads
       await Promise.all(
         added.map((item, idx) => {
           const matchingFile = fileArray[idx];
@@ -422,10 +501,11 @@ export default function App() {
       );
       setMediaList((prev) => [...added, ...prev]);
       if (targetPrivate) {
-        showTimedNotice(`Added ${added.length} file${added.length > 1 ? 's' : ''} directly to Private Vault.`);
+        showTimedNotice(
+          `Added ${added.length} file${added.length > 1 ? 's' : ''} directly to Private Vault.`
+        );
       } else {
-        setActivePlayerItem(added[0]);
-        setPlayerMinimized(false);
+        handlePlayItem(added[0]);
       }
     }
   };
@@ -443,8 +523,7 @@ export default function App() {
         setStreamError('Only http:// or https:// stream URLs are supported in browser playback.');
         return;
       }
-      const title =
-        parsed.pathname.split('/').filter(Boolean).pop() || 'Network Stream';
+      const title = parsed.pathname.split('/').filter(Boolean).pop() || 'Network Stream';
       const isHls = trimmed.toLowerCase().includes('.m3u8');
       const streamItem: MediaItem = {
         id: `stream-${Date.now()}`,
@@ -468,19 +547,15 @@ export default function App() {
       setStreamError(null);
       setStreamUrlInput('');
       setShowStreamDialog(false);
-      setActivePlayerItem(streamItem);
-      setPlayerMinimized(false);
+      handlePlayItem(streamItem);
     } catch {
       setStreamError('Please enter a valid URL (e.g. https://example.com/video.mp4).');
     }
   };
 
-  // File & Folder Edit Handlers
+  // File, Favorite, Bookmark, Playlist, Queue & Folder Handlers
   const handleRenameFile = (itemId: string, newTitle: string) => {
     setMediaList((prev) => renameMediaItem(prev, itemId, newTitle));
-    setActivePlayerItem((prev) =>
-      prev && prev.id === itemId ? { ...prev, title: newTitle.trim() } : prev
-    );
     showTimedNotice(`Renamed to "${newTitle.trim()}".`);
   };
 
@@ -498,8 +573,10 @@ export default function App() {
     });
     void deleteMediaBlobs(ids);
     setMediaList((prev) => deleteMediaItems(prev, idSet));
-    if (activePlayerItem && idSet.has(activePlayerItem.id)) {
-      setActivePlayerItem(null);
+    setQueueIds((prev) => prev.filter((id) => !idSet.has(id)));
+    if (activePlayerId && idSet.has(activePlayerId)) {
+      setActivePlayerId(null);
+      setActivePlayerFallback(null);
       setPlayerMinimized(false);
     }
     setSelectedIds(new Set());
@@ -515,6 +592,48 @@ export default function App() {
         ? `Moved "${target.title}" to Private Vault.`
         : `Unhid "${target.title}" back to library.`
     );
+  };
+
+  const handleToggleFavoriteById = (itemId: string) => {
+    setMediaList((prev) => toggleFavoriteItem(prev, itemId));
+  };
+
+  const handleAddBookmark = (itemId: string, timeSec: number, label: string) => {
+    setMediaList((prev) => addBookmarkToItem(prev, itemId, timeSec, label));
+  };
+
+  const handleRemoveBookmark = (itemId: string, bookmarkId: string) => {
+    setMediaList((prev) => removeBookmarkFromItem(prev, itemId, bookmarkId));
+  };
+
+  const handleCreatePlaylist = (name: string) => {
+    const next = createPlaylist(playlists, name);
+    setPlaylists(next);
+    if (next[0]) {
+      setLibraryFilter(next[0].id);
+      showTimedNotice(`Created playlist "${next[0].name}".`);
+    }
+  };
+
+  const handleDeletePlaylist = (playlistId: string) => {
+    setPlaylists((prev) => deletePlaylist(prev, playlistId));
+    if (libraryFilter === playlistId) {
+      setLibraryFilter('all');
+    }
+    showTimedNotice('Playlist deleted.');
+  };
+
+  const handleTogglePlaylistItem = (playlistId: string, itemId: string) => {
+    setPlaylists((prev) => toggleItemInPlaylist(prev, playlistId, itemId));
+  };
+
+  const handleEnqueueNext = (item: MediaItem) => {
+    setQueueIds((prev) => enqueueNextItem(prev, item.id, activePlayerId ?? undefined));
+    showTimedNotice(`Added "${item.title}" to Up Next queue.`);
+  };
+
+  const handleRemoveFromQueue = (itemId: string) => {
+    setQueueIds((prev) => removeFromQueue(prev, itemId));
   };
 
   const handleAddLibraryItemsToVault = (ids: string[]) => {
@@ -572,12 +691,8 @@ export default function App() {
     const nextName = folderRenameInput.trim();
     if (!nextName) return;
     setMediaList((prev) => renameFolderGroup(prev, editingFolderName, nextName));
-    if (selectedFolder === editingFolderName) {
-      setSelectedFolder(nextName);
-    }
-    if (selectedMusicFolder === editingFolderName) {
-      setSelectedMusicFolder(nextName);
-    }
+    if (selectedFolder === editingFolderName) setSelectedFolder(nextName);
+    if (selectedMusicFolder === editingFolderName) setSelectedMusicFolder(nextName);
     showTimedNotice(`Renamed folder to "${nextName}".`);
     setEditingFolderName(null);
     setConfirmFolderDelete(false);
@@ -592,19 +707,23 @@ export default function App() {
     });
     void deleteMediaBlobs(removedIds);
     setMediaList(remaining);
-    if (selectedFolder === editingFolderName) {
-      setSelectedFolder(null);
-    }
-    if (selectedMusicFolder === editingFolderName) {
-      setSelectedMusicFolder(null);
-    }
+    if (selectedFolder === editingFolderName) setSelectedFolder(null);
+    if (selectedMusicFolder === editingFolderName) setSelectedMusicFolder(null);
     showTimedNotice(`Deleted folder "${editingFolderName}" (${removedIds.length} files).`);
     setEditingFolderName(null);
     setConfirmFolderDelete(false);
   };
 
-  const handlePlayItem = (item: MediaItem) => {
-    setActivePlayerItem(item);
+  const handlePlayItem = (item: MediaItem, overrideStartSec?: number) => {
+    const resolvedItem =
+      typeof overrideStartSec === 'number' ? { ...item, resumeSec: overrideStartSec } : item;
+    if (typeof overrideStartSec === 'number') {
+      setMediaList((prev) =>
+        prev.map((m) => (m.id === item.id ? { ...m, resumeSec: overrideStartSec } : m))
+      );
+    }
+    setActivePlayerId(item.id);
+    setActivePlayerFallback(resolvedItem);
     setPlayerMinimized(false);
   };
 
@@ -614,65 +733,92 @@ export default function App() {
       ...prev.filter((existing) => existing.sourceUrl !== item.sourceUrl),
     ]);
     if (autoPlay) {
-      setActivePlayerItem(item);
-      setPlayerMinimized(false);
+      handlePlayItem(item);
     }
   };
 
   const handleClosePlayer = (resumeSec: number) => {
-    if (activePlayerItem) {
-      const targetId = activePlayerItem.id;
+    if (activePlayerId) {
+      const targetId = activePlayerId;
       setMediaList((prev) =>
-        prev.map((item) =>
-          item.id === targetId ? { ...item, resumeSec } : item
-        )
+        prev.map((item) => (item.id === targetId ? { ...item, resumeSec } : item))
       );
     }
-    setActivePlayerItem(null);
+    setActivePlayerId(null);
+    setActivePlayerFallback(null);
     setPlayerMinimized(false);
   };
 
   const queryLower = searchQuery.trim().toLowerCase();
 
+  const activePlaylist = useMemo(
+    () => playlists.find((p) => p.id === libraryFilter) ?? null,
+    [playlists, libraryFilter]
+  );
+
+  const matchesCollectionFilter = useMemo(() => {
+    const playlistSet = activePlaylist ? new Set(activePlaylist.itemIds) : null;
+    return (item: MediaItem) => {
+      if (libraryFilter === 'favorites') return Boolean(item.isFavorite);
+      if (playlistSet) return playlistSet.has(item.id);
+      return true;
+    };
+  }, [libraryFilter, activePlaylist]);
+
+  const publicLibraryItems = useMemo(() => {
+    return mediaList.filter((item) => !item.isPrivate);
+  }, [mediaList]);
+
+  const filteredPublicItems = useMemo(() => {
+    return publicLibraryItems.filter(matchesCollectionFilter);
+  }, [publicLibraryItems, matchesCollectionFilter]);
+
+  const favoriteCount = useMemo(
+    () => publicLibraryItems.filter((item) => item.isFavorite).length,
+    [publicLibraryItems]
+  );
+
+  const continueWatchingItems = useMemo(
+    () => getContinueWatchingItems(publicLibraryItems, 3),
+    [publicLibraryItems]
+  );
+
   const visibleVideos = useMemo(() => {
-    const filtered = mediaList.filter(
+    const filtered = filteredPublicItems.filter(
       (item) =>
         item.kind === 'video' &&
-        !item.isPrivate &&
         (queryLower === '' ||
           item.title.toLowerCase().includes(queryLower) ||
           item.folder.toLowerCase().includes(queryLower) ||
           item.codec.toLowerCase().includes(queryLower))
     );
     return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
-  }, [mediaList, queryLower, sortField]);
+  }, [filteredPublicItems, queryLower, sortField]);
 
   const folderGroups = useMemo(() => {
-    const publicMedia = mediaList.filter((item) => !item.isPrivate);
-    return groupMediaByFolder(publicMedia).filter(
+    return groupMediaByFolder(filteredPublicItems).filter(
       (folder) =>
         queryLower === '' ||
         folder.name.toLowerCase().includes(queryLower) ||
         folder.items.some((item) => item.title.toLowerCase().includes(queryLower))
     );
-  }, [mediaList, queryLower]);
+  }, [filteredPublicItems, queryLower]);
 
   const existingFolderNames = useMemo(() => {
     return Array.from(new Set(mediaList.map((m) => m.folder))).sort();
   }, [mediaList]);
 
   const visibleMusic = useMemo(() => {
-    const filtered = mediaList.filter(
+    const filtered = filteredPublicItems.filter(
       (item) =>
         item.kind === 'audio' &&
-        !item.isPrivate &&
         (queryLower === '' ||
           item.title.toLowerCase().includes(queryLower) ||
           item.folder.toLowerCase().includes(queryLower) ||
           item.codec.toLowerCase().includes(queryLower))
     );
     return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
-  }, [mediaList, queryLower, sortField]);
+  }, [filteredPublicItems, queryLower, sortField]);
 
   const musicFolderGroups = useMemo(() => {
     return groupMediaByFolder(visibleMusic);
@@ -695,13 +841,10 @@ export default function App() {
     return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
   }, [mediaList, queryLower, sortField]);
 
-  const publicLibraryItems = useMemo(() => {
-    return mediaList.filter((item) => !item.isPrivate);
-  }, [mediaList]);
-
-  const vaultTotalSizeBytes = useMemo(() => {
-    return vaultItems.reduce((sum, item) => sum + item.sizeBytes, 0);
-  }, [vaultItems]);
+  const vaultTotalSizeBytes = useMemo(
+    () => vaultItems.reduce((sum, item) => sum + item.sizeBytes, 0),
+    [vaultItems]
+  );
 
   const vaultVideoCount = useMemo(
     () => vaultItems.filter((i) => i.kind === 'video').length,
@@ -715,16 +858,15 @@ export default function App() {
   const activeFolderItems = useMemo(() => {
     if (!selectedFolder) return [];
     return sortMediaItems(
-      mediaList.filter(
+      filteredPublicItems.filter(
         (item) =>
-          !item.isPrivate &&
           item.folder === selectedFolder &&
           (queryLower === '' || item.title.toLowerCase().includes(queryLower))
       ),
       sortField,
       sortField === 'title' ? 'asc' : 'desc'
     );
-  }, [mediaList, selectedFolder, queryLower, sortField]);
+  }, [filteredPublicItems, selectedFolder, queryLower, sortField]);
 
   const currentSelectableItems = useMemo(() => {
     if (activeTab === 'videos') return visibleVideos;
@@ -756,15 +898,22 @@ export default function App() {
     setSelectedIds(new Set(currentSelectableItems.map((i) => i.id)));
   };
 
-  // Pure read-only top section title metadata (NO buttons/options at the top!)
+  // Pure read-only top section title metadata (ZERO buttons/options at the top!)
   const topTitleInfo = useMemo(() => {
+    const filterSuffix =
+      libraryFilter === 'favorites'
+        ? ' · Favorites'
+        : activePlaylist
+        ? ` · ${activePlaylist.name}`
+        : '';
+
     switch (activeTab) {
       case 'folders':
         return selectedFolder
-          ? { title: selectedFolder, count: `${activeFolderItems.length} files` }
-          : { title: strings.mediaFoldersTitle, count: `${folderGroups.length} folders` };
+          ? { title: selectedFolder, count: `${activeFolderItems.length} files${filterSuffix}` }
+          : { title: strings.mediaFoldersTitle, count: `${folderGroups.length} folders${filterSuffix}` };
       case 'videos':
-        return { title: strings.localVideosTitle, count: `${visibleVideos.length} videos` };
+        return { title: strings.localVideosTitle, count: `${visibleVideos.length} videos${filterSuffix}` };
       case 'music':
         if (musicSubTab === 'spotify') {
           return { title: strings.navMusic, count: 'Spotify Web & Live Search' };
@@ -798,8 +947,17 @@ export default function App() {
     musicSubTab,
     isVaultUnlocked,
     vaultItems.length,
+    libraryFilter,
+    activePlaylist,
     strings,
   ]);
+
+  const showCollectionStrip =
+    (activeTab === 'folders' || activeTab === 'videos' || (activeTab === 'music' && musicSubTab === 'local')) &&
+    publicLibraryItems.length > 0;
+
+  const spotlightLead = continueWatchingItems[0] ?? null;
+  const spotlightRest = continueWatchingItems.slice(1);
 
   return (
     <div
@@ -813,14 +971,17 @@ export default function App() {
         setIsDraggingFile(false);
         void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
-      className="relative min-h-screen overflow-x-hidden bg-[#060914] pb-44 text-slate-100"
+      className="relative min-h-screen overflow-x-hidden bg-[#08090D] pb-40 text-slate-100"
     >
-      {/* Colorful Ambient Light Blooms behind Frosted Glass Panels */}
+      {/* Subtle Screening Room Projection Vignette */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-        <div className="absolute -left-28 -top-24 h-96 w-96 rounded-full bg-cyan-500/20 blur-[110px]" />
-        <div className="absolute -right-24 top-10 h-[420px] w-[420px] rounded-full bg-fuchsia-500/20 blur-[120px]" />
-        <div className="absolute bottom-10 left-1/3 h-96 w-96 rounded-full bg-violet-600/20 blur-[130px]" />
-        <div className="absolute -bottom-24 right-1/4 h-80 w-80 rounded-full bg-emerald-500/15 blur-[110px]" />
+        <div
+          className="absolute inset-x-0 top-0 h-[420px]"
+          style={{
+            background:
+              'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.08), rgba(34, 211, 238, 0.04) 45%, transparent 78%)',
+          }}
+        />
       </div>
 
       {/* Hidden File Pickers */}
@@ -860,9 +1021,9 @@ export default function App() {
       />
 
       {isDraggingFile && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center border-2 border-dashed border-cyan-400 bg-[#060914]/80 backdrop-blur-md">
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center border-2 border-dashed border-amber-400 bg-[#08090D]/85 backdrop-blur-md">
           <div className="glass-panel rounded-3xl px-8 py-6 text-center">
-            <Upload className="mx-auto h-10 w-10 text-cyan-300" aria-hidden="true" />
+            <Upload className="mx-auto h-10 w-10 text-amber-400" aria-hidden="true" />
             <p className="mt-2 font-display text-lg font-semibold text-white">
               {activeTab === 'vault' && isVaultUnlocked
                 ? 'Drop media files to lock inside Private Vault'
@@ -873,10 +1034,10 @@ export default function App() {
       )}
 
       <main className="relative mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-7">
-        {/* Clean Read-Only Top Header (ZERO buttons, dropdowns, or options at the top) */}
-        <header className="mb-6 flex flex-wrap items-baseline justify-between gap-2 px-1">
+        {/* Strict Read-Only Top Header (ZERO buttons, dropdowns, inputs, or menus) */}
+        <header className="mb-5 flex flex-wrap items-baseline justify-between gap-2 px-1">
           <div className="min-w-0">
-            <p className="bg-gradient-to-r from-cyan-300 via-violet-300 to-fuchsia-300 bg-clip-text font-display text-xs font-bold uppercase tracking-widest text-transparent">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
               MX Studio
             </p>
             <h1 className="mt-0.5 font-display text-xl font-bold text-white sm:text-2xl truncate">
@@ -889,40 +1050,250 @@ export default function App() {
           </span>
         </header>
 
-        {/* Tab 1: Auto-Detected Folders */}
+        {/* Inline Collection & Playlist Strip inside <main> */}
+        {showCollectionStrip && (
+          <div className="no-scrollbar mb-5 flex items-center gap-1.5 overflow-x-auto pb-1">
+            <button
+              type="button"
+              onClick={() => setLibraryFilter('all')}
+              className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                libraryFilter === 'all'
+                  ? 'border-amber-400/60 bg-amber-500 text-slate-950'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
+              }`}
+            >
+              All ({publicLibraryItems.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setLibraryFilter('favorites')}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                libraryFilter === 'favorites'
+                  ? 'border-amber-400/60 bg-amber-500 text-slate-950'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${
+                  libraryFilter === 'favorites'
+                    ? 'fill-slate-950 text-slate-950'
+                    : 'fill-amber-400/80 text-amber-400'
+                }`}
+                aria-hidden="true"
+              />
+              Favorites ({favoriteCount})
+            </button>
+            {playlists.map((pl) => (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => setLibraryFilter(pl.id)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  libraryFilter === pl.id
+                    ? 'border-cyan-400/60 bg-cyan-400 text-slate-950'
+                    : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
+                }`}
+              >
+                <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
+                {pl.name} ({pl.itemIds.length})
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Tab 1: Auto-Detected Folders & Continue Watching Spotlight */}
         {activeTab === 'folders' && (
-          <section aria-label="Folders library">
+          <section aria-label="Folders library" className="space-y-6">
+            {selectedFolder === null &&
+              libraryFilter === 'all' &&
+              queryLower === '' &&
+              spotlightLead && (
+                <div
+                  aria-label="Continue Watching Spotlight"
+                  className="glass-panel overflow-hidden rounded-3xl border-amber-400/20 p-4 sm:p-5"
+                >
+                  <div className="mb-3 flex items-center justify-between">
+                    <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-amber-400">
+                      Continue Watching
+                    </span>
+                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                      {spotlightLead.resolution} · {spotlightLead.codec}
+                    </span>
+                  </div>
+
+                  <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr] lg:items-start">
+                    {/* Primary Resume Hero */}
+                    <div className="group relative min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0A0C12]">
+                      <div className="relative flex min-h-[216px] w-full flex-col justify-end sm:min-h-[224px]">
+                        {spotlightLead.thumbnailUrl ? (
+                          <img
+                            src={spotlightLead.thumbnailUrl}
+                            alt={spotlightLead.title}
+                            className="absolute inset-0 h-full w-full object-cover opacity-80 transition-transform duration-300 group-hover:scale-[1.03]"
+                          />
+                        ) : (
+                          <div className="absolute inset-0 flex items-center justify-center bg-[#121621]">
+                            <Film className="h-10 w-10 text-amber-400" aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#08090D] via-[#08090D]/55 to-transparent" />
+
+                        <div className="relative z-10 min-w-0 p-3.5 sm:p-4">
+                          <h2 className="font-display text-base font-bold text-white line-clamp-2 sm:truncate sm:text-lg">
+                            {spotlightLead.title}
+                          </h2>
+                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-mono text-xs text-slate-300 tabular-nums">
+                              {formatDuration(spotlightLead.resumeSec)} /{' '}
+                              {formatDuration(spotlightLead.durationSec)} ·{' '}
+                              {Math.max(
+                                1,
+                                Math.round(
+                                  (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
+                                )
+                              )}
+                              % watched
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => handlePlayItem(spotlightLead)}
+                              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 text-xs font-bold text-slate-950 shadow-lg transition-colors hover:bg-amber-400 cursor-pointer"
+                            >
+                              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                              Resume
+                            </button>
+                          </div>
+
+                          {spotlightLead.bookmarks && spotlightLead.bookmarks.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                              {spotlightLead.bookmarks.slice(0, 3).map((bm) => (
+                                <button
+                                  key={bm.id}
+                                  type="button"
+                                  onClick={() => handlePlayItem(spotlightLead, bm.timeSec)}
+                                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-lg border border-white/15 bg-black/65 px-2 py-1 font-mono text-[10px] text-amber-200 transition-colors hover:border-amber-400/50 hover:bg-amber-500/20 cursor-pointer"
+                                >
+                                  <Bookmark className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+                                  <span className="truncate">
+                                    {formatDuration(bm.timeSec)} · {bm.label}
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="h-1 w-full bg-white/10">
+                        <div
+                          className="h-full bg-amber-400"
+                          style={{
+                            width: `${Math.min(
+                              100,
+                              Math.round(
+                                (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
+                              )
+                            )}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Secondary Resume Queue */}
+                    {spotlightRest.length > 0 && (
+                      <div className="flex min-w-0 flex-col gap-3">
+                        {spotlightRest.map((item) => {
+                          const pct =
+                            item.durationSec > 0
+                              ? Math.min(100, Math.round((item.resumeSec / item.durationSec) * 100))
+                              : 0;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handlePlayItem(item)}
+                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-colors hover:border-amber-400/40 cursor-pointer"
+                            >
+                              <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0A0C12] sm:w-24">
+                                {item.thumbnailUrl ? (
+                                  <img
+                                    src={item.thumbnailUrl}
+                                    alt=""
+                                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                                  />
+                                ) : (
+                                  <div className="flex h-full w-full items-center justify-center">
+                                    <Film className="h-5 w-5 text-amber-400" aria-hidden="true" />
+                                  </div>
+                                )}
+                                <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/15">
+                                  <div className="h-full bg-amber-400" style={{ width: `${pct}%` }} />
+                                </div>
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate font-display text-xs font-semibold text-white group-hover:text-amber-300">
+                                  {item.title}
+                                </div>
+                                <div className="mt-1 truncate font-mono text-[11px] text-slate-400 tabular-nums">
+                                  {formatDuration(item.resumeSec)} left · {pct}% · {item.codec}
+                                </div>
+                              </div>
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 group-hover:bg-amber-500 group-hover:text-slate-950">
+                                <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
             {selectedFolder === null ? (
               folderGroups.length === 0 ? (
                 <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-cyan-400/35 bg-gradient-to-br from-cyan-500/25 via-blue-500/20 to-violet-500/25 text-cyan-200">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/12 text-amber-300">
                     <Folder className="h-7 w-7" aria-hidden="true" />
                   </div>
                   <h2 className="mt-4 font-display text-lg font-bold text-white">
-                    {searchQuery ? 'No matching folders' : 'No device folders scanned yet'}
+                    {searchQuery || libraryFilter !== 'all'
+                      ? 'No matching folders'
+                      : 'No device folders scanned yet'}
                   </h2>
                   <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                    {searchQuery
-                      ? 'Clear your search filter inside Tools in the bottom dock or scan another folder.'
+                    {searchQuery || libraryFilter !== 'all'
+                      ? 'Clear your active search or collection filter, or add files to this view.'
                       : 'Use the Add button in the bottom dock to scan your storage folders, open local video/audio files, or play a network stream.'}
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={handleScanStorageFolder}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-semibold text-white shadow-md shadow-cyan-500/25 transition-all hover:brightness-110 cursor-pointer"
-                    >
-                      <FolderSearch className="h-4 w-4" aria-hidden="true" />
-                      {strings.connectStorageBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
-                    >
-                      <Upload className="h-4 w-4 text-violet-300" aria-hidden="true" />
-                      {strings.openFileBtn}
-                    </button>
+                    {libraryFilter !== 'all' ? (
+                      <button
+                        type="button"
+                        onClick={() => setLibraryFilter('all')}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                      >
+                        Show All Files
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleScanStorageFolder}
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-amber-400 cursor-pointer"
+                        >
+                          <FolderSearch className="h-4 w-4" aria-hidden="true" />
+                          {strings.connectStorageBtn}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => fileInputRef.current?.click()}
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
+                        >
+                          <Upload className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                          {strings.openFileBtn}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               ) : (
@@ -930,14 +1301,14 @@ export default function App() {
                   {folderGroups.map((folder) => (
                     <div
                       key={folder.name}
-                      className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-cyan-400/40 hover:bg-white/[0.09] sm:p-3.5"
+                      className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-amber-400/40 hover:bg-white/[0.05] sm:p-3.5"
                     >
                       <button
                         type="button"
                         onClick={() => setSelectedFolder(folder.name)}
                         className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                       >
-                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/25 via-blue-500/20 to-violet-500/25 text-cyan-200">
+                        <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/12 bg-[#0B0D13] text-amber-300">
                           {folder.previewThumbnailUrl ? (
                             <img
                               src={folder.previewThumbnailUrl}
@@ -945,29 +1316,29 @@ export default function App() {
                               className="h-full w-full object-cover opacity-85 transition-transform duration-200 group-hover:scale-105"
                             />
                           ) : (
-                            <Folder className="h-6 w-6" aria-hidden="true" />
+                            <Folder className="h-6 w-6 text-amber-400" aria-hidden="true" />
                           )}
-                          <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/65 to-transparent" />
                           <Folder
-                            className="absolute bottom-1 left-1.5 h-3.5 w-3.5 text-white drop-shadow"
+                            className="absolute bottom-1 left-1.5 h-3.5 w-3.5 text-amber-300 drop-shadow"
                             aria-hidden="true"
                           />
                         </div>
 
                         <div className="min-w-0 flex-1">
-                          <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-cyan-300">
+                          <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-amber-300">
                             {folder.name}
                           </div>
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300 tabular-nums">
                             {folder.videoCount > 0 && (
                               <span className="inline-flex items-center gap-1">
-                                <Film className="h-3 w-3 text-cyan-300" aria-hidden="true" />
+                                <Film className="h-3 w-3 text-amber-400" aria-hidden="true" />
                                 {folder.videoCount}
                               </span>
                             )}
                             {folder.audioCount > 0 && (
                               <span className="inline-flex items-center gap-1">
-                                <Music className="h-3 w-3 text-emerald-300" aria-hidden="true" />
+                                <Music className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                                 {folder.audioCount}
                               </span>
                             )}
@@ -985,7 +1356,7 @@ export default function App() {
                           setConfirmFolderDelete(false);
                         }}
                         aria-label={`Edit folder ${folder.name}`}
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-slate-300 transition-colors hover:border-cyan-400/40 hover:bg-cyan-500/15 hover:text-cyan-200 cursor-pointer"
+                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition-colors hover:border-amber-400/45 hover:bg-amber-500/15 hover:text-amber-200 cursor-pointer"
                       >
                         <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                       </button>
@@ -1021,20 +1392,22 @@ export default function App() {
                       onToggleSelect={handleToggleSelectItem}
                       onPlay={handlePlayItem}
                       onToggleVault={handleToggleVault}
+                      onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                      onEnqueueNext={handleEnqueueNext}
                       onEdit={setEditingItem}
                       onDelete={(id) => handleDeleteFiles([id])}
                     />
                   ))}
                 </div>
 
-                {/* Bottom-placed Folder Navigation & Edit Controls (Never at Top) */}
+                {/* Bottom-placed Folder Navigation & Edit Controls */}
                 <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
                   <button
                     type="button"
                     onClick={() => setSelectedFolder(null)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.14] cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                    <ArrowLeft className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                     All Folders
                   </button>
                   <button
@@ -1044,7 +1417,7 @@ export default function App() {
                       setFolderRenameInput(selectedFolder);
                       setConfirmFolderDelete(false);
                     }}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-cyan-400/30 bg-cyan-500/15 px-3.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     Edit Folder
@@ -1060,22 +1433,24 @@ export default function App() {
           <section aria-label="Video library">
             {visibleVideos.length === 0 ? (
               <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-violet-400/35 bg-gradient-to-br from-violet-500/25 to-fuchsia-500/20 text-violet-200">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/12 text-amber-300">
                   <Film className="h-7 w-7" aria-hidden="true" />
                 </div>
                 <h2 className="mt-4 font-display text-lg font-bold text-white">
-                  {searchQuery ? 'No matching videos' : 'No local videos loaded'}
+                  {searchQuery || libraryFilter !== 'all'
+                    ? 'No matching videos'
+                    : 'No local videos loaded'}
                 </h2>
                 <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                  {searchQuery
-                    ? 'Clear your search query inside Tools in the bottom dock or scan additional device folders.'
+                  {searchQuery || libraryFilter !== 'all'
+                    ? 'Reset your filter or search query, or scan additional device folders.'
                     : 'Scan your storage folder to populate all videos automatically, open a video file, or launch a network stream.'}
                 </p>
                 <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-violet-500/25 transition-all hover:brightness-110 cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-amber-400 cursor-pointer"
                   >
                     <FolderSearch className="h-4 w-4" aria-hidden="true" />
                     {strings.connectStorageBtn}
@@ -1083,9 +1458,9 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
                   >
-                    <Upload className="h-4 w-4 text-cyan-300" aria-hidden="true" />
+                    <Upload className="h-4 w-4 text-amber-300" aria-hidden="true" />
                     {strings.openFileBtn}
                   </button>
                 </div>
@@ -1108,6 +1483,8 @@ export default function App() {
                     onToggleSelect={handleToggleSelectItem}
                     onPlay={handlePlayItem}
                     onToggleVault={handleToggleVault}
+                    onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                    onEnqueueNext={handleEnqueueNext}
                     onEdit={setEditingItem}
                     onDelete={(id) => handleDeleteFiles([id])}
                   />
@@ -1117,14 +1494,14 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 3: Music — Spotify Web & All-Format Local Audio (Switcher at bottom, zero top options) */}
+        {/* Tab 3: Music — Spotify Web & Folder-Grouped Local Audio */}
         {activeTab === 'music' && (
           <section aria-label="Music library" className="space-y-5">
             {musicSubTab === 'spotify' ? (
-              <SpotifyMusicView onPlayStreamTrack={handlePlayItem} />
+              <SpotifyMusicView onPlayStreamTrack={(item) => handlePlayItem(item)} />
             ) : visibleMusic.length === 0 ? (
               <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/25 to-teal-500/20 text-emerald-200">
+                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/12 text-emerald-300">
                   <Music className="h-7 w-7" aria-hidden="true" />
                 </div>
                 <h2 className="mt-4 font-display text-lg font-bold text-white">
@@ -1137,7 +1514,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-semibold text-white shadow-md shadow-emerald-500/20 transition-all hover:brightness-110 cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-emerald-400 cursor-pointer"
                   >
                     <FolderSearch className="h-4 w-4" aria-hidden="true" />
                     {strings.connectStorageBtn}
@@ -1145,7 +1522,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
                   >
                     <Upload className="h-4 w-4 text-emerald-300" aria-hidden="true" />
                     {strings.openFileBtn}
@@ -1157,14 +1534,14 @@ export default function App() {
                 {musicFolderGroups.map((folder) => (
                   <div
                     key={folder.name}
-                    className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-emerald-400/40 hover:bg-white/[0.09] sm:p-3.5"
+                    className="glass-card group flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-emerald-400/40 hover:bg-white/[0.05] sm:p-3.5"
                   >
                     <button
                       type="button"
                       onClick={() => setSelectedMusicFolder(folder.name)}
                       className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                     >
-                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/25 via-teal-500/20 to-cyan-500/20 text-emerald-200">
+                      <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/12 text-emerald-300">
                         <Music className="h-6 w-6" aria-hidden="true" />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -1191,7 +1568,7 @@ export default function App() {
                         setConfirmFolderDelete(false);
                       }}
                       aria-label={`Edit music folder ${folder.name}`}
-                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.05] text-slate-300 transition-colors hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 cursor-pointer"
+                      className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 transition-colors hover:border-emerald-400/40 hover:bg-emerald-500/15 hover:text-emerald-200 cursor-pointer"
                     >
                       <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -1220,20 +1597,21 @@ export default function App() {
                       onToggleSelect={handleToggleSelectItem}
                       onPlay={handlePlayItem}
                       onToggleVault={handleToggleVault}
+                      onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                      onEnqueueNext={handleEnqueueNext}
                       onEdit={setEditingItem}
                       onDelete={(id) => handleDeleteFiles([id])}
                     />
                   ))}
                 </div>
 
-                {/* Bottom-placed Music Folder Navigation & Edit Controls */}
                 <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
                   <button
                     type="button"
                     onClick={() => setSelectedMusicFolder(null)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.14] cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
                   >
-                    <ArrowLeft className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                    <ArrowLeft className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                     All Music Folders
                   </button>
                   <button
@@ -1243,7 +1621,7 @@ export default function App() {
                       setFolderRenameInput(selectedMusicFolder);
                       setConfirmFolderDelete(false);
                     }}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-3.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                     Edit Folder
@@ -1252,7 +1630,7 @@ export default function App() {
               </div>
             )}
 
-            {/* Bottom-anchored Music Source Switcher (Zero options at top) */}
+            {/* Bottom-anchored Music Source Switcher */}
             <div className="glass-panel flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
               <p className="text-xs text-slate-300">
                 {musicSubTab === 'spotify'
@@ -1263,7 +1641,7 @@ export default function App() {
               <div
                 role="tablist"
                 aria-label="Music source switch"
-                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/30 p-1 sm:w-auto"
+                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/40 p-1 sm:w-auto"
               >
                 <button
                   type="button"
@@ -1275,7 +1653,7 @@ export default function App() {
                   }}
                   className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                     musicSubTab === 'spotify'
-                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
+                      ? 'bg-emerald-500 text-slate-950'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1292,7 +1670,7 @@ export default function App() {
                   }}
                   className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
                     musicSubTab === 'local'
-                      ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm'
+                      ? 'bg-emerald-500 text-slate-950'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
@@ -1330,7 +1708,7 @@ export default function App() {
             >
               {vaultItems.length === 0 ? (
                 <div className="glass-panel rounded-3xl px-6 py-12 text-center">
-                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-400/35 bg-gradient-to-br from-rose-500/25 to-fuchsia-500/20 text-rose-200">
+                  <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-400/35 bg-rose-500/12 text-rose-300">
                     <Lock className="h-6 w-6" aria-hidden="true" />
                   </div>
                   <h3 className="mt-4 font-display text-lg font-bold text-white">
@@ -1343,7 +1721,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => vaultFileInputRef.current?.click()}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-fuchsia-600 px-4 text-xs font-semibold text-white shadow-md shadow-rose-500/25 transition-all hover:brightness-110 cursor-pointer"
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-rose-500 px-4 text-xs font-semibold text-white shadow-md transition-colors hover:bg-rose-400 cursor-pointer"
                     >
                       <Upload className="h-4 w-4" aria-hidden="true" />
                       Import to Vault
@@ -1351,9 +1729,9 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setShowVaultLibraryPicker(true)}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.07] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.14] cursor-pointer"
+                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
                     >
-                      <Film className="h-4 w-4 text-violet-300" aria-hidden="true" />
+                      <Film className="h-4 w-4 text-amber-300" aria-hidden="true" />
                       Add from Library
                     </button>
                   </div>
@@ -1376,6 +1754,7 @@ export default function App() {
                       onToggleSelect={handleToggleSelectItem}
                       onPlay={handlePlayItem}
                       onToggleVault={handleToggleVault}
+                      onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                       onEdit={setEditingItem}
                       onDelete={(id) => handleDeleteFiles([id])}
                     />
@@ -1402,7 +1781,7 @@ export default function App() {
         )}
       </main>
 
-      {/* Bottom Dock: All navigation, search, sort, view, language, storage scan, import, stream & vault controls */}
+      {/* Bottom Dock */}
       <BottomDock
         activeTab={activeTab}
         strings={strings}
@@ -1417,6 +1796,8 @@ export default function App() {
         vaultItemCount={vaultItems.length}
         hasSavedStorage={Boolean(savedDirHandle)}
         isScanning={isScanning}
+        libraryFilter={libraryFilter}
+        playlists={playlists}
         onSelectTab={handleSelectTab}
         onSearchChange={setSearchQuery}
         onSortChange={setSortField}
@@ -1426,6 +1807,9 @@ export default function App() {
           setSelectionMode((prev) => !prev);
           setSelectedIds(new Set());
         }}
+        onLibraryFilterChange={setLibraryFilter}
+        onCreatePlaylist={handleCreatePlaylist}
+        onDeletePlaylist={handleDeletePlaylist}
         onScanStorage={handleScanStorageFolder}
         onRescanStorage={handleRescanSavedStorage}
         onOpenFiles={() => fileInputRef.current?.click()}
@@ -1455,27 +1839,29 @@ export default function App() {
         onDismissNotice={() => setScanNotice(null)}
       />
 
-      {/* File Edit Bottom Sheet (Rename, Move Folder, Vault Toggle, Delete) */}
+      {/* File Edit Bottom Sheet */}
       {editingItem && (
         <FileEditModal
           item={editingItem}
           existingFolders={existingFolderNames}
+          playlists={playlists}
           onClose={() => setEditingItem(null)}
           onPlay={handlePlayItem}
           onRename={handleRenameFile}
           onMoveFolder={handleMoveFileFolder}
           onToggleVault={handleToggleVault}
+          onTogglePlaylistItem={handleTogglePlaylistItem}
           onDelete={(id) => handleDeleteFiles([id])}
         />
       )}
 
-      {/* Folder Edit Modal (Rename Folder / Delete Folder) */}
+      {/* Folder Edit Modal */}
       {editingFolderName && (
         <div
           role="dialog"
           aria-modal="true"
           aria-label={`Edit folder ${editingFolderName}`}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
           onClick={() => setEditingFolderName(null)}
         >
           <div
@@ -1544,7 +1930,7 @@ export default function App() {
 
                 <button
                   type="submit"
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 px-4 text-xs font-semibold text-white shadow-md shadow-blue-600/25 cursor-pointer"
+                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
                   Save
@@ -1561,7 +1947,7 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Move selected files to folder"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-md sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
           onClick={() => setShowBatchMoveModal(false)}
         >
           <div
@@ -1604,7 +1990,7 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl bg-gradient-to-r from-violet-500 to-fuchsia-600 px-4 text-xs font-semibold text-white cursor-pointer"
+                  className="min-h-[40px] rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
                 >
                   Move Files
                 </button>
@@ -1624,9 +2010,7 @@ export default function App() {
         >
           <div className="mx-sheet-enter glass-dock w-full max-w-md rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl sm:p-6">
             <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
-            <h2 className="font-display text-lg font-bold text-white">
-              Open Network Stream
-            </h2>
+            <h2 className="font-display text-lg font-bold text-white">Open Network Stream</h2>
             <p className="mt-1 text-xs text-slate-300">
               Paste a direct MP4, WebM, HLS (.m3u8), or audio stream URL to launch playback.
             </p>
@@ -1668,7 +2052,7 @@ export default function App() {
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] rounded-xl bg-gradient-to-r from-amber-500 to-rose-600 px-4 text-xs font-semibold text-white transition-all hover:brightness-110 cursor-pointer"
+                  className="min-h-[40px] rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 cursor-pointer"
                 >
                   Play Stream
                 </button>
@@ -1681,11 +2065,20 @@ export default function App() {
       {/* Full Theater / Background Mini Video & Audio Player */}
       {activePlayerItem && (
         <PlayerModal
+          key={activePlayerItem.id}
           item={activePlayerItem}
           settings={settings}
           strings={strings}
           minimized={playerMinimized}
+          allMediaItems={mediaList}
+          queueIds={queueIds}
           onMinimizeChange={setPlayerMinimized}
+          onPlayItemFromQueue={(next) => handlePlayItem(next)}
+          onRemoveFromQueue={handleRemoveFromQueue}
+          onClearQueue={() => setQueueIds([])}
+          onAddBookmark={handleAddBookmark}
+          onRemoveBookmark={handleRemoveBookmark}
+          onToggleFavorite={handleToggleFavoriteById}
           onClose={handleClosePlayer}
         />
       )}

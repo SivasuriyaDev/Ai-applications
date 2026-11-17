@@ -3,21 +3,26 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
-    --font-body: 'DM Sans', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    --font-display: 'Outfit', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+    --font-body: 'Manrope', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --mx-canvas: #08090D;
+    --mx-amber: #F59E0B;
+    --mx-cyan: #22D3EE;
+    --mx-emerald: #10B981;
+    --mx-rose: #F43F5E;
   }
 
   body {
     font-family: var(--font-body);
-    background-color: #060914;
-    color: #f8fafc;
+    background-color: #08090D;
+    color: #F4F6FA;
     overflow-x: hidden;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
-    letter-spacing: -0.015em;
+    letter-spacing: -0.02em;
   }
 
   .font-mono {
@@ -25,61 +30,59 @@
   }
 }
 
-/* Colorful Glassmorphism Surface Tokens */
+/* Obsidian Screening Room · Kinetic Smoked Hardware Glass */
 .glass-panel {
   background: linear-gradient(
-    145deg,
-    rgba(255, 255, 255, 0.11) 0%,
-    rgba(255, 255, 255, 0.05) 55%,
-    rgba(255, 255, 255, 0.03) 100%
+    155deg,
+    rgba(23, 27, 37, 0.88) 0%,
+    rgba(13, 16, 23, 0.94) 100%
   );
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(22px) saturate(125%);
+  -webkit-backdrop-filter: blur(22px) saturate(125%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
   box-shadow:
-    0 12px 36px -8px rgba(0, 0, 0, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    0 18px 42px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 
 .glass-card {
   background: linear-gradient(
-    150deg,
-    rgba(255, 255, 255, 0.095) 0%,
-    rgba(255, 255, 255, 0.045) 60%,
-    rgba(255, 255, 255, 0.025) 100%
+    160deg,
+    rgba(24, 28, 39, 0.84) 0%,
+    rgba(14, 17, 24, 0.92) 100%
   );
-  backdrop-filter: blur(20px) saturate(135%);
-  -webkit-backdrop-filter: blur(20px) saturate(135%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(18px) saturate(120%);
+  -webkit-backdrop-filter: blur(18px) saturate(120%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
   box-shadow:
-    0 10px 30px -10px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.15);
+    0 12px 30px -10px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.075);
 }
 
 .glass-dock {
   background: linear-gradient(
     180deg,
-    rgba(18, 24, 48, 0.78) 0%,
-    rgba(10, 14, 30, 0.88) 100%
+    rgba(17, 20, 29, 0.93) 0%,
+    rgba(10, 12, 18, 0.97) 100%
   );
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    0 18px 48px -8px rgba(0, 0, 0, 0.65),
-    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+    0 20px 52px -8px rgba(0, 0, 0, 0.8),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .glass-input {
-  background: rgba(8, 12, 24, 0.55);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 10, 15, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.11);
 }
 
 .glass-input:focus {
-  border-color: rgba(56, 189, 248, 0.75);
-  background: rgba(8, 12, 24, 0.75);
+  border-color: rgba(245, 158, 11, 0.65);
+  background: rgba(8, 10, 15, 0.92);
 }
 
 /* Smooth GPU-composited micro-transitions */
@@ -97,7 +100,7 @@
 @keyframes mxSheetSlideUp {
   from {
     opacity: 0;
-    transform: translateY(18px);
+    transform: translateY(16px);
   }
   to {
     opacity: 1;
@@ -135,7 +138,7 @@
   animation: mxPinShake 260ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
 }
 
-/* Custom subtle scrollbars */
+/* Subtle anodized scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -144,11 +147,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.22);
+  background: rgba(156, 163, 175, 0.22);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.4);
+  background: rgba(245, 158, 11, 0.42);
 }
 
 @media (prefers-reduced-motion: reduce) {

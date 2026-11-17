@@ -3,8 +3,11 @@ import type {
   DecoderMode,
   EqPreset,
   FolderGroup,
+  MediaBookmark,
   MediaItem,
+  MediaPlaylist,
   SortField,
+  VideoColorProfile,
 } from '../types/media';
 
 export const EQ_BANDS = [
@@ -32,6 +35,42 @@ export const EQ_PRESETS: EqPreset[] = [
   { id: 'night', name: 'Night Mode', gains: [-4, -2, 1, 3, 4, 4, 3, 1, -2, -4] },
   { id: 'rock', name: 'Rock', gains: [5, 4, 2, -1, -1, 1, 3, 4, 5, 5] },
 ];
+
+export const COLOR_PROFILES: Record<
+  VideoColorProfile,
+  { id: VideoColorProfile; label: string; filterCss: string; tintOverlayCss: string }
+> = {
+  standard: {
+    id: 'standard',
+    label: 'Standard',
+    filterCss: '',
+    tintOverlayCss: 'transparent',
+  },
+  cinema: {
+    id: 'cinema',
+    label: 'Cinema',
+    filterCss: 'contrast(1.09) saturate(1.12) sepia(0.08)',
+    tintOverlayCss: 'rgba(245, 158, 11, 0.04)',
+  },
+  vivid: {
+    id: 'vivid',
+    label: 'Vivid HDR',
+    filterCss: 'contrast(1.14) saturate(1.28) brightness(1.03)',
+    tintOverlayCss: 'transparent',
+  },
+  night: {
+    id: 'night',
+    label: 'Night Comfort',
+    filterCss: 'sepia(0.28) contrast(0.96) brightness(0.92)',
+    tintOverlayCss: 'rgba(245, 158, 11, 0.09)',
+  },
+  noir: {
+    id: 'noir',
+    label: 'Silver Noir',
+    filterCss: 'grayscale(1) contrast(1.22) brightness(0.98)',
+    tintOverlayCss: 'transparent',
+  },
+};
 
 export const SPEED_STEPS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0] as const;
 
@@ -265,3 +304,138 @@ export function deleteFolderGroup(items: MediaItem[], folderName: string): {
   return { remaining, removedIds };
 }
 
+export function toggleFavoriteItem(items: MediaItem[], targetId: string): MediaItem[] {
+  return items.map((item) =>
+    item.id === targetId ? { ...item, isFavorite: !item.isFavorite } : item
+  );
+}
+
+export function addBookmarkToItem(
+  items: MediaItem[],
+  targetId: string,
+  timeSec: number,
+  rawLabel: string
+): MediaItem[] {
+  const clampedTime = Math.max(0, Math.round(timeSec));
+  const label = rawLabel.trim() || `Scene @ ${clampedTime}s`;
+  const bookmark: MediaBookmark = {
+    id: `bm-${clampedTime}-${Math.random().toString(36).slice(2, 7)}`,
+    timeSec: clampedTime,
+    label,
+    createdAt: new Date().toISOString(),
+  };
+  return items.map((item) => {
+    if (item.id !== targetId) return item;
+    const existing = item.bookmarks ?? [];
+    const next = [...existing, bookmark].sort((a, b) => a.timeSec - b.timeSec);
+    return { ...item, bookmarks: next };
+  });
+}
+
+export function removeBookmarkFromItem(
+  items: MediaItem[],
+  targetId: string,
+  bookmarkId: string
+): MediaItem[] {
+  return items.map((item) => {
+    if (item.id !== targetId) return item;
+    const existing = item.bookmarks ?? [];
+    return {
+      ...item,
+      bookmarks: existing.filter((b) => b.id !== bookmarkId),
+    };
+  });
+}
+
+export function createPlaylist(
+  playlists: MediaPlaylist[],
+  rawName: string,
+  initialItemIds: string[] = []
+): MediaPlaylist[] {
+  const name = rawName.trim();
+  if (!name) return playlists;
+  const uniqueIds = Array.from(new Set(initialItemIds));
+  const playlist: MediaPlaylist = {
+    id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    itemIds: uniqueIds,
+    createdAt: new Date().toISOString(),
+  };
+  return [playlist, ...playlists];
+}
+
+export function toggleItemInPlaylist(
+  playlists: MediaPlaylist[],
+  playlistId: string,
+  itemId: string
+): MediaPlaylist[] {
+  return playlists.map((pl) => {
+    if (pl.id !== playlistId) return pl;
+    const exists = pl.itemIds.includes(itemId);
+    return {
+      ...pl,
+      itemIds: exists ? pl.itemIds.filter((id) => id !== itemId) : [...pl.itemIds, itemId],
+    };
+  });
+}
+
+export function deletePlaylist(
+  playlists: MediaPlaylist[],
+  playlistId: string
+): MediaPlaylist[] {
+  return playlists.filter((pl) => pl.id !== playlistId);
+}
+
+export function enqueueNextItem(
+  queueIds: string[],
+  itemId: string,
+  afterCurrentId?: string
+): string[] {
+  const cleaned = queueIds.filter((id) => id !== itemId);
+  if (!afterCurrentId) {
+    return [...cleaned, itemId];
+  }
+  const currentIdx = cleaned.indexOf(afterCurrentId);
+  if (currentIdx === -1) {
+    return [itemId, ...cleaned];
+  }
+  return [
+    ...cleaned.slice(0, currentIdx + 1),
+    itemId,
+    ...cleaned.slice(currentIdx + 1),
+  ];
+}
+
+export function removeFromQueue(queueIds: string[], itemId: string): string[] {
+  return queueIds.filter((id) => id !== itemId);
+}
+
+export function getNextQueueItem(
+  items: MediaItem[],
+  queueIds: string[],
+  currentId: string
+): MediaItem | null {
+  const idx = queueIds.indexOf(currentId);
+  const candidateIds = idx >= 0 ? queueIds.slice(idx + 1) : queueIds;
+  for (const id of candidateIds) {
+    const found = items.find((item) => item.id === id && !item.isPrivate);
+    if (found) return found;
+  }
+  return null;
+}
+
+export function getContinueWatchingItems(items: MediaItem[], limit = 4): MediaItem[] {
+  return items
+    .filter(
+      (item) =>
+        !item.isPrivate &&
+        item.resumeSec > 5 &&
+        (item.durationSec <= 0 || item.resumeSec < item.durationSec - 3)
+    )
+    .sort((a, b) => {
+      const ratioA = a.durationSec > 0 ? a.resumeSec / a.durationSec : 0;
+      const ratioB = b.durationSec > 0 ? b.resumeSec / b.durationSec : 0;
+      return ratioB - ratioA;
+    })
+    .slice(0, limit);
+}

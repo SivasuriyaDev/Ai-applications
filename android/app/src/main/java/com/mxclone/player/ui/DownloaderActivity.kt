@@ -30,7 +30,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.transformer.Codec
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultDecoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -161,6 +163,51 @@ class DownloaderActivity : AppCompatActivity() {
                 if (!url.isNullOrBlank()) {
                     binding.etBrowserUrl.setText(url)
                 }
+                val pageRef = url ?: binding.etBrowserUrl.text?.toString()
+                val scanJs = """
+                    (function() {
+                      var urls = [];
+                      document.querySelectorAll('video, source, audio').forEach(function(el) {
+                        var s = el.currentSrc || el.src;
+                        if (s && s.indexOf('http') === 0) urls.push(s);
+                      });
+                      return urls;
+                    })();
+                """.trimIndent()
+                view?.evaluateJavascript(scanJs) { rawJson ->
+                    if (rawJson.isNullOrBlank() || rawJson == "null") return@evaluateJavascript
+                    try {
+                        val trimmed = rawJson.trim()
+                        val normalizedJson = if (trimmed.startsWith("\"")) {
+                            org.json.JSONTokener(trimmed).nextValue()?.toString() ?: "[]"
+                        } else {
+                            trimmed
+                        }
+                        val parsedArray = org.json.JSONArray(normalizedJson)
+                        for (i in 0 until parsedArray.length()) {
+                            val candidate = parsedArray.optString(i)
+                            if (VideoDownloader.isSafeHttpUrl(candidate)) {
+                                val (fmt, direct) = VideoDownloader.inferFormatLabel(candidate)
+                                addDetectedStream(
+                                    DetectedStream(
+                                        url = candidate,
+                                        title = view.title?.takeIf { it.isNotBlank() } ?: "Detected Media",
+                                        formatLabel = fmt,
+                                        qualityLabel = VideoDownloader.inferQuality(candidate),
+                                        referer = pageRef,
+                                        isDirectDownload = direct,
+                                        cookie = VideoDownloader.resolveMergedCookie(
+                                            candidate,
+                                            binding.etCustomCookie.text?.toString()
+                                        ),
+                                        authHeader = binding.etCustomAuth.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                                    )
+                                )
+                            }
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
             }
 
             override fun shouldInterceptRequest(
@@ -225,19 +272,16 @@ class DownloaderActivity : AppCompatActivity() {
                 outcome.streams.forEach { addDetectedStream(it) }
 
                 val sniffTarget = outcome.embedUrls.firstOrNull() ?: outcome.sourceUrl
-                if (outcome.streams.isEmpty() || outcome.embedUrls.isNotEmpty()) {
+                if (detectedStreams.isEmpty()) {
                     binding.cardEmbedBrowser.visibility = View.VISIBLE
                     binding.etBrowserUrl.setText(sniffTarget)
                     binding.snifferWebView.loadUrl(sniffTarget)
-                }
-
-                if (detectedStreams.isNotEmpty()) {
-                    showStatus("Found ${detectedStreams.size} stream(s). Choose Video or Audio M4A download.")
+                    showStatus("Opened Inbuilt Browser Detector. Tap Play if needed to capture video stream.")
                 } else {
-                    showStatus("Opened inside Inbuilt Login Browser. Sign in & tap Play to sniff protected streams.")
+                    showStatus("Found ${detectedStreams.size} stream(s). Choose Video or Audio M4A download.")
                 }
             } catch (err: Exception) {
-                showStatus("Opening inside Login Browser (${err.message}). Sign in & tap Play to sniff streams.")
+                showStatus("Scanning inside Inbuilt Browser (${err.message}). Tap Play if page renders video dynamically.")
                 binding.cardEmbedBrowser.visibility = View.VISIBLE
                 binding.etBrowserUrl.setText(targetUrl)
                 binding.snifferWebView.loadUrl(targetUrl)
@@ -302,6 +346,7 @@ class DownloaderActivity : AppCompatActivity() {
                 text = if (stream.formatLabel == "AUDIO") "Audio Src" else "Video"
                 textSize = 11.5f
                 setBackgroundColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_primary))
+                setTextColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_ink_dark))
                 setOnClickListener {
                     downloadStream(stream, audioOnly = false)
                 }
@@ -419,7 +464,7 @@ class DownloaderActivity : AppCompatActivity() {
             .setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(headers)
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
-        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, DefaultExtractorsFactory())
+        val mediaSourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(dataSourceFactory, DefaultExtractorsFactory())
 
         val progressHolder = ProgressHolder()
         val pollProgress = object : Runnable {
@@ -437,7 +482,7 @@ class DownloaderActivity : AppCompatActivity() {
             }
         }
 
-        val decoderFactory = DefaultDecoderFactory.Builder(this)
+        val decoderFactory: Codec.DecoderFactory = DefaultDecoderFactory.Builder(this)
             .setEnableDecoderFallback(true)
             .build()
         val assetLoaderFactory = ExoPlayerAssetLoader.Factory(

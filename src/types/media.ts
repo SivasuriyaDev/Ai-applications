@@ -6,6 +6,21 @@ export type ActiveTab = 'folders' | 'videos' | 'music' | 'downloader' | 'vault' 
 export type SortField = 'title' | 'duration' | 'size' | 'date';
 export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
 export type BufferProfile = 'smooth' | 'fast';
+export type VideoColorProfile = 'standard' | 'cinema' | 'vivid' | 'night' | 'noir';
+
+export interface MediaBookmark {
+  id: string;
+  timeSec: number;
+  label: string;
+  createdAt: string;
+}
+
+export interface MediaPlaylist {
+  id: string;
+  name: string;
+  itemIds: string[];
+  createdAt: string;
+}
 
 export interface PlayerSettings {
   language: AppLanguage;
@@ -71,6 +86,8 @@ export interface MediaItem {
   isLocalUpload?: boolean;
   isNew?: boolean;
   isPrivate: boolean;
+  isFavorite?: boolean;
+  bookmarks?: MediaBookmark[];
   audioTracks: string[];
   defaultSubtitles: SubtitleCue[];
   subtitleTracks?: SubtitleTrack[];

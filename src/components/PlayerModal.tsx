@@ -2,16 +2,20 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Baby,
+  Bookmark,
+  BookmarkPlus,
   Camera,
   Captions,
   Clock,
   FastForward,
   Headphones,
+  ListVideo,
   Lock,
   LockOpen,
   Maximize2,
   Minimize2,
   Music,
+  Palette,
   Pause,
   PictureInPicture2,
   Play,
@@ -19,7 +23,10 @@ import {
   Rewind,
   RotateCw,
   Sliders,
+  Sparkles,
+  Star,
   Sun,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
@@ -34,8 +41,10 @@ import type {
   MediaItem,
   PlayerSettings,
   SubtitleCue,
+  VideoColorProfile,
 } from '../types/media';
 import {
+  COLOR_PROFILES,
   EQ_BANDS,
   EQ_BAND_FREQUENCIES,
   EQ_PRESETS,
@@ -46,6 +55,7 @@ import {
   cycleAspectMode,
   cycleDecoderMode,
   evaluateAbRepeat,
+  getNextQueueItem,
   resolveDragGestureMode,
   type GestureDragMode,
 } from '../utils/playerState';
@@ -61,7 +71,15 @@ interface PlayerModalProps {
   settings: PlayerSettings;
   strings: TranslationStrings;
   minimized?: boolean;
+  allMediaItems?: MediaItem[];
+  queueIds?: string[];
   onMinimizeChange?: (minimized: boolean) => void;
+  onPlayItemFromQueue?: (nextItem: MediaItem) => void;
+  onRemoveFromQueue?: (itemId: string) => void;
+  onClearQueue?: () => void;
+  onAddBookmark?: (itemId: string, timeSec: number, label: string) => void;
+  onRemoveBookmark?: (itemId: string, bookmarkId: string) => void;
+  onToggleFavorite?: (itemId: string) => void;
   onClose: (resumeSec: number) => void;
 }
 
@@ -72,16 +90,26 @@ interface RippleSpark {
   color: string;
 }
 
-type DrawerTab = 'none' | 'subtitles' | 'audio';
+type DrawerTab = 'none' | 'subtitles' | 'audio' | 'bookmarks' | 'queue';
 type EqTenBand = [number, number, number, number, number, number, number, number, number, number];
 type SubtitleColor = 'white' | 'yellow' | 'cyan';
+
+const COLOR_PROFILE_LIST = Object.values(COLOR_PROFILES);
 
 export function PlayerModal({
   item,
   settings,
   strings,
   minimized = false,
+  allMediaItems = [],
+  queueIds = [],
   onMinimizeChange,
+  onPlayItemFromQueue,
+  onRemoveFromQueue,
+  onClearQueue,
+  onAddBookmark,
+  onRemoveBookmark,
+  onToggleFavorite,
   onClose,
 }: PlayerModalProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -91,13 +119,16 @@ export function PlayerModal({
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
   const audioTrackInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Web Audio API refs for live 0-200% Gain + 10-band Equalizer
+  // Web Audio API refs for live 0-200% Gain + 10-band Equalizer + AnalyserNode spectrum
   const audioCtxRef = useRef<AudioContext | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const freqDataRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const mediaSourceConnectedRef = useRef(false);
 
   const isRealMediaElement = Boolean(item.sourceUrl);
+  const isAudioStage = item.kind === 'audio' || item.sceneTheme === 'audio';
 
   const initialResume =
     settings.resumePlayback && item.resumeSec > 0 && item.resumeSec < item.durationSec - 2
@@ -116,6 +147,10 @@ export function PlayerModal({
   const [brightness, setBrightness] = useState(1.0);
   const [volumePercent, setVolumePercent] = useState(100);
   const [isMuted, setIsMuted] = useState(false);
+
+  const [colorProfileId, setColorProfileId] = useState<VideoColorProfile>('standard');
+  const [ambientGlowEnabled, setAmbientGlowEnabled] = useState(true);
+  const [bookmarkLabelInput, setBookmarkLabelInput] = useState('');
 
   const [lockMode, setLockMode] = useState<LockMode>('none');
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -186,7 +221,7 @@ export function PlayerModal({
   const [kidsRipples, setKidsRipples] = useState<RippleSpark[]>([]);
   const [noticeBanner, setNoticeBanner] = useState<string | null>(null);
 
-  // Drag tracking
+  // Drag & 2.0x Hold Speed tracking
   const dragStateRef = useRef<{
     active: boolean;
     pointerId: number;
@@ -198,7 +233,21 @@ export function PlayerModal({
     startTimeSec: number;
     moved: boolean;
   } | null>(null);
+  const holdSpeedTimerRef = useRef<number | null>(null);
+  const priorSpeedRef = useRef<number | null>(null);
+  const holdBoostActiveRef = useRef(false);
   const hudTimeoutRef = useRef<number | null>(null);
+
+  const activeColorProfile = COLOR_PROFILES[colorProfileId];
+
+  const queueItems = useMemo(() => {
+    const map = new Map(allMediaItems.map((m) => [m.id, m]));
+    return queueIds
+      .map((id) => map.get(id))
+      .filter((m): m is MediaItem => Boolean(m && !m.isPrivate));
+  }, [allMediaItems, queueIds]);
+
+  const bookmarks = item.bookmarks ?? [];
 
   const showTempHud = (
     label: string,
@@ -224,7 +273,7 @@ export function PlayerModal({
     window.setTimeout(() => setNoticeBanner(null), 2800);
   };
 
-  // Initialize Web Audio API GainNode + 10-band Equalizer for real HTMLMediaElement
+  // Initialize Web Audio API GainNode + 10-band Equalizer + AnalyserNode
   const ensureAudioGraph = () => {
     const videoEl = videoRef.current;
     if (!videoEl || mediaSourceConnectedRef.current) return;
@@ -251,16 +300,23 @@ export function PlayerModal({
       const gain = ctx.createGain();
       gain.gain.value = isMuted ? 0 : volumePercent / 100;
 
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 128;
+      analyser.smoothingTimeConstant = 0.78;
+      freqDataRef.current = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
+
       let prevNode: AudioNode = source;
       for (const f of filters) {
         prevNode.connect(f);
         prevNode = f;
       }
       prevNode.connect(gain);
-      gain.connect(ctx.destination);
+      gain.connect(analyser);
+      analyser.connect(ctx.destination);
 
       audioCtxRef.current = ctx;
       gainNodeRef.current = gain;
+      analyserRef.current = analyser;
       filtersRef.current = filters;
       mediaSourceConnectedRef.current = true;
     } catch {
@@ -349,7 +405,7 @@ export function PlayerModal({
     return () => window.clearTimeout(timer);
   }, [sleepRemainingSec]);
 
-  // Real <video> initial resume seek & autoplay
+  // Real <video> initial resume seek & autoplay + queue auto-advance on end
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!isRealMediaElement || !videoEl) return;
@@ -375,7 +431,14 @@ export function PlayerModal({
       }
     };
 
-    const handleEnded = () => setIsPlaying(false);
+    const handleEnded = () => {
+      const next = getNextQueueItem(allMediaItems, queueIds, item.id);
+      if (next && onPlayItemFromQueue) {
+        onPlayItemFromQueue(next);
+        return;
+      }
+      setIsPlaying(false);
+    };
 
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
@@ -394,11 +457,16 @@ export function PlayerModal({
     settings.resumePlayback,
     pointASec,
     pointBSec,
+    allMediaItems,
+    queueIds,
+    onPlayItemFromQueue,
   ]);
 
-  // Demo Canvas Motion Cinema Engine (for built-in seeded clips without external network video)
+  // Motion Cinema / Real Audio Spectrum Canvas Engine
   useEffect(() => {
-    if (isRealMediaElement) return;
+    const shouldRenderCanvas = !isRealMediaElement || isAudioStage;
+    if (!shouldRenderCanvas) return;
+
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -411,7 +479,7 @@ export function PlayerModal({
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (isPlaying) {
+      if (!isRealMediaElement && isPlaying) {
         let next = demoTimeRef.current + dt * playbackSpeed;
         const loopTarget = evaluateAbRepeat(next, pointASec, pointBSec);
         if (loopTarget !== null) {
@@ -421,6 +489,11 @@ export function PlayerModal({
           lastUiSyncRef.current = now;
         } else {
           if (next >= durationSec) {
+            const nextQueued = getNextQueueItem(allMediaItems, queueIds, item.id);
+            if (nextQueued && onPlayItemFromQueue) {
+              onPlayItemFromQueue(nextQueued);
+              return;
+            }
             next = 0;
           }
           demoTimeRef.current = next;
@@ -442,28 +515,45 @@ export function PlayerModal({
 
           if (img.complete && img.naturalWidth > 0) {
             const t = now * 0.00035;
-            const scale = aspectMode === 'crop' ? 1.18 : 1.06 + Math.sin(t) * 0.03;
+            const scale = aspectMode === 'crop' ? 1.18 : 1.06 + Math.sin(t) * 0.025;
             const drawW = w * scale;
             const drawH = h * scale;
-            const offsetX = (w - drawW) / 2 + Math.sin(t * 0.8) * 14;
-            const offsetY = (h - drawH) / 2 + Math.cos(t * 0.6) * 8;
+            const offsetX = (w - drawW) / 2 + Math.sin(t * 0.8) * 12;
+            const offsetY = (h - drawH) / 2 + Math.cos(t * 0.6) * 7;
             ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
           }
 
-          if (item.kind === 'audio' || item.sceneTheme === 'audio') {
-            ctx.fillStyle = 'rgba(13, 15, 20, 0.58)';
+          if (isAudioStage) {
+            ctx.fillStyle = 'rgba(8, 9, 13, 0.64)';
             ctx.fillRect(0, 0, w, h);
-            const barCount = 40;
-            const barWidth = (w * 0.68) / barCount;
-            const startX = w * 0.16;
+
+            // Real Web Audio AnalyserNode FFT readout when available
+            let freqBins: Uint8Array<ArrayBuffer> | null = null;
+            if (analyserRef.current && freqDataRef.current) {
+              analyserRef.current.getByteFrequencyData(freqDataRef.current);
+              freqBins = freqDataRef.current;
+            }
+
+            const barCount = 44;
+            const barWidth = (w * 0.72) / barCount;
+            const startX = w * 0.14;
             for (let i = 0; i < barCount; i++) {
               const eqIdx = Math.min(9, Math.floor((i / barCount) * 10));
               const eqBoost = 1 + (eqGains[eqIdx] ?? 0) * 0.05;
-              const phase = now * 0.004 * (isPlaying ? playbackSpeed : 0.2) + i * 0.42;
+              const liveSample = freqBins ? freqBins[i % freqBins.length] / 255 : 0;
+              const phase = now * 0.004 * (isPlaying ? playbackSpeed : 0.2) + i * 0.38;
+              const fallbackAmp =
+                (0.18 + 0.52 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
               const amp =
-                (0.22 + 0.55 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
-              const barH = Math.min(h * 0.44, h * 0.35 * amp);
-              ctx.fillStyle = 'rgba(59, 130, 246, 0.88)';
+                liveSample > 0.03 ? Math.max(0.15, liveSample * eqBoost) : fallbackAmp;
+              const barH = Math.min(h * 0.46, h * 0.36 * amp);
+
+              const barGrad = ctx.createLinearGradient(0, h * 0.52 - barH / 2, 0, h * 0.52 + barH / 2);
+              barGrad.addColorStop(0, '#F59E0B');
+              barGrad.addColorStop(0.55, '#10B981');
+              barGrad.addColorStop(1, '#22D3EE');
+              ctx.fillStyle = barGrad;
+
               ctx.fillRect(
                 startX + i * barWidth + 2,
                 h * 0.52 - barH / 2,
@@ -472,11 +562,11 @@ export function PlayerModal({
               );
             }
           } else {
-            const grad = ctx.createLinearGradient(0, h * 0.6, 0, h);
+            const grad = ctx.createLinearGradient(0, h * 0.62, 0, h);
             grad.addColorStop(0, 'rgba(0,0,0,0)');
-            grad.addColorStop(1, 'rgba(0,0,0,0.45)');
+            grad.addColorStop(1, 'rgba(8,9,13,0.52)');
             ctx.fillStyle = grad;
-            ctx.fillRect(0, h * 0.6, w, h * 0.4);
+            ctx.fillRect(0, h * 0.62, w, h * 0.38);
           }
         }
       }
@@ -488,23 +578,27 @@ export function PlayerModal({
     return () => cancelAnimationFrame(rafId);
   }, [
     isRealMediaElement,
+    isAudioStage,
     isPlaying,
     playbackSpeed,
     durationSec,
     pointASec,
     pointBSec,
+    item.id,
     item.thumbnailUrl,
-    item.kind,
-    item.sceneTheme,
     aspectMode,
     eqGains,
     minimized,
+    allMediaItems,
+    queueIds,
+    onPlayItemFromQueue,
   ]);
 
-  // Cleanup URLs and AudioContext
+  // Cleanup URLs, timers, and AudioContext
   useEffect(() => {
     return () => {
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
+      if (holdSpeedTimerRef.current) window.clearTimeout(holdSpeedTimerRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
@@ -534,6 +628,10 @@ export function PlayerModal({
         handleFullscreen();
       } else if (e.key.toLowerCase() === 'l') {
         setLockMode((prev) => (prev === 'none' ? 'standard' : 'none'));
+      } else if (e.key.toLowerCase() === 'b' && onAddBookmark) {
+        const rounded = Math.round(currentTimeSec);
+        onAddBookmark(item.id, rounded, `Scene @ ${formatDuration(rounded)}`);
+        showTempHud('Bookmark Saved', formatDuration(rounded));
       } else if (e.key === 'Escape') {
         if (activeDrawer !== 'none') {
           setActiveDrawer('none');
@@ -576,12 +674,19 @@ export function PlayerModal({
     }
   };
 
+  const clearHoldSpeedTimer = () => {
+    if (holdSpeedTimerRef.current !== null) {
+      window.clearTimeout(holdSpeedTimerRef.current);
+      holdSpeedTimerRef.current = null;
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
 
     if (lockMode === 'kids') {
       const rect = e.currentTarget.getBoundingClientRect();
-      const colors = ['#3B82F6', '#F59E0B', '#10B981', '#EC4899'];
+      const colors = ['#F59E0B', '#22D3EE', '#10B981', '#F43F5E'];
       const id = Date.now() + Math.random();
       setKidsRipples((prev) => [
         ...prev.slice(-6),
@@ -611,6 +716,19 @@ export function PlayerModal({
       startTimeSec: currentTimeSec,
       moved: false,
     };
+
+    clearHoldSpeedTimer();
+    holdBoostActiveRef.current = false;
+    holdSpeedTimerRef.current = window.setTimeout(() => {
+      const drag = dragStateRef.current;
+      if (drag && drag.active && !drag.moved) {
+        priorSpeedRef.current = playbackSpeed;
+        holdBoostActiveRef.current = true;
+        setPlaybackSpeed(2.0);
+        showTempHud('Speed Boost', '2.0x Hold', 'center', undefined, false);
+      }
+    }, 450);
+
     try {
       e.currentTarget.setPointerCapture?.(e.pointerId);
     } catch {
@@ -622,6 +740,7 @@ export function PlayerModal({
     const drag = dragStateRef.current;
     const stage = stageRef.current;
     if (!drag || !drag.active || !stage || lockMode !== 'none') return;
+    if (holdBoostActiveRef.current) return;
 
     const dx = e.clientX - drag.startX;
     const dy = e.clientY - drag.startY;
@@ -633,6 +752,7 @@ export function PlayerModal({
       drag.mode = resolved;
     }
 
+    clearHoldSpeedTimer();
     drag.moved = true;
 
     if (drag.mode === 'brightness') {
@@ -660,6 +780,16 @@ export function PlayerModal({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    clearHoldSpeedTimer();
+    const wasHoldBoost = holdBoostActiveRef.current;
+    if (wasHoldBoost) {
+      holdBoostActiveRef.current = false;
+      const restoreSpeed = priorSpeedRef.current ?? 1.0;
+      priorSpeedRef.current = null;
+      setPlaybackSpeed(restoreSpeed);
+      setGestureHud(null);
+    }
+
     const drag = dragStateRef.current;
     dragStateRef.current = null;
     try {
@@ -675,7 +805,7 @@ export function PlayerModal({
         setGestureHud(null);
       }, 750);
     }
-    if (drag && !drag.moved && lockMode === 'none') {
+    if (!wasHoldBoost && drag && !drag.moved && lockMode === 'none') {
       if (activeDrawer !== 'none') {
         setActiveDrawer('none');
       } else {
@@ -730,10 +860,27 @@ export function PlayerModal({
     showTempHud('Audio Track', ext);
   };
 
+  const handleQuickBookmark = () => {
+    if (!onAddBookmark) return;
+    const rounded = Math.round(currentTimeSec);
+    onAddBookmark(item.id, rounded, `Scene @ ${formatDuration(rounded)}`);
+    showTempHud('Bookmark Saved', formatDuration(rounded));
+  };
+
+  const handleBookmarkFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onAddBookmark) return;
+    const rounded = Math.round(currentTimeSec);
+    const label = bookmarkLabelInput.trim() || `Scene @ ${formatDuration(rounded)}`;
+    onAddBookmark(item.id, rounded, label);
+    setBookmarkLabelInput('');
+    showTempHud('Bookmark Saved', label);
+  };
+
   const handleFrameScreenshot = () => {
     try {
       const offscreen = document.createElement('canvas');
-      if (isRealMediaElement && videoRef.current && videoRef.current.videoWidth > 0) {
+      if (isRealMediaElement && !isAudioStage && videoRef.current && videoRef.current.videoWidth > 0) {
         offscreen.width = videoRef.current.videoWidth;
         offscreen.height = videoRef.current.videoHeight;
         const ctx = offscreen.getContext('2d');
@@ -760,7 +907,7 @@ export function PlayerModal({
 
   const handlePipToggle = async () => {
     const videoEl = videoRef.current;
-    if (videoEl && document.pictureInPictureEnabled && isRealMediaElement) {
+    if (videoEl && document.pictureInPictureEnabled && isRealMediaElement && !isAudioStage) {
       try {
         if (document.pictureInPictureElement) {
           await document.exitPictureInPicture();
@@ -816,6 +963,8 @@ export function PlayerModal({
       ? 'text-cyan-300'
       : 'text-white';
 
+  const stageFilter = `brightness(${brightness}) ${activeColorProfile.filterCss}`.trim();
+
   const hiddenAudioElement = <audio ref={externalAudioRef} className="hidden" />;
 
   // Background Play Mini-Player Dock (when minimized)
@@ -835,18 +984,18 @@ export function PlayerModal({
         )}
         <aside
           aria-label="Background Mini Player"
-          className="fixed bottom-16 left-3 right-3 z-50 flex items-center justify-between gap-3 rounded-2xl border border-slate-700/90 bg-[#141923]/95 p-3 shadow-2xl backdrop-blur-xl md:bottom-4 md:left-auto md:right-6 md:w-96"
+          className="glass-dock fixed bottom-16 left-3 right-3 z-50 flex items-center justify-between gap-3 rounded-2xl border-amber-400/30 p-3 shadow-2xl md:bottom-4 md:left-auto md:right-6 md:w-96"
         >
           <button
             type="button"
             onClick={() => onMinimizeChange?.(false)}
             className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
           >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-blue-600/20 text-blue-400">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
               {item.kind === 'audio' ? (
-                <Music className="h-5 w-5" aria-hidden="true" />
+                <Music className="h-5 w-5 text-emerald-400" aria-hidden="true" />
               ) : (
-                <Headphones className="h-5 w-5" aria-hidden="true" />
+                <Headphones className="h-5 w-5 text-amber-400" aria-hidden="true" />
               )}
             </div>
             <div className="min-w-0 flex-1">
@@ -865,7 +1014,7 @@ export function PlayerModal({
               type="button"
               onClick={togglePlay}
               aria-label={isPlaying ? 'Pause background playback' : 'Resume background playback'}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 text-white hover:bg-blue-500 cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
             >
               {isPlaying ? (
                 <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
@@ -877,7 +1026,7 @@ export function PlayerModal({
               type="button"
               onClick={() => onMinimizeChange?.(false)}
               aria-label="Expand player"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 cursor-pointer"
             >
               <Maximize2 className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -885,7 +1034,7 @@ export function PlayerModal({
               type="button"
               onClick={() => onClose(currentTimeSec)}
               aria-label="Close background player"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -900,7 +1049,7 @@ export function PlayerModal({
       role="dialog"
       aria-modal="true"
       aria-label={`Playing ${item.title}`}
-      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none"
+      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-[#050609] text-white select-none"
     >
       {hiddenAudioElement}
 
@@ -927,17 +1076,42 @@ export function PlayerModal({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerUp}
         onDoubleClick={handleDoubleClick}
-        className="relative flex-1 overflow-hidden bg-black touch-none"
+        className="relative flex-1 overflow-hidden bg-[#050609] touch-none"
       >
+        {/* Ambient Cinema Room Glow Backdrop */}
+        {ambientGlowEnabled && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-45"
+            style={{
+              background:
+                'radial-gradient(ellipse 68% 58% at 50% 50%, rgba(245, 158, 11, 0.14), rgba(34, 211, 238, 0.06) 45%, transparent 78%)',
+            }}
+          />
+        )}
+
+        {/* Hidden native audio/video carrier when rendering audio canvas visualizer */}
+        {isRealMediaElement && isAudioStage && (
+          <video
+            ref={videoRef}
+            src={item.sourceUrl}
+            playsInline
+            preload="auto"
+            crossOrigin="anonymous"
+            className="hidden"
+          />
+        )}
+
         <div
-          className="flex h-full w-full items-center justify-center transition-[filter,transform] duration-150"
+          className="relative z-10 flex h-full w-full items-center justify-center transition-[filter,transform] duration-150"
           style={{
-            filter: `brightness(${brightness})`,
+            filter: stageFilter,
             transform: rotationDeg !== 0 ? `rotate(${rotationDeg}deg)` : undefined,
           }}
         >
-          {isRealMediaElement ? (
+          {isRealMediaElement && !isAudioStage ? (
             <video
               ref={videoRef}
               src={item.sourceUrl}
@@ -956,14 +1130,23 @@ export function PlayerModal({
           )}
         </div>
 
+        {/* Color Grade Optical Tint Layer */}
+        {activeColorProfile.tintOverlayCss !== 'transparent' && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 z-10"
+            style={{ backgroundColor: activeColorProfile.tintOverlayCss }}
+          />
+        )}
+
         {/* Subtitle Overlay */}
         {activeCue && (
           <div
             data-testid="active-subtitle"
-            className="pointer-events-none absolute inset-x-3 bottom-24 flex justify-center sm:inset-x-6 sm:bottom-28"
+            className="pointer-events-none absolute inset-x-3 bottom-24 z-20 flex justify-center sm:inset-x-6 sm:bottom-28"
           >
             <p
-              className={`max-w-3xl whitespace-pre-line rounded-lg bg-black/75 px-4 py-1.5 text-center font-medium leading-snug shadow-lg ${subtitleTextSizeClass} ${subtitleColorClass}`}
+              className={`max-w-3xl whitespace-pre-line rounded-lg bg-black/80 px-4 py-1.5 text-center font-medium leading-snug shadow-lg ${subtitleTextSizeClass} ${subtitleColorClass}`}
             >
               {activeCue.text}
             </p>
@@ -976,7 +1159,7 @@ export function PlayerModal({
             {gestureHud.side === 'left' && typeof gestureHud.percent === 'number' && (
               <div
                 data-testid="gesture-hud"
-                className="pointer-events-none absolute left-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-amber-400/30 bg-[#0D0F14]/90 px-3 py-3 shadow-xl backdrop-blur-md"
+                className="pointer-events-none absolute left-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-amber-400/35 bg-[#0B0D14]/92 px-3 py-3 shadow-xl backdrop-blur-md"
               >
                 <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
                 <div className="h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -997,7 +1180,7 @@ export function PlayerModal({
             {gestureHud.side === 'right' && typeof gestureHud.percent === 'number' && (
               <div
                 data-testid="gesture-hud"
-                className="pointer-events-none absolute right-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-cyan-400/30 bg-[#0D0F14]/90 px-3 py-3 shadow-xl backdrop-blur-md"
+                className="pointer-events-none absolute right-4 top-1/2 z-30 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border border-cyan-400/35 bg-[#0B0D14]/92 px-3 py-3 shadow-xl backdrop-blur-md"
               >
                 <Volume2 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
                 <div className="h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
@@ -1018,9 +1201,9 @@ export function PlayerModal({
             {gestureHud.side === 'center' && (
               <div
                 data-testid="gesture-hud"
-                className="pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-2xl border border-white/20 bg-[#0D0F14]/90 px-5 py-2.5 text-center shadow-xl backdrop-blur-md"
+                className="pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 rounded-2xl border border-amber-400/35 bg-[#0B0D14]/92 px-5 py-2.5 text-center shadow-xl backdrop-blur-md"
               >
-                <div className="text-[11px] font-medium text-slate-300">{gestureHud.label}</div>
+                <div className="text-[11px] font-medium text-amber-300">{gestureHud.label}</div>
                 <div className="mt-0.5 font-mono text-base font-bold tabular-nums text-white">
                   {gestureHud.value}
                 </div>
@@ -1034,14 +1217,14 @@ export function PlayerModal({
           <span
             key={spark.id}
             aria-hidden="true"
-            className="pointer-events-none absolute h-16 w-16 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2"
+            className="pointer-events-none absolute z-30 h-16 w-16 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border-2"
             style={{ left: spark.x, top: spark.y, borderColor: spark.color }}
           />
         ))}
 
         {/* Transient Notice */}
         {noticeBanner && (
-          <div className="pointer-events-none absolute left-1/2 top-16 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs text-slate-200 shadow-lg">
+          <div className="pointer-events-none absolute left-1/2 top-16 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-amber-400/30 bg-[#0E1119]/95 px-4 py-2 text-xs text-slate-200 shadow-lg">
             {noticeBanner}
           </div>
         )}
@@ -1060,9 +1243,9 @@ export function PlayerModal({
                 setLockMode('none');
                 setControlsVisible(true);
               }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/20 bg-[#0D0F14]/90 px-4 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-amber-400/40 bg-[#0B0D14]/90 px-4 text-xs font-semibold text-white backdrop-blur-md hover:bg-white/10 cursor-pointer"
             >
-              <LockOpen className="h-4 w-4 text-blue-400" aria-hidden="true" />
+              <LockOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
               {lockMode === 'kids' ? 'Unlock Kids Lock' : 'Unlock Screen'}
             </button>
           </div>
@@ -1075,7 +1258,7 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent pb-3 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:py-3"
+            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/90 via-black/60 to-transparent pb-3 pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-5 sm:py-3"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
               <button
@@ -1093,6 +1276,7 @@ export function PlayerModal({
                 <p className="truncate font-mono text-[10px] text-slate-300 tabular-nums sm:text-[11px]">
                   {decoderMode} · {item.resolution} · {playbackSpeed}x ·{' '}
                   {selectedAudioTrack?.label ?? item.codec}
+                  {colorProfileId !== 'standard' ? ` · ${activeColorProfile.label}` : ''}
                   {sleepRemainingSec !== null
                     ? ` · Sleep ${formatDuration(sleepRemainingSec)}`
                     : ''}
@@ -1101,7 +1285,7 @@ export function PlayerModal({
               </div>
             </div>
 
-            <div className="flex max-w-[58%] shrink-0 items-center gap-1 overflow-x-auto sm:max-w-none sm:gap-1.5">
+            <div className="no-scrollbar flex max-w-[60%] shrink-0 items-center gap-1 overflow-x-auto sm:max-w-none sm:gap-1.5">
               <button
                 type="button"
                 onClick={() => {
@@ -1111,9 +1295,56 @@ export function PlayerModal({
                   showTempHud('Decoder', next);
                 }}
                 aria-label="Cycle decoder mode"
-                className="min-h-[38px] rounded-lg border border-white/15 bg-black/55 px-2 font-mono text-xs font-semibold text-blue-400 hover:bg-white/10 cursor-pointer sm:px-2.5"
+                className="min-h-[38px] rounded-lg border border-amber-400/35 bg-black/60 px-2 font-mono text-xs font-semibold text-amber-300 hover:bg-white/10 cursor-pointer sm:px-2.5"
               >
                 {decoderMode}
+              </button>
+
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  onClick={() => onToggleFavorite(item.id)}
+                  aria-label={item.isFavorite ? 'Remove favorite' : 'Mark favorite'}
+                  aria-pressed={Boolean(item.isFavorite)}
+                  className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/60 text-slate-200 hover:bg-white/10 cursor-pointer"
+                >
+                  <Star
+                    className={`h-4 w-4 ${
+                      item.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-slate-300'
+                    }`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
+              {onAddBookmark && (
+                <button
+                  type="button"
+                  onClick={handleQuickBookmark}
+                  aria-label="Bookmark current scene timestamp"
+                  title="Bookmark Scene (B)"
+                  className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/60 text-amber-300 hover:bg-white/10 cursor-pointer"
+                >
+                  <BookmarkPlus className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setActiveDrawer((prev) => (prev === 'bookmarks' ? 'none' : 'bookmarks'))
+                }
+                aria-label="Scene bookmarks drawer"
+                className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
+                  activeDrawer === 'bookmarks'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'bg-black/60 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <Bookmark className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {bookmarks.length > 0 && (
+                  <span className="font-mono text-[10px] tabular-nums">{bookmarks.length}</span>
+                )}
               </button>
 
               <button
@@ -1121,15 +1352,15 @@ export function PlayerModal({
                 onClick={() =>
                   setActiveDrawer((prev) => (prev === 'subtitles' ? 'none' : 'subtitles'))
                 }
-                aria-label="Subtitle settings"
+                aria-label="Subtitles and video look"
                 className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
                   activeDrawer === 'subtitles'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'bg-black/60 text-slate-200 hover:bg-white/10'
                 }`}
               >
                 <Captions className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="hidden md:inline">Subtitles</span>
+                <span className="hidden md:inline">Look & Subs</span>
               </button>
 
               <button
@@ -1138,12 +1369,28 @@ export function PlayerModal({
                 aria-label="Audio tracks and Equalizer"
                 className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
                   activeDrawer === 'audio'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                    ? 'bg-cyan-400 text-slate-950 font-semibold'
+                    : 'bg-black/60 text-slate-200 hover:bg-white/10'
                 }`}
               >
                 <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="hidden md:inline">Audio & EQ</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveDrawer((prev) => (prev === 'queue' ? 'none' : 'queue'))}
+                aria-label="Up Next queue"
+                className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
+                  activeDrawer === 'queue'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'bg-black/60 text-slate-200 hover:bg-white/10'
+                }`}
+              >
+                <ListVideo className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {queueItems.length > 0 && (
+                  <span className="font-mono text-[10px] tabular-nums">{queueItems.length}</span>
+                )}
               </button>
 
               {onMinimizeChange && (
@@ -1152,7 +1399,7 @@ export function PlayerModal({
                   onClick={() => onMinimizeChange(true)}
                   aria-label="Minimize to background audio play"
                   title="Background Play"
-                  className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/55 text-slate-200 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/60 text-slate-200 hover:bg-white/10 cursor-pointer"
                 >
                   <Minimize2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -1163,7 +1410,7 @@ export function PlayerModal({
                 onClick={handleFrameScreenshot}
                 aria-label="Capture frame screenshot"
                 title="Screenshot"
-                className="hidden min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/55 text-slate-200 hover:bg-white/10 cursor-pointer sm:inline-flex"
+                className="hidden min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/60 text-slate-200 hover:bg-white/10 cursor-pointer sm:inline-flex"
               >
                 <Camera className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1172,7 +1419,7 @@ export function PlayerModal({
                 type="button"
                 onClick={handlePipToggle}
                 aria-label="Picture in Picture"
-                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/55 text-slate-200 hover:bg-white/10 cursor-pointer"
+                className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg bg-black/60 text-slate-200 hover:bg-white/10 cursor-pointer"
               >
                 <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1180,75 +1427,119 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Responsive Subtitle or Multi-Language Audio & 10-Band EQ Drawer */}
+        {/* Drawer: Look & Subtitles / Audio & EQ / Scene Bookmarks / Up Next Queue */}
         {lockMode === 'none' && activeDrawer !== 'none' && (
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-5.5rem)] sm:w-96"
+            className="glass-dock absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl p-4 shadow-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-5.5rem)] sm:w-96"
           >
             {activeDrawer === 'subtitles' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-white">Subtitles</h2>
-                  <div className="flex items-center gap-2">
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Picture & Subtitles
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close picture and subtitle panel"
+                    className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Color Grading Profiles + Ambient Glow */}
+                <div className="rounded-xl border border-white/10 bg-[#0A0C12] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-200">
+                      <Palette className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      Cinema Color Grade
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setSubtitlesEnabled((prev) => !prev)}
-                      className={`rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                        subtitlesEnabled ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'
+                      onClick={() => setAmbientGlowEnabled((prev) => !prev)}
+                      aria-pressed={ambientGlowEnabled}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium cursor-pointer ${
+                        ambientGlowEnabled
+                          ? 'bg-amber-500/20 text-amber-200 border border-amber-400/40'
+                          : 'bg-white/5 text-slate-400 border border-white/10'
                       }`}
                     >
-                      {subtitlesEnabled ? 'On' : 'Off'}
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      Ambient {ambientGlowEnabled ? 'On' : 'Off'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => setActiveDrawer('none')}
-                      aria-label="Close subtitle panel"
-                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {COLOR_PROFILE_LIST.map((profile) => (
+                      <button
+                        key={profile.id}
+                        type="button"
+                        onClick={() => {
+                          setColorProfileId(profile.id);
+                          showTempHud('Color Grade', profile.label);
+                        }}
+                        className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                          colorProfileId === profile.id
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-[#141822] text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {profile.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
 
-                <div className="text-xs text-slate-400">
-                  Track: <span className="text-slate-200">{subtitleLabel}</span> ({subtitleCues.length} cues)
+                <div className="flex items-center justify-between pt-1">
+                  <span className="text-xs font-semibold text-slate-200">
+                    Subtitles ({subtitleLabel})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSubtitlesEnabled((prev) => !prev)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                      subtitlesEnabled
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {subtitlesEnabled ? 'On' : 'Off'}
+                  </button>
                 </div>
 
                 {availableSubtitleTracks.length > 0 && (
-                  <div>
-                    <span className="block text-xs text-slate-300">Subtitle Language</span>
-                    <div className="mt-1.5 flex flex-wrap gap-1.5">
-                      {availableSubtitleTracks.map((track) => (
-                        <button
-                          key={track.lang}
-                          type="button"
-                          onClick={() => {
-                            setSubtitleCues(track.cues);
-                            setSubtitleLabel(track.label);
-                            setSubtitlesEnabled(true);
-                          }}
-                          className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
-                            subtitleLabel === track.label && subtitlesEnabled
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
-                          }`}
-                        >
-                          {track.label}
-                        </button>
-                      ))}
-                    </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableSubtitleTracks.map((track) => (
+                      <button
+                        key={track.lang}
+                        type="button"
+                        onClick={() => {
+                          setSubtitleCues(track.cues);
+                          setSubtitleLabel(track.label);
+                          setSubtitlesEnabled(true);
+                        }}
+                        className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                          subtitleLabel === track.label && subtitlesEnabled
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-[#0A0C12] text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        {track.label}
+                      </button>
+                    ))}
                   </div>
                 )}
 
                 <button
                   type="button"
                   onClick={() => subtitleInputRef.current?.click()}
-                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#0D0F14] text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-white/12 bg-[#0A0C12] text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                 >
-                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                  Load .SRT / .VTT / .ASS File
+                  <Upload className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                  Load .SRT / .VTT / .ASS File ({subtitleCues.length} cues)
                 </button>
 
                 <div>
@@ -1262,21 +1553,21 @@ export function PlayerModal({
                     <button
                       type="button"
                       onClick={() => setSubtitleOffsetMs((ms) => ms - 500)}
-                      className="h-9 rounded-lg bg-[#0D0F14] font-mono text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      className="h-9 rounded-lg bg-[#0A0C12] font-mono text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
                     >
                       -500ms
                     </button>
                     <button
                       type="button"
                       onClick={() => setSubtitleOffsetMs(0)}
-                      className="h-9 rounded-lg bg-[#0D0F14] text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
+                      className="h-9 rounded-lg bg-[#0A0C12] text-xs text-slate-300 hover:bg-white/10 cursor-pointer"
                     >
                       Reset
                     </button>
                     <button
                       type="button"
                       onClick={() => setSubtitleOffsetMs((ms) => ms + 500)}
-                      className="h-9 rounded-lg bg-[#0D0F14] font-mono text-xs text-slate-200 hover:bg-slate-800 cursor-pointer"
+                      className="h-9 rounded-lg bg-[#0A0C12] font-mono text-xs text-slate-200 hover:bg-white/10 cursor-pointer"
                     >
                       +500ms
                     </button>
@@ -1294,8 +1585,8 @@ export function PlayerModal({
                           onClick={() => setSubtitleSize(sz)}
                           className={`h-9 rounded-lg text-xs font-medium uppercase cursor-pointer ${
                             subtitleSize === sz
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-[#0A0C12] text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           {sz}
@@ -1313,8 +1604,8 @@ export function PlayerModal({
                           onClick={() => setSubtitleColor(col)}
                           className={`h-9 rounded-lg text-[11px] font-medium capitalize cursor-pointer ${
                             subtitleColor === col
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-[#0A0C12] text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           {col}
@@ -1333,14 +1624,14 @@ export function PlayerModal({
                     {strings.audioTracksHeading}
                   </h2>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-blue-400 tabular-nums">
+                    <span className="font-mono text-xs text-cyan-300 tabular-nums">
                       {volumePercent}%
                     </span>
                     <button
                       type="button"
                       onClick={() => setActiveDrawer('none')}
                       aria-label="Close audio panel"
-                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                      className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
                     >
                       <X className="h-4 w-4" aria-hidden="true" />
                     </button>
@@ -1348,7 +1639,7 @@ export function PlayerModal({
                 </div>
 
                 {/* Multi-Language Audio Track Switcher + External Dubbed File Loader */}
-                <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
+                <div className="rounded-xl border border-white/10 bg-[#0A0C12] p-3 space-y-2.5">
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-200">Audio Language Tracks</span>
                     <span className="font-mono text-[11px] text-slate-400">
@@ -1367,8 +1658,8 @@ export function PlayerModal({
                         }}
                         className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
                           activeAudioTrackId === track.id
-                            ? 'bg-blue-600 text-white'
-                            : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:bg-slate-800'
+                            ? 'bg-cyan-400 text-slate-950 font-semibold'
+                            : 'border border-white/10 bg-[#141822] text-slate-300 hover:bg-white/10'
                         }`}
                       >
                         {track.label}
@@ -1380,7 +1671,7 @@ export function PlayerModal({
                   <button
                     type="button"
                     onClick={() => audioTrackInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 px-3 text-xs font-semibold text-blue-300 transition-colors hover:bg-blue-600 hover:text-white cursor-pointer"
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-cyan-400/35 bg-cyan-500/12 px-3 text-xs font-semibold text-cyan-200 transition-colors hover:bg-cyan-400 hover:text-slate-950 cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {strings.loadAudioFileBtn}
@@ -1402,7 +1693,7 @@ export function PlayerModal({
                             onClick={() =>
                               setAudioSyncOffsetMs((ms) => (delta === 0 ? 0 : ms + delta))
                             }
-                            className="h-8 rounded-md bg-[#161A22] font-mono text-[10px] text-slate-200 hover:bg-slate-800 cursor-pointer"
+                            className="h-8 rounded-md bg-[#141822] font-mono text-[10px] text-slate-200 hover:bg-white/10 cursor-pointer"
                           >
                             {delta === 0 ? '0ms' : delta > 0 ? `+${delta}` : delta}
                           </button>
@@ -1431,7 +1722,7 @@ export function PlayerModal({
                       setVolumePercent(val);
                       if (val > 0 && isMuted) setIsMuted(false);
                     }}
-                    className="mt-1.5 w-full accent-blue-500"
+                    className="mt-1.5 w-full accent-cyan-400"
                   />
                 </div>
 
@@ -1449,8 +1740,8 @@ export function PlayerModal({
                         }}
                         className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
                           selectedPresetId === preset.id
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                            : 'bg-[#0A0C12] text-slate-300 hover:bg-white/10'
                         }`}
                       >
                         {preset.name}
@@ -1473,7 +1764,7 @@ export function PlayerModal({
                             setSelectedPresetId('custom');
                             setEqGains(updated);
                           }}
-                          className="h-14 w-4 accent-blue-500 [writing-mode:vertical-lr] [direction:rtl]"
+                          className="h-14 w-4 accent-amber-400 [writing-mode:vertical-lr] [direction:rtl]"
                         />
                         <span className="font-mono text-[9px] text-slate-400">{band}</span>
                       </div>
@@ -1482,11 +1773,11 @@ export function PlayerModal({
                 </div>
 
                 {/* A-B Repeat & Sleep Timer */}
-                <div className="grid gap-3 border-t border-slate-800 pt-3">
+                <div className="grid gap-3 border-t border-white/10 pt-3">
                   <div>
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="inline-flex items-center gap-1.5">
-                        <Repeat className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                        <Repeat className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                         A-B Repeat
                       </span>
                       <span className="font-mono text-[11px] text-slate-400 tabular-nums">
@@ -1498,7 +1789,7 @@ export function PlayerModal({
                       <button
                         type="button"
                         onClick={() => setPointASec(currentTimeSec)}
-                        className="h-9 rounded-lg bg-[#0D0F14] text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        className="h-9 rounded-lg bg-[#0A0C12] text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                       >
                         Set A
                       </button>
@@ -1509,7 +1800,7 @@ export function PlayerModal({
                           if (pointASec === null) setPointASec(a);
                           setPointBSec(Math.max(a + 2, currentTimeSec));
                         }}
-                        className="h-9 rounded-lg bg-[#0D0F14] text-xs font-medium text-slate-200 hover:bg-slate-800 cursor-pointer"
+                        className="h-9 rounded-lg bg-[#0A0C12] text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                       >
                         Set B
                       </button>
@@ -1519,7 +1810,7 @@ export function PlayerModal({
                           setPointASec(null);
                           setPointBSec(null);
                         }}
-                        className="h-9 rounded-lg bg-[#0D0F14] text-xs text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                        className="h-9 rounded-lg bg-[#0A0C12] text-xs text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
                       >
                         Clear
                       </button>
@@ -1529,7 +1820,7 @@ export function PlayerModal({
                   <div>
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="inline-flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                        <Clock className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
                         Sleep Timer
                       </span>
                       <span className="font-mono text-[11px] text-slate-400 tabular-nums">
@@ -1545,8 +1836,8 @@ export function PlayerModal({
                           className={`h-8 rounded-lg text-xs font-medium cursor-pointer ${
                             (mins === 0 && sleepRemainingSec === null) ||
                             (mins > 0 && sleepRemainingSec !== null)
-                              ? 'bg-[#0D0F14] text-slate-200 hover:bg-slate-800'
-                              : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                              ? 'border border-amber-400/35 bg-amber-500/15 text-amber-200'
+                              : 'bg-[#0A0C12] text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           {mins === 0 ? 'Off' : `${mins}m`}
@@ -1555,6 +1846,163 @@ export function PlayerModal({
                     </div>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {activeDrawer === 'bookmarks' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Scene Bookmarks ({bookmarks.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close bookmarks panel"
+                    className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {onAddBookmark && (
+                  <form onSubmit={handleBookmarkFormSubmit} className="flex gap-2">
+                    <input
+                      type="text"
+                      value={bookmarkLabelInput}
+                      onChange={(e) => setBookmarkLabelInput(e.target.value)}
+                      placeholder={`Note @ ${formatDuration(currentTimeSec)}`}
+                      className="glass-input h-9 flex-1 rounded-lg px-3 text-xs text-white placeholder:text-slate-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                      Mark
+                    </button>
+                  </form>
+                )}
+
+                {bookmarks.length === 0 ? (
+                  <p className="rounded-xl border border-white/10 bg-[#0A0C12] p-4 text-center text-xs text-slate-400">
+                    No scene bookmarks saved yet. Press Mark (or keyboard B) while watching.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {bookmarks.map((bm) => (
+                      <div
+                        key={bm.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0A0C12] p-2.5"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            seekTo(bm.timeSec);
+                            showTempHud('Scene Jump', formatDuration(bm.timeSec));
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          <span className="shrink-0 rounded-md bg-amber-500/15 px-2 py-1 font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                            {formatDuration(bm.timeSec)}
+                          </span>
+                          <span className="truncate text-xs font-medium text-white hover:text-amber-200">
+                            {bm.label}
+                          </span>
+                        </button>
+                        {onRemoveBookmark && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveBookmark(item.id, bm.id)}
+                            aria-label={`Delete bookmark ${bm.label}`}
+                            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {activeDrawer === 'queue' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-semibold text-white">
+                    Up Next Queue ({queueItems.length})
+                  </h2>
+                  <div className="flex items-center gap-1.5">
+                    {queueItems.length > 0 && onClearQueue && (
+                      <button
+                        type="button"
+                        onClick={onClearQueue}
+                        className="rounded-md px-2 py-1 text-[11px] font-medium text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer('none')}
+                      aria-label="Close queue panel"
+                      className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {queueItems.length === 0 ? (
+                  <p className="rounded-xl border border-white/10 bg-[#0A0C12] p-4 text-center text-xs text-slate-400">
+                    Your Up Next queue is empty. Use the Play Next icon on any library card to queue tracks.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {queueItems.map((qItem, idx) => {
+                      const isCurrent = qItem.id === item.id;
+                      return (
+                        <div
+                          key={qItem.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 ${
+                            isCurrent
+                              ? 'border-amber-400/50 bg-amber-500/12'
+                              : 'border-white/10 bg-[#0A0C12]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onPlayItemFromQueue?.(qItem)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                              {idx + 1}.
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-semibold text-white">
+                                {qItem.title}
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-400 tabular-nums">
+                                {formatDuration(qItem.durationSec)} · {qItem.codec}
+                              </div>
+                            </div>
+                          </button>
+                          {onRemoveFromQueue && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveFromQueue(qItem.id)}
+                              aria-label={`Remove ${qItem.title} from queue`}
+                              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1567,9 +2015,9 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/90 via-black/65 to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-8 sm:px-5 sm:pb-4"
+            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/70 to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-8 sm:px-5 sm:pb-4"
           >
-            {/* Scrubber Row */}
+            {/* Scrubber Row with Scene Bookmark Tick Markers */}
             <div className="flex items-center gap-2 sm:gap-3">
               <span
                 data-testid="player-current-time"
@@ -1577,22 +2025,41 @@ export function PlayerModal({
               >
                 {formatDuration(currentTimeSec)}
               </span>
-              <input
-                type="range"
-                aria-label="Seek timeline"
-                min={0}
-                max={durationSec}
-                step={0.1}
-                value={currentTimeSec}
-                onChange={(e) => seekTo(Number(e.target.value))}
-                className="h-1.5 flex-1 cursor-pointer accent-blue-500"
-              />
+              <div className="relative flex flex-1 items-center">
+                <input
+                  type="range"
+                  aria-label="Seek timeline"
+                  min={0}
+                  max={durationSec}
+                  step={0.1}
+                  value={currentTimeSec}
+                  onChange={(e) => seekTo(Number(e.target.value))}
+                  className="h-1.5 w-full cursor-pointer accent-amber-400"
+                />
+                {bookmarks.map((bm) => {
+                  const pct = durationSec > 0 ? Math.min(99, Math.max(1, (bm.timeSec / durationSec) * 100)) : 0;
+                  return (
+                    <button
+                      key={bm.id}
+                      type="button"
+                      title={`${bm.label} (${formatDuration(bm.timeSec)})`}
+                      aria-label={`Jump to bookmark ${bm.label}`}
+                      onClick={() => {
+                        seekTo(bm.timeSec);
+                        showTempHud('Scene Jump', bm.label);
+                      }}
+                      style={{ left: `${pct}%` }}
+                      className="absolute top-1/2 h-3 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 shadow cursor-pointer hover:scale-125"
+                    />
+                  );
+                })}
+              </div>
               <span className="font-mono text-xs tabular-nums text-slate-400">
                 {formatDuration(durationSec)}
               </span>
             </div>
 
-            {/* Action Controls Row (Prevents corner overlap on narrow mobile & fullscreen screens) */}
+            {/* Action Controls Row */}
             <div className="mt-2.5 flex flex-col gap-2 sm:mt-3 sm:flex-row sm:items-center sm:justify-between sm:gap-2">
               <div className="flex items-center justify-center gap-4 sm:order-2 sm:gap-2">
                 <button
@@ -1611,7 +2078,7 @@ export function PlayerModal({
                   type="button"
                   onClick={togglePlay}
                   aria-label={isPlaying ? 'Pause playback' : 'Resume playback'}
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-blue-600 text-white shadow-lg transition-transform hover:bg-blue-500 active:scale-95 cursor-pointer sm:h-12 sm:w-12"
+                  className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-amber-500 text-slate-950 shadow-lg transition-transform hover:bg-amber-400 active:scale-95 cursor-pointer sm:h-12 sm:w-12"
                 >
                   {isPlaying ? (
                     <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
@@ -1671,7 +2138,7 @@ export function PlayerModal({
                     )}
                   </button>
                   <span className="hidden lg:inline-flex items-center gap-1 pl-1 font-mono text-[11px] text-slate-400 tabular-nums">
-                    <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                    <Sun className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                     {Math.round(brightness * 100)}%
                   </span>
                 </div>
@@ -1686,7 +2153,7 @@ export function PlayerModal({
                       showTempHud('Speed', `${next}x`);
                     }}
                     aria-label="Cycle playback speed"
-                    className="min-h-[40px] rounded-lg px-2 font-mono text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                    className="min-h-[40px] rounded-lg px-2 font-mono text-xs font-semibold text-amber-300 hover:bg-white/10 cursor-pointer"
                   >
                     {playbackSpeed}x
                   </button>

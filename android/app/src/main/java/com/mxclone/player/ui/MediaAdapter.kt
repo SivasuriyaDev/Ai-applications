@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.mxclone.player.R
+import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.databinding.ItemMediaBinding
 import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaFormatter
@@ -35,7 +36,8 @@ class MediaAdapter(
     private val onEditMediaClick: (MediaItemModel) -> Unit,
     private val onEditFolderClick: (FolderBucket) -> Unit,
     private val onVaultToggle: (MediaItemModel) -> Unit,
-    private val onDeleteMediaClick: (MediaItemModel) -> Unit
+    private val onDeleteMediaClick: (MediaItemModel) -> Unit,
+    private val onFavoriteToggle: (MediaItemModel) -> Unit
 ) : RecyclerView.Adapter<MediaAdapter.ViewHolder>() {
 
     private var rows: List<LibraryRow> = emptyList()
@@ -75,10 +77,22 @@ class MediaAdapter(
                     boundUri = uriKey
 
                     binding.ivChevron.visibility = View.GONE
+                    binding.btnFavoriteAction.visibility = View.VISIBLE
                     binding.btnEditAction.visibility = View.VISIBLE
                     binding.btnVaultAction.visibility = View.VISIBLE
                     binding.btnDeleteAction.visibility = View.VISIBLE
 
+                    val isFav = AppPreferences.isFavorite(ctx, uriKey)
+                    binding.btnFavoriteAction.setImageResource(
+                        if (isFav) R.drawable.ic_star else R.drawable.ic_star_outline
+                    )
+                    binding.btnFavoriteAction.setColorFilter(
+                        ContextCompat.getColor(
+                            ctx,
+                            if (isFav) R.color.mx_amber else R.color.mx_text_muted
+                        )
+                    )
+                    binding.btnFavoriteAction.setOnClickListener { onFavoriteToggle(item) }
                     binding.btnEditAction.setOnClickListener { onEditMediaClick(item) }
                     binding.btnDeleteAction.setOnClickListener { onDeleteMediaClick(item) }
 
@@ -174,6 +188,7 @@ class MediaAdapter(
                     }
                     binding.tvMeta.text = "$summary · ${MediaFormatter.formatSize(bucket.totalSizeBytes)}"
 
+                    binding.btnFavoriteAction.visibility = View.GONE
                     binding.btnEditAction.visibility = View.VISIBLE
                     binding.btnEditAction.setOnClickListener { onEditFolderClick(bucket) }
                     binding.btnVaultAction.visibility = View.GONE

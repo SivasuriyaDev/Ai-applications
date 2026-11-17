@@ -45,12 +45,11 @@ export function SettingsView({
           {strings.settingsSubtitle}
         </p>
 
-        {/* Colorful glassmorphic settings panels */}
         <div className="grid gap-5 lg:grid-cols-2">
           {/* App Language Selection */}
           <section className="glass-panel rounded-2xl p-5 sm:p-6">
             <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
-              <Languages className="h-4 w-4 text-cyan-300 shrink-0" aria-hidden="true" />
+              <Languages className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
               <span>App Interface Language</span>
             </div>
             <p className="mt-1 text-xs text-slate-300">
@@ -67,8 +66,8 @@ export function SettingsView({
                     aria-pressed={active}
                     className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
                       active
-                        ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-md shadow-cyan-500/25'
-                        : 'border border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12] hover:text-white'
+                        ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                        : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
                     {lang.nativeLabel}
@@ -82,7 +81,7 @@ export function SettingsView({
           <section className="glass-panel rounded-2xl p-5 sm:p-6">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
-                <FolderSearch className="h-4 w-4 text-emerald-300 shrink-0" aria-hidden="true" />
+                <FolderSearch className="h-4 w-4 text-emerald-400 shrink-0" aria-hidden="true" />
                 <span>Full Storage &amp; Auto-Folders</span>
               </div>
               <button
@@ -94,14 +93,14 @@ export function SettingsView({
                 }
                 className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   settings.autoScanStorage
-                    ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-sm shadow-emerald-500/25'
-                    : 'border border-white/15 bg-white/[0.06] text-slate-300'
+                    ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/20'
+                    : 'border border-white/12 bg-white/[0.05] text-slate-300'
                 }`}
               >
                 {settings.autoScanStorage ? 'Auto On' : 'Manual'}
               </button>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-400">
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-300">
               {connectedFolderName
                 ? `Connected to "${connectedFolderName}" · ${detectedFileCount} media files auto-grouped into folders.`
                 : 'Grant storage root access once so every subfolder, video, and audio format is auto-detected without picking files individually.'}
@@ -110,7 +109,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={onScanStorageFolder}
-                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 text-xs font-semibold text-white shadow-md shadow-emerald-500/20 transition-all duration-150 hover:brightness-110 active:scale-[0.97] cursor-pointer"
+                className="inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-bold text-slate-950 shadow-md shadow-emerald-500/20 transition-all duration-150 hover:bg-emerald-400 active:scale-[0.97] cursor-pointer"
               >
                 <FolderSearch className="h-3.5 w-3.5" aria-hidden="true" />
                 {strings.connectStorageBtn}
@@ -121,7 +120,7 @@ export function SettingsView({
                   <button
                     type="button"
                     onClick={onRescanSavedStorage}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.12] cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                     {strings.rescanStorageBtn}
@@ -130,7 +129,7 @@ export function SettingsView({
                     type="button"
                     onClick={onDisconnectStorage}
                     aria-label="Forget saved storage access"
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-400/30 bg-rose-500/15 px-3.5 text-xs font-medium text-rose-200 transition-colors hover:bg-rose-500/25 cursor-pointer"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-500/30 bg-rose-500/12 px-3.5 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     Reset
@@ -143,8 +142,8 @@ export function SettingsView({
           {/* Smooth Zero-Lag Video Engine */}
           <section className="glass-panel space-y-4 rounded-2xl p-5 sm:p-6">
             <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
-              <Zap className="h-4 w-4 text-violet-300 shrink-0" aria-hidden="true" />
-              <span>Smooth Zero-Lag Playback Engine</span>
+              <Zap className="h-4 w-4 text-cyan-400 shrink-0" aria-hidden="true" />
+              <span>Zero-Lag Playback Engine</span>
             </div>
 
             <div>
@@ -157,10 +156,10 @@ export function SettingsView({
                     key={mode}
                     type="button"
                     onClick={() => onUpdateSettings({ defaultDecoder: mode })}
-                    className={`h-10 rounded-xl font-mono text-xs font-semibold transition-all duration-150 cursor-pointer ${
+                    className={`h-10 rounded-xl font-mono text-xs font-bold transition-all duration-150 cursor-pointer ${
                       settings.defaultDecoder === mode
-                        ? 'bg-gradient-to-r from-violet-500 to-fuchsia-600 text-white shadow-md shadow-violet-500/25'
-                        : 'border border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12] hover:text-white'
+                        ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                        : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
                     {mode}
@@ -184,10 +183,10 @@ export function SettingsView({
                     key={profile.id}
                     type="button"
                     onClick={() => onUpdateSettings({ bufferProfile: profile.id })}
-                    className={`min-h-[40px] rounded-xl px-3 text-xs font-medium transition-all duration-150 cursor-pointer ${
+                    className={`min-h-[40px] rounded-xl px-3 text-xs font-semibold transition-all duration-150 cursor-pointer ${
                       settings.bufferProfile === profile.id
-                        ? 'bg-gradient-to-r from-violet-500 to-fuchsia-600 text-white shadow-md shadow-violet-500/25'
-                        : 'border border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12] hover:text-white'
+                        ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                        : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
                     }`}
                   >
                     {profile.label}
@@ -207,10 +206,10 @@ export function SettingsView({
                       key={sec}
                       type="button"
                       onClick={() => onUpdateSettings({ seekStepSec: sec })}
-                      className={`h-9 rounded-xl font-mono text-xs font-semibold transition-all duration-150 cursor-pointer ${
+                      className={`h-9 rounded-xl font-mono text-xs font-bold transition-all duration-150 cursor-pointer ${
                         settings.seekStepSec === sec
-                          ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
-                          : 'border border-white/15 bg-white/[0.06] text-slate-200 hover:text-white'
+                          ? 'bg-cyan-400 text-slate-950'
+                          : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:text-white'
                       }`}
                     >
                       {sec}s
@@ -230,10 +229,10 @@ export function SettingsView({
                   onClick={() =>
                     onUpdateSettings({ resumePlayback: !settings.resumePlayback })
                   }
-                  className={`mt-2 h-9 rounded-xl px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`mt-2 h-9 rounded-xl px-3 text-xs font-bold transition-colors cursor-pointer ${
                     settings.resumePlayback
-                      ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
-                      : 'border border-white/15 bg-white/[0.06] text-slate-300'
+                      ? 'bg-cyan-400 text-slate-950'
+                      : 'border border-white/12 bg-white/[0.05] text-slate-300'
                   }`}
                 >
                   {settings.resumePlayback ? 'Resume Enabled' : 'Start from 00:00'}
@@ -245,7 +244,7 @@ export function SettingsView({
           {/* All Audio Formats & Preferred Track Language */}
           <section className="glass-panel space-y-4 rounded-2xl p-5 sm:p-6">
             <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
-              <Headphones className="h-4 w-4 text-amber-300 shrink-0" aria-hidden="true" />
+              <Headphones className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
               <span>All Audio Formats &amp; Multi-Language Tracks</span>
             </div>
 
@@ -254,7 +253,7 @@ export function SettingsView({
                 htmlFor="preferred-audio-lang"
                 className="flex items-center gap-1.5 text-xs font-medium text-slate-200"
               >
-                <Globe className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+                <Globe className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                 Preferred Default Audio Track Language
               </label>
               <select
@@ -265,19 +264,19 @@ export function SettingsView({
                 }
                 className="glass-input mt-2 h-10 w-full rounded-xl px-3 text-xs font-medium text-white focus:outline-none"
               >
-                <option value="Tamil" className="bg-slate-900">Tamil (தமிழ்)</option>
-                <option value="English" className="bg-slate-900">English</option>
-                <option value="Hindi" className="bg-slate-900">Hindi (हिन्दी)</option>
-                <option value="Telugu" className="bg-slate-900">Telugu (తెలుగు)</option>
-                <option value="Malayalam" className="bg-slate-900">Malayalam (മലയാളം)</option>
-                <option value="Japanese" className="bg-slate-900">Japanese (日本語)</option>
-                <option value="Spanish" className="bg-slate-900">Spanish (Español)</option>
+                <option value="Tamil" className="bg-[#0B0D13]">Tamil (தமிழ்)</option>
+                <option value="English" className="bg-[#0B0D13]">English</option>
+                <option value="Hindi" className="bg-[#0B0D13]">Hindi (हिन्दी)</option>
+                <option value="Telugu" className="bg-[#0B0D13]">Telugu (తెలుగు)</option>
+                <option value="Malayalam" className="bg-[#0B0D13]">Malayalam (മലയാളം)</option>
+                <option value="Japanese" className="bg-[#0B0D13]">Japanese (日本語)</option>
+                <option value="Spanish" className="bg-[#0B0D13]">Spanish (Español)</option>
               </select>
             </div>
 
             <div>
               <div className="flex items-center gap-1.5 text-xs font-medium text-slate-200">
-                <Sliders className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+                <Sliders className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
                 Supported Audio Codecs (Native Android FFmpeg + Web Audio)
               </div>
               <p className="mt-2 font-mono text-xs leading-relaxed text-slate-300">
@@ -285,10 +284,10 @@ export function SettingsView({
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 border-t border-white/10 pt-3.5 text-xs text-slate-300">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden="true" />
+            <div className="flex items-center gap-2.5 border-t border-white/[0.08] pt-3.5 text-xs text-slate-300">
+              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
               <span>
-                You can attach external dubbed audio files (.mp3, .aac, .flac, .opus, .ac3, .dts) directly inside the Player&apos;s <span className="font-mono text-white">Audio &amp; EQ</span> panel with A/V sync offset.
+                Attach external dubbed audio tracks (.mp3, .aac, .flac, .opus, .ac3, .dts) directly inside the Player&apos;s <span className="font-mono text-white">Audio &amp; EQ</span> panel with A/V sync offset.
               </span>
             </div>
           </section>

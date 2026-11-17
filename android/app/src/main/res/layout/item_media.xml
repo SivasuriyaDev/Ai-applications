@@ -80,38 +80,50 @@
             android:textSize="11.5sp" />
     </LinearLayout>
 
-    <!-- File & Folder Edit Actions (Rename / Move / Vault / Delete) -->
+    <!-- File & Folder Edit Actions (Favorite / Rename / Vault / Delete) -->
+    <ImageButton
+        android:id="@+id/btnFavoriteAction"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:background="@drawable/bg_icon_btn"
+        android:contentDescription="Toggle Favorite"
+        android:padding="7dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_star_outline"
+        app:tint="@color/mx_amber" />
+
     <ImageButton
         android:id="@+id/btnEditAction"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="4dp"
         android:background="@drawable/bg_icon_btn"
         android:contentDescription="Edit or rename"
-        android:padding="8dp"
+        android:padding="7dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_edit"
         app:tint="@color/mx_primary_light" />
 
     <ImageButton
         android:id="@+id/btnVaultAction"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
-        android:layout_marginStart="6dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="4dp"
         android:background="@drawable/bg_icon_btn"
         android:contentDescription="Toggle Private Vault"
-        android:padding="8dp"
+        android:padding="7dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_lock"
         app:tint="@color/mx_amber" />
 
     <ImageButton
         android:id="@+id/btnDeleteAction"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
-        android:layout_marginStart="6dp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="4dp"
         android:background="@drawable/bg_icon_btn"
         android:contentDescription="Delete file"
-        android:padding="8dp"
+        android:padding="7dp"
         android:scaleType="centerInside"
         android:src="@drawable/ic_delete"
         app:tint="@color/mx_rose" />

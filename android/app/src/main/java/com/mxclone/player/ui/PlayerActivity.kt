@@ -5,6 +5,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Color
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -97,6 +98,10 @@ class PlayerActivity : AppCompatActivity() {
     private var pointAMs: Long? = null
     private var pointBMs: Long? = null
     private var currentBoostPercent: Int = 100
+    private var currentColorGradeIndex: Int = 0
+    private var resumeAppliedForCurrentUri: Boolean = false
+    private var isHoldBoostActive: Boolean = false
+    private var speedBeforeHold: Float = 1.0f
 
     private val handler = Handler(Looper.getMainLooper())
     private var isSeekingByUser = false
@@ -114,6 +119,18 @@ class PlayerActivity : AppCompatActivity() {
         binding.llBrightnessHud.visibility = View.GONE
         binding.llVolumeHud.visibility = View.GONE
         binding.centerControls.animate().alpha(1f).setDuration(150L).start()
+    }
+
+    private val holdSpeedBoostRunnable = Runnable {
+        val exo = player ?: return@Runnable
+        if (!isLocked && activeDragMode == DragMode.NONE) {
+            isHoldBoostActive = true
+            speedBeforeHold = currentSpeed
+            currentSpeed = 2.0f
+            exo.playbackParameters = PlaybackParameters(2.0f)
+            binding.btnSpeed.text = "2.0x"
+            showHud("2.0x Speed Boost", autoHide = false)
+        }
     }
 
     private val subtitlePickerLauncher = registerForActivityResult(
@@ -332,7 +349,16 @@ class PlayerActivity : AppCompatActivity() {
     private fun reloadMediaWithTracks() {
         val exo = player ?: return
         val uri = mediaUri ?: return
-        val resumePosition = exo.currentPosition.coerceAtLeast(0L)
+        val resumePosition = if (!resumeAppliedForCurrentUri) {
+            resumeAppliedForCurrentUri = true
+            if (AppPreferences.isResumeEnabled(this)) {
+                AppPreferences.getResumePosition(this, uri.toString()).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+        } else {
+            exo.currentPosition.coerceAtLeast(0L)
+        }
 
         val builder = MediaItem.Builder().setUri(uri)
         subtitleUri?.let { sub ->
@@ -408,6 +434,8 @@ class PlayerActivity : AppCompatActivity() {
             Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
         }
 
+        binding.btnColorGrade.setOnClickListener { showColorGradeDialog() }
+        binding.btnBookmark.setOnClickListener { showBookmarksDialog() }
         binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
 
         binding.btnRotate.setOnClickListener {
@@ -590,6 +618,93 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showColorGradeDialog() {
+        val profiles = arrayOf(
+            "Normal (Bypass)",
+            "Cinema Warm (Amber Film)",
+            "Night Comfort (Low Blue Light)",
+            "Silver Noir (Deep Slate)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Cinema Color Grading")
+            .setSingleChoiceItems(profiles, currentColorGradeIndex) { dialog, which ->
+                currentColorGradeIndex = which
+                applyColorGradeOverlay(which)
+                showHud("Look: ${profiles[which].substringBefore(" (")}")
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun applyColorGradeOverlay(index: Int) {
+        when (index) {
+            1 -> {
+                binding.viewColorGradeOverlay.visibility = View.VISIBLE
+                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(38, 245, 158, 11))
+            }
+            2 -> {
+                binding.viewColorGradeOverlay.visibility = View.VISIBLE
+                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(66, 180, 83, 9))
+            }
+            3 -> {
+                binding.viewColorGradeOverlay.visibility = View.VISIBLE
+                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(68, 15, 23, 42))
+            }
+            else -> {
+                binding.viewColorGradeOverlay.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun showBookmarksDialog() {
+        val uriStr = mediaUri?.toString() ?: return
+        val exo = player ?: return
+        val currentMs = exo.currentPosition.coerceAtLeast(0L)
+        val bookmarks = AppPreferences.getBookmarks(this, uriStr)
+
+        if (bookmarks.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Scene Bookmarks")
+                .setMessage("No bookmarks saved yet for this video.\nCurrent position: ${MediaFormatter.formatDuration(currentMs)}")
+                .setPositiveButton("+ Bookmark ${MediaFormatter.formatDuration(currentMs)}") { _, _ ->
+                    AppPreferences.addBookmark(this, uriStr, currentMs, "Scene @ ${MediaFormatter.formatDuration(currentMs)}")
+                    Toast.makeText(this, "Scene bookmark saved", Toast.LENGTH_SHORT).show()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+            return
+        }
+
+        val labels = bookmarks.map {
+            "${MediaFormatter.formatDuration(it.positionMs)} · ${it.label}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Scene Bookmarks (${bookmarks.size})")
+            .setItems(labels) { _, which ->
+                val target = bookmarks[which]
+                exo.seekTo(target.positionMs)
+                showHud("Jumped to ${MediaFormatter.formatDuration(target.positionMs)}")
+            }
+            .setPositiveButton("+ Add ${MediaFormatter.formatDuration(currentMs)}") { _, _ ->
+                AppPreferences.addBookmark(this, uriStr, currentMs, "Scene ${bookmarks.size + 1}")
+                Toast.makeText(this, "Scene bookmark saved", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("Remove One") { _, _ ->
+                AlertDialog.Builder(this)
+                    .setTitle("Remove Bookmark")
+                    .setItems(labels) { _, idx ->
+                        AppPreferences.removeBookmark(this, uriStr, bookmarks[idx].id)
+                        Toast.makeText(this, "Bookmark removed", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(18f)
@@ -649,11 +764,14 @@ class PlayerActivity : AppCompatActivity() {
 
             if (!isLocked) {
                 if (event.pointerCount > 1) {
+                    handler.removeCallbacks(holdSpeedBoostRunnable)
+                    restoreHoldBoostIfNeeded()
                     activeDragMode = DragMode.NONE
                 } else {
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN -> {
                             activeDragMode = DragMode.NONE
+                            isHoldBoostActive = false
                             dragStartX = event.x
                             dragStartY = event.y
                             dragStartBrightness = resolveCurrentBrightness()
@@ -666,6 +784,8 @@ class PlayerActivity : AppCompatActivity() {
                                 curVol.toFloat()
                             }
                             dragStartPositionMs = player?.currentPosition ?: 0L
+                            handler.removeCallbacks(holdSpeedBoostRunnable)
+                            handler.postDelayed(holdSpeedBoostRunnable, 450L)
                         }
 
                         MotionEvent.ACTION_MOVE -> {
@@ -674,7 +794,11 @@ class PlayerActivity : AppCompatActivity() {
                             val dx = event.x - dragStartX
                             val dy = event.y - dragStartY
 
-                            if (activeDragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
+                            if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
+                                handler.removeCallbacks(holdSpeedBoostRunnable)
+                            }
+
+                            if (!isHoldBoostActive && activeDragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
                                 activeDragMode = when {
                                     abs(dx) > abs(dy) * 1.45f -> DragMode.SEEK
                                     dragStartX < width * 0.5f -> DragMode.BRIGHTNESS
@@ -750,6 +874,8 @@ class PlayerActivity : AppCompatActivity() {
                         }
 
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            handler.removeCallbacks(holdSpeedBoostRunnable)
+                            val wasBoost = restoreHoldBoostIfNeeded()
                             if (activeDragMode == DragMode.SEEK) {
                                 val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
                                 val dx = event.x - dragStartX
@@ -763,9 +889,9 @@ class PlayerActivity : AppCompatActivity() {
                                     exo.seekTo(targetMs)
                                 }
                             }
-                            if (activeDragMode != DragMode.NONE) {
+                            if (activeDragMode != DragMode.NONE || wasBoost) {
                                 handler.removeCallbacks(hideHudRunnable)
-                                handler.postDelayed(hideHudRunnable, 750L)
+                                handler.postDelayed(hideHudRunnable, if (wasBoost) 450L else 750L)
                             }
                             activeDragMode = DragMode.NONE
                         }
@@ -778,6 +904,15 @@ class PlayerActivity : AppCompatActivity() {
             }
             true
         }
+    }
+
+    private fun restoreHoldBoostIfNeeded(): Boolean {
+        if (!isHoldBoostActive) return false
+        isHoldBoostActive = false
+        currentSpeed = speedBeforeHold
+        player?.playbackParameters = PlaybackParameters(currentSpeed)
+        binding.btnSpeed.text = "${currentSpeed}x"
+        return true
     }
 
     private fun resolveCurrentBrightness(): Float {
@@ -831,6 +966,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        persistResumePosition()
         setIntent(intent)
         mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
@@ -838,7 +974,28 @@ class PlayerActivity : AppCompatActivity() {
         externalAudioUri = null
         hasAutoRotatedForVideo = false
         userOverrodeOrientation = false
+        resumeAppliedForCurrentUri = false
         reloadMediaWithTracks()
+    }
+
+    private fun persistResumePosition() {
+        val uriStr = mediaUri?.toString() ?: return
+        val exo = player ?: return
+        if (!AppPreferences.isResumeEnabled(this)) return
+        val pos = exo.currentPosition
+        val dur = exo.duration
+        if (dur > 0 && pos >= dur - 3_000L) {
+            AppPreferences.saveResumePosition(this, uriStr, 0L)
+        } else if (pos > 2_000L) {
+            AppPreferences.saveResumePosition(this, uriStr, pos)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(holdSpeedBoostRunnable)
+        restoreHoldBoostIfNeeded()
+        persistResumePosition()
     }
 
     override fun onUserLeaveHint() {
@@ -851,8 +1008,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        persistResumePosition()
         super.onDestroy()
         handler.removeCallbacks(progressRunnable)
+        handler.removeCallbacks(holdSpeedBoostRunnable)
         equalizer?.release()
         loudnessEnhancer?.release()
         player?.release()

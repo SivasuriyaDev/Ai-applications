@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Check, Copy, FileCode2, GitBranch, Smartphone, Terminal } from 'lucide-react';
 
-const WORKFLOW_SNIPPET = `name: Build Android APK
+const WORKFLOW_SNIPPET = `name: Build MX Clone Android APK
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
 
 jobs:
   build-apk:
-    name: Build MX Clone Android APK
+    name: Build Universal ARM Debug & Signed Release APKs
     runs-on: ubuntu-24.04
 
     steps:
@@ -21,53 +21,43 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Configure Android SDK 35
-        run: |
-          SDK_MGR="\${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDK_MGR" --licenses >/dev/null || true
-          "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0"
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.10.2'
       - name: Build Debug & Release APKs
         working-directory: android
-        run: gradle assembleDebug assembleRelease --no-daemon
-      - uses: actions/upload-artifact@v6
-        with:
-          name: mx-clone-debug-apk
-          path: android/build/outputs/apk-artifacts/MXClone-debug.apk`;
+        run: gradle assembleDebug assembleRelease --no-daemon`;
 
-const GRADLE_SNIPPET = `plugins {
-    id("com.android.application")
-    id("org.jetbrains.kotlin.android")
-}
-
-android {
+const GRADLE_SNIPPET = `android {
     namespace = "com.mxclone.player"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.mxclone.player"
-        minSdk = 24
+        applicationId = "com.mxstudio.player"
+        minSdk = 23
         targetSdk = 35
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 }
 
 dependencies {
-    implementation("androidx.media3:media3-exoplayer:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
-    implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
-    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-exoplayer:1.5.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
+    implementation("androidx.media3:media3-exoplayer-dash:1.5.0")
+    implementation("androidx.media3:media3-transformer:1.5.0")
+    implementation("androidx.media3:media3-ui:1.5.0")
 }`;
 
 const ANDROID_FILES = [
   '.github/workflows/build-apk.yml',
-  'android/settings.gradle.kts',
-  'android/build.gradle.kts',
   'android/app/build.gradle.kts',
-  'android/app/src/main/AndroidManifest.xml',
   'android/app/src/main/java/com/mxclone/player/ui/MainActivity.kt',
   'android/app/src/main/java/com/mxclone/player/ui/PlayerActivity.kt',
+  'android/app/src/main/java/com/mxclone/player/ui/DownloaderActivity.kt',
   'android/app/src/main/java/com/mxclone/player/data/MediaScanner.kt',
+  'android/app/src/main/java/com/mxclone/player/data/AppPreferences.kt',
+  'android/app/src/main/java/com/mxclone/player/data/VideoDownloader.kt',
 ];
 
 export function ApkBuildPanel() {
@@ -89,54 +79,53 @@ export function ApkBuildPanel() {
   return (
     <div className="space-y-5">
       <section className="glass-panel rounded-2xl">
-        <div className="flex flex-col gap-4 border-b border-white/10 p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+        <div className="flex flex-col gap-4 border-b border-white/[0.08] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-lg font-bold text-white">
-              Native Android APK + GitHub Actions Auto-Build
+              Native Android APK &amp; CI Build Pipeline
             </h2>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-300 sm:text-sm">
-              A complete native Kotlin + Jetpack Media3 (ExoPlayer) Android project is included in{' '}
-              <span className="font-mono text-cyan-200">android/</span> along with an automated
-              GitHub Actions workflow at{' '}
-              <span className="font-mono text-cyan-200">.github/workflows/build-apk.yml</span>.
+              Complete Kotlin + Jetpack Media3 1.5.0 native project in{' '}
+              <span className="font-mono text-amber-300">android/</span> paired with automated
+              Universal ARM builds in{' '}
+              <span className="font-mono text-amber-300">.github/workflows/build-apk.yml</span>.
             </p>
           </div>
           <div className="flex items-center gap-3 text-xs text-slate-200 shrink-0">
-            <span className="inline-flex items-center gap-1.5 font-mono">
-              <Smartphone className="h-4 w-4 text-cyan-300" aria-hidden="true" />
-              Min SDK 24 · Target SDK 35
+            <span className="inline-flex items-center gap-1.5 font-mono text-cyan-300">
+              <Smartphone className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              Min SDK 23 · Target SDK 35
             </span>
           </div>
         </div>
 
-        <div className="grid divide-y divide-white/10 md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="grid divide-y divide-white/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
           <div className="p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
+            <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
               <GitBranch className="h-4 w-4" aria-hidden="true" />
               01. Push to GitHub
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Push this repository to your GitHub <span className="font-mono text-white">main</span> branch or trigger{' '}
-              <span className="font-mono text-white">Build Android APK</span> manually under the Actions tab.
+              Push updates to <span className="font-mono text-white">main</span> or trigger{' '}
+              <span className="font-mono text-white">Build MX Clone Android APK</span> from Actions.
             </p>
           </div>
           <div className="p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold text-violet-300">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
               <Terminal className="h-4 w-4" aria-hidden="true" />
-              02. Automated Gradle Build
+              02. Gradle &amp; Media3 Build
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              GitHub Actions provisions JDK 17, Android SDK 35, and Gradle 8.10.2, then compiles{' '}
-              <span className="font-mono text-white">MXClone-debug.apk</span> and release APKs automatically.
+              Provisions JDK 17, Android SDK 35, and Gradle 8.10.2 to compile universal ARM64/ARMv7 debug and signed release APKs.
             </p>
           </div>
           <div className="p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-300">
               <FileCode2 className="h-4 w-4" aria-hidden="true" />
-              03. Download APK Artifact
+              03. Install Release APK
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Download <span className="font-mono text-white">mx-clone-debug-apk</span> directly from the workflow run artifacts (or GitHub Releases on <span className="font-mono text-white">v*</span> tags) and install on Android.
+              Grab signed APKs from workflow artifacts with Media3 Transformer downloader, Scene Bookmarks, Favorites, and Color Profiles.
             </p>
           </div>
         </div>
@@ -145,12 +134,12 @@ export function ApkBuildPanel() {
       <div className="grid gap-5 lg:grid-cols-12">
         <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-5">
           <h3 className="font-display text-sm font-semibold text-white">
-            Included Android &amp; CI Files
+            Included Android &amp; CI Source Files
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-300">
-            Native Media3 ExoPlayer with gesture brightness/volume/seek, Equalizer, LoudnessEnhancer, `.srt`/`.vtt` picker, Kids/Screen Lock, PiP, and PIN Vault.
+            Native Media3 ExoPlayer with 2.0x Hold Speed Boost, Scene Bookmarks, Color Profiles, Favorites, Equalizer, 200% Boost, Kids Lock, PiP, and PIN Vault.
           </p>
-          <ul className="mt-4 divide-y divide-white/10">
+          <ul className="mt-4 divide-y divide-white/[0.08]">
             {ANDROID_FILES.map((filePath) => (
               <li
                 key={filePath}
@@ -164,13 +153,13 @@ export function ApkBuildPanel() {
 
         <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/30 p-1">
+            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/40 p-1">
               <button
                 type="button"
                 onClick={() => setSelectedSnippet('workflow')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   selectedSnippet === 'workflow'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
+                    ? 'bg-amber-400 text-slate-950'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -179,9 +168,9 @@ export function ApkBuildPanel() {
               <button
                 type="button"
                 onClick={() => setSelectedSnippet('gradle')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   selectedSnippet === 'gradle'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white'
+                    ? 'bg-amber-400 text-slate-950'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -192,11 +181,11 @@ export function ApkBuildPanel() {
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.07] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.14] cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.12] cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="h-3.5 w-3.5 text-emerald-300" aria-hidden="true" />
+                  <Check className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
                   Copied
                 </>
               ) : (
@@ -208,7 +197,7 @@ export function ApkBuildPanel() {
             </button>
           </div>
 
-          <pre className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10 bg-black/40 p-4 font-mono text-xs leading-relaxed text-slate-200">
+          <pre className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10 bg-[#050609] p-4 font-mono text-xs leading-relaxed text-slate-200">
             <code>{activeText}</code>
           </pre>
         </section>

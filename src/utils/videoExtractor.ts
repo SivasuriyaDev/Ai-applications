@@ -8,6 +8,7 @@ export interface ExtractedVideoStream {
   kind: ExtractedStreamKind;
   qualityLabel: string;
   referer?: string;
+  audioTrackUrl?: string;
   sizeBytes?: number;
   isDirectDownload: boolean;
 }
@@ -81,9 +82,17 @@ export function parseDownloaderInput(rawInput: string): {
 
 export function decodeHtmlEntities(value: string): string {
   return value
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const cp = parseInt(hex, 16);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const cp = parseInt(dec, 10);
+      return Number.isFinite(cp) ? String.fromCodePoint(cp) : _;
+    })
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/\\\//g, '/')
@@ -96,6 +105,7 @@ export function inferStreamFormat(
   mimeType = ''
 ): { kind: ExtractedStreamKind; formatLabel: string; isDirectDownload: boolean } {
   const cleanUrl = url.split('?')[0].split('#')[0].toLowerCase();
+  const fullLower = url.toLowerCase();
   const mime = mimeType.toLowerCase();
 
   if (cleanUrl.endsWith('.m3u8') || mime.includes('mpegurl') || mime.includes('m3u8')) {
@@ -104,7 +114,12 @@ export function inferStreamFormat(
   if (cleanUrl.endsWith('.mpd') || mime.includes('dash+xml')) {
     return { kind: 'dash', formatLabel: 'DASH -> MP4 (FFmpeg)', isDirectDownload: true };
   }
-  if (cleanUrl.endsWith('.webm') || mime.includes('video/webm')) {
+  if (
+    cleanUrl.endsWith('.webm') ||
+    mime.includes('video/webm') ||
+    fullLower.includes('mime=video%2fwebm') ||
+    fullLower.includes('mime=video/webm')
+  ) {
     return { kind: 'webm', formatLabel: 'WEBM', isDirectDownload: true };
   }
   if (cleanUrl.endsWith('.mkv') || mime.includes('matroska')) {
@@ -119,7 +134,9 @@ export function inferStreamFormat(
     cleanUrl.endsWith('.ogg') ||
     cleanUrl.endsWith('.wav') ||
     cleanUrl.endsWith('.wma') ||
-    mime.startsWith('audio/')
+    mime.startsWith('audio/') ||
+    fullLower.includes('mime=audio%2f') ||
+    fullLower.includes('mime=audio/')
   ) {
     return { kind: 'audio', formatLabel: 'AUDIO', isDirectDownload: true };
   }
@@ -133,7 +150,9 @@ export function inferStreamFormat(
     cleanUrl.endsWith('.flv') ||
     cleanUrl.endsWith('.wmv') ||
     cleanUrl.endsWith('.3gp') ||
-    mime.startsWith('video/')
+    mime.startsWith('video/') ||
+    fullLower.includes('mime=video%2fmp4') ||
+    fullLower.includes('mime=video/mp4')
   ) {
     return { kind: 'mp4', formatLabel: 'MP4', isDirectDownload: true };
   }
@@ -288,4 +307,214 @@ export function extractMediaFromHtml(html: string, baseUrl: string): {
     embedUrls: Array.from(embedSet),
     streams,
   };
+}
+
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'youtu.be' || host.endsWith('.youtu.be')) {
+      const id = parsed.pathname.split('/').filter(Boolean)[0];
+      return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+    }
+    if (host.includes('youtube.com') || host.includes('youtube-nocookie.com')) {
+      const vParam = parsed.searchParams.get('v');
+      if (vParam && /^[A-Za-z0-9_-]{11}$/.test(vParam)) return vParam;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      const markerIdx = parts.findIndex((p) => p === 'shorts' || p === 'embed' || p === 'live' || p === 'v');
+      if (markerIdx >= 0 && parts[markerIdx + 1] && /^[A-Za-z0-9_-]{11}$/.test(parts[markerIdx + 1])) {
+        return parts[markerIdx + 1];
+      }
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
+
+export function extractTwitterStatusInfo(rawUrl: string): { user: string; id: string } | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host.includes('twitter.com') ||
+      host === 'x.com' ||
+      host.endsWith('.x.com') ||
+      host.includes('fxtwitter.com') ||
+      host.includes('vxtwitter.com')
+    ) {
+      const match = parsed.pathname.match(/^\/(?:([^/]+)\/)?(?:status|statuses)\/(\d{8,25})/);
+      if (match?.[2]) {
+        return { user: match[1] || 'i', id: match[2] };
+      }
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
+
+export function extractInstagramShortcode(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('instagram.com') || host.includes('instagr.am')) {
+      const match = parsed.pathname.match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]{5,30})/);
+      return match?.[1] ?? null;
+    }
+  } catch {
+    // Ignore parse errors
+  }
+  return null;
+}
+
+export function isFacebookVideoUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl.trim()).hostname.toLowerCase();
+    return host.includes('facebook.com') || host === 'fb.watch' || host.endsWith('.fb.watch') || host === 'fb.com';
+  } catch {
+    return false;
+  }
+}
+
+export function decodeJsonEscapedUrl(raw: string): string | null {
+  try {
+    const parsed = JSON.parse(`"${raw.replace(/"/g, '\\"')}"`) as string;
+    const cleaned = decodeHtmlEntities(parsed).trim();
+    return isSafeExternalHttpUrl(cleaned) ? cleaned : null;
+  } catch {
+    const fallback = decodeHtmlEntities(
+      raw.replace(/\\\//g, '/').replace(/\\u0026/gi, '&').replace(/\\u0025/gi, '%')
+    ).trim();
+    return isSafeExternalHttpUrl(fallback) ? fallback : null;
+  }
+}
+
+export function extractFacebookMediaFromHtml(
+  html: string,
+  baseUrl: string
+): { pageTitle: string; streams: ExtractedVideoStream[] } {
+  const ogTitle =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
+    'Facebook Video';
+  const pageTitle = decodeHtmlEntities(ogTitle.replace(/\s*\|\s*Facebook$/i, '').trim()) || 'Facebook Video';
+
+  const streams: ExtractedVideoStream[] = [];
+  const seen = new Set<string>();
+
+  const pushFb = (rawValue: string, qualityLabel: string) => {
+    const decoded = decodeJsonEscapedUrl(rawValue);
+    if (!decoded || seen.has(decoded)) return;
+    seen.add(decoded);
+    streams.push({
+      id: `fb-${streams.length + 1}`,
+      url: decoded,
+      title: pageTitle,
+      formatLabel: 'MP4',
+      kind: 'mp4',
+      qualityLabel,
+      referer: baseUrl,
+      isDirectDownload: true,
+    });
+  };
+
+  const hdKeys = ['playable_url_quality_hd', 'browser_native_hd_url', 'hd_src_no_ratelimit', 'hd_src'];
+  for (const key of hdKeys) {
+    const re = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      if (m[1]) pushFb(m[1], '1080p / HD');
+    }
+  }
+
+  const sdKeys = ['playable_url', 'browser_native_sd_url', 'sd_src_no_ratelimit', 'sd_src'];
+  for (const key of sdKeys) {
+    const re = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      if (m[1]) pushFb(m[1], 'SD');
+    }
+  }
+
+  // Fallback to BaseURL inside Facebook DASH manifest JSON
+  const dashBaseRegex = /<BaseURL>([^<]+)<\/BaseURL>/gi;
+  let dashMatch: RegExpExecArray | null;
+  while ((dashMatch = dashBaseRegex.exec(html.replace(/\\\//g, '/').replace(/\\u003C/gi, '<').replace(/\\u003E/gi, '>'))) !== null) {
+    if (dashMatch[1]) {
+      const cleaned = decodeHtmlEntities(dashMatch[1].trim());
+      if (isSafeExternalHttpUrl(cleaned) && !seen.has(cleaned)) {
+        seen.add(cleaned);
+        const fmt = inferStreamFormat(cleaned);
+        streams.push({
+          id: `fb-${streams.length + 1}`,
+          url: cleaned,
+          title: pageTitle,
+          formatLabel: fmt.formatLabel,
+          kind: fmt.kind,
+          qualityLabel: inferQualityFromUrl(cleaned),
+          referer: baseUrl,
+          isDirectDownload: true,
+        });
+      }
+    }
+  }
+
+  return { pageTitle, streams };
+}
+
+export function extractInstagramMediaFromHtml(
+  html: string,
+  baseUrl: string
+): { pageTitle: string; streams: ExtractedVideoStream[] } {
+  const ogTitle =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
+    html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] ||
+    'Instagram Video';
+  const pageTitle = decodeHtmlEntities(ogTitle.trim()) || 'Instagram Video';
+
+  const streams: ExtractedVideoStream[] = [];
+  const seen = new Set<string>();
+
+  const pushIg = (rawValue: string, qualityLabel = 'HD Reel') => {
+    const decoded = decodeJsonEscapedUrl(rawValue);
+    if (!decoded || seen.has(decoded)) return;
+    if (!decoded.includes('.mp4') && !decoded.includes('cdninstagram') && !decoded.includes('fbcdn')) return;
+    seen.add(decoded);
+    streams.push({
+      id: `ig-${streams.length + 1}`,
+      url: decoded,
+      title: pageTitle,
+      formatLabel: 'MP4',
+      kind: 'mp4',
+      qualityLabel,
+      referer: baseUrl,
+      isDirectDownload: true,
+    });
+  };
+
+  for (const key of ['video_url', 'playback_url', 'contentUrl']) {
+    const re = new RegExp(`"${key}"\\s*:\\s*"([^"]+)"`, 'gi');
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) !== null) {
+      if (m[1]) pushIg(m[1], 'Original HD');
+    }
+  }
+
+  // video_versions arrays: [{"type":101,"width":1080,"height":1920,"url":"https:\/\/..."}]
+  const versionRegex = /"width"\s*:\s*(\d+)\s*,\s*"height"\s*:\s*(\d+)[^}]*?"url"\s*:\s*"([^"]+)"/gi;
+  let vm: RegExpExecArray | null;
+  while ((vm = versionRegex.exec(html)) !== null) {
+    if (vm[3]) pushIg(vm[3], `${vm[1]}x${vm[2]}`);
+  }
+
+  // Fallback raw unescaped .mp4 URLs from CDN
+  const unescaped = html.replace(/\\\//g, '/').replace(/\\u0026/gi, '&');
+  const mp4Regex = /https?:\/\/[^\s"'<>\\`]+?\.mp4(?:\?[^\s"'<>\\`]*)?/gi;
+  let mm: RegExpExecArray | null;
+  while ((mm = mp4Regex.exec(unescaped)) !== null) {
+    if (mm[0]) pushIg(mm[0], inferQualityFromUrl(mm[0]));
+  }
+
+  return { pageTitle, streams };
 }
