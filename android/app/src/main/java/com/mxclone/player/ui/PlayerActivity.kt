@@ -1,11 +1,9 @@
 package com.mxclone.player.ui
 
-import android.annotation.SuppressLint
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
-import android.graphics.Color
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -14,7 +12,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import android.util.Rational
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -24,8 +21,6 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
@@ -91,47 +86,12 @@ class PlayerActivity : AppCompatActivity() {
     private var isLocked: Boolean = false
     private var controlsVisible: Boolean = true
 
-    private enum class DragMode {
-        NONE, SEEK, BRIGHTNESS, VOLUME
-    }
-
     private var pointAMs: Long? = null
     private var pointBMs: Long? = null
     private var currentBoostPercent: Int = 100
-    private var currentColorGradeIndex: Int = 0
-    private var resumeAppliedForCurrentUri: Boolean = false
-    private var isHoldBoostActive: Boolean = false
-    private var speedBeforeHold: Float = 1.0f
 
     private val handler = Handler(Looper.getMainLooper())
     private var isSeekingByUser = false
-    private var activeDragMode = DragMode.NONE
-    private var dragStartX = 0f
-    private var dragStartY = 0f
-    private var dragStartBrightness = 0.5f
-    private var dragStartVolumeFloat = 0f
-    private var dragStartPositionMs = 0L
-    private var lastAppliedStreamVolume = -1
-    private var lastSeekPreviewMs = 0L
-
-    private val hideHudRunnable = Runnable {
-        binding.tvGestureHud.visibility = View.GONE
-        binding.llBrightnessHud.visibility = View.GONE
-        binding.llVolumeHud.visibility = View.GONE
-        binding.centerControls.animate().alpha(1f).setDuration(150L).start()
-    }
-
-    private val holdSpeedBoostRunnable = Runnable {
-        val exo = player ?: return@Runnable
-        if (!isLocked && activeDragMode == DragMode.NONE) {
-            isHoldBoostActive = true
-            speedBeforeHold = currentSpeed
-            currentSpeed = 2.0f
-            exo.playbackParameters = PlaybackParameters(2.0f)
-            binding.btnSpeed.text = "2.0x"
-            showHud("2.0x Speed Boost", autoHide = false)
-        }
-    }
 
     private val subtitlePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -349,16 +309,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun reloadMediaWithTracks() {
         val exo = player ?: return
         val uri = mediaUri ?: return
-        val resumePosition = if (!resumeAppliedForCurrentUri) {
-            resumeAppliedForCurrentUri = true
-            if (AppPreferences.isResumeEnabled(this)) {
-                AppPreferences.getResumePosition(this, uri.toString()).coerceAtLeast(0L)
-            } else {
-                0L
-            }
-        } else {
-            exo.currentPosition.coerceAtLeast(0L)
-        }
+        val resumePosition = exo.currentPosition.coerceAtLeast(0L)
 
         val builder = MediaItem.Builder().setUri(uri)
         subtitleUri?.let { sub ->
@@ -434,8 +385,6 @@ class PlayerActivity : AppCompatActivity() {
             Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
         }
 
-        binding.btnColorGrade.setOnClickListener { showColorGradeDialog() }
-        binding.btnBookmark.setOnClickListener { showBookmarksDialog() }
         binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
 
         binding.btnRotate.setOnClickListener {
@@ -618,98 +567,48 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showColorGradeDialog() {
-        val profiles = arrayOf(
-            "Normal (Bypass)",
-            "Cinema Warm (Amber Film)",
-            "Night Comfort (Low Blue Light)",
-            "Silver Noir (Deep Slate)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Cinema Color Grading")
-            .setSingleChoiceItems(profiles, currentColorGradeIndex) { dialog, which ->
-                currentColorGradeIndex = which
-                applyColorGradeOverlay(which)
-                showHud("Look: ${profiles[which].substringBefore(" (")}")
-                dialog.dismiss()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+    private enum class GestureAxis {
+        NONE, SEEK, BRIGHTNESS, VOLUME
     }
 
-    private fun applyColorGradeOverlay(index: Int) {
-        when (index) {
-            1 -> {
-                binding.viewColorGradeOverlay.visibility = View.VISIBLE
-                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(38, 245, 158, 11))
-            }
-            2 -> {
-                binding.viewColorGradeOverlay.visibility = View.VISIBLE
-                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(66, 180, 83, 9))
-            }
-            3 -> {
-                binding.viewColorGradeOverlay.visibility = View.VISIBLE
-                binding.viewColorGradeOverlay.setBackgroundColor(Color.argb(68, 15, 23, 42))
-            }
-            else -> {
-                binding.viewColorGradeOverlay.visibility = View.GONE
-            }
-        }
+    private val hudHideRunnable = Runnable {
+        binding.tvGestureHud.visibility = View.GONE
     }
 
-    private fun showBookmarksDialog() {
-        val uriStr = mediaUri?.toString() ?: return
-        val exo = player ?: return
-        val currentMs = exo.currentPosition.coerceAtLeast(0L)
-        val bookmarks = AppPreferences.getBookmarks(this, uriStr)
-
-        if (bookmarks.isEmpty()) {
-            AlertDialog.Builder(this)
-                .setTitle("Scene Bookmarks")
-                .setMessage("No bookmarks saved yet for this video.\nCurrent position: ${MediaFormatter.formatDuration(currentMs)}")
-                .setPositiveButton("+ Bookmark ${MediaFormatter.formatDuration(currentMs)}") { _, _ ->
-                    AppPreferences.addBookmark(this, uriStr, currentMs, "Scene @ ${MediaFormatter.formatDuration(currentMs)}")
-                    Toast.makeText(this, "Scene bookmark saved", Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Close", null)
-                .show()
-            return
-        }
-
-        val labels = bookmarks.map {
-            "${MediaFormatter.formatDuration(it.timeMs)} · ${it.label}"
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("Scene Bookmarks (${bookmarks.size})")
-            .setItems(labels) { _, which ->
-                val target = bookmarks[which]
-                exo.seekTo(target.timeMs)
-                showHud("Jumped to ${MediaFormatter.formatDuration(target.timeMs)}")
-            }
-            .setPositiveButton("+ Add ${MediaFormatter.formatDuration(currentMs)}") { _, _ ->
-                AppPreferences.addBookmark(this, uriStr, currentMs, "Scene ${bookmarks.size + 1}")
-                Toast.makeText(this, "Scene bookmark saved", Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton("Remove One") { _, _ ->
-                AlertDialog.Builder(this)
-                    .setTitle("Remove Bookmark")
-                    .setItems(labels) { _, idx ->
-                        AppPreferences.removeBookmark(this, uriStr, idx)
-                        Toast.makeText(this, "Bookmark removed", Toast.LENGTH_SHORT).show()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    @SuppressLint("ClickableViewAccessibility")
     private fun setupTouchGestures() {
-        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat().coerceAtLeast(18f)
+        val touchSlop = ViewConfiguration.get(this).scaledTouchSlop.toFloat()
+        val edgeGuardPx = (24f * resources.displayMetrics.density)
+        var activeAxis = GestureAxis.NONE
+        var startBrightness = 0.5f
+        var startVirtualVolume = 0.5f
+        var seekOriginPosMs = 0L
+        var accumX = 0f
+        var accumY = 0f
+        var gestureIgnoredEdge = false
 
         val gestureDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean {
+                activeAxis = GestureAxis.NONE
+                accumX = 0f
+                accumY = 0f
+                val height = binding.playerRoot.height.coerceAtLeast(1)
+                gestureIgnoredEdge = e.y < edgeGuardPx || e.y > (height - edgeGuardPx)
+
+                val lp = window.attributes
+                startBrightness = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness.coerceIn(0.01f, 1.0f)
+
+                val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val curSysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                val baseFraction = curSysVol.toFloat() / maxSysVol.toFloat()
+                startVirtualVolume = if (currentBoostPercent > 100) {
+                    (currentBoostPercent / 100f).coerceIn(1f, 2f)
+                } else {
+                    baseFraction.coerceIn(0f, 1f)
+                }
+                seekOriginPosMs = player?.currentPosition ?: 0L
+                return true
+            }
+
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (!isLocked) {
                     controlsVisible = !controlsVisible
@@ -742,6 +641,84 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 return true
             }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+                if (isLocked || gestureIgnoredEdge || e1 == null) return false
+                val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
+                val height = binding.playerRoot.height.coerceAtLeast(1).toFloat()
+
+                accumX += -distanceX
+                accumY += distanceY // positive when dragging UP
+
+                if (activeAxis == GestureAxis.NONE) {
+                    val totalDx = e2.x - e1.x
+                    val totalDy = e1.y - e2.y
+                    if (abs(totalDx) < touchSlop && abs(totalDy) < touchSlop) {
+                        return false
+                    }
+                    activeAxis = when {
+                        abs(totalDx) > abs(totalDy) * 1.35f -> GestureAxis.SEEK
+                        e1.x < width * 0.5f -> GestureAxis.BRIGHTNESS
+                        else -> GestureAxis.VOLUME
+                    }
+                }
+
+                val effectiveVertSpan = (height * 0.68f).coerceAtLeast(240f)
+                when (activeAxis) {
+                    GestureAxis.SEEK -> {
+                        val exo = player ?: return true
+                        val dur = exo.duration.coerceAtLeast(0L)
+                        val scrubSpanMs = minOf(maxOf(30_000f, dur * 0.45f), 150_000f)
+                        val target = (seekOriginPosMs + ((e2.x - e1.x) / width) * scrubSpanMs).toLong().coerceIn(0L, dur)
+                        exo.seekTo(target)
+                        showHud(MediaFormatter.formatDuration(target))
+                    }
+                    GestureAxis.BRIGHTNESS -> {
+                        val deltaB = (e1.y - e2.y) / effectiveVertSpan
+                        val updated = (startBrightness + deltaB).coerceIn(0.01f, 1.0f)
+                        val lp = window.attributes
+                        lp.screenBrightness = updated
+                        window.attributes = lp
+                        showHud("Brightness ${(updated * 100f).roundToInt()}%")
+                    }
+                    GestureAxis.VOLUME -> {
+                        val maxBoostFrac = if (decoderMode == "HW") 1.0f else 2.0f
+                        val deltaFrac = ((e1.y - e2.y) / effectiveVertSpan) * maxBoostFrac
+                        val targetFrac = (startVirtualVolume + deltaFrac).coerceIn(0f, maxBoostFrac)
+
+                        val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        val targetSysStep = (targetFrac.coerceIn(0f, 1f) * maxSysVol).roundToInt().coerceIn(0, maxSysVol)
+                        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetSysStep) {
+                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetSysStep, 0)
+                        }
+
+                        val pct = (targetFrac * 100f).roundToInt()
+                        if (targetFrac > 1.0f) {
+                            currentBoostPercent = pct.coerceIn(100, 200)
+                            loudnessEnhancer?.apply {
+                                val gainMb = (currentBoostPercent - 100) * 18
+                                setTargetGain(gainMb)
+                                enabled = true
+                            }
+                            showHud("Boost $pct%")
+                        } else {
+                            currentBoostPercent = 100
+                            loudnessEnhancer?.apply {
+                                setTargetGain(0)
+                                enabled = false
+                            }
+                            showHud("Volume $pct%")
+                        }
+                    }
+                    GestureAxis.NONE -> {}
+                }
+                return true
+            }
         })
 
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -761,212 +738,26 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.setOnTouchListener { v, event ->
             scaleDetector.onTouchEvent(event)
             gestureDetector.onTouchEvent(event)
-
-            if (!isLocked) {
-                if (event.pointerCount > 1) {
-                    handler.removeCallbacks(holdSpeedBoostRunnable)
-                    restoreHoldBoostIfNeeded()
-                    activeDragMode = DragMode.NONE
-                } else {
-                    when (event.actionMasked) {
-                        MotionEvent.ACTION_DOWN -> {
-                            activeDragMode = DragMode.NONE
-                            isHoldBoostActive = false
-                            dragStartX = event.x
-                            dragStartY = event.y
-                            dragStartBrightness = resolveCurrentBrightness()
-                            val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                            lastAppliedStreamVolume = curVol
-                            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                            dragStartVolumeFloat = if (decoderMode != "HW" && curVol >= maxVol && currentBoostPercent > 100) {
-                                maxVol * (currentBoostPercent / 100f)
-                            } else {
-                                curVol.toFloat()
-                            }
-                            dragStartPositionMs = player?.currentPosition ?: 0L
-                            handler.removeCallbacks(holdSpeedBoostRunnable)
-                            handler.postDelayed(holdSpeedBoostRunnable, 450L)
-                        }
-
-                        MotionEvent.ACTION_MOVE -> {
-                            val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
-                            val height = binding.playerRoot.height.coerceAtLeast(1).toFloat()
-                            val dx = event.x - dragStartX
-                            val dy = event.y - dragStartY
-
-                            if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                                handler.removeCallbacks(holdSpeedBoostRunnable)
-                            }
-
-                            if (!isHoldBoostActive && activeDragMode == DragMode.NONE && (abs(dx) > touchSlop || abs(dy) > touchSlop)) {
-                                activeDragMode = when {
-                                    abs(dx) > abs(dy) * 1.45f -> DragMode.SEEK
-                                    dragStartX < width * 0.5f -> DragMode.BRIGHTNESS
-                                    else -> DragMode.VOLUME
-                                }
-                                handler.removeCallbacks(hideHudRunnable)
-                                if (controlsVisible) {
-                                    binding.centerControls.alpha = 0.2f
-                                }
-                            }
-
-                            when (activeDragMode) {
-                                DragMode.BRIGHTNESS -> {
-                                    val span = max(220f, height * 0.78f)
-                                    val updated = (dragStartBrightness - dy / span).coerceIn(0.02f, 1.0f)
-                                    val lp = window.attributes
-                                    lp.screenBrightness = updated
-                                    window.attributes = lp
-                                    showBrightnessHud((updated * 100f).roundToInt())
-                                }
-
-                                DragMode.VOLUME -> {
-                                    val maxStreamVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val allowBoost = decoderMode != "HW"
-                                    val maxTargetFloat = if (allowBoost) maxStreamVol * 2f else maxStreamVol.toFloat()
-                                    val span = max(220f, height * 0.78f)
-                                    val deltaUnits = (-dy / span) * maxTargetFloat
-                                    val targetFloat = (dragStartVolumeFloat + deltaUnits).coerceIn(0f, maxTargetFloat)
-
-                                    val clampedStreamVol = targetFloat.roundToInt().coerceIn(0, maxStreamVol)
-                                    if (clampedStreamVol != lastAppliedStreamVolume) {
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, clampedStreamVol, 0)
-                                        lastAppliedStreamVolume = clampedStreamVol
-                                    }
-
-                                    val displayPct = ((targetFloat / maxStreamVol) * 100f).roundToInt()
-                                        .coerceIn(0, if (allowBoost) 200 else 100)
-                                    if (allowBoost) {
-                                        currentBoostPercent = displayPct.coerceAtLeast(100)
-                                        loudnessEnhancer?.apply {
-                                            val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * 18
-                                            setTargetGain(gainMb)
-                                            enabled = currentBoostPercent > 100
-                                        }
-                                    }
-                                    showVolumeHud(displayPct, if (allowBoost) 200 else 100)
-                                }
-
-                                DragMode.SEEK -> {
-                                    val exo = player
-                                    if (exo != null && exo.duration > 0) {
-                                        val dur = exo.duration
-                                        val seekWindow = min(90_000f, max(25_000f, dur * 0.35f))
-                                        val targetMs = (dragStartPositionMs + (dx / width) * seekWindow)
-                                            .toLong()
-                                            .coerceIn(0L, dur)
-                                        val now = System.currentTimeMillis()
-                                        if (now - lastSeekPreviewMs > 110L) {
-                                            exo.seekTo(targetMs)
-                                            lastSeekPreviewMs = now
-                                        }
-                                        val deltaSec = ((targetMs - dragStartPositionMs) / 1000L).toInt()
-                                        val sign = if (deltaSec >= 0) "+" else "-"
-                                        showHud(
-                                            "${MediaFormatter.formatDuration(targetMs)} ($sign${abs(deltaSec)}s)",
-                                            autoHide = false
-                                        )
-                                    }
-                                }
-
-                                DragMode.NONE -> Unit
-                            }
-                        }
-
-                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                            handler.removeCallbacks(holdSpeedBoostRunnable)
-                            val wasBoost = restoreHoldBoostIfNeeded()
-                            if (activeDragMode == DragMode.SEEK) {
-                                val width = binding.playerRoot.width.coerceAtLeast(1).toFloat()
-                                val dx = event.x - dragStartX
-                                val exo = player
-                                if (exo != null && exo.duration > 0) {
-                                    val dur = exo.duration
-                                    val seekWindow = min(90_000f, max(25_000f, dur * 0.35f))
-                                    val targetMs = (dragStartPositionMs + (dx / width) * seekWindow)
-                                        .toLong()
-                                        .coerceIn(0L, dur)
-                                    exo.seekTo(targetMs)
-                                }
-                            }
-                            if (activeDragMode != DragMode.NONE || wasBoost) {
-                                handler.removeCallbacks(hideHudRunnable)
-                                handler.postDelayed(hideHudRunnable, if (wasBoost) 450L else 750L)
-                            }
-                            activeDragMode = DragMode.NONE
-                        }
-                    }
-                }
-            }
-
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 v.performClick()
+            }
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                activeAxis = GestureAxis.NONE
+                handler.removeCallbacks(hudHideRunnable)
+                handler.postDelayed(hudHideRunnable, 750L)
             }
             true
         }
     }
 
-    private fun restoreHoldBoostIfNeeded(): Boolean {
-        if (!isHoldBoostActive) return false
-        isHoldBoostActive = false
-        currentSpeed = speedBeforeHold
-        player?.playbackParameters = PlaybackParameters(currentSpeed)
-        binding.btnSpeed.text = "${currentSpeed}x"
-        return true
-    }
-
-    private fun resolveCurrentBrightness(): Float {
-        val current = window.attributes.screenBrightness
-        if (current in 0.01f..1.0f) return current
-        return try {
-            val sysVal = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-            (sysVal / 255f).coerceIn(0.05f, 1.0f)
-        } catch (_: Exception) {
-            0.5f
-        }
-    }
-
-    private fun showBrightnessHud(percent: Int) {
-        handler.removeCallbacks(hideHudRunnable)
-        binding.llVolumeHud.visibility = View.GONE
-        binding.tvGestureHud.visibility = View.GONE
-        binding.llBrightnessHud.visibility = View.VISIBLE
-        binding.tvBrightnessPct.text = "$percent%"
-        val trackHeight = binding.brightnessTrack.height.takeIf { it > 0 }
-            ?: (96 * resources.displayMetrics.density).toInt()
-        val fillLp = binding.viewBrightnessFill.layoutParams
-        fillLp.height = ((percent.coerceIn(2, 100) / 100f) * trackHeight).toInt().coerceAtLeast(4)
-        binding.viewBrightnessFill.layoutParams = fillLp
-    }
-
-    private fun showVolumeHud(percent: Int, maxPercent: Int) {
-        handler.removeCallbacks(hideHudRunnable)
-        binding.llBrightnessHud.visibility = View.GONE
-        binding.tvGestureHud.visibility = View.GONE
-        binding.llVolumeHud.visibility = View.VISIBLE
-        binding.tvVolumePct.text = "$percent%"
-        val trackHeight = binding.volumeTrack.height.takeIf { it > 0 }
-            ?: (96 * resources.displayMetrics.density).toInt()
-        val ratio = (percent.toFloat() / maxPercent.coerceAtLeast(100)).coerceIn(0f, 1f)
-        val fillLp = binding.viewVolumeFill.layoutParams
-        fillLp.height = (ratio * trackHeight).toInt().coerceAtLeast(4)
-        binding.viewVolumeFill.layoutParams = fillLp
-    }
-
-    private fun showHud(text: String, autoHide: Boolean = true) {
-        handler.removeCallbacks(hideHudRunnable)
-        binding.llBrightnessHud.visibility = View.GONE
-        binding.llVolumeHud.visibility = View.GONE
+    private fun showHud(text: String) {
+        handler.removeCallbacks(hudHideRunnable)
         binding.tvGestureHud.text = text
         binding.tvGestureHud.visibility = View.VISIBLE
-        if (autoHide) {
-            handler.postDelayed(hideHudRunnable, 850L)
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        persistResumePosition()
         setIntent(intent)
         mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
         mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
@@ -974,28 +765,7 @@ class PlayerActivity : AppCompatActivity() {
         externalAudioUri = null
         hasAutoRotatedForVideo = false
         userOverrodeOrientation = false
-        resumeAppliedForCurrentUri = false
         reloadMediaWithTracks()
-    }
-
-    private fun persistResumePosition() {
-        val uriStr = mediaUri?.toString() ?: return
-        val exo = player ?: return
-        if (!AppPreferences.isResumeEnabled(this)) return
-        val pos = exo.currentPosition
-        val dur = exo.duration
-        if (dur > 0 && pos >= dur - 3_000L) {
-            AppPreferences.saveResumePosition(this, uriStr, 0L)
-        } else if (pos > 2_000L) {
-            AppPreferences.saveResumePosition(this, uriStr, pos)
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        handler.removeCallbacks(holdSpeedBoostRunnable)
-        restoreHoldBoostIfNeeded()
-        persistResumePosition()
     }
 
     override fun onUserLeaveHint() {
@@ -1008,10 +778,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        persistResumePosition()
         super.onDestroy()
         handler.removeCallbacks(progressRunnable)
-        handler.removeCallbacks(holdSpeedBoostRunnable)
         equalizer?.release()
         loudnessEnhancer?.release()
         player?.release()

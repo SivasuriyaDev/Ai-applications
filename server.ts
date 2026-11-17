@@ -1,25 +1,26 @@
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
+import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
+import { Innertube, ClientType } from 'youtubei.js';
 import {
-  extractFacebookMediaFromHtml,
-  extractInstagramMediaFromHtml,
-  extractInstagramShortcode,
   extractMediaFromHtml,
-  extractTwitterStatusInfo,
   extractYouTubeVideoId,
   inferQualityFromUrl,
   inferStreamFormat,
-  isFacebookVideoUrl,
   isSafeExternalHttpUrl,
   parseDownloaderInput,
-  sanitizeDownloadFilename,
+  sanitizeDownloadFilenameForMode,
+  type DownloadFormatMode,
   type ExtractedVideoStream,
 } from './src/utils/videoExtractor.ts';
 
+const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = 3000;
@@ -27,16 +28,36 @@ const PORT = 3000;
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
-const sanitizeHeaderValue = (val?: string): string | undefined => {
-  if (typeof val !== 'string') return undefined;
-  const cleaned = val.replace(/[\r\n\0]/g, '').trim();
-  return cleaned.length > 0 ? cleaned.slice(0, 4096) : undefined;
-};
+function resolveYtDlpBinary(): string | null {
+  const candidates = ['/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp'];
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+function sanitizeHeaderValue(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = raw.replace(/[\r\n]+/g, ' ').trim();
+  return cleaned.length > 0 && cleaned.length <= 4096 ? cleaned : undefined;
+}
+
+function normalizeDownloadMode(raw: unknown): DownloadFormatMode {
+  if (
+    raw === 'video-mp4' ||
+    raw === 'video-mkv' ||
+    raw === 'audio-mp3' ||
+    raw === 'audio-m4a'
+  ) {
+    return raw;
+  }
+  return 'auto';
+}
 
 function buildUpstreamHeaders(
   targetUrl: string,
   referer?: string,
-  cookie?: string,
+  cookieHeader?: string,
   authHeader?: string
 ): Record<string, string> {
   const headers: Record<string, string> = {
@@ -44,39 +65,33 @@ function buildUpstreamHeaders(
     Accept: '*/*',
     'Accept-Language': 'en-US,en;q=0.9',
   };
-  const safeReferer = sanitizeHeaderValue(referer);
-  if (safeReferer && isSafeExternalHttpUrl(safeReferer)) {
+  if (referer && isSafeExternalHttpUrl(referer)) {
     try {
-      const refOrigin = new URL(safeReferer).origin;
+      const refOrigin = new URL(referer).origin;
       const targetOrigin = new URL(targetUrl).origin;
       if (refOrigin !== targetOrigin) {
-        headers.Referer = safeReferer;
+        headers.Referer = referer;
       }
     } catch {
       // Ignore origin parse errors
     }
   }
-  const safeCookie = sanitizeHeaderValue(cookie);
-  if (safeCookie) headers.Cookie = safeCookie;
-  const safeAuth = sanitizeHeaderValue(authHeader);
-  if (safeAuth) headers.Authorization = safeAuth;
+  if (cookieHeader) headers.Cookie = cookieHeader;
+  if (authHeader) headers.Authorization = authHeader;
   return headers;
 }
 
-function buildFfmpegHeaderString(
+function buildFfmpegHeadersArg(
   referer?: string,
-  cookie?: string,
+  cookieHeader?: string,
   authHeader?: string
 ): string {
   const lines = [`User-Agent: ${BROWSER_USER_AGENT}`];
-  const safeReferer = sanitizeHeaderValue(referer);
-  if (safeReferer && isSafeExternalHttpUrl(safeReferer)) {
-    lines.push(`Referer: ${safeReferer}`);
+  if (referer && isSafeExternalHttpUrl(referer)) {
+    lines.push(`Referer: ${referer}`);
   }
-  const safeCookie = sanitizeHeaderValue(cookie);
-  if (safeCookie) lines.push(`Cookie: ${safeCookie}`);
-  const safeAuth = sanitizeHeaderValue(authHeader);
-  if (safeAuth) lines.push(`Authorization: ${safeAuth}`);
+  if (cookieHeader) lines.push(`Cookie: ${cookieHeader}`);
+  if (authHeader) lines.push(`Authorization: ${authHeader}`);
   return `${lines.join('\r\n')}\r\n`;
 }
 
@@ -85,11 +100,11 @@ async function fetchWithRefererFallback(
   referer?: string,
   extraHeaders?: Record<string, string>,
   signal?: AbortSignal,
-  cookie?: string,
+  cookieHeader?: string,
   authHeader?: string
 ): Promise<Response> {
   const firstHeaders = {
-    ...buildUpstreamHeaders(url, referer, cookie, authHeader),
+    ...buildUpstreamHeaders(url, referer, cookieHeader, authHeader),
     ...extraHeaders,
   };
   const firstRes = await fetch(url, {
@@ -104,7 +119,10 @@ async function fetchWithRefererFallback(
       method: 'GET',
       redirect: 'follow',
       signal,
-      headers: { ...buildUpstreamHeaders(url, undefined, cookie, authHeader), ...extraHeaders },
+      headers: {
+        ...buildUpstreamHeaders(url, undefined, cookieHeader, authHeader),
+        ...extraHeaders,
+      },
     });
   }
   return firstRes;
@@ -113,7 +131,7 @@ async function fetchWithRefererFallback(
 async function fetchUrlMetadataAndHtml(
   url: string,
   referer?: string,
-  cookie?: string,
+  cookieHeader?: string,
   authHeader?: string
 ): Promise<{
   finalUrl: string;
@@ -129,17 +147,12 @@ async function fetchUrlMetadataAndHtml(
       referer,
       undefined,
       controller.signal,
-      cookie,
+      cookieHeader,
       authHeader
     );
 
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status === 401 || response.status === 403) {
-        throw new Error(
-          `Access denied (HTTP ${response.status}). For paid/member videos, provide your Cookie or Authorization header.`
-        );
-      }
       throw new Error(`Upstream returned HTTP ${response.status}`);
     }
 
@@ -148,7 +161,6 @@ async function fetchUrlMetadataAndHtml(
     const contentLength = lenHeader ? Number(lenHeader) : undefined;
     const finalUrl = response.url || url;
 
-    // If upstream is already a direct video/audio/HLS/DASH stream, cancel body and return directly
     const lowerType = contentType.toLowerCase();
     if (
       lowerType.startsWith('video/') ||
@@ -169,684 +181,623 @@ async function fetchUrlMetadataAndHtml(
   }
 }
 
-const DESKTOP_CHROME_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
-
-async function extractTwitterStreams(
-  user: string,
-  tweetId: string
-): Promise<{ pageTitle: string; streams: ExtractedVideoStream[] } | null> {
-  const streams: ExtractedVideoStream[] = [];
-  const seen = new Set<string>();
-  let pageTitle = `X Video ${tweetId}`;
-
-  // 1. Primary: FxTwitter public API (no login needed)
-  try {
-    const res = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(user)}/status/${tweetId}`, {
-      headers: { 'User-Agent': 'MXStudio/1.0', Accept: 'application/json' },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        tweet?: {
-          text?: string;
-          author?: { name?: string; screen_name?: string };
-          media?: {
-            videos?: Array<{
-              url?: string;
-              variants?: Array<{ url?: string; bitrate?: number; content_type?: string }>;
-            }>;
-          };
-        };
-      };
-      const author = data.tweet?.author?.name || data.tweet?.author?.screen_name || user;
-      const snippet = (data.tweet?.text || '').replace(/https?:\/\/\S+/g, '').trim().slice(0, 50);
-      pageTitle = snippet ? `${author}: ${snippet}` : `${author} X Video`;
-
-      const videos = data.tweet?.media?.videos || [];
-      for (const vid of videos) {
-        const variants = (vid.variants || [])
-          .filter((v) => v.url && isSafeExternalHttpUrl(v.url))
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-
-        for (const variant of variants) {
-          if (!variant.url || seen.has(variant.url)) continue;
-          seen.add(variant.url);
-          const fmt = inferStreamFormat(variant.url, variant.content_type || '');
-          const bitrateKbps = variant.bitrate ? Math.round(variant.bitrate / 1000) : 0;
-          const q =
-            fmt.kind === 'hls'
-              ? 'Adaptive HLS'
-              : bitrateKbps >= 5000
-                ? '1080p HD'
-                : bitrateKbps >= 1500
-                  ? '720p HD'
-                  : bitrateKbps >= 600
-                    ? '480p SD'
-                    : inferQualityFromUrl(variant.url);
-          streams.push({
-            id: `x-${streams.length + 1}`,
-            url: variant.url,
-            title: pageTitle,
-            formatLabel: fmt.formatLabel,
-            kind: fmt.kind,
-            qualityLabel: q,
-            referer: `https://x.com/${user}/status/${tweetId}`,
-            isDirectDownload: true,
-          });
-        }
-        if (vid.url && isSafeExternalHttpUrl(vid.url) && !seen.has(vid.url)) {
-          seen.add(vid.url);
-          streams.push({
-            id: `x-${streams.length + 1}`,
-            url: vid.url,
-            title: pageTitle,
-            formatLabel: 'MP4',
-            kind: 'mp4',
-            qualityLabel: inferQualityFromUrl(vid.url),
-            referer: `https://x.com/${user}/status/${tweetId}`,
-            isDirectDownload: true,
-          });
-        }
-      }
-      if (streams.length > 0) return { pageTitle, streams };
-    }
-  } catch {
-    // Fall through to Twitter Syndication
-  }
-
-  // 2. Fallback: Twitter CDN Syndication API (no login needed)
-  try {
-    const res = await fetch(
-      `https://cdn.syndication.twimg.com/tweet-result?id=${tweetId}&token=4c2dd2s`,
-      {
-        headers: { 'User-Agent': DESKTOP_CHROME_UA, Accept: 'application/json' },
-        signal: AbortSignal.timeout(10000),
-      }
-    );
-    if (res.ok) {
-      const data = (await res.json()) as {
-        text?: string;
-        user?: { name?: string };
-        video?: { variants?: Array<{ src?: string; type?: string }> };
-        mediaDetails?: Array<{
-          video_info?: { variants?: Array<{ url?: string; bitrate?: number; content_type?: string }> };
-        }>;
-      };
-      if (data.user?.name) {
-        pageTitle = `${data.user.name} X Video`;
-      }
-      for (const detail of data.mediaDetails || []) {
-        const variants = (detail.video_info?.variants || [])
-          .filter((v) => v.url && isSafeExternalHttpUrl(v.url))
-          .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-        for (const variant of variants) {
-          if (!variant.url || seen.has(variant.url)) continue;
-          seen.add(variant.url);
-          const fmt = inferStreamFormat(variant.url, variant.content_type || '');
-          streams.push({
-            id: `x-${streams.length + 1}`,
-            url: variant.url,
-            title: pageTitle,
-            formatLabel: fmt.formatLabel,
-            kind: fmt.kind,
-            qualityLabel: inferQualityFromUrl(variant.url),
-            referer: `https://x.com/${user}/status/${tweetId}`,
-            isDirectDownload: true,
-          });
-        }
-      }
-      for (const v of data.video?.variants || []) {
-        if (!v.src || !isSafeExternalHttpUrl(v.src) || seen.has(v.src)) continue;
-        seen.add(v.src);
-        const fmt = inferStreamFormat(v.src, v.type || '');
-        streams.push({
-          id: `x-${streams.length + 1}`,
-          url: v.src,
-          title: pageTitle,
-          formatLabel: fmt.formatLabel,
-          kind: fmt.kind,
-          qualityLabel: inferQualityFromUrl(v.src),
-          referer: `https://x.com/${user}/status/${tweetId}`,
-          isDirectDownload: true,
-        });
-      }
-      if (streams.length > 0) return { pageTitle, streams };
-    }
-  } catch {
-    // Ignore
-  }
-
-  return null;
+interface YtDlpFormat {
+  format_id?: string;
+  ext?: string;
+  url?: string;
+  height?: number;
+  width?: number;
+  vcodec?: string;
+  acodec?: string;
+  filesize?: number;
+  filesize_approx?: number;
+  tbr?: number;
 }
 
-async function extractFacebookStreams(
-  targetUrl: string,
-  cookie?: string
-): Promise<{ pageTitle: string; finalUrl: string; streams: ExtractedVideoStream[] } | null> {
-  const navHeaders: Record<string, string> = {
-    'User-Agent': DESKTOP_CHROME_UA,
-    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-    'Accept-Language': 'en-US,en;q=0.9',
-    'Sec-Fetch-Mode': 'navigate',
-    'Sec-Fetch-Site': 'none',
-    'Sec-Fetch-Dest': 'document',
-    ...(cookie ? { Cookie: cookie } : {}),
-  };
-
-  let finalUrl = targetUrl;
-  const candidatePages = [targetUrl];
-  let bestTitle = 'Facebook Video';
-  const combined: ExtractedVideoStream[] = [];
-  const seen = new Set<string>();
-
-  try {
-    const res = await fetch(targetUrl, {
-      redirect: 'follow',
-      headers: navHeaders,
-      signal: AbortSignal.timeout(12000),
-    });
-    finalUrl = res.url || targetUrl;
-    if (res.ok) {
-      const html = (await res.text()).slice(0, 1_800_000);
-      const parsed = extractFacebookMediaFromHtml(html, finalUrl);
-      bestTitle = parsed.pageTitle;
-      for (const s of parsed.streams) {
-        if (!seen.has(s.url)) {
-          seen.add(s.url);
-          combined.push({ ...s, id: `fb-${combined.length + 1}` });
-        }
-      }
-    }
-  } catch {
-    // Continue to plugin fallback
-  }
-
-  if (combined.length === 0) {
-    try {
-      const pluginUrl = `https://www.facebook.com/plugins/video.php?href=${encodeURIComponent(finalUrl)}&show_text=0`;
-      candidatePages.push(pluginUrl);
-      const pluginRes = await fetch(pluginUrl, {
-        redirect: 'follow',
-        headers: navHeaders,
-        signal: AbortSignal.timeout(10000),
-      });
-      if (pluginRes.ok) {
-        const html = (await pluginRes.text()).slice(0, 1_500_000);
-        const parsed = extractFacebookMediaFromHtml(html, finalUrl);
-        if (parsed.pageTitle !== 'Facebook Video') bestTitle = parsed.pageTitle;
-        for (const s of parsed.streams) {
-          if (!seen.has(s.url)) {
-            seen.add(s.url);
-            combined.push({ ...s, id: `fb-${combined.length + 1}` });
-          }
-        }
-      }
-    } catch {
-      // Ignore
-    }
-  }
-
-  return combined.length > 0 ? { pageTitle: bestTitle, finalUrl, streams: combined } : null;
+interface YtDlpDump {
+  title?: string;
+  webpage_url?: string;
+  formats?: YtDlpFormat[];
+  url?: string;
+  ext?: string;
 }
 
-async function extractInstagramStreams(
+async function extractWithYtDlp(
   targetUrl: string,
-  shortcode: string,
-  userCookie?: string
-): Promise<{ pageTitle: string; streams: ExtractedVideoStream[] } | null> {
-  const streams: ExtractedVideoStream[] = [];
-  const seen = new Set<string>();
-  let pageTitle = `Instagram ${shortcode}`;
-
-  const addStream = (url: string, quality: string) => {
-    if (!isSafeExternalHttpUrl(url) || seen.has(url)) return;
-    seen.add(url);
-    streams.push({
-      id: `ig-${streams.length + 1}`,
-      url,
-      title: pageTitle,
-      formatLabel: 'MP4',
-      kind: 'mp4',
-      qualityLabel: quality,
-      referer: `https://www.instagram.com/p/${shortcode}/`,
-      isDirectDownload: true,
-    });
-  };
-
-  // 1. Check /embed/captioned/ HTML directly (often returns full JSON without login)
-  try {
-    const emRes = await fetch(`https://www.instagram.com/p/${shortcode}/embed/captioned/`, {
-      headers: {
-        'User-Agent': DESKTOP_CHROME_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        ...(userCookie ? { Cookie: userCookie } : {}),
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    if (emRes.ok) {
-      const html = await emRes.text();
-      const parsed = extractInstagramMediaFromHtml(html, targetUrl);
-      pageTitle = parsed.pageTitle;
-      for (const s of parsed.streams) {
-        addStream(s.url, s.qualityLabel);
-      }
-      if (streams.length > 0) return { pageTitle, streams };
-    }
-  } catch {
-    // Continue to guest GraphQL
-  }
-
-  // 2. Acquire anonymous guest CSRF / LSD tokens and query Instagram GraphQL API
-  try {
-    const initRes = await fetch(`https://www.instagram.com/p/${shortcode}/`, {
-      headers: {
-        'User-Agent': DESKTOP_CHROME_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-        ...(userCookie ? { Cookie: userCookie } : {}),
-      },
-      signal: AbortSignal.timeout(10000),
-    });
-    const initHtml = initRes.ok ? await initRes.text() : '';
-    if (initHtml) {
-      const parsedHtml = extractInstagramMediaFromHtml(initHtml, targetUrl);
-      if (parsedHtml.pageTitle !== 'Instagram Video') pageTitle = parsedHtml.pageTitle;
-      for (const s of parsedHtml.streams) {
-        addStream(s.url, s.qualityLabel);
-      }
-      if (streams.length > 0) return { pageTitle, streams };
-    }
-
-    const setCookies =
-      typeof (initRes.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
-        ? (initRes.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
-        : [];
-    const cookiePairs: string[] = [];
-    let csrf = '';
-    for (const rawCookie of setCookies) {
-      const kv = rawCookie.split(';')[0]?.trim();
-      if (kv) cookiePairs.push(kv);
-      if (kv?.startsWith('csrftoken=')) csrf = kv.slice('csrftoken='.length);
-    }
-    if (!csrf) {
-      csrf = initHtml.match(/"csrf_token"\s*:\s*"([^"]+)"/)?.[1] || '';
-      if (csrf) cookiePairs.push(`csrftoken=${csrf}`);
-    }
-    const lsd = initHtml.match(/"LSD",\[\],\{"token":"([^"]+)"/)?.[1] || 'AVqbxe3J_YA';
-    const mergedCookie = [cookiePairs.join('; '), userCookie].filter(Boolean).join('; ');
-
-    for (const docId of ['10015901848480474', '8845758582119845']) {
-      const form = new URLSearchParams({
-        variables: JSON.stringify({
-          shortcode,
-          fetch_tagged_user_count: null,
-          hoisted_comment_id: null,
-          hoisted_reply_id: null,
-        }),
-        doc_id: docId,
-        lsd,
-      });
-      const gqlRes = await fetch('https://www.instagram.com/api/graphql', {
-        method: 'POST',
-        headers: {
-          'User-Agent': DESKTOP_CHROME_UA,
-          'X-IG-App-ID': '936619743392459',
-          'X-CSRFToken': csrf,
-          'X-FB-LSD': lsd,
-          'X-ASBD-ID': '129477',
-          'Content-Type': 'application/x-www-form-urlencoded',
-          Referer: `https://www.instagram.com/p/${shortcode}/`,
-          Origin: 'https://www.instagram.com',
-          ...(mergedCookie ? { Cookie: mergedCookie } : {}),
-        },
-        body: form.toString(),
-        signal: AbortSignal.timeout(10000),
-      });
-      if (!gqlRes.ok) continue;
-      const text = await gqlRes.text();
-      if (!text.trim().startsWith('{')) continue;
-      const json = JSON.parse(text) as {
-        data?: {
-          xdt_shortcode_media?: {
-            video_url?: string;
-            video_versions?: Array<{ url?: string; width?: number; height?: number }>;
-            edge_media_to_caption?: { edges?: Array<{ node?: { text?: string } }> };
-            edge_sidecar_to_children?: {
-              edges?: Array<{ node?: { video_url?: string } }>;
-            };
-          };
-        };
-      };
-      const media = json.data?.xdt_shortcode_media;
-      const caption = media?.edge_media_to_caption?.edges?.[0]?.node?.text?.trim().slice(0, 60);
-      if (caption) pageTitle = caption;
-      if (media?.video_url) addStream(media.video_url, 'Original HD');
-      for (const ver of media?.video_versions || []) {
-        if (ver.url) addStream(ver.url, ver.width && ver.height ? `${ver.width}x${ver.height}` : 'HD');
-      }
-      for (const child of media?.edge_sidecar_to_children?.edges || []) {
-        if (child.node?.video_url) addStream(child.node.video_url, 'Carousel HD');
-      }
-      if (streams.length > 0) return { pageTitle, streams };
-    }
-  } catch {
-    // Ignore
-  }
-
-  return null;
-}
-
-async function extractYouTubeStreams(
-  videoId: string,
-  targetUrl: string,
-  cookie?: string
+  cookieHeader?: string
 ): Promise<{ pageTitle: string; streams: ExtractedVideoStream[]; botBlocked?: boolean }> {
-  let visitorData = '';
-  let apiKey = '';
-  let pageTitle = `YouTube Video (${videoId})`;
-  let botBlocked = false;
+  const ytDlpBin = resolveYtDlpBinary();
+  if (!ytDlpBin) {
+    return { pageTitle: '', streams: [] };
+  }
 
-  // Fetch embed HTML to obtain current visitorData & Innertube API key
+  const args = [
+    '--no-warnings',
+    '--no-playlist',
+    '--dump-single-json',
+    '--skip-download',
+    '--user-agent',
+    BROWSER_USER_AGENT,
+    '--extractor-args',
+    'youtube:player_client=android_vr,ios,tv,web',
+  ];
+  if (cookieHeader) {
+    args.push('--add-header', `Cookie: ${cookieHeader}`);
+  }
+  args.push(targetUrl);
+
   try {
-    const embedRes = await fetch(`https://www.youtube.com/embed/${videoId}`, {
-      headers: {
-        'User-Agent': DESKTOP_CHROME_UA,
-        'Accept-Language': 'en-US,en;q=0.9',
-        ...(cookie ? { Cookie: cookie } : {}),
-      },
-      signal: AbortSignal.timeout(10000),
+    const { stdout } = await execFileAsync(ytDlpBin, args, {
+      timeout: 22000,
+      maxBuffer: 12 * 1024 * 1024,
     });
-    if (embedRes.ok) {
-      const embedHtml = await embedRes.text();
-      visitorData = embedHtml.match(/"visitorData"\s*:\s*"([^"]+)"/)?.[1] || '';
-      apiKey = embedHtml.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1] || '';
-      const tMatch = embedHtml.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1];
-      if (tMatch) pageTitle = tMatch.replace(/\s*-\s*YouTube$/i, '').trim() || pageTitle;
-    }
-  } catch {
-    // Ignore and try Innertube clients directly
-  }
+    const dump = JSON.parse(stdout) as YtDlpDump;
+    const title = dump.title?.trim() || 'Extracted Video';
+    const streams: ExtractedVideoStream[] = [];
+    const formats = Array.isArray(dump.formats) ? dump.formats : [];
 
-  interface YtFormat {
-    itag?: number;
-    url?: string;
-    mimeType?: string;
-    qualityLabel?: string;
-    bitrate?: number;
-    contentLength?: string;
-  }
-
-  interface YtPlayerResponse {
-    playabilityStatus?: { status?: string; reason?: string };
-    videoDetails?: { title?: string; author?: string };
-    streamingData?: {
-      formats?: YtFormat[];
-      adaptiveFormats?: YtFormat[];
-      hlsManifestUrl?: string;
-    };
-  }
-
-  const parseStreamingData = (pr: YtPlayerResponse): ExtractedVideoStream[] => {
-    const out: ExtractedVideoStream[] = [];
-    const seen = new Set<string>();
-    if (pr.videoDetails?.title) pageTitle = pr.videoDetails.title;
-
-    const fmts = pr.streamingData?.formats || [];
-    const afmts = pr.streamingData?.adaptiveFormats || [];
-    const bestM4aAudio = afmts
-      .filter((f) => f.url && (f.mimeType || '').toLowerCase().includes('audio/mp4'))
-      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))[0];
-
-    // 1. Muxed MP4 streams (complete video + audio)
-    for (const f of fmts) {
-      if (!f.url || !isSafeExternalHttpUrl(f.url) || seen.has(f.url)) continue;
-      seen.add(f.url);
-      out.push({
-        id: `yt-${out.length + 1}`,
-        url: f.url,
-        title: pageTitle,
-        formatLabel: 'MP4',
-        kind: 'mp4',
-        qualityLabel: f.qualityLabel || '360p/720p',
-        referer: targetUrl,
-        sizeBytes: f.contentLength ? Number(f.contentLength) : undefined,
-        isDirectDownload: true,
-      });
-    }
-
-    // 2. High-res adaptive MP4 video streams (auto-muxed with bestM4aAudio via FFmpeg)
-    const highVideo = afmts
+    // 1. Combined progressive/muxed formats (direct video+audio)
+    const muxed = formats
       .filter(
         (f) =>
           f.url &&
-          (f.mimeType || '').toLowerCase().includes('video/mp4') &&
-          bestM4aAudio?.url &&
-          !seen.has(f.url)
+          f.vcodec &&
+          f.vcodec !== 'none' &&
+          f.acodec &&
+          f.acodec !== 'none' &&
+          isSafeExternalHttpUrl(f.url)
       )
-      .sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0))
-      .slice(0, 3);
+      .sort((a, b) => (b.height || 0) - (a.height || 0));
 
-    for (const f of highVideo) {
-      if (!f.url || !isSafeExternalHttpUrl(f.url)) continue;
-      seen.add(f.url);
-      out.push({
-        id: `yt-${out.length + 1}`,
+    for (const f of muxed.slice(0, 4)) {
+      if (!f.url) continue;
+      streams.push({
+        id: `ytdlp-mux-${streams.length + 1}`,
         url: f.url,
-        audioTrackUrl: bestM4aAudio?.url,
-        title: pageTitle,
-        formatLabel: 'MP4 (FFmpeg Mux)',
+        title,
+        formatLabel: `${(f.ext || 'MP4').toUpperCase()} (FFmpeg)`,
         kind: 'mp4',
-        qualityLabel: `${f.qualityLabel || 'HD'} + Audio`,
-        referer: targetUrl,
-        sizeBytes: f.contentLength ? Number(f.contentLength) : undefined,
+        qualityLabel: f.height ? `${f.height}p` : 'Source',
+        referer: dump.webpage_url || targetUrl,
+        sourcePageUrl: dump.webpage_url || targetUrl,
+        formatId: f.format_id,
+        sizeBytes: f.filesize || f.filesize_approx,
         isDirectDownload: true,
       });
     }
 
-    // 3. Best Audio stream
-    if (bestM4aAudio?.url && isSafeExternalHttpUrl(bestM4aAudio.url) && !seen.has(bestM4aAudio.url)) {
-      seen.add(bestM4aAudio.url);
-      out.push({
-        id: `yt-${out.length + 1}`,
-        url: bestM4aAudio.url,
-        title: pageTitle,
-        formatLabel: 'M4A Audio',
+    // 2. High-res adaptive video streams (auto-merged with best audio via yt-dlp + FFmpeg)
+    const highVideo = formats
+      .filter(
+        (f) =>
+          f.vcodec &&
+          f.vcodec !== 'none' &&
+          (!f.acodec || f.acodec === 'none') &&
+          (f.height || 0) >= 720
+      )
+      .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+    const pickedHeights = new Set<number>();
+    for (const f of highVideo) {
+      if (!f.format_id || !f.height || pickedHeights.has(f.height)) continue;
+      pickedHeights.add(f.height);
+      streams.push({
+        id: `ytdlp-hd-${streams.length + 1}`,
+        url: dump.webpage_url || targetUrl,
+        title,
+        formatLabel: 'MP4 Video + Audio (FFmpeg Merge)',
+        kind: 'ytdlp',
+        qualityLabel: `${f.height}p HD`,
+        referer: dump.webpage_url || targetUrl,
+        sourcePageUrl: dump.webpage_url || targetUrl,
+        formatId: `${f.format_id}+bestaudio/best`,
+        sizeBytes: f.filesize || f.filesize_approx,
+        isDirectDownload: true,
+      });
+      if (pickedHeights.size >= 3) break;
+    }
+
+    // 3. Dedicated best audio stream
+    const bestAudio = formats
+      .filter(
+        (f) =>
+          f.url &&
+          (!f.vcodec || f.vcodec === 'none') &&
+          f.acodec &&
+          f.acodec !== 'none' &&
+          isSafeExternalHttpUrl(f.url)
+      )
+      .sort((a, b) => (b.tbr || 0) - (a.tbr || 0))[0];
+
+    if (bestAudio?.url) {
+      streams.push({
+        id: `ytdlp-aud-${streams.length + 1}`,
+        url: bestAudio.url,
+        title,
+        formatLabel: `${(bestAudio.ext || 'AUDIO').toUpperCase()} Audio`,
         kind: 'audio',
-        qualityLabel: bestM4aAudio.bitrate
-          ? `${Math.round(bestM4aAudio.bitrate / 1000)} kbps`
-          : 'Audio',
-        referer: targetUrl,
-        sizeBytes: bestM4aAudio.contentLength ? Number(bestM4aAudio.contentLength) : undefined,
+        qualityLabel: bestAudio.tbr ? `${Math.round(bestAudio.tbr)} kbps` : 'Audio',
+        referer: dump.webpage_url || targetUrl,
+        sourcePageUrl: dump.webpage_url || targetUrl,
+        formatId: bestAudio.format_id,
+        sizeBytes: bestAudio.filesize || bestAudio.filesize_approx,
         isDirectDownload: true,
       });
     }
 
-    if (pr.streamingData?.hlsManifestUrl && isSafeExternalHttpUrl(pr.streamingData.hlsManifestUrl)) {
-      out.push({
-        id: `yt-${out.length + 1}`,
-        url: pr.streamingData.hlsManifestUrl,
-        title: pageTitle,
-        formatLabel: 'HLS -> MP4 (FFmpeg)',
-        kind: 'hls',
-        qualityLabel: 'Auto HLS',
+    // 4. Fallback single url
+    if (streams.length === 0 && dump.url && isSafeExternalHttpUrl(dump.url)) {
+      const fmt = inferStreamFormat(dump.url);
+      streams.push({
+        id: 'ytdlp-1',
+        url: dump.url,
+        title,
+        formatLabel: fmt.formatLabel,
+        kind: fmt.kind,
+        qualityLabel: inferQualityFromUrl(dump.url),
         referer: targetUrl,
+        sourcePageUrl: targetUrl,
         isDirectDownload: true,
       });
     }
-    return out;
-  };
 
-  const clients = [
-    {
-      clientName: 'ANDROID_VR',
-      clientVersion: '1.61.48',
-      ua: 'com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-      extra: { androidSdkVersion: 32 },
-    },
-    {
-      clientName: 'IOS',
-      clientVersion: '20.10.4',
-      ua: 'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
-      extra: {},
-    },
-    {
-      clientName: 'TVHTML5',
-      clientVersion: '7.20250312.16.00',
-      ua: 'Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version',
-      extra: {},
-    },
-    {
-      clientName: 'MWEB',
-      clientVersion: '2.20250312.04.00',
-      ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
-      extra: {},
-    },
+    return { pageTitle: title, streams };
+  } catch (err) {
+    const stderr = (err as { stderr?: string; message?: string })?.stderr || (err as Error)?.message || '';
+    const botBlocked = /sign in to confirm you.?re not a bot|cookies-from-browser|login_required/i.test(
+      stderr
+    );
+    return { pageTitle: '', streams: [], botBlocked };
+  }
+}
+
+async function extractYouTubeViaInnertube(
+  videoId: string,
+  pageUrl: string
+): Promise<{ pageTitle: string; streams: ExtractedVideoStream[]; botBlocked: boolean }> {
+  const clientOrder: ClientType[] = [
+    ClientType.ANDROID_VR,
+    ClientType.IOS,
+    ClientType.ANDROID,
+    ClientType.TV,
+    ClientType.WEB,
   ];
+  let sawBotBlock = false;
 
-  const playerEndpoint = apiKey
-    ? `https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(apiKey)}&prettyPrint=false`
-    : 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
-
-  for (const c of clients) {
+  for (const clientType of clientOrder) {
     try {
-      const res = await fetch(playerEndpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'User-Agent': c.ua,
-          ...(visitorData ? { 'X-Goog-Visitor-Id': visitorData } : {}),
-          ...(cookie ? { Cookie: cookie } : {}),
-        },
-        body: JSON.stringify({
-          videoId,
-          context: {
-            client: {
-              clientName: c.clientName,
-              clientVersion: c.clientVersion,
-              hl: 'en',
-              gl: 'US',
-              ...(visitorData ? { visitorData } : {}),
-              ...c.extra,
-            },
-          },
-        }),
-        signal: AbortSignal.timeout(9000),
-      });
-      if (!res.ok) continue;
-      const pr = (await res.json()) as YtPlayerResponse;
-      if (pr.playabilityStatus?.status === 'LOGIN_REQUIRED') {
-        botBlocked = true;
+      const yt = await Innertube.create({ client_type: clientType, retrieve_player: true });
+      const info = await yt.getBasicInfo(videoId);
+      const status = info.playability_status?.status;
+      if (status !== 'OK' || !info.streaming_data) {
+        if (status === 'LOGIN_REQUIRED') sawBotBlock = true;
+        continue;
       }
-      const parsed = parseStreamingData(pr);
-      if (parsed.length > 0) return { pageTitle, streams: parsed };
+
+      const title = info.basic_info?.title?.trim() || `YouTube_${videoId}`;
+      const streams: ExtractedVideoStream[] = [];
+      const combined = [...(info.streaming_data.formats || []), ...(info.streaming_data.adaptive_formats || [])];
+
+      for (const fmt of combined) {
+        const directUrl =
+          fmt.url ||
+          (typeof fmt.decipher === 'function' ? await fmt.decipher(yt.session.player) : undefined);
+        if (!directUrl || !isSafeExternalHttpUrl(directUrl)) continue;
+        const isAudioOnly = !fmt.has_video && fmt.has_audio;
+        if (!fmt.has_audio && fmt.has_video) continue; // skip mute-only adaptive video when progressive/HLS exists
+        streams.push({
+          id: `yt-it-${streams.length + 1}`,
+          url: directUrl,
+          title,
+          formatLabel: isAudioOnly ? 'M4A Audio (YouTube)' : 'MP4 (YouTube Direct)',
+          kind: isAudioOnly ? 'audio' : 'mp4',
+          qualityLabel: fmt.quality_label || (isAudioOnly ? 'Audio' : 'Source'),
+          referer: pageUrl,
+          sourcePageUrl: pageUrl,
+          sizeBytes: typeof fmt.content_length === 'number' ? fmt.content_length : undefined,
+          isDirectDownload: true,
+        });
+      }
+
+      if (info.streaming_data.hls_manifest_url && isSafeExternalHttpUrl(info.streaming_data.hls_manifest_url)) {
+        streams.push({
+          id: `yt-hls-${streams.length + 1}`,
+          url: info.streaming_data.hls_manifest_url,
+          title,
+          formatLabel: 'HLS -> MP4 (FFmpeg)',
+          kind: 'hls',
+          qualityLabel: 'Adaptive HD',
+          referer: pageUrl,
+          sourcePageUrl: pageUrl,
+          isDirectDownload: true,
+        });
+      }
+
+      if (streams.length > 0) {
+        return { pageTitle: title, streams, botBlocked: false };
+      }
     } catch {
-      // Try next Innertube client
+      // Try next InnerTube client
     }
   }
 
-  return { pageTitle, streams: [], botBlocked };
+  return { pageTitle: '', streams: [], botBlocked: sawBotBlock };
+}
+
+function getMimeForMode(mode: DownloadFormatMode, fallbackCt: string): string {
+  switch (mode) {
+    case 'video-mp4':
+      return 'video/mp4';
+    case 'video-mkv':
+      return 'video/x-matroska';
+    case 'audio-mp3':
+      return 'audio/mpeg';
+    case 'audio-m4a':
+      return 'audio/mp4';
+    default:
+      return fallbackCt || 'video/mp4';
+  }
+}
+
+function runFfmpegToResponse(
+  res: express.Response,
+  req: express.Request,
+  sourceUrl: string,
+  filename: string,
+  mode: DownloadFormatMode,
+  sourceKind: string,
+  headersArg: string
+) {
+  const effectiveMode: DownloadFormatMode =
+    mode === 'auto' ? 'video-mp4' : mode;
+
+  const isTsLike = sourceKind === 'hls' || /\.(m3u8|ts|m2ts)(\?|$)/i.test(sourceUrl);
+  const needsTranscodeToMp4 = /\.(webm|flv|avi)(\?|$)/i.test(sourceUrl);
+
+  const args: string[] = [
+    '-loglevel',
+    'error',
+    '-headers',
+    headersArg,
+    '-i',
+    sourceUrl,
+  ];
+
+  let contentType = 'video/mp4';
+  if (effectiveMode === 'audio-mp3') {
+    args.push('-vn', '-c:a', 'libmp3lame', '-q:a', '2', '-f', 'mp3', 'pipe:1');
+    contentType = 'audio/mpeg';
+  } else if (effectiveMode === 'audio-m4a') {
+    args.push(
+      '-vn',
+      '-c:a',
+      'aac',
+      '-b:a',
+      '192k',
+      '-movflags',
+      'frag_keyframe+empty_moov',
+      '-f',
+      'mp4',
+      'pipe:1'
+    );
+    contentType = 'audio/mp4';
+  } else if (effectiveMode === 'video-mkv') {
+    args.push('-c', 'copy', '-f', 'matroska', 'pipe:1');
+    contentType = 'video/x-matroska';
+  } else {
+    if (needsTranscodeToMp4) {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '22',
+        '-c:a',
+        'aac',
+        '-b:a',
+        '192k'
+      );
+    } else {
+      args.push('-c', 'copy');
+      if (isTsLike) {
+        args.push('-bsf:a', 'aac_adtstoasc');
+      }
+    }
+    args.push('-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1');
+    contentType = 'video/mp4';
+  }
+
+  const ff = spawn('ffmpeg', args);
+  let stderrTail = '';
+  let committedHeaders = false;
+
+  ff.stderr.on('data', (chunk) => {
+    stderrTail = (stderrTail + chunk.toString()).slice(-800);
+  });
+
+  req.on('close', () => {
+    if (!ff.killed) ff.kill('SIGTERM');
+  });
+
+  ff.stdout.on('data', (chunk: Buffer) => {
+    if (!committedHeaders) {
+      committedHeaders = true;
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    }
+    if (!res.writableEnded) {
+      res.write(chunk);
+    }
+  });
+
+  ff.stdout.on('end', () => {
+    if (committedHeaders && !res.writableEnded) {
+      res.end();
+    }
+  });
+
+  ff.on('error', () => {
+    if (!res.headersSent && !committedHeaders) {
+      res.status(500).json({ error: 'FFmpeg binary unavailable on server.' });
+    }
+  });
+
+  ff.on('close', (code) => {
+    if (!committedHeaders && !res.headersSent) {
+      const drmHint = /drm|widevine|sample-aes|401|403/i.test(stderrTail)
+        ? ' Stream returned HTTP 401/403 or uses DRM encryption; try Optional Session Auth cookies.'
+        : code !== 0
+          ? ` (${stderrTail.trim().split('\n').pop() || 'FFmpeg stream error'})`
+          : ' (Empty media output)';
+      res.status(502).json({
+        error: `Could not download or convert stream.${drmHint}`,
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+}
+
+async function runYtDlpDownloadToResponse(
+  res: express.Response,
+  req: express.Request,
+  pageUrl: string,
+  filename: string,
+  mode: DownloadFormatMode,
+  formatId?: string,
+  cookieHeader?: string
+) {
+  const ytDlpBin = resolveYtDlpBinary();
+  if (!ytDlpBin) {
+    res.status(500).json({ error: 'Multi-site yt-dlp extractor is unavailable.' });
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mx-dl-'));
+  const outputTemplate = path.join(tmpDir, 'media.%(ext)s');
+  const args: string[] = [
+    '--no-warnings',
+    '--no-playlist',
+    '--user-agent',
+    BROWSER_USER_AGENT,
+    '--extractor-args',
+    'youtube:player_client=android_vr,ios,tv,web',
+    '-o',
+    outputTemplate,
+  ];
+  if (cookieHeader) {
+    args.push('--add-header', `Cookie: ${cookieHeader}`);
+  }
+
+  if (mode === 'audio-mp3') {
+    args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
+  } else if (mode === 'audio-m4a') {
+    args.push('-x', '--audio-format', 'm4a', '--audio-quality', '0');
+  } else if (mode === 'video-mkv') {
+    args.push('-f', formatId || 'bestvideo+bestaudio/best', '--merge-output-format', 'mkv');
+  } else {
+    args.push('-f', formatId || 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best', '--merge-output-format', 'mp4');
+  }
+  args.push(pageUrl);
+
+  const cleanup = () => {
+    fs.rm(tmpDir, { recursive: true, force: true }, () => {});
+  };
+
+  try {
+    await execFileAsync(ytDlpBin, args, { timeout: 180_000, maxBuffer: 8 * 1024 * 1024 });
+    const files = fs.readdirSync(tmpDir);
+    const produced = files.find((f) => f.startsWith('media.'));
+    if (!produced) {
+      cleanup();
+      res.status(502).json({ error: 'Extractor did not produce a media file.' });
+      return;
+    }
+    const fullPath = path.join(tmpDir, produced);
+    const stat = fs.statSync(fullPath);
+
+    res.setHeader('Content-Type', getMimeForMode(mode, 'video/mp4'));
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+
+    const stream = fs.createReadStream(fullPath);
+    stream.on('close', cleanup);
+    stream.on('error', cleanup);
+    req.on('close', () => {
+      stream.destroy();
+      cleanup();
+    });
+    stream.pipe(res);
+  } catch (err) {
+    cleanup();
+    const message = (err as { stderr?: string; message?: string })?.stderr || (err as Error)?.message || 'Download failed';
+    if (!res.headersSent) {
+      res.status(502).json({ error: message.slice(0, 240) });
+    }
+  }
+}
+
+async function handleDownloadRequest(
+  req: express.Request,
+  res: express.Response,
+  params: {
+    rawUrl: string;
+    rawTitle: string;
+    rawReferer?: string;
+    sourcePageUrl?: string;
+    formatId?: string;
+    mode: DownloadFormatMode;
+    cookieHeader?: string;
+    authHeader?: string;
+  }
+) {
+  const { rawUrl, rawTitle, rawReferer, sourcePageUrl, formatId, mode, cookieHeader, authHeader } = params;
+
+  if (!isSafeExternalHttpUrl(rawUrl)) {
+    res.status(400).json({ error: 'Invalid or restricted video URL.' });
+    return;
+  }
+
+  const format = inferStreamFormat(rawUrl);
+  const filename = sanitizeDownloadFilenameForMode(rawTitle, mode, format.kind);
+
+  // If this stream needs yt-dlp + FFmpeg multi-track merging (e.g., adaptive 1080p YouTube)
+  if (formatId && sourcePageUrl && isSafeExternalHttpUrl(sourcePageUrl) && (formatId.includes('+') || format.kind === 'ytdlp')) {
+    await runYtDlpDownloadToResponse(res, req, sourcePageUrl, filename, mode, formatId, cookieHeader);
+    return;
+  }
+
+  const shouldUseFfmpeg =
+    mode !== 'auto' ||
+    format.kind === 'hls' ||
+    format.kind === 'dash' ||
+    /\.(ts|m2ts|flv|avi)(\?|$)/i.test(rawUrl);
+
+  if (shouldUseFfmpeg) {
+    const headersArg = buildFfmpegHeadersArg(rawReferer, cookieHeader, authHeader);
+    runFfmpegToResponse(res, req, rawUrl, filename, mode, format.kind, headersArg);
+    return;
+  }
+
+  try {
+    const upstream = await fetchWithRefererFallback(
+      rawUrl,
+      rawReferer,
+      undefined,
+      undefined,
+      cookieHeader,
+      authHeader
+    );
+
+    if (!upstream.ok || !upstream.body) {
+      res.status(upstream.status || 502).json({
+        error: `Upstream returned HTTP ${upstream.status}`,
+      });
+      return;
+    }
+
+    const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+    const cl = upstream.headers.get('content-length');
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    if (cl) res.setHeader('Content-Length', cl);
+
+    const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+    req.on('close', () => nodeStream.destroy());
+    nodeStream.pipe(res);
+  } catch (err) {
+    if (!res.headersSent) {
+      const message = err instanceof Error ? err.message : 'Download failed';
+      res.status(502).json({ error: message });
+    }
+  }
 }
 
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
-  // Inbuilt Video & Embedded Link Extractor
+  // Inbuilt Video, YouTube, Multi-Site & Embedded Link Extractor
   app.post('/api/extract-video', async (req, res) => {
     try {
       const rawInput = typeof req.body?.input === 'string' ? req.body.input : '';
-      const cookie = sanitizeHeaderValue(req.body?.cookie);
+      const cookieHeader = sanitizeHeaderValue(req.body?.cookieHeader);
       const authHeader = sanitizeHeaderValue(req.body?.authHeader);
 
       const { targetUrl, wasEmbedSnippet } = parseDownloaderInput(rawInput);
       if (!targetUrl) {
         res.status(400).json({
-          error: 'Enter a valid YouTube, Instagram, X/Twitter, Facebook, or direct media URL.',
+          error: 'Enter a valid http(s) YouTube/video link, webpage URL, or <iframe> embed code.',
         });
         return;
       }
 
-      // Platform-specific no-login extractors for Twitter/X, Facebook, Instagram, and YouTube
-      const twInfo = extractTwitterStatusInfo(targetUrl);
-      if (twInfo) {
-        const twResult = await extractTwitterStreams(twInfo.user, twInfo.id);
-        if (twResult && twResult.streams.length > 0) {
+      // 1. Dedicated Zero-Login YouTube Pipeline (yt-dlp + YouTube.js InnerTube)
+      const ytId = extractYouTubeVideoId(targetUrl);
+      if (ytId) {
+        const ytdlpRes = await extractWithYtDlp(targetUrl, cookieHeader);
+        if (ytdlpRes.streams.length > 0) {
           res.json({
             sourceUrl: targetUrl,
-            pageTitle: twResult.pageTitle,
-            embedUrls: [],
-            streams: twResult.streams,
+            pageTitle: ytdlpRes.pageTitle,
+            embedUrls: [`https://www.youtube.com/embed/${ytId}`],
+            streams: ytdlpRes.streams,
           });
           return;
         }
-      }
 
-      if (isFacebookVideoUrl(targetUrl)) {
-        const fbResult = await extractFacebookStreams(targetUrl, cookie);
-        if (fbResult && fbResult.streams.length > 0) {
-          res.json({
-            sourceUrl: fbResult.finalUrl,
-            pageTitle: fbResult.pageTitle,
-            embedUrls: [],
-            streams: fbResult.streams,
-          });
-          return;
-        }
-      }
-
-      const igShortcode = extractInstagramShortcode(targetUrl);
-      if (igShortcode) {
-        const igResult = await extractInstagramStreams(targetUrl, igShortcode, cookie);
-        if (igResult && igResult.streams.length > 0) {
+        const innertubeRes = await extractYouTubeViaInnertube(ytId, targetUrl);
+        if (innertubeRes.streams.length > 0) {
           res.json({
             sourceUrl: targetUrl,
-            pageTitle: igResult.pageTitle,
-            embedUrls: [],
-            streams: igResult.streams,
+            pageTitle: innertubeRes.pageTitle,
+            embedUrls: [`https://www.youtube.com/embed/${ytId}`],
+            streams: innertubeRes.streams,
           });
           return;
         }
-      }
 
-      const ytVideoId = extractYouTubeVideoId(targetUrl);
-      if (ytVideoId) {
-        const ytResult = await extractYouTubeStreams(ytVideoId, targetUrl, cookie);
-        if (ytResult.streams.length > 0) {
-          res.json({
-            sourceUrl: targetUrl,
-            pageTitle: ytResult.pageTitle,
-            embedUrls: [`https://www.youtube.com/embed/${ytVideoId}`],
-            streams: ytResult.streams,
-          });
-          return;
-        }
+        // Honest feedback + instant YouTube Embed preview when datacenter IP hits anti-bot check
+        const oembedTitle = await fetch(
+          `https://www.youtube.com/oembed?url=${encodeURIComponent(targetUrl)}&format=json`
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .then((j) => (j && typeof j.title === 'string' ? j.title : `YouTube Video (${ytId})`))
+          .catch(() => `YouTube Video (${ytId})`);
+
         res.json({
           sourceUrl: targetUrl,
-          pageTitle: ytResult.pageTitle,
-          embedUrls: [`https://www.youtube.com/embed/${ytVideoId}`],
+          pageTitle: oembedTitle,
+          embedUrls: [`https://www.youtube.com/embed/${ytId}`],
           streams: [],
-          note: ytResult.botBlocked
-            ? 'YouTube flagged the cloud server IP as automated traffic. In the MX Studio Android APK, Innertube runs directly from your phone network without login; on the web preview, paste an optional Cookie header below if needed.'
-            : 'No direct YouTube stream returned for this video. Try the Android APK or preview embed.',
+          note:
+            ytdlpRes.botBlocked || innertubeRes.botBlocked
+              ? 'YouTube flagged this cloud server IP with an anti-bot check. You can watch the embedded player below, paste your browser Cookie in Optional Session Auth, or extract directly on-device in the MX Studio Android APK.'
+              : 'No direct YouTube stream could be extracted right now. Try Preview Embed below or run on the Android APK.',
         });
         return;
       }
 
-      const firstPass = await fetchUrlMetadataAndHtml(targetUrl, targetUrl, cookie, authHeader);
+      // 2. General Direct Media & Webpage HTML Inspector
+      const firstPass = await fetchUrlMetadataAndHtml(
+        targetUrl,
+        targetUrl,
+        cookieHeader,
+        authHeader
+      );
       const lowerCt = firstPass.contentType.toLowerCase();
       const isTextDocument =
         lowerCt.includes('text/html') ||
         lowerCt.includes('application/xhtml') ||
-        (lowerCt.includes('xml') && !lowerCt.includes('dash+xml'));
+        lowerCt.includes('xml');
       const looksDirectMedia =
         lowerCt.startsWith('video/') ||
         lowerCt.startsWith('audio/') ||
         lowerCt.includes('mpegurl') ||
         lowerCt.includes('dash+xml') ||
         (!isTextDocument &&
-          /\.(mp4|m4v|webm|mkv|mov|avi|flv|wmv|ts|m2ts|3gp|m3u8|mpd|mp3|m4a|opus|flac|aac|ogg|wav)(\?|$)/i.test(
+          /\.(mp4|m4v|webm|mkv|mov|ts|m2ts|flv|avi|m3u8|mpd|mp3|m4a|opus|flac|wav)(\?|$)/i.test(
             firstPass.finalUrl
           ));
 
@@ -882,13 +833,13 @@ async function startServer() {
         allEmbeds.add(firstPass.finalUrl);
       }
 
-      // Recursively inspect up to 3 embedded iframe URLs to extract hidden player streams
+      // Inspect up to 3 embedded iframe URLs for hidden player streams
       for (const embedUrl of extracted.embedUrls.slice(0, 3)) {
         try {
           const nested = await fetchUrlMetadataAndHtml(
             embedUrl,
             firstPass.finalUrl,
-            cookie,
+            cookieHeader,
             authHeader
           );
           if (!nested.html) {
@@ -925,24 +876,38 @@ async function startServer() {
             }
           }
         } catch {
-          // Ignore individual failing iframe frames and keep other extracted results
+          // Keep other extracted results
         }
       }
 
-      const mentionsDrm = /widevine|fairplay|playready|eme|drm/i.test(firstPass.html);
+      // 3. Multi-site yt-dlp fallback (Archive.org, Dailymotion, Reddit, SoundCloud, etc.)
+      if (allStreams.length === 0) {
+        const ytdlpFallback = await extractWithYtDlp(firstPass.finalUrl, cookieHeader);
+        for (const s of ytdlpFallback.streams) {
+          if (!seen.has(s.url)) {
+            seen.add(s.url);
+            allStreams.push({
+              ...s,
+              id: `stream-${allStreams.length + 1}`,
+            });
+          }
+        }
+        if (ytdlpFallback.pageTitle && extracted.pageTitle === 'Extracted Video') {
+          extracted.pageTitle = ytdlpFallback.pageTitle;
+        }
+      }
+
       res.json({
         sourceUrl: firstPass.finalUrl,
         pageTitle: extracted.pageTitle,
         embedUrls: Array.from(allEmbeds),
         streams: allStreams,
         note:
-          allStreams.length === 0 && mentionsDrm
-            ? 'This page uses encrypted hardware DRM (Widevine/FairPlay) or requires a logged-in session Cookie. Hardware DRM streams cannot be decrypted.'
-            : allStreams.length === 0 && allEmbeds.size > 0
-              ? 'Embedded player detected. Add Session Cookie / Auth Header above if it is a paid/member stream, or use Preview Embed.'
-              : allStreams.length === 0
-                ? 'No direct downloadable streams found. For paid/member pages, paste your session Cookie or Authorization header above.'
-                : undefined,
+          allStreams.length === 0 && allEmbeds.size > 0
+            ? 'Embedded player detected. Use Preview Embed below, or load inside the Android APK Sniffer WebView to capture dynamic streams.'
+            : allStreams.length === 0
+              ? 'No direct downloadable streams found on this URL. Protected DRM streams cannot be bypassed.'
+              : undefined,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Extraction failed';
@@ -950,209 +915,36 @@ async function startServer() {
     }
   });
 
-  // Inbuilt FFmpeg Downloader: Supports Video (MP4/HLS/DASH/MKV/WebM/AVI/FLV/TS), Adaptive Video+Audio muxing, Audio Only (MP3/M4A), and Auth Cookies
-  app.get('/api/download-video', async (req, res) => {
-    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
-    const rawAudioUrl = typeof req.query.audioUrl === 'string' ? req.query.audioUrl : '';
-    const rawTitle = typeof req.query.title === 'string' ? req.query.title : 'mx_studio_video';
-    const rawReferer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
-    const rawCookie = typeof req.query.cookie === 'string' ? req.query.cookie : undefined;
-    const rawAuth = typeof req.query.authHeader === 'string' ? req.query.authHeader : undefined;
-    const mode = req.query.mode === 'audio' ? 'audio' : 'video';
-    const audioFormat = req.query.audioFormat === 'm4a' ? 'm4a' : 'mp3';
-
-    if (!isSafeExternalHttpUrl(rawUrl)) {
-      res.status(400).json({ error: 'Invalid or restricted video URL.' });
-      return;
-    }
-
-    const hasValidAudioUrl = Boolean(rawAudioUrl) && isSafeExternalHttpUrl(rawAudioUrl);
-    const hasPairedAudio = mode === 'video' && hasValidAudioUrl;
-
-    const format = inferStreamFormat(rawUrl);
-    const cleanSourcePath = rawUrl.split('?')[0].split('#')[0].toLowerCase();
-    const isLegacyTranscodeContainer = /\.(avi|flv|wmv)$/.test(cleanSourcePath);
-    const isTsContainer = /\.(ts|m2ts)$/.test(cleanSourcePath);
-    const filename = sanitizeDownloadFilename(
-      rawTitle,
-      format.kind,
-      mode === 'audio' ? audioFormat : undefined
-    );
-    const ffHeaders = buildFfmpegHeaderString(rawReferer, rawCookie, rawAuth);
-
-    const needsFfmpegVideoTransmux =
-      mode === 'video' &&
-      (hasPairedAudio ||
-        format.kind === 'hls' ||
-        format.kind === 'dash' ||
-        isTsContainer ||
-        isLegacyTranscodeContainer);
-
-    if (mode === 'audio' || needsFfmpegVideoTransmux) {
-      const audioInputUrl =
-        mode === 'audio' && hasValidAudioUrl ? rawAudioUrl : rawUrl;
-      const ffArgs: string[] = [
-        '-loglevel',
-        'error',
-        '-headers',
-        ffHeaders,
-        '-i',
-        mode === 'audio' ? audioInputUrl : rawUrl,
-      ];
-
-      if (hasPairedAudio && mode === 'video') {
-        ffArgs.push('-headers', ffHeaders, '-i', rawAudioUrl);
-      }
-
-      if (mode === 'audio') {
-        if (audioFormat === 'mp3') {
-          res.setHeader('Content-Type', 'audio/mpeg');
-          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-          ffArgs.push('-vn', '-c:a', 'libmp3lame', '-b:a', '192k', '-f', 'mp3', 'pipe:1');
-        } else {
-          res.setHeader('Content-Type', 'audio/mp4');
-          res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-          ffArgs.push(
-            '-vn',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '192k',
-            '-movflags',
-            'frag_keyframe+empty_moov',
-            '-f',
-            'mp4',
-            'pipe:1'
-          );
-        }
-      } else {
-        res.setHeader('Content-Type', 'video/mp4');
-        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-        if (hasPairedAudio) {
-          ffArgs.push(
-            '-map',
-            '0:v:0',
-            '-map',
-            '1:a:0',
-            '-c:v',
-            'copy',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '192k',
-            '-shortest',
-            '-movflags',
-            'frag_keyframe+empty_moov',
-            '-f',
-            'mp4',
-            'pipe:1'
-          );
-        } else if (isLegacyTranscodeContainer) {
-          ffArgs.push(
-            '-c:v',
-            'libx264',
-            '-preset',
-            'veryfast',
-            '-crf',
-            '22',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '192k',
-            '-movflags',
-            'frag_keyframe+empty_moov',
-            '-f',
-            'mp4',
-            'pipe:1'
-          );
-        } else {
-          ffArgs.push(
-            '-c:v',
-            'copy',
-            '-c:a',
-            'aac',
-            '-b:a',
-            '192k',
-            '-movflags',
-            'frag_keyframe+empty_moov',
-            '-f',
-            'mp4',
-            'pipe:1'
-          );
-        }
-      }
-
-      const ff = spawn('ffmpeg', ffArgs);
-      let stderrMsg = '';
-      ff.stderr.on('data', (chunk: Buffer) => {
-        if (stderrMsg.length < 1000) stderrMsg += chunk.toString();
-      });
-
-      req.on('close', () => {
-        if (!ff.killed) ff.kill('SIGTERM');
-      });
-
-      ff.stdout.pipe(res);
-      ff.on('error', () => {
-        if (!res.headersSent) {
-          res.status(500).json({ error: 'FFmpeg engine unavailable.' });
-        }
-      });
-      ff.on('close', (code) => {
-        if (code !== 0 && !res.headersSent) {
-          res.status(502).json({
-            error: stderrMsg.trim()
-              ? `FFmpeg failed: ${stderrMsg.trim()}`
-              : 'FFmpeg could not process this stream. Check auth cookies or DRM protection.',
-          });
-        }
-      });
-      return;
-    }
-
-    try {
-      const upstream = await fetchWithRefererFallback(
-        rawUrl,
-        rawReferer,
-        undefined,
-        undefined,
-        rawCookie,
-        rawAuth
-      );
-
-      if (!upstream.ok || !upstream.body) {
-        res.status(upstream.status || 502).json({
-          error:
-            upstream.status === 401 || upstream.status === 403
-              ? `Access denied (HTTP ${upstream.status}). Add your Session Cookie or Authorization header.`
-              : `Upstream returned HTTP ${upstream.status}`,
-        });
-        return;
-      }
-
-      const ct = upstream.headers.get('content-type') || 'application/octet-stream';
-      const cl = upstream.headers.get('content-length');
-      res.setHeader('Content-Type', ct);
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      if (cl) res.setHeader('Content-Length', cl);
-
-      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
-      req.on('close', () => nodeStream.destroy());
-      nodeStream.pipe(res);
-    } catch (err) {
-      if (!res.headersSent) {
-        const message = err instanceof Error ? err.message : 'Download failed';
-        res.status(502).json({ error: message });
-      }
-    }
+  // POST Download Endpoint (keeps optional Session Cookie / Authorization headers out of URL query strings)
+  app.post('/api/download-video', async (req, res) => {
+    await handleDownloadRequest(req, res, {
+      rawUrl: typeof req.body?.url === 'string' ? req.body.url : '',
+      rawTitle: typeof req.body?.title === 'string' ? req.body.title : 'mx_studio_video',
+      rawReferer: typeof req.body?.referer === 'string' ? req.body.referer : undefined,
+      sourcePageUrl: typeof req.body?.sourcePageUrl === 'string' ? req.body.sourcePageUrl : undefined,
+      formatId: typeof req.body?.formatId === 'string' ? req.body.formatId : undefined,
+      mode: normalizeDownloadMode(req.body?.mode),
+      cookieHeader: sanitizeHeaderValue(req.body?.cookieHeader),
+      authHeader: sanitizeHeaderValue(req.body?.authHeader),
+    });
   });
 
-  // Range-Aware Stream Proxy so CORS-restricted & authenticated MP4/WebM links play inside MX Studio's PlayerModal
+  // GET Download Endpoint (backward-compatible direct stream/FFmpeg download)
+  app.get('/api/download-video', async (req, res) => {
+    await handleDownloadRequest(req, res, {
+      rawUrl: typeof req.query.url === 'string' ? req.query.url : '',
+      rawTitle: typeof req.query.title === 'string' ? req.query.title : 'mx_studio_video',
+      rawReferer: typeof req.query.referer === 'string' ? req.query.referer : undefined,
+      sourcePageUrl: typeof req.query.sourcePageUrl === 'string' ? req.query.sourcePageUrl : undefined,
+      formatId: typeof req.query.formatId === 'string' ? req.query.formatId : undefined,
+      mode: normalizeDownloadMode(req.query.mode),
+    });
+  });
+
+  // Range-Aware Stream Proxy so CORS-restricted MP4/WebM links play inside MX Studio's PlayerModal
   app.get('/api/proxy-stream', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
-    const rawCookie = typeof req.query.cookie === 'string' ? req.query.cookie : undefined;
-    const rawAuth = typeof req.query.authHeader === 'string' ? req.query.authHeader : undefined;
     if (!isSafeExternalHttpUrl(rawUrl)) {
       res.status(400).end();
       return;
@@ -1164,14 +956,7 @@ async function startServer() {
         extraHeaders.Range = req.headers.range;
       }
 
-      const upstream = await fetchWithRefererFallback(
-        rawUrl,
-        rawReferer,
-        extraHeaders,
-        undefined,
-        rawCookie,
-        rawAuth
-      );
+      const upstream = await fetchWithRefererFallback(rawUrl, rawReferer, extraHeaders);
       res.status(upstream.status);
       for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
         const v = upstream.headers.get(h);
