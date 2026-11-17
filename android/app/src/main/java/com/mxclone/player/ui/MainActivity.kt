@@ -3,11 +3,14 @@ package com.mxclone.player.ui
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.Color
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +19,7 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.util.Size
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
@@ -50,6 +54,7 @@ import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.model.MediaItemModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
@@ -71,7 +76,10 @@ class MainActivity : AppCompatActivity() {
     private var searchQuery: String = ""
     private var sortMode: String = "recent" // "recent" | "name" | "size"
     private var favoritesOnly: Boolean = false
+    private var hideShortAudio: Boolean = true
+    private var showHiddenMusic: Boolean = false
     private var activeDrawer: String? = null // "tools" | "add" | null
+    private var spotlightThumbJob: Job? = null
 
     private var pendingDeleteItems: List<MediaItemModel> = emptyList()
     private var pendingRenameItem: MediaItemModel? = null
@@ -199,6 +207,8 @@ class MainActivity : AppCompatActivity() {
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        hideShortAudio = AppPreferences.isHideShortAudioEnabled(this)
+
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayer(item.uri, item.title) },
             onFolderClick = { bucket ->
@@ -211,25 +221,8 @@ class MainActivity : AppCompatActivity() {
             },
             onEditMediaClick = { item -> showFileEditBottomSheet(item) },
             onEditFolderClick = { bucket -> showFolderEditDialog(bucket) },
-            onVaultToggle = { item ->
-                val movedToPrivate = MediaScanner.togglePrivateUri(this, item.uri)
-                Toast.makeText(
-                    this,
-                    if (movedToPrivate) "Moved to Private Vault" else "Restored from Private Vault",
-                    Toast.LENGTH_SHORT
-                ).show()
-                loadLibraryAsync()
-            },
-            onDeleteMediaClick = { item -> confirmAndDeleteMedia(item) },
-            onFavoriteToggle = { item ->
-                val isFav = AppPreferences.toggleFavorite(this, item.uri.toString())
-                Toast.makeText(
-                    this,
-                    if (isFav) "Added to Favorites" else "Removed from Favorites",
-                    Toast.LENGTH_SHORT
-                ).show()
-                renderTab()
-            }
+            onMoreMediaClick = { item -> showMediaMoreDialog(item) },
+            onMoreFolderClick = { bucket -> showFolderMoreDialog(bucket) }
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
@@ -259,6 +252,37 @@ class MainActivity : AppCompatActivity() {
         binding.btnFilterFavorites.setOnClickListener {
             favoritesOnly = !favoritesOnly
             updateDrawerUi()
+            renderTab()
+        }
+
+        binding.chipFilterAll.setOnClickListener {
+            favoritesOnly = false
+            updateDrawerUi()
+            renderTab()
+        }
+        binding.chipFilterFavorites.setOnClickListener {
+            favoritesOnly = true
+            updateDrawerUi()
+            renderTab()
+        }
+
+        binding.btnToggleShortAudio.setOnClickListener {
+            hideShortAudio = !hideShortAudio
+            AppPreferences.setHideShortAudioEnabled(this, hideShortAudio)
+            selectedMusicFolder = null
+            renderTab()
+        }
+        binding.btnToggleShowHidden.setOnClickListener {
+            showHiddenMusic = !showHiddenMusic
+            selectedMusicFolder = null
+            renderTab()
+        }
+        binding.btnRestoreAllHidden.setOnClickListener {
+            AppPreferences.clearAllHiddenAudio(this)
+            hideShortAudio = false
+            showHiddenMusic = false
+            selectedMusicFolder = null
+            Toast.makeText(this, "All hidden tracks restored to Music", Toast.LENGTH_SHORT).show()
             renderTab()
         }
 
@@ -724,7 +748,7 @@ class MainActivity : AppCompatActivity() {
         if (showSpotify) {
             binding.tvSectionCount.text = "Web Stream"
             binding.bannerFullStorage.visibility = View.GONE
-            binding.recyclerMedia.visibility = View.GONE
+            binding.libraryColumn.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
             if (!spotifyLoadedOnce) {
                 spotifyLoadedOnce = true
@@ -737,14 +761,64 @@ class MainActivity : AppCompatActivity() {
             val privateTotal = (allVideos + allAudio).count { it.isPrivate }
             binding.tvSectionCount.text = "$privateTotal hidden"
             binding.bannerFullStorage.visibility = View.GONE
-            binding.recyclerMedia.visibility = View.GONE
+            binding.libraryColumn.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
             updatePinDots()
             return
         }
 
         updateStorageBanner()
+        binding.libraryColumn.visibility = View.VISIBLE
         binding.recyclerMedia.visibility = View.VISIBLE
+
+        val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
+        val favCount = publicItems.count { AppPreferences.isFavorite(this, it.uri.toString()) }
+        val showFilterChips = currentTabIndex != 3 && publicItems.isNotEmpty()
+        binding.quickFilterStrip.visibility = if (showFilterChips) View.VISIBLE else View.GONE
+        binding.chipFilterAll.text = "All (${publicItems.size})"
+        binding.chipFilterFavorites.text = "★ Favorites ($favCount)"
+        val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
+        val lightText = ContextCompat.getColor(this, R.color.mx_text_primary)
+        binding.chipFilterAll.setBackgroundResource(
+            if (!favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.chipFilterAll.setTextColor(if (!favoritesOnly) inkDark else lightText)
+        binding.chipFilterFavorites.setBackgroundResource(
+            if (favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.chipFilterFavorites.setTextColor(if (favoritesOnly) inkDark else lightText)
+
+        // Update Continue Watching Spotlight hero on Folders root
+        val spotlightItem = if (currentTabIndex == 0 && selectedFolder == null && !favoritesOnly && searchQuery.isEmpty()) {
+            allVideos
+                .filter { !it.isPrivate && it.durationMs > 0L && AppPreferences.getResumePosition(this, it.uri.toString()) > 0L }
+                .maxByOrNull { AppPreferences.getResumePosition(this, it.uri.toString()) }
+        } else null
+        updateSpotlightCard(spotlightItem)
+
+        // Update Music Hide Unwanted Audio Bar
+        val showMusicFilters = isMusicTab && musicSubMode == 0
+        val publicAudio = allAudio.filter { !it.isPrivate }
+        val hiddenAudioCount = publicAudio.count {
+            AppPreferences.isAudioHidden(this, it.uri.toString(), it.title, it.folderName, it.durationMs)
+        }
+        binding.musicFilterBar.visibility = if (showMusicFilters) View.VISIBLE else View.GONE
+        if (showMusicFilters) {
+            binding.btnToggleShortAudio.setBackgroundResource(
+                if (hideShortAudio) R.drawable.bg_btn_gradient_emerald else R.drawable.bg_icon_btn
+            )
+            binding.btnToggleShortAudio.setTextColor(if (hideShortAudio) inkDark else lightText)
+
+            binding.btnToggleShowHidden.text =
+                if (showHiddenMusic) "Viewing Hidden ($hiddenAudioCount)" else "Hidden ($hiddenAudioCount)"
+            binding.btnToggleShowHidden.setBackgroundResource(
+                if (showHiddenMusic) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+            )
+            binding.btnToggleShowHidden.setTextColor(if (showHiddenMusic) inkDark else lightText)
+
+            binding.btnRestoreAllHidden.visibility =
+                if (showHiddenMusic && hiddenAudioCount > 0) View.VISIBLE else View.GONE
+        }
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
             0 -> {
@@ -779,12 +853,22 @@ class MainActivity : AppCompatActivity() {
                 items.map { LibraryRow.MediaRow(it) }
             }
             2 -> {
+                val filteredAudio = publicAudio.filter { item ->
+                    val isHidden = AppPreferences.isAudioHidden(
+                        this,
+                        item.uri.toString(),
+                        item.title,
+                        item.folderName,
+                        item.durationMs
+                    )
+                    if (showHiddenMusic) isHidden else !isHidden
+                }
                 val folder = selectedMusicFolder
                 if (folder == null) {
                     val sourceAudio = if (favoritesOnly) {
-                        allAudio.filter { AppPreferences.isFavorite(this, it.uri.toString()) }
+                        filteredAudio.filter { AppPreferences.isFavorite(this, it.uri.toString()) }
                     } else {
-                        allAudio
+                        filteredAudio
                     }
                     val buckets = MediaScanner.groupByFolder(emptyList(), sourceAudio)
                         .filter { searchQuery.isEmpty() || it.name.lowercase().contains(searchQuery) }
@@ -798,7 +882,7 @@ class MainActivity : AppCompatActivity() {
                     buckets.map { LibraryRow.FolderRow(it) }
                 } else {
                     val items = sortMediaList(
-                        allAudio.filter { !it.isPrivate && it.folderName == folder && matchesSearch(it) }
+                        filteredAudio.filter { it.folderName == folder && matchesSearch(it) }
                     )
                     binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "track" else "tracks"}"
                     items.map { LibraryRow.MediaRow(it) }
@@ -817,11 +901,13 @@ class MainActivity : AppCompatActivity() {
         adapter.submitRows(rows)
         val isEmpty = rows.isEmpty()
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
+        binding.recyclerMedia.visibility = if (isEmpty) View.GONE else View.VISIBLE
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
         binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 3) View.VISIBLE else View.GONE
         binding.btnEmptyOpenFile.visibility = if (currentTabIndex == 3) View.GONE else View.VISIBLE
         binding.tvEmptyMessage.text = when {
-            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or tap the lock icon on any video or track."
+            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or open the 3-dot menu on any file to move it to Vault."
+            currentTabIndex == 2 && hiddenAudioCount > 0 && !showHiddenMusic -> "$hiddenAudioCount audio file(s) are currently hidden.\nTap \"Hidden ($hiddenAudioCount)\" above to inspect or restore them."
             missingPermission -> getString(R.string.empty_media)
             else -> "No media files found in this view.\nTap \"+ Scan Folders\" in the bottom dock or pick a file."
         }
@@ -983,6 +1069,7 @@ class MainActivity : AppCompatActivity() {
             bottomSheet?.setBackgroundColor(Color.TRANSPARENT)
         }
 
+        val uriKey = item.uri.toString()
         sheetBinding.ivSheetTypeIcon.setImageResource(
             if (item.isAudio) R.drawable.ic_music else R.drawable.ic_video
         )
@@ -999,6 +1086,40 @@ class MainActivity : AppCompatActivity() {
         sheetBinding.etSheetRename.setText(item.title)
         sheetBinding.etSheetRename.setSelection(item.title.length)
         sheetBinding.etSheetFolder.setText(item.folderName)
+
+        val isFavNow = AppPreferences.isFavorite(this, uriKey)
+        sheetBinding.btnSheetFavorite.text =
+            if (isFavNow) "★ Favorited" else "☆ Add Favorite"
+
+        if (item.isAudio) {
+            val hiddenNow = AppPreferences.isAudioHidden(
+                this,
+                uriKey,
+                item.title,
+                item.folderName,
+                item.durationMs
+            )
+            sheetBinding.btnSheetHideMusic.visibility = View.VISIBLE
+            sheetBinding.btnSheetHideMusic.text =
+                if (hiddenNow) "Show in Music" else "Hide from Music"
+            sheetBinding.btnSheetHideMusic.setOnClickListener {
+                dialog.dismiss()
+                toggleHideAudioItem(item)
+            }
+        } else {
+            sheetBinding.btnSheetHideMusic.visibility = View.GONE
+        }
+
+        sheetBinding.btnSheetFavorite.setOnClickListener {
+            val added = AppPreferences.toggleFavorite(this, uriKey)
+            dialog.dismiss()
+            Toast.makeText(
+                this,
+                if (added) "Added to Favorites" else "Removed from Favorites",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderTab()
+        }
 
         sheetBinding.btnSheetVault.text =
             if (item.isPrivate) "Unhide from Vault" else "Move to Vault"
@@ -1071,6 +1192,195 @@ class MainActivity : AppCompatActivity() {
         }
 
         dialog.show()
+    }
+
+    private fun toggleHideAudioItem(item: MediaItemModel) {
+        val uriKey = item.uri.toString()
+        val isCurrentlyHidden = AppPreferences.isAudioHidden(
+            this,
+            uriKey,
+            item.title,
+            item.folderName,
+            item.durationMs
+        )
+        if (isCurrentlyHidden) {
+            AppPreferences.setAudioUriHidden(this, uriKey, false)
+            AppPreferences.setAudioFolderHidden(this, item.folderName, false)
+            if (hideShortAudio && AppPreferences.isUnwantedAudioClip(item.title, item.folderName, item.durationMs)) {
+                hideShortAudio = false
+                AppPreferences.setHideShortAudioEnabled(this, false)
+            }
+            Toast.makeText(this, "Restored \"${item.title}\" to Music", Toast.LENGTH_SHORT).show()
+        } else {
+            AppPreferences.setAudioUriHidden(this, uriKey, true)
+            Toast.makeText(this, "Hidden \"${item.title}\" from Music", Toast.LENGTH_SHORT).show()
+        }
+        renderTab()
+    }
+
+    private fun showMediaMoreDialog(item: MediaItemModel) {
+        val uriKey = item.uri.toString()
+        val isFav = AppPreferences.isFavorite(this, uriKey)
+        val resumeMs = AppPreferences.getResumePosition(this, uriKey)
+
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        labels += if (resumeMs > 0L) "Resume Playback" else "Play"
+        actions += { launchPlayer(item.uri, item.title) }
+
+        labels += if (isFav) "Remove from Favorites" else "Add to Favorites"
+        actions += {
+            val added = AppPreferences.toggleFavorite(this, uriKey)
+            Toast.makeText(
+                this,
+                if (added) "Added to Favorites" else "Removed from Favorites",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderTab()
+        }
+
+        labels += "Edit / Rename / Move Folder"
+        actions += { showFileEditBottomSheet(item) }
+
+        labels += if (item.isPrivate) "Unhide from Private Vault" else "Move to Private Vault"
+        actions += {
+            val movedToPrivate = MediaScanner.togglePrivateUri(this, item.uri)
+            Toast.makeText(
+                this,
+                if (movedToPrivate) "Moved to Private Vault" else "Restored from Private Vault",
+                Toast.LENGTH_SHORT
+            ).show()
+            loadLibraryAsync()
+        }
+
+        if (item.isAudio) {
+            val isHidden = AppPreferences.isAudioHidden(
+                this,
+                uriKey,
+                item.title,
+                item.folderName,
+                item.durationMs
+            )
+            labels += if (isHidden) "Show in Music" else "Hide from Music"
+            actions += { toggleHideAudioItem(item) }
+        }
+
+        labels += "Delete File"
+        actions += { confirmAndDeleteMedia(item) }
+
+        AlertDialog.Builder(this)
+            .setTitle(item.title)
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions[which].invoke()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showFolderMoreDialog(bucket: FolderBucket) {
+        val isMusicFolder = currentTabIndex == 2 && musicSubMode == 0
+        val labels = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        labels += "Open Folder"
+        actions += {
+            if (isMusicFolder) {
+                selectedMusicFolder = bucket.name
+            } else {
+                selectedFolder = bucket.name
+            }
+            renderTab()
+        }
+
+        labels += "Rename Folder"
+        actions += { showRenameFolderDialog(bucket) }
+
+        if (isMusicFolder) {
+            val folderHidden = AppPreferences.isAudioFolderHidden(this, bucket.name)
+            labels += if (folderHidden) "Show Folder in Music" else "Hide Folder from Music"
+            actions += {
+                val nowHidden = AppPreferences.toggleAudioFolderHidden(this, bucket.name)
+                Toast.makeText(
+                    this,
+                    if (nowHidden) "Hidden folder \"${bucket.name}\" from Music" else "Restored folder \"${bucket.name}\"",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderTab()
+            }
+        }
+
+        labels += if (bucket.videoCount == 0) "Delete All Tracks in Folder" else "Delete All Files in Folder"
+        actions += { confirmDeleteFolder(bucket) }
+
+        AlertDialog.Builder(this)
+            .setTitle(bucket.name)
+            .setItems(labels.toTypedArray()) { _, which ->
+                actions[which].invoke()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun updateSpotlightCard(item: MediaItemModel?) {
+        spotlightThumbJob?.cancel()
+        if (item == null) {
+            binding.cardContinueWatching.visibility = View.GONE
+            return
+        }
+        binding.cardContinueWatching.visibility = View.VISIBLE
+        binding.tvSpotlightCodec.text = item.codec.ifEmpty { "VIDEO" }
+        binding.tvSpotlightTitle.text = item.title
+        val resumeMs = AppPreferences.getResumePosition(this, item.uri.toString())
+        val pct = if (item.durationMs > 0L) {
+            ((resumeMs * 100L) / item.durationMs).toInt().coerceIn(1, 100)
+        } else 0
+        binding.pbSpotlightProgress.progress = pct
+        binding.tvSpotlightMeta.text =
+            "${MediaFormatter.formatDuration(resumeMs)} / ${MediaFormatter.formatDuration(item.durationMs)} · $pct% watched"
+
+        binding.ivSpotlightThumb.setImageBitmap(null)
+        spotlightThumbJob = lifecycleScope.launch {
+            val bmp = withContext(Dispatchers.IO) { loadSpotlightThumbnail(item.uri) }
+            if (bmp != null) {
+                binding.ivSpotlightThumb.setImageBitmap(bmp)
+            }
+        }
+        val playClick = View.OnClickListener { launchPlayer(item.uri, item.title) }
+        binding.cardContinueWatching.setOnClickListener(playClick)
+        binding.btnSpotlightResume.setOnClickListener(playClick)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun loadSpotlightThumbnail(uri: Uri): Bitmap? {
+        return try {
+            if (uri.scheme == "content" && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                contentResolver.loadThumbnail(uri, Size(320, 200), null)
+            } else if (uri.scheme == "content") {
+                val id = ContentUris.parseId(uri)
+                MediaStore.Video.Thumbnails.getThumbnail(
+                    contentResolver,
+                    id,
+                    MediaStore.Video.Thumbnails.MINI_KIND,
+                    null
+                )
+            } else {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    val path = uri.path
+                    if (uri.scheme == "file" && !path.isNullOrEmpty()) {
+                        retriever.setDataSource(path)
+                    } else {
+                        retriever.setDataSource(this, uri)
+                    }
+                    retriever.getFrameAtTime(1_500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    retriever.release()
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun showFolderEditDialog(bucket: FolderBucket) {

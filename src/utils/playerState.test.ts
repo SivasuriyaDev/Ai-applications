@@ -11,16 +11,34 @@ import {
   EQ_BANDS,
   EQ_PRESETS,
   SPEED_STEPS,
+  addBookmarkToItem,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeSeekFromDrag,
   computeVolumeBarPercent,
   computeVolumeFromDrag,
+  createPlaylist,
   cycleAspectMode,
   cycleDecoderMode,
+  deleteFolderGroup,
+  deleteMediaItems,
+  deletePlaylist,
+  enqueueNextItem,
   evaluateAbRepeat,
+  filterMusicLibraryItems,
+  getContinueWatchingItems,
   groupMediaByFolder,
+  isUnwantedAudioClip,
+  moveMediaItemsToFolder,
+  removeBookmarkFromItem,
+  removeFromQueue,
+  renameFolderGroup,
+  renameMediaItem,
+  setVaultStateForItems,
   sortMediaItems,
+  toggleFavoriteItem,
+  toggleItemInPlaylist,
+  toggleStringInList,
   validatePinCode,
 } from './playerState';
 import { classifyMediaExtension } from './storageScanner';
@@ -312,6 +330,202 @@ test('extracts HTML5 video sources, OpenGraph tags, JSON-LD, escaped JS URLs, an
   assert.equal(computeVolumeBarPercent(100, 'HW+'), 50);
   assert.equal(computeVolumeBarPercent(100, 'HW'), 100);
 });
+
+test('handles favorites, bookmarks, playlists, queue, folder edits, and continue watching', () => {
+  const sample: MediaItem[] = [
+    {
+      id: 'v1',
+      title: 'Intro Clip',
+      filename: 'intro.mp4',
+      folder: 'Movies',
+      kind: 'video',
+      durationSec: 120,
+      resumeSec: 45,
+      sizeBytes: 1000,
+      resolution: '1080p',
+      codec: 'H.264',
+      dateAdded: '2026-10-01',
+      isPrivate: false,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'v2',
+      title: 'Ending Scene',
+      filename: 'ending.mp4',
+      folder: 'Movies',
+      kind: 'video',
+      durationSec: 200,
+      resumeSec: 199,
+      sizeBytes: 2000,
+      resolution: '4K',
+      codec: 'HEVC',
+      dateAdded: '2026-10-03',
+      isPrivate: false,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'v3',
+      title: 'Mid Clip',
+      filename: 'mid.mp4',
+      folder: 'Camera',
+      kind: 'video',
+      durationSec: 300,
+      resumeSec: 120,
+      sizeBytes: 3000,
+      resolution: '1080p',
+      codec: 'H.264',
+      dateAdded: '2026-10-04',
+      isPrivate: false,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+  ];
+
+  // Rename & move & vault & favorite
+  const renamed = renameMediaItem(sample, 'v1', '  Opening Scene  ');
+  assert.equal(renamed[0].title, 'Opening Scene');
+  const moved = moveMediaItemsToFolder(renamed, new Set(['v1']), 'Cinema');
+  assert.equal(moved[0].folder, 'Cinema');
+  const vaulted = setVaultStateForItems(moved, ['v1'], true);
+  assert.equal(vaulted[0].isPrivate, true);
+  const faved = toggleFavoriteItem(vaulted, 'v2');
+  assert.equal(faved[1].isFavorite, true);
+
+  // Bookmarks
+  const withBm = addBookmarkToItem(
+    addBookmarkToItem(faved, 'v1', 80, 'Climax'),
+    'v1',
+    15,
+    'Hook'
+  );
+  assert.equal(withBm[0].bookmarks?.length, 2);
+  assert.equal(withBm[0].bookmarks?.[0].timeSec, 15);
+  const bmId = withBm[0].bookmarks![0].id;
+  const afterRemoveBm = removeBookmarkFromItem(withBm, 'v1', bmId);
+  assert.equal(afterRemoveBm[0].bookmarks?.length, 1);
+  assert.equal(afterRemoveBm[0].bookmarks?.[0].label, 'Climax');
+
+  // Folder rename & delete
+  const folderRenamed = renameFolderGroup(sample, 'Movies', 'Films');
+  assert.equal(folderRenamed[0].folder, 'Films');
+  assert.equal(folderRenamed[1].folder, 'Films');
+  const { remaining, removedIds } = deleteFolderGroup(folderRenamed, 'Films');
+  assert.deepEqual(removedIds, ['v1', 'v2']);
+  assert.equal(remaining.length, 1);
+  assert.equal(deleteMediaItems(sample, ['v2']).length, 2);
+
+  // Continue watching excludes near-finished items (v2 at 199/200) and orders newest first
+  const cw = getContinueWatchingItems(sample, 3);
+  assert.deepEqual(
+    cw.map((m) => m.id),
+    ['v3', 'v1']
+  );
+
+  // Playlists
+  const pls = createPlaylist([], 'Road Trip');
+  assert.equal(pls.length, 1);
+  assert.equal(pls[0].name, 'Road Trip');
+  const toggledIn = toggleItemInPlaylist(pls, pls[0].id, 'v1');
+  assert.deepEqual(toggledIn[0].itemIds, ['v1']);
+  const toggledOut = toggleItemInPlaylist(toggledIn, pls[0].id, 'v1');
+  assert.deepEqual(toggledOut[0].itemIds, []);
+  assert.equal(deletePlaylist(toggledOut, pls[0].id).length, 0);
+
+  // Queue
+  const q1 = enqueueNextItem(['v1', 'v3'], 'v2', 'v1');
+  assert.deepEqual(q1, ['v1', 'v2', 'v3']);
+  assert.deepEqual(removeFromQueue(q1, 'v2'), ['v1', 'v3']);
+});
+
+test('filters unwanted short audio clips, voice notes, and manually hidden tracks/folders', () => {
+  const audioSample: MediaItem[] = [
+    {
+      id: 'a1',
+      title: 'Studio FLAC Track',
+      filename: 'track.flac',
+      folder: 'Music',
+      kind: 'audio',
+      durationSec: 240,
+      resumeSec: 0,
+      sizeBytes: 30_000_000,
+      resolution: 'FLAC',
+      codec: 'FLAC',
+      dateAdded: '2026-11-16',
+      isPrivate: false,
+      audioTracks: ['Default'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'a2',
+      title: 'Galaxy Notification Ping',
+      filename: 'ping.ogg',
+      folder: 'Notifications',
+      kind: 'audio',
+      durationSec: 4,
+      resumeSec: 0,
+      sizeBytes: 12_000,
+      resolution: 'OGG',
+      codec: 'OGG',
+      dateAdded: '2026-11-16',
+      isPrivate: false,
+      audioTracks: ['Default'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'a3',
+      title: 'PTT-20261115-WA001',
+      filename: 'PTT-20261115-WA001.opus',
+      folder: 'WhatsApp Voice Notes',
+      kind: 'audio',
+      durationSec: 45,
+      resumeSec: 0,
+      sizeBytes: 90_000,
+      resolution: 'OPUS',
+      codec: 'OPUS',
+      dateAdded: '2026-11-16',
+      isPrivate: false,
+      audioTracks: ['Default'],
+      defaultSubtitles: [],
+    },
+  ];
+
+  assert.equal(isUnwantedAudioClip(audioSample[0]), false);
+  assert.equal(isUnwantedAudioClip(audioSample[1]), true);
+  assert.equal(isUnwantedAudioClip(audioSample[2]), true);
+
+  const hiddenIds = new Set(['a1']);
+  const hiddenFolders = new Set<string>();
+  const toggled = toggleStringInList([], 'a1');
+  assert.deepEqual(toggled, ['a1']);
+  assert.deepEqual(toggleStringInList(toggled, 'a1'), []);
+
+  const normalView = filterMusicLibraryItems(
+    audioSample,
+    hiddenIds,
+    hiddenFolders,
+    true,
+    false
+  );
+  assert.equal(normalView.visible.length, 0);
+  assert.equal(normalView.hiddenCount, 3);
+
+  const hiddenView = filterMusicLibraryItems(
+    audioSample,
+    new Set(),
+    new Set(),
+    true,
+    true
+  );
+  assert.deepEqual(
+    hiddenView.visible.map((m) => m.id),
+    ['a2', 'a3']
+  );
+  assert.equal(hiddenView.hiddenCount, 2);
+});
+
+
 
 
 

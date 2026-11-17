@@ -3,7 +3,9 @@ import type {
   DecoderMode,
   EqPreset,
   FolderGroup,
+  MediaBookmark,
   MediaItem,
+  MediaPlaylist,
   SortField,
 } from '../types/media';
 
@@ -175,4 +177,242 @@ export function sortMediaItems(
 
 export function validatePinCode(pin: string): boolean {
   return /^\d{4}$/.test(pin);
+}
+
+function toIdSet(ids: string[] | Set<string>): Set<string> {
+  return ids instanceof Set ? ids : new Set(ids);
+}
+
+export function renameMediaItem(
+  items: MediaItem[],
+  itemId: string,
+  newTitle: string
+): MediaItem[] {
+  const trimmed = newTitle.trim();
+  if (!trimmed) return items;
+  return items.map((item) => (item.id === itemId ? { ...item, title: trimmed } : item));
+}
+
+export function moveMediaItemsToFolder(
+  items: MediaItem[],
+  ids: string[] | Set<string>,
+  newFolder: string
+): MediaItem[] {
+  const trimmed = newFolder.trim();
+  if (!trimmed) return items;
+  const idSet = toIdSet(ids);
+  if (idSet.size === 0) return items;
+  return items.map((item) => (idSet.has(item.id) ? { ...item, folder: trimmed } : item));
+}
+
+export function deleteMediaItems(
+  items: MediaItem[],
+  ids: string[] | Set<string>
+): MediaItem[] {
+  const idSet = toIdSet(ids);
+  if (idSet.size === 0) return items;
+  return items.filter((item) => !idSet.has(item.id));
+}
+
+export function setVaultStateForItems(
+  items: MediaItem[],
+  ids: string[] | Set<string>,
+  isPrivate: boolean
+): MediaItem[] {
+  const idSet = toIdSet(ids);
+  if (idSet.size === 0) return items;
+  return items.map((item) => (idSet.has(item.id) ? { ...item, isPrivate } : item));
+}
+
+export function renameFolderGroup(
+  items: MediaItem[],
+  oldName: string,
+  newName: string
+): MediaItem[] {
+  const trimmed = newName.trim();
+  if (!trimmed || trimmed === oldName) return items;
+  return items.map((item) => (item.folder === oldName ? { ...item, folder: trimmed } : item));
+}
+
+export function deleteFolderGroup(
+  items: MediaItem[],
+  folderName: string
+): { remaining: MediaItem[]; removedIds: string[] } {
+  const remaining: MediaItem[] = [];
+  const removedIds: string[] = [];
+  for (const item of items) {
+    if (item.folder === folderName) {
+      removedIds.push(item.id);
+    } else {
+      remaining.push(item);
+    }
+  }
+  return { remaining, removedIds };
+}
+
+export function toggleFavoriteItem(items: MediaItem[], itemId: string): MediaItem[] {
+  return items.map((item) =>
+    item.id === itemId ? { ...item, isFavorite: !item.isFavorite } : item
+  );
+}
+
+export function addBookmarkToItem(
+  items: MediaItem[],
+  itemId: string,
+  timeSec: number,
+  label: string
+): MediaItem[] {
+  const safeTime = Math.max(0, Math.round(timeSec * 10) / 10);
+  const cleanLabel = label.trim() || 'Bookmark';
+  return items.map((item) => {
+    if (item.id !== itemId) return item;
+    const bookmark: MediaBookmark = {
+      id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timeSec: safeTime,
+      label: cleanLabel,
+      createdAt: new Date().toISOString(),
+    };
+    const nextBookmarks = [...(item.bookmarks ?? []), bookmark].sort(
+      (a, b) => a.timeSec - b.timeSec
+    );
+    return { ...item, bookmarks: nextBookmarks };
+  });
+}
+
+export function removeBookmarkFromItem(
+  items: MediaItem[],
+  itemId: string,
+  bookmarkId: string
+): MediaItem[] {
+  return items.map((item) => {
+    if (item.id !== itemId) return item;
+    return {
+      ...item,
+      bookmarks: (item.bookmarks ?? []).filter((bm) => bm.id !== bookmarkId),
+    };
+  });
+}
+
+export function createPlaylist(playlists: MediaPlaylist[], name: string): MediaPlaylist[] {
+  const trimmed = name.trim();
+  if (!trimmed) return playlists;
+  const newPlaylist: MediaPlaylist = {
+    id: `pl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: trimmed,
+    itemIds: [],
+    createdAt: new Date().toISOString(),
+  };
+  return [newPlaylist, ...playlists];
+}
+
+export function deletePlaylist(
+  playlists: MediaPlaylist[],
+  playlistId: string
+): MediaPlaylist[] {
+  return playlists.filter((pl) => pl.id !== playlistId);
+}
+
+export function toggleItemInPlaylist(
+  playlists: MediaPlaylist[],
+  playlistId: string,
+  itemId: string
+): MediaPlaylist[] {
+  return playlists.map((pl) => {
+    if (pl.id !== playlistId) return pl;
+    const exists = pl.itemIds.includes(itemId);
+    return {
+      ...pl,
+      itemIds: exists
+        ? pl.itemIds.filter((id) => id !== itemId)
+        : [...pl.itemIds, itemId],
+    };
+  });
+}
+
+export function enqueueNextItem(
+  queueIds: string[],
+  itemId: string,
+  currentItemId?: string
+): string[] {
+  const withoutDuplicate = queueIds.filter((id) => id !== itemId);
+  if (currentItemId) {
+    const currentIndex = withoutDuplicate.indexOf(currentItemId);
+    if (currentIndex >= 0) {
+      const next = [...withoutDuplicate];
+      next.splice(currentIndex + 1, 0, itemId);
+      return next;
+    }
+  }
+  return [itemId, ...withoutDuplicate];
+}
+
+export function removeFromQueue(queueIds: string[], itemId: string): string[] {
+  return queueIds.filter((id) => id !== itemId);
+}
+
+export function getContinueWatchingItems(items: MediaItem[], limit = 3): MediaItem[] {
+  return items
+    .filter(
+      (item) =>
+        item.resumeSec > 0 &&
+        item.durationSec > 0 &&
+        item.resumeSec < Math.max(1, item.durationSec - 2)
+    )
+    .sort((a, b) => b.dateAdded.localeCompare(a.dateAdded))
+    .slice(0, Math.max(0, limit));
+}
+
+const UNWANTED_AUDIO_PATTERN =
+  /ringtone|notification|alarm|call[\s_-]*rec|voice[\s_-]*note|ptt[-_]|audioclip/i;
+
+export function isUnwantedAudioClip(item: MediaItem, minDurationSec = 30): boolean {
+  if (item.kind !== 'audio') return false;
+  if (item.durationSec > 0 && item.durationSec < minDurationSec) return true;
+  const hay = `${item.title} ${item.filename} ${item.folder}`;
+  return UNWANTED_AUDIO_PATTERN.test(hay);
+}
+
+export function toggleStringInList(list: string[], value: string): string[] {
+  return list.includes(value)
+    ? list.filter((entry) => entry !== value)
+    : [...list, value];
+}
+
+export function isAudioItemHidden(
+  item: MediaItem,
+  hiddenAudioIds: Set<string>,
+  hiddenAudioFolders: Set<string>,
+  hideShortAudio: boolean
+): boolean {
+  if (item.kind !== 'audio') return false;
+  if (hiddenAudioIds.has(item.id) || hiddenAudioFolders.has(item.folder)) return true;
+  if (hideShortAudio && isUnwantedAudioClip(item)) return true;
+  return false;
+}
+
+export function filterMusicLibraryItems(
+  items: MediaItem[],
+  hiddenAudioIds: Set<string>,
+  hiddenAudioFolders: Set<string>,
+  hideShortAudio: boolean,
+  showHiddenOnly: boolean
+): { visible: MediaItem[]; hiddenCount: number } {
+  const visible: MediaItem[] = [];
+  let hiddenCount = 0;
+
+  for (const item of items) {
+    if (item.kind !== 'audio') continue;
+    const hidden = isAudioItemHidden(
+      item,
+      hiddenAudioIds,
+      hiddenAudioFolders,
+      hideShortAudio
+    );
+    if (hidden) hiddenCount++;
+    if (showHiddenOnly ? hidden : !hidden) {
+      visible.push(item);
+    }
+  }
+
+  return { visible, hiddenCount };
 }

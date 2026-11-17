@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Eye,
+  EyeOff,
   Film,
   ListPlus,
   Lock,
   LockOpen,
+  MoreVertical,
   Music,
   Pencil,
   Play,
@@ -19,11 +22,13 @@ interface MediaCardProps {
   viewMode: 'grid' | 'list';
   selectionMode?: boolean;
   isSelected?: boolean;
+  isHiddenFromMusic?: boolean;
   onToggleSelect?: (item: MediaItem) => void;
   onPlay: (item: MediaItem) => void;
   onToggleVault: (item: MediaItem) => void;
   onToggleFavorite?: (item: MediaItem) => void;
   onEnqueueNext?: (item: MediaItem) => void;
+  onToggleHideAudio?: (item: MediaItem) => void;
   onEdit: (item: MediaItem) => void;
   onDelete: (itemId: string) => void;
 }
@@ -33,23 +38,112 @@ export function MediaCard({
   viewMode,
   selectionMode = false,
   isSelected = false,
+  isHiddenFromMusic = false,
   onToggleSelect,
   onPlay,
   onToggleVault,
   onToggleFavorite,
   onEnqueueNext,
+  onToggleHideAudio,
   onEdit,
   onDelete,
 }: MediaCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const menuContainerRef = useRef<HTMLDivElement | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const didLongPressRef = useRef(false);
 
   const progressPct =
     item.durationSec > 0
       ? Math.min(100, Math.round((item.resumeSec / item.durationSec) * 100))
       : 0;
 
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressOriginRef.current = null;
+  };
+
+  useEffect(() => {
+    return () => clearLongPressTimer();
+  }, []);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      setConfirmDelete(false);
+      return;
+    }
+    const handleOutside = (event: PointerEvent) => {
+      if (
+        menuContainerRef.current &&
+        !menuContainerRef.current.contains(event.target as Node)
+      ) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen]);
+
+  const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (menuOpen) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Ignore if pressing directly on a button inside actions
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('[data-menu-trigger="true"]')) return;
+
+    didLongPressRef.current = false;
+    longPressOriginRef.current = { x: e.clientX, y: e.clientY };
+    clearLongPressTimer();
+    longPressTimerRef.current = window.setTimeout(() => {
+      didLongPressRef.current = true;
+      longPressTimerRef.current = null;
+      onEdit(item);
+    }, 480);
+  };
+
+  const handleCardPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    const origin = longPressOriginRef.current;
+    if (!origin) return;
+    if (Math.abs(e.clientX - origin.x) > 8 || Math.abs(e.clientY - origin.y) > 8) {
+      clearLongPressTimer();
+    }
+  };
+
+  const handleCardPointerUpOrCancel = () => {
+    clearLongPressTimer();
+  };
+
+  const handleCardContextMenu = (e: React.MouseEvent<HTMLElement>) => {
+    e.preventDefault();
+    clearLongPressTimer();
+    setMenuOpen(true);
+  };
+
   const handlePrimaryClick = () => {
+    if (didLongPressRef.current) {
+      didLongPressRef.current = false;
+      return;
+    }
+    if (menuOpen) {
+      setMenuOpen(false);
+      return;
+    }
     if (selectionMode && onToggleSelect) {
       onToggleSelect(item);
     } else {
@@ -60,10 +154,174 @@ export function MediaCard({
   const isAudio = item.kind === 'audio';
   const bookmarkCount = item.bookmarks?.length ?? 0;
 
+  const renderOverflowMenu = () => {
+    if (!menuOpen) return null;
+    return (
+      <div
+        role="menu"
+        aria-label={`Actions for ${item.title}`}
+        onClick={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+        className="mx-sheet-enter absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-white/15 bg-[#121622]/98 p-1.5 shadow-2xl backdrop-blur-xl"
+      >
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMenuOpen(false);
+            onPlay(item);
+          }}
+          className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-white transition-colors hover:bg-white/[0.08] cursor-pointer"
+        >
+          <Play className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+          {item.resumeSec > 0 ? 'Resume Playback' : 'Play'}
+        </button>
+
+        {onEnqueueNext && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onEnqueueNext(item);
+            }}
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+          >
+            <ListPlus className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+            Play Next (Queue)
+          </button>
+        )}
+
+        {onToggleFavorite && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onToggleFavorite(item);
+            }}
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+          >
+            <Star
+              className={`h-3.5 w-3.5 ${
+                item.isFavorite ? 'fill-amber-400 text-amber-400' : 'text-amber-400'
+              }`}
+              aria-hidden="true"
+            />
+            {item.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}
+          </button>
+        )}
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMenuOpen(false);
+            onEdit(item);
+          }}
+          className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+        >
+          <Pencil className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+          Edit / Rename / Move
+        </button>
+
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            setMenuOpen(false);
+            onToggleVault(item);
+          }}
+          className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+        >
+          {item.isPrivate ? (
+            <>
+              <LockOpen className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Unhide from Vault
+            </>
+          ) : (
+            <>
+              <Lock className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+              Move to Vault
+            </>
+          )}
+        </button>
+
+        {isAudio && onToggleHideAudio && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onToggleHideAudio(item);
+            }}
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+          >
+            {isHiddenFromMusic ? (
+              <>
+                <Eye className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                Show in Music
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                Hide from Music
+              </>
+            )}
+          </button>
+        )}
+
+        <div className="my-1 border-t border-white/10" />
+
+        {confirmDelete ? (
+          <div className="flex items-center gap-1 p-1">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenuOpen(false);
+                setConfirmDelete(false);
+                onDelete(item.id);
+              }}
+              className="flex min-h-[34px] flex-1 items-center justify-center gap-1 rounded-lg bg-rose-600 px-2 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
+            >
+              <Check className="h-3.5 w-3.5" aria-hidden="true" />
+              Confirm Delete
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="min-h-[34px] rounded-lg border border-white/15 bg-white/5 px-2.5 text-xs text-slate-300 hover:bg-white/10 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => setConfirmDelete(true)}
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/15 cursor-pointer"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Delete File
+          </button>
+        )}
+      </div>
+    );
+  };
+
   if (viewMode === 'list') {
     return (
       <article
-        className={`glass-card group flex flex-col gap-3 rounded-2xl p-3 transition-all duration-150 sm:flex-row sm:items-center sm:gap-4 ${
+        onPointerDown={handleCardPointerDown}
+        onPointerMove={handleCardPointerMove}
+        onPointerUp={handleCardPointerUpOrCancel}
+        onPointerCancel={handleCardPointerUpOrCancel}
+        onContextMenu={handleCardContextMenu}
+        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3 transition-all duration-150 ${
+          menuOpen ? 'z-30' : ''
+        } ${
           isSelected
             ? 'border-amber-400/70 bg-amber-500/10'
             : 'hover:border-white/20 hover:bg-white/[0.04]'
@@ -90,7 +348,7 @@ export function MediaCard({
             type="button"
             onClick={handlePrimaryClick}
             aria-label={`Play ${item.title}`}
-            className="relative h-16 w-26 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 sm:w-28"
+            className="relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 sm:w-28"
           >
             {item.thumbnailUrl && !imgFailed ? (
               <img
@@ -124,13 +382,21 @@ export function MediaCard({
           </button>
 
           <div className="min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={handlePrimaryClick}
-              className="block w-full text-left font-display text-sm font-semibold text-white truncate transition-colors hover:text-amber-300 cursor-pointer"
-            >
-              {item.title}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handlePrimaryClick}
+                className="min-w-0 flex-1 text-left font-display text-sm font-semibold text-white truncate transition-colors hover:text-amber-300 cursor-pointer"
+              >
+                {item.title}
+              </button>
+              {item.isFavorite && (
+                <Star
+                  className="h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400"
+                  aria-label="Favorite"
+                />
+              )}
+            </div>
             <p className="mt-1 text-xs text-slate-300 truncate tabular-nums">
               {item.folder} · {formatFileSize(item.sizeBytes)} · {item.codec}
             </p>
@@ -142,102 +408,22 @@ export function MediaCard({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0 border-t border-white/[0.07] pt-2.5 sm:border-t-0 sm:pt-0">
-          {onToggleFavorite && (
-            <button
-              type="button"
-              onClick={() => onToggleFavorite(item)}
-              aria-label={item.isFavorite ? `Remove ${item.title} from Favorites` : `Favorite ${item.title}`}
-              aria-pressed={Boolean(item.isFavorite)}
-              className={`inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border px-2 transition-colors cursor-pointer ${
-                item.isFavorite
-                  ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
-                  : 'border-white/10 bg-white/[0.04] text-slate-400 hover:text-amber-300'
-              }`}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`}
-                aria-hidden="true"
-              />
-            </button>
-          )}
-
-          {onEnqueueNext && (
-            <button
-              type="button"
-              onClick={() => onEnqueueNext(item)}
-              aria-label={`Add ${item.title} to Up Next queue`}
-              title="Play Next"
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] px-2 text-slate-300 transition-colors hover:border-cyan-400/40 hover:text-cyan-300 cursor-pointer"
-            >
-              <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-
+        <div ref={menuContainerRef} className="relative shrink-0">
           <button
             type="button"
-            onClick={() => onEdit(item)}
-            aria-label={`Edit or rename ${item.title}`}
-            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 text-xs font-medium text-slate-200 transition-colors hover:border-amber-400/40 hover:text-amber-200 cursor-pointer"
+            data-menu-trigger="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((prev) => !prev);
+            }}
+            aria-label={`More options for ${item.title}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
           >
-            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-            Edit
+            <MoreVertical className="h-4 w-4" aria-hidden="true" />
           </button>
-
-          <button
-            type="button"
-            onClick={() => onToggleVault(item)}
-            aria-label={
-              item.isPrivate ? `Unhide ${item.title} from Vault` : `Move ${item.title} to Vault`
-            }
-            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.12] cursor-pointer"
-          >
-            {item.isPrivate ? (
-              <>
-                <LockOpen className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                Unhide
-              </>
-            ) : (
-              <>
-                <Lock className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                Vault
-              </>
-            )}
-          </button>
-
-          {confirmDelete ? (
-            <button
-              type="button"
-              onClick={() => {
-                setConfirmDelete(false);
-                onDelete(item.id);
-              }}
-              aria-label={`Confirm delete ${item.title}`}
-              className="inline-flex min-h-[36px] items-center justify-center gap-1 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
-            >
-              <Check className="h-3.5 w-3.5" aria-hidden="true" />
-              Confirm
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => setConfirmDelete(true)}
-              aria-label={`Delete ${item.title}`}
-              className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 px-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
-            >
-              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => onPlay(item)}
-            aria-label={`Play ${item.title}`}
-            className="inline-flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-bold text-slate-950 shadow-sm shadow-amber-500/20 transition-all hover:bg-amber-300 cursor-pointer"
-          >
-            <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-            Play
-          </button>
+          {renderOverflowMenu()}
         </div>
       </article>
     );
@@ -245,13 +431,20 @@ export function MediaCard({
 
   return (
     <article
-      className={`glass-card group flex flex-col overflow-hidden rounded-2xl transition-all duration-150 ${
+      onPointerDown={handleCardPointerDown}
+      onPointerMove={handleCardPointerMove}
+      onPointerUp={handleCardPointerUpOrCancel}
+      onPointerCancel={handleCardPointerUpOrCancel}
+      onContextMenu={handleCardContextMenu}
+      className={`glass-card group relative flex flex-col rounded-2xl transition-all duration-150 ${
+        menuOpen ? 'z-30' : ''
+      } ${
         isSelected
           ? 'border-amber-400/75 bg-amber-500/10'
           : 'hover:border-white/20 hover:bg-white/[0.04]'
       }`}
     >
-      <div className="relative">
+      <div className="relative overflow-hidden rounded-t-2xl">
         <button
           type="button"
           onClick={handlePrimaryClick}
@@ -313,28 +506,18 @@ export function MediaCard({
           </button>
         )}
 
-        {onToggleFavorite && (
-          <button
-            type="button"
-            onClick={() => onToggleFavorite(item)}
-            aria-label={item.isFavorite ? `Remove ${item.title} from Favorites` : `Favorite ${item.title}`}
-            aria-pressed={Boolean(item.isFavorite)}
-            className={`absolute right-2.5 top-2.5 flex h-8 w-8 items-center justify-center rounded-xl border backdrop-blur-md transition-colors cursor-pointer ${
-              item.isFavorite
-                ? 'border-amber-400/60 bg-black/65 text-amber-400'
-                : 'border-white/15 bg-black/50 text-slate-300 opacity-85 hover:opacity-100 hover:text-amber-300'
-            }`}
+        {item.isFavorite && (
+          <span
+            aria-label="Favorited"
+            className="pointer-events-none absolute left-2.5 bottom-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-amber-400 backdrop-blur-sm"
           >
-            <Star
-              className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`}
-              aria-hidden="true"
-            />
-          </button>
+            <Star className="h-3 w-3 fill-amber-400" aria-hidden="true" />
+          </span>
         )}
       </div>
 
-      <div className="flex flex-1 flex-col justify-between p-4">
-        <div>
+      <div className="flex flex-1 items-start justify-between gap-2 p-3.5">
+        <div className="min-w-0 flex-1">
           <button
             type="button"
             onClick={handlePrimaryClick}
@@ -342,7 +525,7 @@ export function MediaCard({
           >
             {item.title}
           </button>
-          <p className="mt-1.5 text-xs text-slate-300 truncate tabular-nums">
+          <p className="mt-1 text-xs text-slate-300 truncate tabular-nums">
             {item.folder} · {formatFileSize(item.sizeBytes)} · {item.resolution}
           </p>
           <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
@@ -352,77 +535,22 @@ export function MediaCard({
           </p>
         </div>
 
-        <div className="mt-3.5 flex items-center justify-between gap-1.5 border-t border-white/[0.08] pt-3">
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onEdit(item)}
-              aria-label={`Edit or rename ${item.title}`}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-amber-400/40 hover:text-amber-200 cursor-pointer"
-            >
-              <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-              Edit
-            </button>
-
-            <button
-              type="button"
-              onClick={() => onToggleVault(item)}
-              aria-label={
-                item.isPrivate ? `Unhide ${item.title} from Vault` : `Move ${item.title} to Vault`
-              }
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.12] cursor-pointer"
-            >
-              {item.isPrivate ? (
-                <>
-                  <LockOpen className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                  Unhide
-                </>
-              ) : (
-                <>
-                  <Lock className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                  Vault
-                </>
-              )}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-1.5">
-            {onEnqueueNext && (
-              <button
-                type="button"
-                onClick={() => onEnqueueNext(item)}
-                aria-label={`Queue ${item.title} next`}
-                title="Queue Next"
-                className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-xl border border-white/12 bg-white/[0.05] px-2 text-slate-300 transition-colors hover:border-cyan-400/40 hover:text-cyan-300 cursor-pointer"
-              >
-                <ListPlus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-
-            {confirmDelete ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setConfirmDelete(false);
-                  onDelete(item.id);
-                }}
-                aria-label={`Confirm delete ${item.title}`}
-                className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-rose-600 px-2.5 text-xs font-semibold text-white hover:bg-rose-500 cursor-pointer"
-              >
-                <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                Confirm
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                aria-label={`Delete ${item.title}`}
-                className="inline-flex min-h-[34px] min-w-[34px] items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 px-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/20 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
+        <div ref={menuContainerRef} className="relative shrink-0">
+          <button
+            type="button"
+            data-menu-trigger="true"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMenuOpen((prev) => !prev);
+            }}
+            aria-label={`More options for ${item.title}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+          >
+            <MoreVertical className="h-4 w-4" aria-hidden="true" />
+          </button>
+          {renderOverflowMenu()}
         </div>
       </div>
     </article>

@@ -19,6 +19,14 @@ object AppPreferences {
     private const val KEY_RESUME_PLAYBACK = "resume_playback"
     private const val KEY_AUDIO_LANGUAGE = "preferred_audio_lang"
     private const val KEY_FAVORITES = "favorite_media_uris"
+    private const val KEY_HIDDEN_AUDIO_URIS = "hidden_audio_uris"
+    private const val KEY_HIDDEN_AUDIO_FOLDERS = "hidden_audio_folders"
+    private const val KEY_HIDE_SHORT_AUDIO = "hide_short_audio"
+
+    private val UNWANTED_AUDIO_REGEX = Regex(
+        "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
+        RegexOption.IGNORE_CASE
+    )
 
     fun getAppLanguage(context: Context): String =
         prefs(context).getString(KEY_APP_LANGUAGE, "en") ?: "en"
@@ -85,6 +93,72 @@ object AppPreferences {
         }
         prefs(context).edit().putStringSet(KEY_FAVORITES, current).apply()
         return added
+    }
+
+    fun isHideShortAudioEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_HIDE_SHORT_AUDIO, true)
+
+    fun setHideShortAudioEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_HIDE_SHORT_AUDIO, enabled).apply()
+    }
+
+    fun isUnwantedAudioClip(title: String, folderName: String, durationMs: Long): Boolean {
+        if (durationMs in 1L..29_999L) return true
+        return UNWANTED_AUDIO_REGEX.containsMatchIn("$title $folderName")
+    }
+
+    fun isAudioUriHidden(context: Context, uriKey: String): Boolean {
+        val current = prefs(context).getStringSet(KEY_HIDDEN_AUDIO_URIS, emptySet()) ?: emptySet()
+        return current.contains(uriKey)
+    }
+
+    fun setAudioUriHidden(context: Context, uriKey: String, hidden: Boolean) {
+        val current = HashSet(prefs(context).getStringSet(KEY_HIDDEN_AUDIO_URIS, emptySet()) ?: emptySet())
+        if (hidden) current.add(uriKey) else current.remove(uriKey)
+        prefs(context).edit().putStringSet(KEY_HIDDEN_AUDIO_URIS, current).apply()
+    }
+
+    fun isAudioFolderHidden(context: Context, folderName: String): Boolean {
+        val current = prefs(context).getStringSet(KEY_HIDDEN_AUDIO_FOLDERS, emptySet()) ?: emptySet()
+        return current.contains(folderName)
+    }
+
+    fun toggleAudioFolderHidden(context: Context, folderName: String): Boolean {
+        val current = HashSet(prefs(context).getStringSet(KEY_HIDDEN_AUDIO_FOLDERS, emptySet()) ?: emptySet())
+        val hiddenNow = if (current.contains(folderName)) {
+            current.remove(folderName)
+            false
+        } else {
+            current.add(folderName)
+            true
+        }
+        prefs(context).edit().putStringSet(KEY_HIDDEN_AUDIO_FOLDERS, current).apply()
+        return hiddenNow
+    }
+
+    fun setAudioFolderHidden(context: Context, folderName: String, hidden: Boolean) {
+        val current = HashSet(prefs(context).getStringSet(KEY_HIDDEN_AUDIO_FOLDERS, emptySet()) ?: emptySet())
+        if (hidden) current.add(folderName) else current.remove(folderName)
+        prefs(context).edit().putStringSet(KEY_HIDDEN_AUDIO_FOLDERS, current).apply()
+    }
+
+    fun isAudioHidden(
+        context: Context,
+        uriKey: String,
+        title: String,
+        folderName: String,
+        durationMs: Long
+    ): Boolean {
+        if (isAudioUriHidden(context, uriKey) || isAudioFolderHidden(context, folderName)) return true
+        return isHideShortAudioEnabled(context) && isUnwantedAudioClip(title, folderName, durationMs)
+    }
+
+    fun clearAllHiddenAudio(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_HIDDEN_AUDIO_URIS)
+            .remove(KEY_HIDDEN_AUDIO_FOLDERS)
+            .putBoolean(KEY_HIDE_SHORT_AUDIO, false)
+            .apply()
     }
 
     fun saveResumePosition(context: Context, uriKey: String, positionMs: Long) {

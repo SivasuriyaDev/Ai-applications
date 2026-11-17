@@ -559,7 +559,8 @@ object MediaScanner {
                     count = items.size,
                     videoCount = items.count { !it.isAudio },
                     audioCount = items.count { it.isAudio },
-                    totalSizeBytes = items.sumOf { it.sizeBytes }
+                    totalSizeBytes = items.sumOf { it.sizeBytes },
+                    previewUri = items.firstOrNull { !it.isAudio }?.uri
                 )
             }
             .sortedBy { it.name.lowercase() }

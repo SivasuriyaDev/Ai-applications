@@ -22,7 +22,8 @@ data class FolderBucket(
     val count: Int,
     val videoCount: Int,
     val audioCount: Int,
-    val totalSizeBytes: Long
+    val totalSizeBytes: Long,
+    val previewUri: Uri? = null
 )
 
 object MediaFormatter {

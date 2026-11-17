@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
   Check,
+  Eye,
+  EyeOff,
   Film,
   Folder,
   ListMusic,
@@ -19,11 +21,13 @@ interface FileEditModalProps {
   item: MediaItem;
   existingFolders: string[];
   playlists?: MediaPlaylist[];
+  isHiddenFromMusic?: boolean;
   onClose: () => void;
   onPlay: (item: MediaItem) => void;
   onRename: (itemId: string, newTitle: string) => void;
   onMoveFolder: (itemId: string, newFolder: string) => void;
   onToggleVault: (item: MediaItem) => void;
+  onToggleHideAudio?: (item: MediaItem) => void;
   onTogglePlaylistItem?: (playlistId: string, itemId: string) => void;
   onDelete: (itemId: string) => void;
 }
@@ -32,11 +36,13 @@ export function FileEditModal({
   item,
   existingFolders,
   playlists = [],
+  isHiddenFromMusic = false,
   onClose,
   onPlay,
   onRename,
   onMoveFolder,
   onToggleVault,
+  onToggleHideAudio,
   onTogglePlaylistItem,
   onDelete,
 }: FileEditModalProps) {
@@ -229,26 +235,51 @@ export function FileEditModal({
         </form>
 
         <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-4">
-          <button
-            type="button"
-            onClick={() => {
-              onToggleVault(item);
-              onClose();
-            }}
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 cursor-pointer"
-          >
-            {item.isPrivate ? (
-              <>
-                <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
-                Unhide from Vault
-              </>
-            ) : (
-              <>
-                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                Move to Vault
-              </>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onToggleVault(item);
+                onClose();
+              }}
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3.5 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500/25 cursor-pointer"
+            >
+              {item.isPrivate ? (
+                <>
+                  <LockOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  Unhide from Vault
+                </>
+              ) : (
+                <>
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Move to Vault
+                </>
+              )}
+            </button>
+
+            {item.kind === 'audio' && onToggleHideAudio && (
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleHideAudio(item);
+                  onClose();
+                }}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/15 px-3.5 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 cursor-pointer"
+              >
+                {isHiddenFromMusic ? (
+                  <>
+                    <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    Show in Music
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    Hide from Music
+                  </>
+                )}
+              </button>
             )}
-          </button>
+          </div>
 
           {confirmDelete ? (
             <div className="flex items-center gap-1.5">

@@ -2,11 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Baby,
+  Bookmark,
   Camera,
   Captions,
   Clock,
   FastForward,
   Headphones,
+  Heart,
+  ListMusic,
   Lock,
   LockOpen,
   Maximize2,
@@ -15,11 +18,13 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   Repeat,
   Rewind,
   RotateCw,
   Sliders,
   Sun,
+  Trash2,
   Upload,
   Volume2,
   VolumeX,
@@ -61,7 +66,15 @@ interface PlayerModalProps {
   settings: PlayerSettings;
   strings: TranslationStrings;
   minimized?: boolean;
+  allMediaItems?: MediaItem[];
+  queueIds?: string[];
   onMinimizeChange?: (minimized: boolean) => void;
+  onPlayItemFromQueue?: (item: MediaItem) => void;
+  onRemoveFromQueue?: (itemId: string) => void;
+  onClearQueue?: () => void;
+  onAddBookmark?: (itemId: string, timeSec: number, label: string) => void;
+  onRemoveBookmark?: (itemId: string, bookmarkId: string) => void;
+  onToggleFavorite?: (itemId: string) => void;
   onClose: (resumeSec: number) => void;
 }
 
@@ -72,7 +85,7 @@ interface RippleSpark {
   color: string;
 }
 
-type DrawerTab = 'none' | 'subtitles' | 'audio';
+type DrawerTab = 'none' | 'subtitles' | 'audio' | 'bookmarks' | 'queue';
 type EqTenBand = [number, number, number, number, number, number, number, number, number, number];
 type SubtitleColor = 'white' | 'yellow' | 'cyan';
 
@@ -81,7 +94,15 @@ export function PlayerModal({
   settings,
   strings,
   minimized = false,
+  allMediaItems = [],
+  queueIds = [],
   onMinimizeChange,
+  onPlayItemFromQueue,
+  onRemoveFromQueue,
+  onClearQueue,
+  onAddBookmark,
+  onRemoveBookmark,
+  onToggleFavorite,
   onClose,
 }: PlayerModalProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -175,6 +196,19 @@ export function PlayerModal({
   const [pointASec, setPointASec] = useState<number | null>(null);
   const [pointBSec, setPointBSec] = useState<number | null>(null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
+  const [bookmarkLabelInput, setBookmarkLabelInput] = useState('');
+
+  const itemBookmarks = useMemo(
+    () => [...(item.bookmarks ?? [])].sort((a, b) => a.timeSec - b.timeSec),
+    [item.bookmarks]
+  );
+
+  const queueItems = useMemo(() => {
+    const byId = new Map(allMediaItems.map((m) => [m.id, m]));
+    return queueIds
+      .map((id) => byId.get(id))
+      .filter((entry): entry is MediaItem => Boolean(entry));
+  }, [allMediaItems, queueIds]);
 
   // Gesture HUD & Kids Lock ripples
   const [gestureHud, setGestureHud] = useState<{
@@ -1138,6 +1172,72 @@ export function PlayerModal({
                 <span className="hidden md:inline">Audio & EQ</span>
               </button>
 
+              {onToggleFavorite && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleFavorite(item.id);
+                    showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
+                  }}
+                  aria-label={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                  title={item.isFavorite ? 'Remove from favorites' : 'Add to favorites'}
+                  className={`inline-flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg cursor-pointer ${
+                    item.isFavorite
+                      ? 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
+                      : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <Heart
+                    className={`h-4 w-4 ${item.isFavorite ? 'fill-current' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+              )}
+
+              {(onAddBookmark || itemBookmarks.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setActiveDrawer((prev) => (prev === 'bookmarks' ? 'none' : 'bookmarks'))
+                  }
+                  aria-label="Bookmarks"
+                  title="Bookmarks"
+                  className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer ${
+                    activeDrawer === 'bookmarks'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <Bookmark className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {itemBookmarks.length > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums">
+                      {itemBookmarks.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {(onPlayItemFromQueue || queueItems.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setActiveDrawer((prev) => (prev === 'queue' ? 'none' : 'queue'))}
+                  aria-label="Playback queue"
+                  title="Up Next Queue"
+                  className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer ${
+                    activeDrawer === 'queue'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  <ListMusic className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  {queueItems.length > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums">
+                      {queueItems.length}
+                    </span>
+                  )}
+                </button>
+              )}
+
               {onMinimizeChange && (
                 <button
                   type="button"
@@ -1547,6 +1647,183 @@ export function PlayerModal({
                     </div>
                   </div>
                 </div>
+              </div>
+            )}
+
+            {activeDrawer === 'bookmarks' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-semibold text-white">Bookmarks</h2>
+                  <button
+                    type="button"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close bookmarks panel"
+                    className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {onAddBookmark && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const label =
+                        bookmarkLabelInput.trim() || `Scene ${formatDuration(currentTimeSec)}`;
+                      onAddBookmark(item.id, currentTimeSec, label);
+                      setBookmarkLabelInput('');
+                      showTempHud('Bookmark', formatDuration(currentTimeSec));
+                    }}
+                    className="space-y-2 rounded-xl border border-slate-800 bg-[#0D0F14] p-3"
+                  >
+                    <div className="flex items-center justify-between text-xs text-slate-300">
+                      <span>Mark Current Position</span>
+                      <span className="font-mono text-amber-400 tabular-nums">
+                        {formatDuration(currentTimeSec)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={bookmarkLabelInput}
+                        onChange={(e) => setBookmarkLabelInput(e.target.value)}
+                        placeholder={`Label (e.g. Intro at ${formatDuration(currentTimeSec)})`}
+                        aria-label="Bookmark label"
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#141923] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                      >
+                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        Add
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {itemBookmarks.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800/80 bg-[#0D0F14] p-4 text-center text-xs text-slate-400">
+                    No bookmarks yet. Save timestamps to jump straight back to key scenes.
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {itemBookmarks.map((bm) => (
+                      <li
+                        key={bm.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#0D0F14] px-3 py-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            seekTo(bm.timeSec);
+                            showTempHud('Bookmark', formatDuration(bm.timeSec));
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                        >
+                          <span className="shrink-0 rounded-md bg-amber-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-300 tabular-nums">
+                            {formatDuration(bm.timeSec)}
+                          </span>
+                          <span className="truncate text-xs font-medium text-slate-200 hover:text-white">
+                            {bm.label}
+                          </span>
+                        </button>
+                        {onRemoveBookmark && (
+                          <button
+                            type="button"
+                            onClick={() => onRemoveBookmark(item.id, bm.id)}
+                            aria-label={`Remove bookmark ${bm.label}`}
+                            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {activeDrawer === 'queue' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-sm font-semibold text-white">Up Next Queue</h2>
+                  <div className="flex items-center gap-2">
+                    {queueItems.length > 0 && onClearQueue && (
+                      <button
+                        type="button"
+                        onClick={onClearQueue}
+                        className="rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer('none')}
+                      aria-label="Close queue panel"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {queueItems.length === 0 ? (
+                  <div className="rounded-xl border border-slate-800/80 bg-[#0D0F14] p-4 text-center text-xs text-slate-400">
+                    Playback queue is empty. Use &ldquo;Play Next&rdquo; on any video or track to queue it here.
+                  </div>
+                ) : (
+                  <ul className="space-y-2">
+                    {queueItems.map((queued) => {
+                      const isCurrent = queued.id === item.id;
+                      return (
+                        <li
+                          key={queued.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                            isCurrent
+                              ? 'border-blue-500/60 bg-blue-600/15'
+                              : 'border-slate-800 bg-[#0D0F14]'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!isCurrent) {
+                                onPlayItemFromQueue?.(queued);
+                              }
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-blue-400">
+                              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-medium text-white">
+                                {queued.title}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-slate-400 tabular-nums">
+                                {isCurrent ? 'Playing now' : queued.folder} ·{' '}
+                                {formatDuration(queued.durationSec)}
+                              </div>
+                            </div>
+                          </button>
+                          {onRemoveFromQueue && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveFromQueue(queued.id)}
+                              aria-label={`Remove ${queued.title} from queue`}
+                              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" aria-hidden="true" />
+                            </button>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </div>
             )}
           </div>
