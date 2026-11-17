@@ -677,15 +677,15 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val labels = bookmarks.map {
-            "${MediaFormatter.formatDuration(it.positionMs)} · ${it.label}"
+            "${MediaFormatter.formatDuration(it.timeMs)} · ${it.label}"
         }.toTypedArray()
 
         AlertDialog.Builder(this)
             .setTitle("Scene Bookmarks (${bookmarks.size})")
             .setItems(labels) { _, which ->
                 val target = bookmarks[which]
-                exo.seekTo(target.positionMs)
-                showHud("Jumped to ${MediaFormatter.formatDuration(target.positionMs)}")
+                exo.seekTo(target.timeMs)
+                showHud("Jumped to ${MediaFormatter.formatDuration(target.timeMs)}")
             }
             .setPositiveButton("+ Add ${MediaFormatter.formatDuration(currentMs)}") { _, _ ->
                 AppPreferences.addBookmark(this, uriStr, currentMs, "Scene ${bookmarks.size + 1}")
@@ -695,7 +695,7 @@ class PlayerActivity : AppCompatActivity() {
                 AlertDialog.Builder(this)
                     .setTitle("Remove Bookmark")
                     .setItems(labels) { _, idx ->
-                        AppPreferences.removeBookmark(this, uriStr, bookmarks[idx].id)
+                        AppPreferences.removeBookmark(this, uriStr, idx)
                         Toast.makeText(this, "Bookmark removed", Toast.LENGTH_SHORT).show()
                     }
                     .setNegativeButton("Cancel", null)
