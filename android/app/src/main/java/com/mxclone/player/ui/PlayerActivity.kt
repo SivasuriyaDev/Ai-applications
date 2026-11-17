@@ -4,6 +4,7 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.media.AudioManager
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
@@ -21,7 +22,9 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
+import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.random.Random
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -61,6 +64,11 @@ class PlayerActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_MEDIA_URI = "extra_media_uri"
+        const val EXTRA_IS_AUDIO = "extra_is_audio"
+        const val EXTRA_PLAYLIST_URIS = "extra_playlist_uris"
+        const val EXTRA_PLAYLIST_TITLES = "extra_playlist_titles"
+        const val EXTRA_PLAYLIST_IS_AUDIO = "extra_playlist_is_audio"
+        const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
     }
 
     private lateinit var binding: ActivityPlayerBinding
@@ -73,6 +81,19 @@ class PlayerActivity : AppCompatActivity() {
 
     private var mediaUri: Uri? = null
     private var mediaTitle: String = "MX Studio Player"
+    private var currentIsAudio: Boolean = false
+    private var playlistUris: List<Uri> = emptyList()
+    private var playlistTitles: List<String> = emptyList()
+    private var playlistIsAudio: List<Boolean> = emptyList()
+    private var currentTrackIndex: Int = 0
+    private val playHistoryIndices = ArrayDeque<Int>()
+
+    private var shuffleEnabled: Boolean = false
+    private var repeatMode: String = "off" // "off" | "all" | "one"
+    private var videoBgPlayEnabled: Boolean = false
+    private var currentZoomScale: Float = 1.0f
+    private var isInPipMode: Boolean = false
+
     private var subtitleUri: Uri? = null
     private var externalAudioUri: Uri? = null
     private var isLandscapeLocked: Boolean = false
@@ -156,17 +177,59 @@ class PlayerActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         decoderMode = AppPreferences.getDecoderMode(this)
         seekStepMs = AppPreferences.getSeekSeconds(this) * 1000L
+        shuffleEnabled = AppPreferences.isShuffleEnabled(this)
+        repeatMode = AppPreferences.getRepeatMode(this)
+        videoBgPlayEnabled = AppPreferences.isVideoBgPlayEnabled(this)
         binding.btnDecoder.text = decoderMode
 
-        mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
-        mediaTitle = intent.getStringExtra(EXTRA_TITLE)
-            ?: mediaUri?.lastPathSegment
-            ?: "Media Playback"
-        binding.tvVideoTitle.text = mediaTitle
+        loadIntentTrackAndQueue(intent)
 
         setupControls()
+        updateQueueAndModeButtonsUi()
+        applyZoomScale(1.0f, showFeedback = false)
         setupTouchGestures()
         initPlayer()
+    }
+
+    private fun loadIntentTrackAndQueue(sourceIntent: Intent) {
+        val rawUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
+        val rawTitle = sourceIntent.getStringExtra(EXTRA_TITLE)
+            ?: rawUri?.lastPathSegment
+            ?: "Media Playback"
+        val rawIsAudio = sourceIntent.getBooleanExtra(EXTRA_IS_AUDIO, false)
+
+        val uriStrings = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_URIS)
+        val titleList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_TITLES)
+        val audioFlags = sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO)
+
+        if (!uriStrings.isNullOrEmpty()) {
+            playlistUris = uriStrings.map { Uri.parse(it) }
+            playlistTitles = if (titleList != null && titleList.size == uriStrings.size) {
+                titleList
+            } else {
+                playlistUris.map { it.lastPathSegment ?: "Track" }
+            }
+            playlistIsAudio = if (audioFlags != null && audioFlags.size == uriStrings.size) {
+                audioFlags.toList()
+            } else {
+                List(uriStrings.size) { rawIsAudio }
+            }
+            currentTrackIndex = sourceIntent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0)
+                .coerceIn(0, (playlistUris.size - 1).coerceAtLeast(0))
+            mediaUri = playlistUris[currentTrackIndex]
+            mediaTitle = playlistTitles[currentTrackIndex]
+            currentIsAudio = playlistIsAudio[currentTrackIndex]
+        } else {
+            mediaUri = rawUri
+            mediaTitle = rawTitle
+            currentIsAudio = rawIsAudio
+            playlistUris = if (rawUri != null) listOf(rawUri) else emptyList()
+            playlistTitles = if (rawUri != null) listOf(rawTitle) else emptyList()
+            playlistIsAudio = if (rawUri != null) listOf(rawIsAudio) else emptyList()
+            currentTrackIndex = 0
+        }
+        playHistoryIndices.clear()
+        binding.tvVideoTitle.text = mediaTitle
     }
 
     private fun applySafeAreaInsetsForFullscreen() {
@@ -275,6 +338,8 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     attachAudioEffects(exo.audioSessionId)
+                } else if (playbackState == Player.STATE_ENDED) {
+                    handleTrackCompleted()
                 }
             }
 
@@ -454,13 +519,55 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnEqualizer.setOnClickListener { showEqualizerDialog() }
 
-        binding.btnPip.setOnClickListener {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val params = PictureInPictureParams.Builder()
-                    .setAspectRatio(Rational(16, 9))
-                    .build()
-                enterPictureInPictureMode(params)
+        binding.btnShuffle.setOnClickListener {
+            shuffleEnabled = !shuffleEnabled
+            AppPreferences.setShuffleEnabled(this, shuffleEnabled)
+            updateQueueAndModeButtonsUi()
+            showHud(if (shuffleEnabled) "Shuffle ON" else "Shuffle OFF")
+        }
+
+        binding.btnPrevTrack.setOnClickListener {
+            playPrevTrack()
+        }
+
+        binding.btnNextTrack.setOnClickListener {
+            playNextTrack(autoAdvance = false)
+        }
+
+        binding.btnRepeatTrack.setOnClickListener {
+            repeatMode = when (repeatMode) {
+                "off" -> "all"
+                "all" -> "one"
+                else -> "off"
             }
+            AppPreferences.setRepeatMode(this, repeatMode)
+            updateQueueAndModeButtonsUi()
+            val label = when (repeatMode) {
+                "all" -> "Repeat All"
+                "one" -> "Repeat One"
+                else -> "Repeat Off"
+            }
+            showHud(label)
+        }
+
+        binding.btnBgPlay.setOnClickListener {
+            videoBgPlayEnabled = !videoBgPlayEnabled
+            AppPreferences.setVideoBgPlayEnabled(this, videoBgPlayEnabled)
+            updateQueueAndModeButtonsUi()
+            showHud(
+                if (videoBgPlayEnabled) "BG Audio ON (Minimize keeps sound)"
+                else "PiP Mode ON (Minimize shows mini video)"
+            )
+        }
+
+        binding.btnZoom.setOnClickListener {
+            val presets = listOf(1.0f, 1.25f, 1.5f, 2.0f, 3.0f)
+            val next = presets.firstOrNull { it > currentZoomScale + 0.04f } ?: 1.0f
+            applyZoomScale(next, showFeedback = true)
+        }
+
+        binding.btnPip.setOnClickListener {
+            enterPipSafely()
         }
 
         binding.btnLock.setOnClickListener {
@@ -723,21 +830,18 @@ class PlayerActivity : AppCompatActivity() {
 
         val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                if (isLocked) return false
-                binding.playerView.resizeMode = if (detector.scaleFactor > 1.05f) {
-                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                } else if (detector.scaleFactor < 0.95f) {
-                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                } else {
-                    binding.playerView.resizeMode
-                }
+                if (isLocked || isInPipMode) return false
+                val nextZoom = (currentZoomScale * detector.scaleFactor).coerceIn(1.0f, 3.0f)
+                applyZoomScale(nextZoom, showFeedback = true)
                 return true
             }
         })
 
         binding.playerView.setOnTouchListener { v, event ->
             scaleDetector.onTouchEvent(event)
-            gestureDetector.onTouchEvent(event)
+            if (event.pointerCount <= 1 && !scaleDetector.isInProgress) {
+                gestureDetector.onTouchEvent(event)
+            }
             if (event.actionMasked == MotionEvent.ACTION_UP) {
                 v.performClick()
             }
@@ -750,35 +854,254 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyZoomScale(scale: Float, showFeedback: Boolean) {
+        currentZoomScale = scale.coerceIn(1.0f, 3.0f)
+        val surface = binding.playerView.videoSurfaceView ?: binding.playerView
+        surface.scaleX = currentZoomScale
+        surface.scaleY = currentZoomScale
+        val formatted = String.format(Locale.US, "%.2f", currentZoomScale)
+            .trimEnd('0')
+            .trimEnd('.') + "x"
+        binding.btnZoom.text = formatted
+        val tintColor = ContextCompat.getColor(
+            this,
+            if (currentZoomScale > 1.02f) R.color.mx_amber else R.color.mx_primary_light
+        )
+        binding.btnZoom.setTextColor(tintColor)
+        if (showFeedback) {
+            showHud("Zoom ${(currentZoomScale * 100f).roundToInt()}%")
+        }
+    }
+
+    private fun updateQueueAndModeButtonsUi() {
+        val activeColor = ContextCompat.getColor(this, R.color.mx_amber)
+        val emeraldColor = ContextCompat.getColor(this, R.color.mx_emerald)
+        val defaultColor = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
+
+        binding.btnShuffle.setColorFilter(if (shuffleEnabled) emeraldColor else mutedColor)
+
+        when (repeatMode) {
+            "all" -> {
+                binding.btnRepeatTrack.setColorFilter(activeColor)
+                binding.tvRepeatOneBadge.visibility = View.GONE
+            }
+            "one" -> {
+                binding.btnRepeatTrack.setColorFilter(activeColor)
+                binding.tvRepeatOneBadge.visibility = View.VISIBLE
+            }
+            else -> {
+                binding.btnRepeatTrack.setColorFilter(mutedColor)
+                binding.tvRepeatOneBadge.visibility = View.GONE
+            }
+        }
+
+        val hasQueue = playlistUris.size > 1
+        binding.btnPrevTrack.alpha = if (hasQueue) 1.0f else 0.45f
+        binding.btnNextTrack.alpha = if (hasQueue) 1.0f else 0.45f
+
+        // Music always plays in background; Video offers explicit Background Audio toggle
+        binding.btnBgPlay.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
+        binding.btnBgPlay.setColorFilter(if (videoBgPlayEnabled) emeraldColor else defaultColor)
+    }
+
+    private fun handleTrackCompleted() {
+        val exo = player ?: return
+        if (repeatMode == "one") {
+            exo.seekTo(0L)
+            exo.play()
+            return
+        }
+        if (playlistUris.size > 1 || repeatMode == "all") {
+            playNextTrack(autoAdvance = true)
+        }
+    }
+
+    private fun playNextTrack(autoAdvance: Boolean) {
+        if (playlistUris.isEmpty()) return
+        if (playlistUris.size == 1) {
+            if (repeatMode == "all" || repeatMode == "one" || !autoAdvance) {
+                player?.seekTo(0L)
+                player?.play()
+            }
+            return
+        }
+
+        val nextIdx = if (shuffleEnabled) {
+            val candidates = playlistUris.indices.filter { it != currentTrackIndex }
+            candidates[Random.nextInt(candidates.size)]
+        } else {
+            val linear = currentTrackIndex + 1
+            if (linear < playlistUris.size) {
+                linear
+            } else if (repeatMode == "all" || !autoAdvance) {
+                0
+            } else {
+                return
+            }
+        }
+
+        if (nextIdx != currentTrackIndex) {
+            playHistoryIndices.addLast(currentTrackIndex)
+            if (playHistoryIndices.size > 30) playHistoryIndices.removeFirst()
+        }
+        switchToTrackIndex(nextIdx)
+    }
+
+    private fun playPrevTrack() {
+        if (playlistUris.isEmpty()) return
+        val exo = player
+        if (exo != null && exo.currentPosition > 4_000L && playlistUris.size == 1) {
+            exo.seekTo(0L)
+            return
+        }
+        if (playlistUris.size == 1) {
+            exo?.seekTo(0L)
+            return
+        }
+
+        val prevIdx = if (shuffleEnabled && playHistoryIndices.isNotEmpty()) {
+            playHistoryIndices.removeLast()
+        } else {
+            val linear = currentTrackIndex - 1
+            if (linear >= 0) linear else playlistUris.size - 1
+        }
+        switchToTrackIndex(prevIdx)
+    }
+
+    private fun switchToTrackIndex(index: Int) {
+        if (index !in playlistUris.indices) return
+        val exo = player ?: return
+
+        mediaUri?.let { oldUri ->
+            AppPreferences.saveResumePosition(this, oldUri.toString(), exo.currentPosition)
+        }
+
+        currentTrackIndex = index
+        mediaUri = playlistUris[index]
+        mediaTitle = playlistTitles.getOrElse(index) { mediaUri?.lastPathSegment ?: "Track" }
+        currentIsAudio = playlistIsAudio.getOrElse(index) { currentIsAudio }
+        binding.tvVideoTitle.text = mediaTitle
+
+        subtitleUri = null
+        externalAudioUri = null
+        pointAMs = null
+        pointBMs = null
+        hasAutoRotatedForVideo = false
+        applyZoomScale(1.0f, showFeedback = false)
+        updateQueueAndModeButtonsUi()
+
+        val uri = mediaUri ?: return
+        val resumePos = if (AppPreferences.isResumeEnabled(this) && !currentIsAudio) {
+            AppPreferences.getResumePosition(this, uri.toString())
+        } else 0L
+        val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(uri))
+        exo.setMediaSource(source, resumePos)
+        exo.prepare()
+        exo.playWhenReady = true
+        showHud(mediaTitle)
+    }
+
+    private fun enterPipSafely() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            Toast.makeText(this, "PiP requires Android 8.0+", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val vs = player?.videoSize
+        val aspect = if (vs != null && vs.width > 0 && vs.height > 0) {
+            val ratio = vs.width.toFloat() / vs.height.toFloat()
+            when {
+                ratio < 0.45f -> Rational(1, 2)
+                ratio > 2.35f -> Rational(235, 100)
+                else -> Rational(vs.width, vs.height)
+            }
+        } else {
+            Rational(16, 9)
+        }
+        val params = PictureInPictureParams.Builder()
+            .setAspectRatio(aspect)
+            .build()
+        enterPictureInPictureMode(params)
+    }
+
     private fun showHud(text: String) {
+        if (isInPipMode) return
         handler.removeCallbacks(hudHideRunnable)
         binding.tvGestureHud.text = text
         binding.tvGestureHud.visibility = View.VISIBLE
     }
 
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipMode = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            binding.topControls.visibility = View.GONE
+            binding.centerControls.visibility = View.GONE
+            binding.bottomControls.visibility = View.GONE
+            binding.btnUnlock.visibility = View.GONE
+            binding.tvGestureHud.visibility = View.GONE
+            binding.llBrightnessHud.visibility = View.GONE
+            binding.llVolumeHud.visibility = View.GONE
+        } else {
+            if (isLocked) {
+                binding.btnUnlock.visibility = View.VISIBLE
+            } else {
+                val vis = if (controlsVisible) View.VISIBLE else View.GONE
+                binding.topControls.visibility = vis
+                binding.centerControls.visibility = vis
+                binding.bottomControls.visibility = vis
+            }
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        mediaUri = intent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: intent.data
-        mediaTitle = intent.getStringExtra(EXTRA_TITLE) ?: "Media Playback"
-        binding.tvVideoTitle.text = mediaTitle
+        loadIntentTrackAndQueue(intent)
         externalAudioUri = null
+        subtitleUri = null
         hasAutoRotatedForVideo = false
         userOverrodeOrientation = false
+        applyZoomScale(1.0f, showFeedback = false)
+        updateQueueAndModeButtonsUi()
         reloadMediaWithTracks()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && player?.isPlaying == true) {
-            enterPictureInPictureMode(
-                PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()
-            )
+        if (player?.isPlaying != true) return
+        // Music always plays in background; Videos enter Picture-in-Picture unless Video BG Play is enabled
+        if (currentIsAudio || videoBgPlayEnabled) {
+            Toast.makeText(this, "Playing in background audio mode", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            enterPipSafely()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val exo = player ?: return
+        mediaUri?.let { uri ->
+            AppPreferences.saveResumePosition(this, uri.toString(), exo.currentPosition)
+        }
+        // Only pause when backgrounded if it is a video without Background Play & not in PiP
+        if (!isChangingConfigurations && !isInPipMode && !currentIsAudio && !videoBgPlayEnabled) {
+            exo.pause()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        mediaUri?.let { uri ->
+            player?.currentPosition?.let { pos ->
+                AppPreferences.saveResumePosition(this, uri.toString(), pos)
+            }
+        }
         handler.removeCallbacks(progressRunnable)
         equalizer?.release()
         loudnessEnhancer?.release()

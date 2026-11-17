@@ -12,6 +12,7 @@ import {
   EQ_PRESETS,
   SPEED_STEPS,
   addBookmarkToItem,
+  clampVideoZoom,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeSeekFromDrag,
@@ -20,6 +21,8 @@ import {
   createPlaylist,
   cycleAspectMode,
   cycleDecoderMode,
+  cycleRepeatMode,
+  cycleVideoZoomPreset,
   deleteFolderGroup,
   deleteMediaItems,
   deletePlaylist,
@@ -34,7 +37,9 @@ import {
   removeFromQueue,
   renameFolderGroup,
   renameMediaItem,
+  resolveAdjacentQueueItemId,
   setVaultStateForItems,
+  shouldKeepPlayingInBackground,
   sortMediaItems,
   toggleFavoriteItem,
   toggleItemInPlaylist,
@@ -525,7 +530,59 @@ test('filters unwanted short audio clips, voice notes, and manually hidden track
   assert.equal(hiddenView.hiddenCount, 2);
 });
 
+test('resolves folder queue Prev/Next, Shuffle, Repeat modes, Video Zoom, and Background Play policy', () => {
+  const queue = ['s1', 's2', 's3'];
 
+  // Repeat mode cycling
+  assert.equal(cycleRepeatMode('off'), 'all');
+  assert.equal(cycleRepeatMode('all'), 'one');
+  assert.equal(cycleRepeatMode('one'), 'off');
 
+  // Linear next & auto-advance with Repeat Off / All / One
+  assert.equal(
+    resolveAdjacentQueueItemId(queue, 's1', 'next', 'off', false, { isAutoAdvance: true }),
+    's2'
+  );
+  assert.equal(
+    resolveAdjacentQueueItemId(queue, 's3', 'next', 'off', false, { isAutoAdvance: true }),
+    null
+  );
+  assert.equal(
+    resolveAdjacentQueueItemId(queue, 's3', 'next', 'all', false, { isAutoAdvance: true }),
+    's1'
+  );
+  assert.equal(
+    resolveAdjacentQueueItemId(queue, 's2', 'next', 'one', false, { isAutoAdvance: true }),
+    's2'
+  );
 
+  // Manual previous wraps when at index 0
+  assert.equal(
+    resolveAdjacentQueueItemId(queue, 's1', 'prev', 'off', false, { isAutoAdvance: false }),
+    's3'
+  );
 
+  // Shuffle never picks the same song when > 1 tracks exist
+  const shuffled = resolveAdjacentQueueItemId(queue, 's2', 'next', 'off', true, {
+    isAutoAdvance: false,
+    randomFn: () => 0.0,
+  });
+  assert.notEqual(shuffled, 's2');
+  assert.ok(shuffled && queue.includes(shuffled));
+
+  // Video Zoom clamping & presets
+  assert.equal(clampVideoZoom(0.4), 1.0);
+  assert.equal(clampVideoZoom(4.2), 3.0);
+  assert.equal(clampVideoZoom(1.667), 1.67);
+  assert.equal(cycleVideoZoomPreset(1.0), 1.25);
+  assert.equal(cycleVideoZoomPreset(1.25), 1.5);
+  assert.equal(cycleVideoZoomPreset(1.5), 2.0);
+  assert.equal(cycleVideoZoomPreset(2.0), 3.0);
+  assert.equal(cycleVideoZoomPreset(3.0), 1.0);
+
+  // Background Play policy: music always stays alive, video respects user toggle
+  assert.equal(shouldKeepPlayingInBackground('audio', false), true);
+  assert.equal(shouldKeepPlayingInBackground('audio', true), true);
+  assert.equal(shouldKeepPlayingInBackground('video', false), false);
+  assert.equal(shouldKeepPlayingInBackground('video', true), true);
+});

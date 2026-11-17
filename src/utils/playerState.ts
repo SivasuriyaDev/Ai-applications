@@ -5,7 +5,9 @@ import type {
   FolderGroup,
   MediaBookmark,
   MediaItem,
+  MediaKind,
   MediaPlaylist,
+  RepeatMode,
   SortField,
 } from '../types/media';
 
@@ -416,3 +418,94 @@ export function filterMusicLibraryItems(
 
   return { visible, hiddenCount };
 }
+
+export const VIDEO_ZOOM_PRESETS = [1.0, 1.25, 1.5, 2.0, 3.0] as const;
+
+export function clampVideoZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1.0;
+  return Number(clamp(zoom, 1.0, 3.0).toFixed(2));
+}
+
+export function cycleVideoZoomPreset(currentZoom: number): number {
+  const safe = clampVideoZoom(currentZoom);
+  const nextPreset = VIDEO_ZOOM_PRESETS.find((preset) => preset > safe + 0.04);
+  return nextPreset ?? 1.0;
+}
+
+export function cycleRepeatMode(current: RepeatMode): RepeatMode {
+  if (current === 'off') return 'all';
+  if (current === 'all') return 'one';
+  return 'off';
+}
+
+export function shouldKeepPlayingInBackground(
+  kind: MediaKind,
+  videoBackgroundPlayEnabled: boolean
+): boolean {
+  if (kind === 'audio') return true;
+  return videoBackgroundPlayEnabled;
+}
+
+export function resolveAdjacentQueueItemId(
+  queueIds: string[],
+  currentId: string,
+  direction: 'next' | 'prev',
+  repeatMode: RepeatMode,
+  shuffleEnabled: boolean,
+  options?: {
+    isAutoAdvance?: boolean;
+    randomFn?: () => number;
+  }
+): string | null {
+  if (queueIds.length === 0) return null;
+
+  const isAutoAdvance = options?.isAutoAdvance ?? false;
+  const randomFn = options?.randomFn ?? Math.random;
+  const currentIdx = queueIds.indexOf(currentId);
+
+  if (currentIdx < 0) {
+    return queueIds[0] ?? null;
+  }
+
+  if (isAutoAdvance && repeatMode === 'one') {
+    return currentId;
+  }
+
+  if (shuffleEnabled && queueIds.length > 1) {
+    const candidateIndices: number[] = [];
+    for (let i = 0; i < queueIds.length; i++) {
+      if (i !== currentIdx) candidateIndices.push(i);
+    }
+    const randVal = clamp(randomFn(), 0, 0.999999);
+    const chosenIndex = candidateIndices[Math.floor(randVal * candidateIndices.length)];
+    return queueIds[chosenIndex] ?? null;
+  }
+
+  if (queueIds.length === 1) {
+    if (repeatMode === 'all' || repeatMode === 'one' || !isAutoAdvance) {
+      return queueIds[0];
+    }
+    return null;
+  }
+
+  if (direction === 'next') {
+    const nextIdx = currentIdx + 1;
+    if (nextIdx < queueIds.length) {
+      return queueIds[nextIdx];
+    }
+    if (repeatMode === 'all' || !isAutoAdvance) {
+      return queueIds[0];
+    }
+    return null;
+  } else {
+    const prevIdx = currentIdx - 1;
+    if (prevIdx >= 0) {
+      return queueIds[prevIdx];
+    }
+    if (repeatMode === 'all' || !isAutoAdvance) {
+      return queueIds[queueIds.length - 1];
+    }
+    return null;
+  }
+}
+

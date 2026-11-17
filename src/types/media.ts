@@ -7,6 +7,7 @@ export type SortField = 'title' | 'duration' | 'size' | 'date';
 export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
 export type BufferProfile = 'smooth' | 'fast';
 export type VideoColorProfile = 'standard' | 'cinema' | 'vivid' | 'night' | 'noir';
+export type RepeatMode = 'off' | 'all' | 'one';
 
 export interface MediaBookmark {
   id: string;

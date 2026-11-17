@@ -22,6 +22,9 @@ object AppPreferences {
     private const val KEY_HIDDEN_AUDIO_URIS = "hidden_audio_uris"
     private const val KEY_HIDDEN_AUDIO_FOLDERS = "hidden_audio_folders"
     private const val KEY_HIDE_SHORT_AUDIO = "hide_short_audio"
+    private const val KEY_SHUFFLE_ENABLED = "player_shuffle_enabled"
+    private const val KEY_REPEAT_MODE = "player_repeat_mode"
+    private const val KEY_VIDEO_BG_PLAY = "player_video_bg_play"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -210,6 +213,27 @@ object AppPreferences {
             arr.put(JSONObject().put("t", bm.timeMs).put("l", bm.label))
         }
         prefs(context).edit().putString("bookmarks_${uriKey.hashCode()}", arr.toString()).apply()
+    }
+
+    fun isShuffleEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SHUFFLE_ENABLED, false)
+
+    fun setShuffleEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHUFFLE_ENABLED, enabled).apply()
+    }
+
+    fun getRepeatMode(context: Context): String =
+        prefs(context).getString(KEY_REPEAT_MODE, "off") ?: "off"
+
+    fun setRepeatMode(context: Context, mode: String) {
+        prefs(context).edit().putString(KEY_REPEAT_MODE, mode).apply()
+    }
+
+    fun isVideoBgPlayEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_VIDEO_BG_PLAY, false)
+
+    fun setVideoBgPlayEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_VIDEO_BG_PLAY, enabled).apply()
     }
 
     private fun prefs(context: Context) =

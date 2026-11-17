@@ -28,11 +28,13 @@ import type {
   MediaItem,
   MediaPlaylist,
   PlayerSettings,
+  RepeatMode,
   SortField,
 } from './types/media';
 import {
   addBookmarkToItem,
   createPlaylist,
+  cycleRepeatMode,
   deleteFolderGroup,
   deleteMediaItems,
   deletePlaylist,
@@ -47,6 +49,7 @@ import {
   removeFromQueue,
   renameFolderGroup,
   renameMediaItem,
+  resolveAdjacentQueueItemId,
   setVaultStateForItems,
   sortMediaItems,
   toggleFavoriteItem,
@@ -257,6 +260,10 @@ export default function App() {
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
   const [activePlayerFallback, setActivePlayerFallback] = useState<MediaItem | null>(null);
   const [playerMinimized, setPlayerMinimized] = useState(false);
+  const [shuffleEnabled, setShuffleEnabled] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [videoBgPlay, setVideoBgPlay] = useState(false);
+  const [playHistoryIds, setPlayHistoryIds] = useState<string[]>([]);
   const [showStreamDialog, setShowStreamDialog] = useState(false);
   const [streamUrlInput, setStreamUrlInput] = useState('');
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -869,7 +876,11 @@ export default function App() {
     setConfirmFolderDelete(false);
   };
 
-  const handlePlayItem = (item: MediaItem, overrideStartSec?: number) => {
+  const handlePlayItem = (
+    item: MediaItem,
+    overrideStartSec?: number,
+    contextItems?: MediaItem[]
+  ) => {
     const resolvedItem =
       typeof overrideStartSec === 'number' ? { ...item, resumeSec: overrideStartSec } : item;
     if (typeof overrideStartSec === 'number') {
@@ -877,9 +888,86 @@ export default function App() {
         prev.map((m) => (m.id === item.id ? { ...m, resumeSec: overrideStartSec } : m))
       );
     }
+
+    if (contextItems && contextItems.length > 0) {
+      const nextQueue = contextItems.map((m) => m.id);
+      setQueueIds(nextQueue.includes(item.id) ? nextQueue : [item.id, ...nextQueue]);
+    } else if (!queueIds.includes(item.id)) {
+      const folderSiblings = mediaList
+        .filter((m) => !m.isPrivate && m.kind === item.kind && m.folder === item.folder)
+        .map((m) => m.id);
+      if (folderSiblings.length > 0) {
+        setQueueIds(folderSiblings.includes(item.id) ? folderSiblings : [item.id, ...folderSiblings]);
+      } else {
+        setQueueIds([item.id]);
+      }
+    }
+
+    setPlayHistoryIds([]);
     setActivePlayerId(item.id);
     setActivePlayerFallback(resolvedItem);
     setPlayerMinimized(false);
+  };
+
+  const handleSwitchTrack = (
+    direction: 'next' | 'prev',
+    isAutoAdvance: boolean,
+    currentSec: number
+  ) => {
+    if (!activePlayerId) return;
+    const prevId = activePlayerId;
+    setMediaList((prev) =>
+      prev.map((m) => (m.id === prevId ? { ...m, resumeSec: currentSec } : m))
+    );
+
+    const activeQueue =
+      queueIds.length > 0
+        ? queueIds
+        : mediaList
+            .filter(
+              (m) =>
+                !m.isPrivate &&
+                activePlayerItem &&
+                m.kind === activePlayerItem.kind &&
+                m.folder === activePlayerItem.folder
+            )
+            .map((m) => m.id);
+
+    let targetId: string | null = null;
+    if (direction === 'prev' && shuffleEnabled && playHistoryIds.length > 0) {
+      const historyCopy = [...playHistoryIds];
+      while (historyCopy.length > 0) {
+        const candidate = historyCopy.pop()!;
+        if (mediaList.some((m) => m.id === candidate)) {
+          targetId = candidate;
+          break;
+        }
+      }
+      setPlayHistoryIds(historyCopy);
+    }
+
+    if (!targetId) {
+      targetId = resolveAdjacentQueueItemId(
+        activeQueue,
+        prevId,
+        direction,
+        repeatMode,
+        shuffleEnabled,
+        { isAutoAdvance }
+      );
+    }
+
+    if (!targetId) return;
+
+    if (direction === 'next' && targetId !== prevId) {
+      setPlayHistoryIds((prev) => [...prev.slice(-24), prevId]);
+    }
+
+    const nextItem = mediaList.find((m) => m.id === targetId);
+    if (!nextItem) return;
+
+    setActivePlayerId(nextItem.id);
+    setActivePlayerFallback({ ...nextItem, resumeSec: 0 });
   };
 
   const handleImportDownloadedMedia = (item: MediaItem, autoPlay: boolean) => {
@@ -1620,7 +1708,7 @@ export default function App() {
                       selectionMode={selectionMode}
                       isSelected={selectedIds.has(item.id)}
                       onToggleSelect={handleToggleSelectItem}
-                      onPlay={handlePlayItem}
+                      onPlay={(target) => handlePlayItem(target, undefined, activeFolderItems)}
                       onToggleVault={handleToggleVault}
                       onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                       onEnqueueNext={handleEnqueueNext}
@@ -1711,7 +1799,7 @@ export default function App() {
                     selectionMode={selectionMode}
                     isSelected={selectedIds.has(item.id)}
                     onToggleSelect={handleToggleSelectItem}
-                    onPlay={handlePlayItem}
+                    onPlay={(target) => handlePlayItem(target, undefined, visibleVideos)}
                     onToggleVault={handleToggleVault}
                     onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                     onEnqueueNext={handleEnqueueNext}
@@ -1989,7 +2077,9 @@ export default function App() {
                             hideShortAudio
                           )}
                           onToggleSelect={handleToggleSelectItem}
-                          onPlay={handlePlayItem}
+                          onPlay={(target) =>
+                            handlePlayItem(target, undefined, activeMusicFolderItems)
+                          }
                           onToggleVault={handleToggleVault}
                           onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                           onEnqueueNext={handleEnqueueNext}
@@ -2149,7 +2239,7 @@ export default function App() {
                       selectionMode={selectionMode}
                       isSelected={selectedIds.has(item.id)}
                       onToggleSelect={handleToggleSelectItem}
-                      onPlay={handlePlayItem}
+                      onPlay={(target) => handlePlayItem(target, undefined, vaultItems)}
                       onToggleVault={handleToggleVault}
                       onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                       onEdit={setEditingItem}
@@ -2471,7 +2561,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Full Theater / Background Mini Video & Audio Player */}
+      {/* Full Theater / Background Mini Audio & Floating PiP Video Player */}
       {activePlayerItem && (
         <PlayerModal
           key={activePlayerItem.id}
@@ -2481,7 +2571,15 @@ export default function App() {
           minimized={playerMinimized}
           allMediaItems={mediaList}
           queueIds={queueIds}
+          shuffleEnabled={shuffleEnabled}
+          repeatMode={repeatMode}
+          videoBgPlay={videoBgPlay}
           onMinimizeChange={setPlayerMinimized}
+          onToggleShuffle={() => setShuffleEnabled((prev) => !prev)}
+          onCycleRepeat={() => setRepeatMode((prev) => cycleRepeatMode(prev))}
+          onToggleVideoBgPlay={() => setVideoBgPlay((prev) => !prev)}
+          onPrevTrack={(currentSec) => handleSwitchTrack('prev', false, currentSec)}
+          onNextTrack={(currentSec, isAuto) => handleSwitchTrack('next', isAuto, currentSec)}
           onPlayItemFromQueue={(next) => handlePlayItem(next)}
           onRemoveFromQueue={handleRemoveFromQueue}
           onClearQueue={() => setQueueIds([])}

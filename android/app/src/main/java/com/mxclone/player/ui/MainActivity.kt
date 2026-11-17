@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var hideShortAudio: Boolean = true
     private var showHiddenMusic: Boolean = false
     private var activeDrawer: String? = null // "tools" | "add" | null
+    private var activePlayableQueue: List<MediaItemModel> = emptyList()
     private var spotlightThumbJob: Job? = null
 
     private var pendingDeleteItems: List<MediaItemModel> = emptyList()
@@ -210,7 +211,7 @@ class MainActivity : AppCompatActivity() {
         hideShortAudio = AppPreferences.isHideShortAudioEnabled(this)
 
         adapter = MediaAdapter(
-            onMediaClick = { item -> launchPlayer(item.uri, item.title) },
+            onMediaClick = { item -> launchPlayerWithContext(item) },
             onFolderClick = { bucket ->
                 if (currentTabIndex == 2 && musicSubMode == 0) {
                     selectedMusicFolder = bucket.name
@@ -898,6 +899,7 @@ class MainActivity : AppCompatActivity() {
             else -> emptyList()
         }
 
+        activePlayableQueue = rows.filterIsInstance<LibraryRow.MediaRow>().map { it.item }
         adapter.submitRows(rows)
         val isEmpty = rows.isEmpty()
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
@@ -1172,7 +1174,7 @@ class MainActivity : AppCompatActivity() {
 
         sheetBinding.btnSheetPlay.setOnClickListener {
             dialog.dismiss()
-            launchPlayer(item.uri, item.title)
+            launchPlayerWithContext(item)
         }
 
         sheetBinding.btnSheetVault.setOnClickListener {
@@ -1227,7 +1229,7 @@ class MainActivity : AppCompatActivity() {
         val actions = mutableListOf<() -> Unit>()
 
         labels += if (resumeMs > 0L) "Resume Playback" else "Play"
-        actions += { launchPlayer(item.uri, item.title) }
+        actions += { launchPlayerWithContext(item) }
 
         labels += if (isFav) "Remove from Favorites" else "Add to Favorites"
         actions += {
@@ -1346,7 +1348,7 @@ class MainActivity : AppCompatActivity() {
                 binding.ivSpotlightThumb.setImageBitmap(bmp)
             }
         }
-        val playClick = View.OnClickListener { launchPlayer(item.uri, item.title) }
+        val playClick = View.OnClickListener { launchPlayerWithContext(item) }
         binding.cardContinueWatching.setOnClickListener(playClick)
         binding.btnSpotlightResume.setOnClickListener(playClick)
     }
@@ -1538,6 +1540,44 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun launchPlayerWithContext(selected: MediaItemModel) {
+        val queue = if (activePlayableQueue.any { it.uri == selected.uri }) {
+            activePlayableQueue
+        } else {
+            val pool = if (selected.isAudio) allAudio else allVideos
+            val siblings = pool.filter { !it.isPrivate && it.folderName == selected.folderName }
+            if (siblings.any { it.uri == selected.uri }) siblings else listOf(selected)
+        }
+        launchPlayerWithQueue(selected, queue)
+    }
+
+    private fun launchPlayerWithQueue(selected: MediaItemModel, queue: List<MediaItemModel>) {
+        val safeQueue = if (queue.any { it.uri == selected.uri }) queue else listOf(selected)
+        val index = safeQueue.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
+        val intent = Intent(this, PlayerActivity::class.java).apply {
+            if (selected.uri.scheme != "file") {
+                data = selected.uri
+            }
+            putExtra(PlayerActivity.EXTRA_MEDIA_URI, selected.uri.toString())
+            putExtra(PlayerActivity.EXTRA_TITLE, selected.title)
+            putExtra(PlayerActivity.EXTRA_IS_AUDIO, selected.isAudio)
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_URIS,
+                ArrayList(safeQueue.map { it.uri.toString() })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_TITLES,
+                ArrayList(safeQueue.map { it.title })
+            )
+            putExtra(
+                PlayerActivity.EXTRA_PLAYLIST_IS_AUDIO,
+                BooleanArray(safeQueue.size) { i -> safeQueue[i].isAudio }
+            )
+            putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, index)
+        }
+        startActivity(intent)
+    }
+
     private fun launchPlayer(uri: Uri, title: String) {
         val intent = Intent(this, PlayerActivity::class.java).apply {
             if (uri.scheme != "file") {
@@ -1545,6 +1585,7 @@ class MainActivity : AppCompatActivity() {
             }
             putExtra(PlayerActivity.EXTRA_MEDIA_URI, uri.toString())
             putExtra(PlayerActivity.EXTRA_TITLE, title)
+            putExtra(PlayerActivity.EXTRA_IS_AUDIO, false)
         }
         startActivity(intent)
     }
