@@ -41,6 +41,8 @@ import {
 import type { TranslationStrings } from '../i18n/translations';
 import type {
   AspectMode,
+  AtmosMode,
+  AtmosOutputTarget,
   DecoderMode,
   ExternalAudioTrack,
   LockMode,
@@ -51,15 +53,18 @@ import type {
   SubtitleCue,
 } from '../types/media';
 import {
+  ATMOS_MODE_PRESETS,
   DEFAULT_SOUND_ALIVE_PROFILE,
   EQ_BANDS,
   EQ_BAND_FREQUENCIES,
   EQ_PRESETS,
   SPEED_STEPS,
+  applyAtmosModePreset,
   applySoundAlivePreset,
   buildMediaSessionArtwork,
   clampResumePosition,
   clampVideoZoom,
+  computeAtmosDspParameters,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeEffectiveEqGains,
@@ -71,6 +76,7 @@ import {
   computeVolumeFromDrag,
   createConcertHallImpulseData,
   createSilentWavDataUrl,
+  createSpeakerVirtualBassCurve,
   createTubeWarmthCurve,
   cycleAspectMode,
   cycleDecoderMode,
@@ -160,14 +166,35 @@ export function PlayerModal({
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
   const audioTrackInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Web Audio API refs for Samsung Music SoundAlive Mastering Chain + Analyser
+  // Web Audio API refs for Dolby Atmos + Samsung Music SoundAlive Mastering Chain + Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
   const preMixBusRef = useRef<GainNode | null>(null);
+  const subRumbleFilterRef = useRef<BiquadFilterNode | null>(null);
   const subShelfFilterRef = useRef<BiquadFilterNode | null>(null);
   const subBodyFilterRef = useRef<BiquadFilterNode | null>(null);
   const mudTrimFilterRef = useRef<BiquadFilterNode | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const tubeShaperRef = useRef<WaveShaperNode | null>(null);
+  // Dolby Atmos Spatial Matrix (Mid/Side + Headphone HRTF ITD Crossfeed + Speaker Dipole Crosstalk)
+  const atmosDirectLRef = useRef<GainNode | null>(null);
+  const atmosDirectRRef = useRef<GainNode | null>(null);
+  const atmosCrossLtoRRef = useRef<GainNode | null>(null);
+  const atmosCrossRtoLRef = useRef<GainNode | null>(null);
+  const atmosHrtfShadowLRef = useRef<BiquadFilterNode | null>(null);
+  const atmosHrtfShadowRRef = useRef<BiquadFilterNode | null>(null);
+  const atmosHrtfGainLRef = useRef<GainNode | null>(null);
+  const atmosHrtfGainRRef = useRef<GainNode | null>(null);
+  const atmosXtalkGainLRef = useRef<GainNode | null>(null);
+  const atmosXtalkGainRRef = useRef<GainNode | null>(null);
+  const atmosHeightShelfRef = useRef<BiquadFilterNode | null>(null);
+  const atmosAirShelfRef = useRef<BiquadFilterNode | null>(null);
+  const atmosDialogPeakRef = useRef<BiquadFilterNode | null>(null);
+  // Dolby Atmos Speaker Psychoacoustic Missing-Fundamental Virtual Bass
+  const atmosVbShaperRef = useRef<WaveShaperNode | null>(null);
+  const atmosVbGainRef = useRef<GainNode | null>(null);
+  // Dolby Atmos Intelligent Volume Leveler + SoundAlive Reverb/Stereo + Smart Limiter
+  const atmosLevelerRef = useRef<DynamicsCompressorNode | null>(null);
+  const atmosLevelerMakeupRef = useRef<GainNode | null>(null);
   const dryGainRef = useRef<GainNode | null>(null);
   const hallConvolverRef = useRef<ConvolverNode | null>(null);
   const hallWetGainRef = useRef<GainNode | null>(null);
@@ -278,6 +305,38 @@ export function PlayerModal({
     }
     return DEFAULT_SOUND_ALIVE_PROFILE;
   });
+  const [detectedAtmosOutput, setDetectedAtmosOutput] = useState<'headphones' | 'speakers'>('headphones');
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return;
+    let active = true;
+    const inspectDevices = async () => {
+      try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const outputs = devices.filter((d) => d.kind === 'audiooutput');
+        if (!active || outputs.length === 0) return;
+        const labels = outputs.map((d) => d.label.toLowerCase()).join(' ');
+        if (/headphone|earphone|airpod|buds|headset|bluetooth|usb audio/.test(labels)) {
+          setDetectedAtmosOutput('headphones');
+        } else if (/speaker|built-in|internal|hdmi/.test(labels)) {
+          setDetectedAtmosOutput('speakers');
+        }
+      } catch {
+        // Permission-gated labels stay on safe default
+      }
+    };
+    void inspectDevices();
+    navigator.mediaDevices.addEventListener?.('devicechange', inspectDevices);
+    return () => {
+      active = false;
+      navigator.mediaDevices.removeEventListener?.('devicechange', inspectDevices);
+    };
+  }, []);
+
+  const atmosDsp = useMemo(
+    () => computeAtmosDspParameters(soundAlive, detectedAtmosOutput),
+    [soundAlive, detectedAtmosOutput]
+  );
+
   const selectedPresetId = soundAlive.presetId;
   const eqGains = soundAlive.eqGains;
   const effectiveEqGains = useMemo(
@@ -378,7 +437,7 @@ export function PlayerModal({
     window.setTimeout(() => setNoticeBanner(null), 2800);
   };
 
-  // Initialize Samsung Music SoundAlive Web Audio Mastering Pipeline
+  // Initialize Dolby Atmos + Samsung Music SoundAlive Web Audio Mastering Pipeline
   const ensureAudioGraph = () => {
     const videoEl = videoRef.current;
     const extEl = externalAudioRef.current;
@@ -398,27 +457,30 @@ export function PlayerModal({
         preMix.gain.value = 1;
         preMixBusRef.current = preMix;
 
-        // 1. Sub-rumble clean high-pass filter (22 Hz) preserves deep headphone sub-bass
+        // 1. Sub-rumble / Speaker excursion protection high-pass filter (22Hz Headphones / 58Hz Speakers)
         const subFilter = ctx.createBiquadFilter();
         subFilter.type = 'highpass';
-        subFilter.frequency.value = 22;
+        subFilter.frequency.value = atmosDsp.highPassHz;
         subFilter.Q.value = 0.707;
+        subRumbleFilterRef.current = subFilter;
         preMix.connect(subFilter);
 
-        // 1b. Headphone Deep Bass warmth contour (58Hz sub-shelf + 46Hz body + 220Hz mud trim)
+        // 1b. Deep Bass / Atmos Sub Warmth contour
         const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
         const subShelf = ctx.createBiquadFilter();
         subShelf.type = 'lowshelf';
         subShelf.frequency.value = 58;
         subShelf.Q.value = 0.707;
-        subShelf.gain.value = deepCurve.subShelfDb;
+        subShelf.gain.value =
+          deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
         subShelfFilterRef.current = subShelf;
 
         const subBody = ctx.createBiquadFilter();
         subBody.type = 'peaking';
-        subBody.frequency.value = 46;
+        subBody.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 96 : 46;
         subBody.Q.value = 1.05;
-        subBody.gain.value = deepCurve.subBodyDb;
+        subBody.gain.value =
+          deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
         subBodyFilterRef.current = subBody;
 
         const mudTrim = ctx.createBiquadFilter();
@@ -461,10 +523,150 @@ export function PlayerModal({
         chainNode.connect(shaper);
         tubeShaperRef.current = shaper;
 
+        // 3b. Dolby Atmos Object Spatializer (M/S Matrix + Headphone HRTF ITD Crossfeed + Speaker Dipole Crosstalk)
+        const splitter = ctx.createChannelSplitter(2);
+        const merger = ctx.createChannelMerger(2);
+        shaper.connect(splitter);
+
+        const normScale = 1 / Math.max(1, 1 + (atmosDsp.sideWidth - 1) * 0.25);
+        const sameGainVal = ((1 + atmosDsp.sideWidth) * 0.5) * normScale;
+        const oppGainVal = ((1 - atmosDsp.sideWidth) * 0.5) * normScale;
+
+        const directL = ctx.createGain();
+        directL.gain.value = sameGainVal;
+        const directR = ctx.createGain();
+        directR.gain.value = sameGainVal;
+        const crossLtoR = ctx.createGain();
+        crossLtoR.gain.value = oppGainVal;
+        const crossRtoL = ctx.createGain();
+        crossRtoL.gain.value = oppGainVal;
+
+        splitter.connect(directL, 0);
+        splitter.connect(crossLtoR, 0);
+        splitter.connect(directR, 1);
+        splitter.connect(crossRtoL, 1);
+
+        directL.connect(merger, 0, 0);
+        crossRtoL.connect(merger, 0, 0);
+        directR.connect(merger, 0, 1);
+        crossLtoR.connect(merger, 0, 1);
+
+        atmosDirectLRef.current = directL;
+        atmosDirectRRef.current = directR;
+        atmosCrossLtoRRef.current = crossLtoR;
+        atmosCrossRtoLRef.current = crossRtoL;
+
+        // Binaural HRTF ITD Crossfeed (Headphones)
+        const hrtfDelayL = ctx.createDelay(0.01);
+        hrtfDelayL.delayTime.value = atmosDsp.crossfeedDelaySec;
+        const hrtfShadowL = ctx.createBiquadFilter();
+        hrtfShadowL.type = 'lowpass';
+        hrtfShadowL.frequency.value = atmosDsp.headShadowCutoffHz;
+        const hrtfGainL = ctx.createGain();
+        hrtfGainL.gain.value = atmosDsp.crossfeedGain;
+
+        const hrtfDelayR = ctx.createDelay(0.01);
+        hrtfDelayR.delayTime.value = atmosDsp.crossfeedDelaySec;
+        const hrtfShadowR = ctx.createBiquadFilter();
+        hrtfShadowR.type = 'lowpass';
+        hrtfShadowR.frequency.value = atmosDsp.headShadowCutoffHz;
+        const hrtfGainR = ctx.createGain();
+        hrtfGainR.gain.value = atmosDsp.crossfeedGain;
+
+        splitter.connect(hrtfDelayL, 0);
+        hrtfDelayL.connect(hrtfShadowL);
+        hrtfShadowL.connect(hrtfGainL);
+        hrtfGainL.connect(merger, 0, 1);
+
+        splitter.connect(hrtfDelayR, 1);
+        hrtfDelayR.connect(hrtfShadowR);
+        hrtfShadowR.connect(hrtfGainR);
+        hrtfGainR.connect(merger, 0, 0);
+
+        atmosHrtfShadowLRef.current = hrtfShadowL;
+        atmosHrtfShadowRRef.current = hrtfShadowR;
+        atmosHrtfGainLRef.current = hrtfGainL;
+        atmosHrtfGainRRef.current = hrtfGainR;
+
+        // Speaker Dipole Crosstalk Cancellation
+        const xtalkDelayL = ctx.createDelay(0.01);
+        xtalkDelayL.delayTime.value = atmosDsp.crosstalkDelaySec;
+        const xtalkGainL = ctx.createGain();
+        xtalkGainL.gain.value = -atmosDsp.crosstalkCancelGain;
+
+        const xtalkDelayR = ctx.createDelay(0.01);
+        xtalkDelayR.delayTime.value = atmosDsp.crosstalkDelaySec;
+        const xtalkGainR = ctx.createGain();
+        xtalkGainR.gain.value = -atmosDsp.crosstalkCancelGain;
+
+        splitter.connect(xtalkDelayL, 0);
+        xtalkDelayL.connect(xtalkGainL);
+        xtalkGainL.connect(merger, 0, 1);
+
+        splitter.connect(xtalkDelayR, 1);
+        xtalkDelayR.connect(xtalkGainR);
+        xtalkGainR.connect(merger, 0, 0);
+
+        atmosXtalkGainLRef.current = xtalkGainL;
+        atmosXtalkGainRRef.current = xtalkGainR;
+
+        // Atmos Height/Pinna Elevation & Dialogue Clarity Filters
+        const heightShelf = ctx.createBiquadFilter();
+        heightShelf.type = 'highshelf';
+        heightShelf.frequency.value = 7500;
+        heightShelf.gain.value = atmosDsp.heightAirDb;
+        atmosHeightShelfRef.current = heightShelf;
+
+        const airShelf = ctx.createBiquadFilter();
+        airShelf.type = 'highshelf';
+        airShelf.frequency.value = 12000;
+        airShelf.gain.value = atmosDsp.heightUpperAirDb;
+        atmosAirShelfRef.current = airShelf;
+
+        const dialogPeak = ctx.createBiquadFilter();
+        dialogPeak.type = 'peaking';
+        dialogPeak.frequency.value = 2500;
+        dialogPeak.Q.value = 1.15;
+        dialogPeak.gain.value = atmosDsp.dialogBoostDb;
+        atmosDialogPeakRef.current = dialogPeak;
+
+        const atmosStageOut = ctx.createGain();
+        atmosStageOut.gain.value = 1.0;
+
+        merger.connect(heightShelf);
+        heightShelf.connect(airShelf);
+        airShelf.connect(dialogPeak);
+        dialogPeak.connect(atmosStageOut);
+
+        // Parallel Missing-Fundamental Virtual Bass branch (critical for small speakers)
+        const vbLowpass = ctx.createBiquadFilter();
+        vbLowpass.type = 'lowpass';
+        vbLowpass.frequency.value = 110;
+        vbLowpass.Q.value = 0.8;
+        const vbShaper = ctx.createWaveShaper();
+        vbShaper.oversample = '2x';
+        vbShaper.curve = createSpeakerVirtualBassCurve(
+          atmosDsp.virtualBassDrive
+        ) as Float32Array<ArrayBuffer>;
+        atmosVbShaperRef.current = vbShaper;
+        const vbBandpass = ctx.createBiquadFilter();
+        vbBandpass.type = 'bandpass';
+        vbBandpass.frequency.value = 155;
+        vbBandpass.Q.value = 0.9;
+        const vbGain = ctx.createGain();
+        vbGain.gain.value = atmosDsp.virtualBassMix;
+        atmosVbGainRef.current = vbGain;
+
+        subFilter.connect(vbLowpass);
+        vbLowpass.connect(vbShaper);
+        vbShaper.connect(vbBandpass);
+        vbBandpass.connect(vbGain);
+        vbGain.connect(atmosStageOut);
+
         // 4. Parallel Dry + Concert Hall Convolver + Haas Stereo Widener
         const dryGain = ctx.createGain();
         dryGain.gain.value = 1.0;
-        shaper.connect(dryGain);
+        atmosStageOut.connect(dryGain);
         dryGainRef.current = dryGain;
 
         const convolver = ctx.createConvolver();
@@ -477,7 +679,7 @@ export function PlayerModal({
 
         const hallWet = ctx.createGain();
         hallWet.gain.value = (soundAlive.concertHall / 100) * 0.28;
-        shaper.connect(convolver);
+        atmosStageOut.connect(convolver);
         convolver.connect(hallWet);
         hallWetGainRef.current = hallWet;
 
@@ -485,10 +687,23 @@ export function PlayerModal({
         wideDelay.delayTime.value = 0.011;
         const wideWet = ctx.createGain();
         wideWet.gain.value = (soundAlive.stereoWidth / 100) * 0.24;
-        shaper.connect(wideDelay);
+        atmosStageOut.connect(wideDelay);
         wideDelay.connect(wideWet);
         wideDelayRef.current = wideDelay;
         wideWetGainRef.current = wideWet;
+
+        // 4b. Dolby Atmos Intelligent Volume Leveler
+        const leveler = ctx.createDynamicsCompressor();
+        leveler.threshold.value = atmosDsp.levelerThresholdDb;
+        leveler.knee.value = 10;
+        leveler.ratio.value = atmosDsp.levelerRatio;
+        leveler.attack.value = 0.008;
+        leveler.release.value = 0.22;
+        atmosLevelerRef.current = leveler;
+
+        const levelerMakeup = ctx.createGain();
+        levelerMakeup.gain.value = atmosDsp.levelerMakeupGain;
+        atmosLevelerMakeupRef.current = levelerMakeup;
 
         // 5. Master Perceptual Gain (0-100% perceptual dB taper, 101-200% +12dB boost)
         const gain = ctx.createGain();
@@ -501,9 +716,11 @@ export function PlayerModal({
         }
         gainNodeRef.current = gain;
 
-        dryGain.connect(gain);
-        hallWet.connect(gain);
-        wideWet.connect(gain);
+        dryGain.connect(leveler);
+        hallWet.connect(leveler);
+        wideWet.connect(leveler);
+        leveler.connect(levelerMakeup);
+        levelerMakeup.connect(gain);
 
         // 6. Samsung Smart Volume / Anti-Clipping Limiter AFTER Master Gain so boost never clips
         const compressor = ctx.createDynamicsCompressor();
@@ -569,14 +786,21 @@ export function PlayerModal({
     }
   }, [volumePercent, isMuted, usingExternalAudioFile]);
 
-  // Sync Samsung Music SoundAlive DSP parameters live
+  // Sync Dolby Atmos + Samsung Music SoundAlive DSP parameters live
   useEffect(() => {
+    const now = audioCtxRef.current?.currentTime ?? 0;
     const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
+    if (subRumbleFilterRef.current) {
+      subRumbleFilterRef.current.frequency.value = atmosDsp.highPassHz;
+    }
     if (subShelfFilterRef.current) {
-      subShelfFilterRef.current.gain.value = deepCurve.subShelfDb;
+      subShelfFilterRef.current.gain.value =
+        deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
     }
     if (subBodyFilterRef.current) {
-      subBodyFilterRef.current.gain.value = deepCurve.subBodyDb;
+      subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 96 : 46;
+      subBodyFilterRef.current.gain.value =
+        deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
     }
     if (mudTrimFilterRef.current) {
       mudTrimFilterRef.current.gain.value = deepCurve.mudCutDb;
@@ -587,17 +811,57 @@ export function PlayerModal({
     if (tubeShaperRef.current) {
       tubeShaperRef.current.curve = createTubeWarmthCurve(soundAlive.tubeWarmth) as Float32Array<ArrayBuffer>;
     }
+    // Atmos Spatial Matrix & Crossfeed / Crosstalk sync
+    const normScale = 1 / Math.max(1, 1 + (atmosDsp.sideWidth - 1) * 0.25);
+    const sameGainVal = ((1 + atmosDsp.sideWidth) * 0.5) * normScale;
+    const oppGainVal = ((1 - atmosDsp.sideWidth) * 0.5) * normScale;
+    if (audioCtxRef.current) {
+      atmosDirectLRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
+      atmosDirectRRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
+      atmosCrossLtoRRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
+      atmosCrossRtoLRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
+      atmosHrtfGainLRef.current?.gain.setTargetAtTime(atmosDsp.crossfeedGain, now, 0.03);
+      atmosHrtfGainRRef.current?.gain.setTargetAtTime(atmosDsp.crossfeedGain, now, 0.03);
+      atmosXtalkGainLRef.current?.gain.setTargetAtTime(-atmosDsp.crosstalkCancelGain, now, 0.03);
+      atmosXtalkGainRRef.current?.gain.setTargetAtTime(-atmosDsp.crosstalkCancelGain, now, 0.03);
+      atmosVbGainRef.current?.gain.setTargetAtTime(atmosDsp.virtualBassMix, now, 0.03);
+      atmosLevelerMakeupRef.current?.gain.setTargetAtTime(atmosDsp.levelerMakeupGain, now, 0.04);
+    }
+    if (atmosHrtfShadowLRef.current) {
+      atmosHrtfShadowLRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
+    }
+    if (atmosHrtfShadowRRef.current) {
+      atmosHrtfShadowRRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
+    }
+    if (atmosHeightShelfRef.current) {
+      atmosHeightShelfRef.current.gain.value = atmosDsp.heightAirDb;
+    }
+    if (atmosAirShelfRef.current) {
+      atmosAirShelfRef.current.gain.value = atmosDsp.heightUpperAirDb;
+    }
+    if (atmosDialogPeakRef.current) {
+      atmosDialogPeakRef.current.gain.value = atmosDsp.dialogBoostDb;
+    }
+    if (atmosVbShaperRef.current) {
+      atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(
+        atmosDsp.virtualBassDrive
+      ) as Float32Array<ArrayBuffer>;
+    }
+    if (atmosLevelerRef.current) {
+      atmosLevelerRef.current.threshold.value = atmosDsp.levelerThresholdDb;
+      atmosLevelerRef.current.ratio.value = atmosDsp.levelerRatio;
+    }
     if (hallWetGainRef.current && audioCtxRef.current) {
       hallWetGainRef.current.gain.setTargetAtTime(
         (soundAlive.concertHall / 100) * 0.28,
-        audioCtxRef.current.currentTime,
+        now,
         0.04
       );
     }
     if (wideWetGainRef.current && audioCtxRef.current) {
       wideWetGainRef.current.gain.setTargetAtTime(
         (soundAlive.stereoWidth / 100) * 0.24,
-        audioCtxRef.current.currentTime,
+        now,
         0.04
       );
     }
@@ -607,6 +871,7 @@ export function PlayerModal({
       compressorRef.current.ratio.value = soundAlive.smartLimiter ? 6 : 1;
     }
   }, [
+    atmosDsp,
     effectiveEqGains,
     soundAlive.deepBass,
     soundAlive.tubeWarmth,
@@ -2158,6 +2423,259 @@ export function PlayerModal({
                     }}
                     className="w-full accent-amber-400"
                   />
+                </div>
+
+                {/* Dolby Atmos Spatial Audio Engine (Headphones + Speakers) */}
+                <div className="rounded-xl border border-cyan-400/30 bg-gradient-to-br from-[#0F1624] to-[#0D0F14] p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-cyan-500/15 border border-cyan-400/35 text-cyan-300">
+                        <svg viewBox="0 0 24 24" className="h-4 w-4" fill="currentColor" aria-hidden="true">
+                          <path d="M2 5h4.2c3.9 0 6.5 2.7 6.5 7s-2.6 7-6.5 7H2V5zm3.1 2.8v8.4h1.1c2.1 0 3.3-1.6 3.3-4.2s-1.2-4.2-3.3-4.2H5.1zM22 5h-4.2c-3.9 0-6.5 2.7-6.5 7s2.6 7 6.5 7H22V5zm-3.1 11.2h-1.1c-2.1 0-3.3-1.6-3.3-4.2s1.2-4.2 3.3-4.2h1.1v8.4z" />
+                        </svg>
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-display text-xs font-bold uppercase tracking-wider text-cyan-200 truncate">
+                          Dolby Atmos Engine
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-400 truncate">
+                          {atmosDsp.active
+                            ? atmosDsp.resolvedTarget === 'speakers'
+                              ? 'Speakers: Crosstalk + Virtual Bass'
+                              : 'Headphones: HRTF + Height Stage'
+                            : 'Bypassed'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Toggle Dolby Atmos"
+                      aria-checked={atmosDsp.active}
+                      onClick={() =>
+                        setSoundAlive((prev) =>
+                          prev.atmosEnabled && prev.atmosMode !== 'off'
+                            ? { ...prev, atmosEnabled: false }
+                            : {
+                                ...prev,
+                                atmosEnabled: true,
+                                atmosMode: prev.atmosMode === 'off' ? 'movie' : prev.atmosMode,
+                              }
+                        )
+                      }
+                      className={`shrink-0 rounded-md px-2.5 py-1 font-mono text-[10px] font-bold cursor-pointer transition-colors ${
+                        atmosDsp.active
+                          ? 'bg-cyan-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-400 border border-white/10'
+                      }`}
+                    >
+                      {atmosDsp.active ? 'ATMOS ON' : 'ATMOS OFF'}
+                    </button>
+                  </div>
+
+                  {/* Output Acoustic Target: Auto / Headphones / Speakers */}
+                  <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Dolby Atmos output target">
+                    {([
+                      { id: 'auto', label: 'Auto' },
+                      { id: 'headphones', label: 'Headphones' },
+                      { id: 'speakers', label: 'Speakers' },
+                    ] as const).map((targetOpt) => {
+                      const isSelected = soundAlive.atmosOutput === targetOpt.id;
+                      const activeStyle =
+                        targetOpt.id === 'headphones'
+                          ? 'bg-cyan-400 text-slate-950 font-semibold'
+                          : targetOpt.id === 'speakers'
+                          ? 'bg-amber-400 text-slate-950 font-semibold'
+                          : 'bg-emerald-400 text-slate-950 font-semibold';
+                      return (
+                        <button
+                          key={targetOpt.id}
+                          type="button"
+                          onClick={() => {
+                            if (isRealMediaElement) {
+                              ensureAudioGraph();
+                              audioCtxRef.current?.resume().catch(() => {});
+                            }
+                            setSoundAlive((prev) => ({
+                              ...prev,
+                              atmosOutput: targetOpt.id as AtmosOutputTarget,
+                            }));
+                            showTempHud('Atmos Output', targetOpt.label);
+                          }}
+                          className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg px-2 text-[11px] cursor-pointer transition-colors ${
+                            isSelected
+                              ? activeStyle
+                              : 'border border-white/10 bg-[#141923] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {targetOpt.id === 'headphones' && (
+                            <Headphones className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          )}
+                          {targetOpt.id === 'speakers' && (
+                            <Volume2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          )}
+                          <span>{targetOpt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Atmos Object Modes */}
+                  <div className="grid grid-cols-5 gap-1">
+                    {ATMOS_MODE_PRESETS.map((modePreset) => {
+                      const activeMode =
+                        !soundAlive.atmosEnabled && modePreset.id === 'off'
+                          ? true
+                          : soundAlive.atmosEnabled && soundAlive.atmosMode === modePreset.id;
+                      return (
+                        <button
+                          key={modePreset.id}
+                          type="button"
+                          onClick={() => {
+                            if (isRealMediaElement) {
+                              ensureAudioGraph();
+                              audioCtxRef.current?.resume().catch(() => {});
+                            }
+                            setSoundAlive((prev) => applyAtmosModePreset(prev, modePreset.id));
+                            showTempHud('Dolby Atmos', modePreset.name);
+                          }}
+                          className={`h-7 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                            activeMode
+                              ? 'bg-cyan-500 text-slate-950'
+                              : 'border border-white/10 bg-[#141923] text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {modePreset.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Spatial Tuning Dials */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Surround Stage</span>
+                        <span className="font-mono text-cyan-300 tabular-nums">
+                          {soundAlive.atmosSurround}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Atmos Surround Virtualizer"
+                        min={0}
+                        max={100}
+                        value={soundAlive.atmosSurround}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            atmosEnabled: true,
+                            atmosMode: 'custom' as AtmosMode,
+                            atmosSurround: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-cyan-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Height / Air</span>
+                        <span className="font-mono text-cyan-300 tabular-nums">
+                          {soundAlive.atmosHeight}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Atmos Height Elevation"
+                        min={0}
+                        max={100}
+                        value={soundAlive.atmosHeight}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            atmosEnabled: true,
+                            atmosMode: 'custom' as AtmosMode,
+                            atmosHeight: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-cyan-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Dialogue Clarity</span>
+                        <span className="font-mono text-emerald-300 tabular-nums">
+                          {soundAlive.atmosDialog}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Atmos Dialogue Enhancer"
+                        min={0}
+                        max={100}
+                        value={soundAlive.atmosDialog}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            atmosEnabled: true,
+                            atmosMode: 'custom' as AtmosMode,
+                            atmosDialog: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-emerald-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Virtual Bass</span>
+                        <span className="font-mono text-amber-300 tabular-nums">
+                          {soundAlive.atmosVirtualBass}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Atmos Virtual Bass"
+                        min={0}
+                        max={100}
+                        value={soundAlive.atmosVirtualBass}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            atmosEnabled: true,
+                            atmosMode: 'custom' as AtmosMode,
+                            atmosVirtualBass: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-white/10 pt-2">
+                    <span className="text-[11px] text-slate-300">Intelligent Volume Leveler</span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-label="Toggle Atmos Volume Leveler"
+                      aria-checked={soundAlive.atmosLeveler}
+                      onClick={() =>
+                        setSoundAlive((prev) => ({
+                          ...prev,
+                          atmosLeveler: !prev.atmosLeveler,
+                        }))
+                      }
+                      className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                        soundAlive.atmosLeveler
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                          : 'bg-slate-800 text-slate-400 border border-white/10'
+                      }`}
+                    >
+                      {soundAlive.atmosLeveler ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
                 </div>
 
                 {/* Samsung Music SoundAlive Acoustic Engine */}

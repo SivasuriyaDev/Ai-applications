@@ -137,11 +137,13 @@
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:text="Extract &amp; Sniff"
+                        android:textColor="@color/mx_ink_dark"
                         android:textSize="12sp"
                         app:backgroundTint="@color/mx_primary"
                         app:cornerRadius="10dp"
                         app:icon="@drawable/ic_download"
-                        app:iconSize="16dp" />
+                        app:iconSize="16dp"
+                        app:iconTint="@color/mx_ink_dark" />
                 </LinearLayout>
 
                 <TextView

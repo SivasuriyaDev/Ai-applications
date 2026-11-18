@@ -8,15 +8,18 @@ import {
   parseSubtitles,
 } from './subtitles';
 import {
+  ATMOS_MODE_PRESETS,
   DEFAULT_SOUND_ALIVE_PROFILE,
   EQ_BANDS,
   EQ_PRESETS,
   SPEED_STEPS,
   addBookmarkToItem,
+  applyAtmosModePreset,
   applySoundAlivePreset,
   buildMediaSessionArtwork,
   clampResumePosition,
   clampVideoZoom,
+  computeAtmosDspParameters,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeEffectiveEqGains,
@@ -30,6 +33,7 @@ import {
   createConcertHallImpulseData,
   createPlaylist,
   createSilentWavDataUrl,
+  createSpeakerVirtualBassCurve,
   createTubeWarmthCurve,
   cycleAspectMode,
   cycleDecoderMode,
@@ -50,6 +54,7 @@ import {
   renameFolderGroup,
   renameMediaItem,
   resolveAdjacentQueueItemId,
+  resolveAtmosTarget,
   resolveInitialResumeSec,
   resolveTrackDisplayMeta,
   selectLastResumeItem,
@@ -845,6 +850,71 @@ test('resolves audio track display title and exact file name cleanly across edge
   assert.equal(matchingFilenameTrack.fileNameLabel, 'Midnight_Drive.flac');
   assert.equal(matchingFilenameTrack.hasDistinctFileName, false);
 });
+
+test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & missing-fundamental virtual bass', () => {
+  assert.equal(ATMOS_MODE_PRESETS.length, 5);
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosEnabled, true);
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosMode, 'movie');
+
+  // Target resolution
+  assert.equal(resolveAtmosTarget('auto', 'speakers'), 'speakers');
+  assert.equal(resolveAtmosTarget('auto', 'headphones'), 'headphones');
+  assert.equal(resolveAtmosTarget('headphones', 'speakers'), 'headphones');
+  assert.equal(resolveAtmosTarget('speakers', 'headphones'), 'speakers');
+
+  // Mode switching updates spatial controls & turning off disables Atmos cleanly
+  const voiceProfile = applyAtmosModePreset(DEFAULT_SOUND_ALIVE_PROFILE, 'voice');
+  assert.equal(voiceProfile.atmosEnabled, true);
+  assert.equal(voiceProfile.atmosMode, 'voice');
+  assert.ok(voiceProfile.atmosDialog >= 80);
+
+  const offProfile = applyAtmosModePreset(voiceProfile, 'off');
+  assert.equal(offProfile.atmosEnabled, false);
+  assert.equal(offProfile.atmosMode, 'off');
+  const offDsp = computeAtmosDspParameters(offProfile, 'speakers');
+  assert.equal(offDsp.active, false);
+  assert.equal(offDsp.virtualBassMix, 0);
+  assert.equal(offDsp.crossfeedGain, 0);
+  assert.equal(offDsp.crosstalkCancelGain, 0);
+
+  // Headphones DSP: binaural HRTF crossfeed active, dipole crosstalk off, 22Hz HPF, 58Hz sub warmth
+  const hpDsp = computeAtmosDspParameters(
+    { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'headphones' },
+    'speakers'
+  );
+  assert.equal(hpDsp.active, true);
+  assert.equal(hpDsp.resolvedTarget, 'headphones');
+  assert.equal(hpDsp.highPassHz, 22);
+  assert.equal(hpDsp.subWarmthHz, 58);
+  assert.ok(hpDsp.crossfeedGain > 0.15);
+  assert.equal(hpDsp.crosstalkCancelGain, 0);
+  assert.ok(hpDsp.heightAirDb > 0);
+  assert.ok(hpDsp.dialogBoostDb > 0);
+
+  // Speakers DSP: excursion protection 58Hz HPF, dipole crosstalk cancellation, strong missing-fundamental virtual bass
+  const spkDsp = computeAtmosDspParameters(
+    { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'speakers' },
+    'headphones'
+  );
+  assert.equal(spkDsp.active, true);
+  assert.equal(spkDsp.resolvedTarget, 'speakers');
+  assert.equal(spkDsp.highPassHz, 58);
+  assert.equal(spkDsp.subWarmthHz, 96);
+  assert.equal(spkDsp.crossfeedGain, 0);
+  assert.ok(spkDsp.crosstalkCancelGain > 0.15);
+  assert.ok(spkDsp.virtualBassMix > hpDsp.virtualBassMix * 2);
+  assert.equal(spkDsp.levelerActive, true);
+  assert.ok(spkDsp.levelerRatio > 2.5);
+
+  // Virtual bass nonlinear harmonic curve generates asymmetric overtones within [-1, 1]
+  const zeroVb = createSpeakerVirtualBassCurve(0, 129);
+  assert.ok(zeroVb.every((v) => v === 0));
+  const activeVb = createSpeakerVirtualBassCurve(75, 129);
+  assert.ok(activeVb.every((v) => v >= -1 && v <= 1));
+  // Even-harmonic bias shifts midpoint slightly away from 0 so 2nd harmonic is synthesized
+  assert.ok(Math.abs(activeVb[96]) > Math.abs(activeVb[32]) * 0.5);
+});
+
 
 
 

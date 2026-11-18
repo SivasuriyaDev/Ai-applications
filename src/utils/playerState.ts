@@ -1,5 +1,7 @@
 import type {
   AspectMode,
+  AtmosMode,
+  AtmosOutputTarget,
   DecoderMode,
   EqPreset,
   FolderGroup,
@@ -164,6 +166,64 @@ export const EQ_PRESETS: EqPreset[] = [
   },
 ];
 
+export interface AtmosModePreset {
+  id: Exclude<AtmosMode, 'custom'>;
+  name: string;
+  surround: number;
+  height: number;
+  dialog: number;
+  virtualBass: number;
+  leveler: boolean;
+}
+
+export const ATMOS_MODE_PRESETS: AtmosModePreset[] = [
+  {
+    id: 'movie',
+    name: 'Movie',
+    surround: 68,
+    height: 62,
+    dialog: 54,
+    virtualBass: 56,
+    leveler: true,
+  },
+  {
+    id: 'music',
+    name: 'Music',
+    surround: 52,
+    height: 48,
+    dialog: 22,
+    virtualBass: 44,
+    leveler: false,
+  },
+  {
+    id: 'game',
+    name: 'Game',
+    surround: 84,
+    height: 70,
+    dialog: 38,
+    virtualBass: 58,
+    leveler: true,
+  },
+  {
+    id: 'voice',
+    name: 'Voice',
+    surround: 24,
+    height: 28,
+    dialog: 82,
+    virtualBass: 14,
+    leveler: true,
+  },
+  {
+    id: 'off',
+    name: 'Off',
+    surround: 0,
+    height: 0,
+    dialog: 0,
+    virtualBass: 0,
+    leveler: false,
+  },
+];
+
 export const DEFAULT_SOUND_ALIVE_PROFILE: SoundAliveProfile = {
   presetId: 'soundalive',
   eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
@@ -175,6 +235,14 @@ export const DEFAULT_SOUND_ALIVE_PROFILE: SoundAliveProfile = {
   stereoWidth: 35,
   smartLimiter: true,
   crossfadeSec: 2,
+  atmosEnabled: true,
+  atmosOutput: 'auto',
+  atmosMode: 'movie',
+  atmosSurround: 68,
+  atmosHeight: 62,
+  atmosDialog: 54,
+  atmosVirtualBass: 56,
+  atmosLeveler: true,
 };
 
 export const SPEED_STEPS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0] as const;
@@ -196,6 +264,176 @@ export function applySoundAlivePreset(
     concertHall: preset.concertHall ?? current.concertHall,
     stereoWidth: preset.stereoWidth ?? current.stereoWidth,
   };
+}
+
+export function applyAtmosModePreset(
+  current: SoundAliveProfile,
+  mode: Exclude<AtmosMode, 'custom'>
+): SoundAliveProfile {
+  const preset = ATMOS_MODE_PRESETS.find((p) => p.id === mode);
+  if (!preset) return current;
+  if (mode === 'off') {
+    return {
+      ...current,
+      atmosEnabled: false,
+      atmosMode: 'off',
+    };
+  }
+  return {
+    ...current,
+    atmosEnabled: true,
+    atmosMode: mode,
+    atmosSurround: preset.surround,
+    atmosHeight: preset.height,
+    atmosDialog: preset.dialog,
+    atmosVirtualBass: preset.virtualBass,
+    atmosLeveler: preset.leveler,
+  };
+}
+
+export function resolveAtmosTarget(
+  output: AtmosOutputTarget,
+  detectedOutput: 'headphones' | 'speakers' = 'headphones'
+): 'headphones' | 'speakers' {
+  if (output === 'headphones' || output === 'speakers') return output;
+  return detectedOutput;
+}
+
+export interface AtmosDspParameters {
+  active: boolean;
+  resolvedTarget: 'headphones' | 'speakers';
+  highPassHz: number;
+  sideWidth: number;
+  crossfeedGain: number;
+  crossfeedDelaySec: number;
+  crosstalkCancelGain: number;
+  crosstalkDelaySec: number;
+  headShadowCutoffHz: number;
+  heightAirDb: number;
+  heightUpperAirDb: number;
+  dialogBoostDb: number;
+  subWarmthHz: number;
+  subWarmthDb: number;
+  virtualBassMix: number;
+  virtualBassDrive: number;
+  levelerActive: boolean;
+  levelerThresholdDb: number;
+  levelerRatio: number;
+  levelerMakeupGain: number;
+}
+
+/**
+ * Computes reverse-engineered Dolby Atmos spatial & psychoacoustic DSP parameters
+ * tailored separately for Headphones (binaural HRTF ITD crossfeed + 58Hz sub warmth + pinna elevation)
+ * and Speakers (dipole crosstalk cancellation + 58Hz excursion protection + missing-fundamental Virtual Bass + intelligent leveler).
+ */
+export function computeAtmosDspParameters(
+  profile: SoundAliveProfile,
+  detectedOutput: 'headphones' | 'speakers' = 'headphones'
+): AtmosDspParameters {
+  const resolvedTarget = resolveAtmosTarget(profile.atmosOutput, detectedOutput);
+  const active = Boolean(profile.atmosEnabled) && profile.atmosMode !== 'off';
+  if (!active) {
+    return {
+      active: false,
+      resolvedTarget,
+      highPassHz: 20,
+      sideWidth: 1 + (clamp(profile.stereoWidth, 0, 100) / 100) * 0.45,
+      crossfeedGain: 0,
+      crossfeedDelaySec: 0.00048,
+      crosstalkCancelGain: 0,
+      crosstalkDelaySec: 0.00018,
+      headShadowCutoffHz: 4600,
+      heightAirDb: 0,
+      heightUpperAirDb: 0,
+      dialogBoostDb: 0,
+      subWarmthHz: 58,
+      subWarmthDb: 0,
+      virtualBassMix: 0,
+      virtualBassDrive: 0,
+      levelerActive: false,
+      levelerThresholdDb: -18,
+      levelerRatio: 1,
+      levelerMakeupGain: 1,
+    };
+  }
+
+  const surroundNorm = clamp(profile.atmosSurround, 0, 100) / 100;
+  const heightNorm = clamp(profile.atmosHeight, 0, 100) / 100;
+  const dialogNorm = clamp(profile.atmosDialog, 0, 100) / 100;
+  const vBassNorm = clamp(profile.atmosVirtualBass, 0, 100) / 100;
+  const stereoExtra = (clamp(profile.stereoWidth, 0, 100) / 100) * 0.35;
+
+  if (resolvedTarget === 'speakers') {
+    return {
+      active: true,
+      resolvedTarget: 'speakers',
+      highPassHz: 58,
+      sideWidth: Number((1.0 + surroundNorm * 0.85 + stereoExtra).toFixed(3)),
+      crossfeedGain: 0,
+      crossfeedDelaySec: 0.00048,
+      crosstalkCancelGain: Number((surroundNorm * 0.34).toFixed(3)),
+      crosstalkDelaySec: 0.00018,
+      headShadowCutoffHz: 6200,
+      heightAirDb: Number((heightNorm * 4.8).toFixed(2)),
+      heightUpperAirDb: Number((heightNorm * 3.4).toFixed(2)),
+      dialogBoostDb: Number((dialogNorm * 5.6).toFixed(2)),
+      subWarmthHz: 96,
+      subWarmthDb: Number((vBassNorm * 2.8).toFixed(2)),
+      virtualBassMix: Number((vBassNorm * 0.56).toFixed(3)),
+      virtualBassDrive: Number((vBassNorm * 100).toFixed(1)),
+      levelerActive: Boolean(profile.atmosLeveler),
+      levelerThresholdDb: -22,
+      levelerRatio: profile.atmosLeveler ? 3.4 : 1,
+      levelerMakeupGain: profile.atmosLeveler ? 1.18 : 1,
+    };
+  }
+
+  return {
+    active: true,
+    resolvedTarget: 'headphones',
+    highPassHz: 22,
+    sideWidth: Number((1.0 + surroundNorm * 0.62 + stereoExtra).toFixed(3)),
+    crossfeedGain: Number((0.08 + surroundNorm * 0.2).toFixed(3)),
+    crossfeedDelaySec: 0.00048,
+    crosstalkCancelGain: 0,
+    crosstalkDelaySec: 0.00018,
+    headShadowCutoffHz: 4600,
+    heightAirDb: Number((heightNorm * 4.2).toFixed(2)),
+    heightUpperAirDb: Number((heightNorm * 3.0).toFixed(2)),
+    dialogBoostDb: Number((dialogNorm * 4.8).toFixed(2)),
+    subWarmthHz: 58,
+    subWarmthDb: Number((vBassNorm * 4.0).toFixed(2)),
+    virtualBassMix: Number((vBassNorm * 0.14).toFixed(3)),
+    virtualBassDrive: Number((vBassNorm * 50).toFixed(1)),
+    levelerActive: Boolean(profile.atmosLeveler),
+    levelerThresholdDb: -20,
+    levelerRatio: profile.atmosLeveler ? 2.6 : 1,
+    levelerMakeupGain: profile.atmosLeveler ? 1.1 : 1,
+  };
+}
+
+/**
+ * Generates an asymmetric nonlinear harmonic exciter curve for Speaker Psychoacoustic Virtual Bass
+ * so small drivers reproduce perceived sub-bass fundamentals via 2nd & 3rd upper harmonics (95-220Hz).
+ */
+export function createSpeakerVirtualBassCurve(drivePercent: number, samples = 512): Float32Array {
+  const safeSamples = Math.max(64, samples);
+  const curve = new Float32Array(safeSamples);
+  const norm = clamp(Number.isFinite(drivePercent) ? drivePercent : 0, 0, 100) / 100;
+  if (norm <= 0.001) {
+    curve.fill(0);
+    return curve;
+  }
+  const drive = 1.4 + norm * 4.2;
+  for (let i = 0; i < safeSamples; i++) {
+    const x = (i * 2) / (safeSamples - 1) - 1;
+    // Even (2nd harmonic via x^2) + odd (3rd harmonic via soft tanh compression)
+    const even = 0.28 * (x * x);
+    const odd = Math.tanh(x * drive);
+    curve[i] = clamp(odd + even - 0.14, -1, 1);
+  }
+  return curve;
 }
 
 /**

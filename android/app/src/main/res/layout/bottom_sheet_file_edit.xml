@@ -120,7 +120,7 @@
             android:layout_height="46dp"
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
-            android:background="@drawable/bg_btn_gradient_cyan"
+            android:background="@drawable/bg_btn_gradient_amber"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center"

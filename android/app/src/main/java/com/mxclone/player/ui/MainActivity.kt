@@ -41,7 +41,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.drawable.DrawableCompat
 import androidx.core.os.LocaleListCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -475,31 +477,40 @@ class MainActivity : AppCompatActivity() {
         binding.btnDockTools.setBackgroundResource(
             if (activeDrawer == "tools") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
         )
-        binding.btnDockTools.setColorFilter(
-            ContextCompat.getColor(
-                this,
-                if (activeDrawer == "tools") R.color.mx_ink_dark else R.color.mx_primary_light
+        ImageViewCompat.setImageTintList(
+            binding.btnDockTools,
+            ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    this,
+                    if (activeDrawer == "tools") R.color.mx_ink_dark else R.color.mx_primary_light
+                )
             )
         )
         binding.btnDockAdd.setBackgroundResource(
-            if (activeDrawer == "add") R.drawable.bg_btn_gradient_rose else R.drawable.bg_btn_gradient_cyan
+            if (activeDrawer == "add") R.drawable.bg_btn_gradient_rose else R.drawable.bg_btn_gradient_amber
         )
-        binding.btnDockAdd.setColorFilter(
-            ContextCompat.getColor(
-                this,
-                if (activeDrawer == "add") R.color.mx_text_primary else R.color.mx_ink_dark
+        ImageViewCompat.setImageTintList(
+            binding.btnDockAdd,
+            ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    this,
+                    if (activeDrawer == "add") R.color.mx_text_primary else R.color.mx_ink_dark
+                )
             )
         )
         binding.btnFilterFavorites.setBackgroundResource(
-            if (favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+            if (favoritesOnly) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
         )
         binding.btnFilterFavorites.setImageResource(
             if (favoritesOnly) R.drawable.ic_star else R.drawable.ic_star_outline
         )
-        binding.btnFilterFavorites.setColorFilter(
-            ContextCompat.getColor(
-                this,
-                if (favoritesOnly) R.color.mx_ink_dark else R.color.mx_amber
+        ImageViewCompat.setImageTintList(
+            binding.btnFilterFavorites,
+            ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    this,
+                    if (favoritesOnly) R.color.mx_ink_dark else R.color.mx_amber
+                )
             )
         )
     }
@@ -515,7 +526,7 @@ class MainActivity : AppCompatActivity() {
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
 
         binding.btnSortRecent.setBackgroundResource(
-            if (sortMode == "recent") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+            if (sortMode == "recent") R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
         )
         binding.btnSortRecent.setTextColor(if (sortMode == "recent") activeColor else mutedColor)
 
@@ -771,7 +782,7 @@ class MainActivity : AppCompatActivity() {
             if (isAudio) R.color.mx_emerald else R.color.mx_primary_light
         )
         binding.ivMiniArt.setImageResource(if (isAudio) R.drawable.ic_music else R.drawable.ic_headphones)
-        binding.ivMiniArt.setColorFilter(accentColor)
+        ImageViewCompat.setImageTintList(binding.ivMiniArt, ColorStateList.valueOf(accentColor))
         binding.pbMiniProgress.progressTintList = ColorStateList.valueOf(accentColor)
 
         binding.btnMiniPlayPause.setImageResource(
@@ -870,7 +881,34 @@ class MainActivity : AppCompatActivity() {
             item.codec.lowercase().contains(searchQuery)
     }
 
+    private fun updateDockTabColors() {
+        val tabColors = intArrayOf(
+            ContextCompat.getColor(this, R.color.mx_amber),
+            ContextCompat.getColor(this, R.color.mx_cyan),
+            ContextCompat.getColor(this, R.color.mx_emerald),
+            ContextCompat.getColor(this, R.color.mx_rose)
+        )
+        val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
+        val activeColor = tabColors[currentTabIndex.coerceIn(0, tabColors.lastIndex)]
+
+        binding.tabLayout.tabIconTint = null
+        binding.tabLayout.setSelectedTabIndicatorColor(activeColor)
+        binding.tabLayout.setTabTextColors(mutedColor, activeColor)
+
+        val vaultTab = binding.tabLayout.getTabAt(3)
+        vaultTab?.setIcon(if (vaultUnlocked) R.drawable.ic_lock_open else R.drawable.ic_lock)
+
+        for (idx in 0 until binding.tabLayout.tabCount) {
+            val tab = binding.tabLayout.getTabAt(idx) ?: continue
+            val icon = tab.icon?.mutate() ?: continue
+            val tint = if (idx == currentTabIndex) tabColors[idx] else mutedColor
+            DrawableCompat.setTint(icon, tint)
+            tab.icon = icon
+        }
+    }
+
     private fun renderTab() {
+        updateDockTabColors()
         val isVideoFolderInside = currentTabIndex == 0 && selectedFolder != null
         val isMusicFolderInside = currentTabIndex == 2 && musicSubMode == 0 && selectedMusicFolder != null
         val isFolderInside = isVideoFolderInside || isMusicFolderInside
@@ -968,11 +1006,11 @@ class MainActivity : AppCompatActivity() {
         val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
         val lightText = ContextCompat.getColor(this, R.color.mx_text_primary)
         binding.chipFilterAll.setBackgroundResource(
-            if (!favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+            if (!favoritesOnly) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
         )
         binding.chipFilterAll.setTextColor(if (!favoritesOnly) inkDark else lightText)
         binding.chipFilterFavorites.setBackgroundResource(
-            if (favoritesOnly) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+            if (favoritesOnly) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
         )
         binding.chipFilterFavorites.setTextColor(if (favoritesOnly) inkDark else lightText)
 
@@ -1266,10 +1304,13 @@ class MainActivity : AppCompatActivity() {
         sheetBinding.ivSheetTypeIcon.setImageResource(
             if (item.isAudio) R.drawable.ic_music else R.drawable.ic_video
         )
-        sheetBinding.ivSheetTypeIcon.setColorFilter(
-            ContextCompat.getColor(
-                this,
-                if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+        ImageViewCompat.setImageTintList(
+            sheetBinding.ivSheetTypeIcon,
+            ColorStateList.valueOf(
+                ContextCompat.getColor(
+                    this,
+                    if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+                )
             )
         )
         val dur = if (item.durationMs > 0) "${MediaFormatter.formatDuration(item.durationMs)} · " else ""

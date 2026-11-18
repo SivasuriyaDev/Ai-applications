@@ -30,6 +30,14 @@ object AppPreferences {
     private const val KEY_HEADPHONE_DEEP_BASS = "sound_alive_deep_bass"
     private const val KEY_VIRTUALIZER_STRENGTH = "sound_alive_virtualizer"
     private const val KEY_SMART_LIMITER = "sound_alive_smart_limiter"
+    private const val KEY_ATMOS_ENABLED = "dolby_atmos_enabled"
+    private const val KEY_ATMOS_OUTPUT = "dolby_atmos_output"
+    private const val KEY_ATMOS_MODE = "dolby_atmos_mode"
+    private const val KEY_ATMOS_SURROUND = "dolby_atmos_surround"
+    private const val KEY_ATMOS_HEIGHT = "dolby_atmos_height"
+    private const val KEY_ATMOS_DIALOG = "dolby_atmos_dialog"
+    private const val KEY_ATMOS_VIRTUAL_BASS = "dolby_atmos_virtual_bass"
+    private const val KEY_ATMOS_LEVELER = "dolby_atmos_leveler"
     private const val KEY_LAST_PLAYED_URI = "last_played_uri"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
@@ -308,6 +316,62 @@ object AppPreferences {
 
     fun setSmartLimiterEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_SMART_LIMITER, enabled).apply()
+    }
+
+    fun isAtmosEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ATMOS_ENABLED, true)
+
+    fun setAtmosEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ATMOS_ENABLED, enabled).apply()
+    }
+
+    fun getAtmosOutput(context: Context): String =
+        prefs(context).getString(KEY_ATMOS_OUTPUT, "auto") ?: "auto"
+
+    fun setAtmosOutput(context: Context, output: String) {
+        prefs(context).edit().putString(KEY_ATMOS_OUTPUT, output).apply()
+    }
+
+    fun getAtmosMode(context: Context): String =
+        prefs(context).getString(KEY_ATMOS_MODE, "movie") ?: "movie"
+
+    fun setAtmosMode(context: Context, mode: String) {
+        prefs(context).edit().putString(KEY_ATMOS_MODE, mode).apply()
+    }
+
+    fun getAtmosSurround(context: Context): Int =
+        prefs(context).getInt(KEY_ATMOS_SURROUND, 68).coerceIn(0, 100)
+
+    fun setAtmosSurround(context: Context, pct: Int) {
+        prefs(context).edit().putInt(KEY_ATMOS_SURROUND, pct.coerceIn(0, 100)).apply()
+    }
+
+    fun getAtmosHeight(context: Context): Int =
+        prefs(context).getInt(KEY_ATMOS_HEIGHT, 62).coerceIn(0, 100)
+
+    fun setAtmosHeight(context: Context, pct: Int) {
+        prefs(context).edit().putInt(KEY_ATMOS_HEIGHT, pct.coerceIn(0, 100)).apply()
+    }
+
+    fun getAtmosDialog(context: Context): Int =
+        prefs(context).getInt(KEY_ATMOS_DIALOG, 54).coerceIn(0, 100)
+
+    fun setAtmosDialog(context: Context, pct: Int) {
+        prefs(context).edit().putInt(KEY_ATMOS_DIALOG, pct.coerceIn(0, 100)).apply()
+    }
+
+    fun getAtmosVirtualBass(context: Context): Int =
+        prefs(context).getInt(KEY_ATMOS_VIRTUAL_BASS, 56).coerceIn(0, 100)
+
+    fun setAtmosVirtualBass(context: Context, pct: Int) {
+        prefs(context).edit().putInt(KEY_ATMOS_VIRTUAL_BASS, pct.coerceIn(0, 100)).apply()
+    }
+
+    fun isAtmosLevelerEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ATMOS_LEVELER, true)
+
+    fun setAtmosLevelerEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ATMOS_LEVELER, enabled).apply()
     }
 
     private fun prefs(context: Context) =

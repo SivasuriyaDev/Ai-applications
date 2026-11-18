@@ -8,6 +8,8 @@ export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
 export type BufferProfile = 'smooth' | 'fast';
 export type VideoColorProfile = 'standard' | 'cinema' | 'vivid' | 'night' | 'noir';
 export type RepeatMode = 'off' | 'all' | 'one';
+export type AtmosOutputTarget = 'auto' | 'headphones' | 'speakers';
+export type AtmosMode = 'off' | 'movie' | 'music' | 'game' | 'voice' | 'custom';
 
 export interface MediaBookmark {
   id: string;
@@ -86,6 +88,14 @@ export interface SoundAliveProfile {
   stereoWidth: number;
   smartLimiter: boolean;
   crossfadeSec: 0 | 2 | 5;
+  atmosEnabled: boolean;
+  atmosOutput: AtmosOutputTarget;
+  atmosMode: AtmosMode;
+  atmosSurround: number;
+  atmosHeight: number;
+  atmosDialog: number;
+  atmosVirtualBass: number;
+  atmosLeveler: boolean;
 }
 
 export interface MediaItem {

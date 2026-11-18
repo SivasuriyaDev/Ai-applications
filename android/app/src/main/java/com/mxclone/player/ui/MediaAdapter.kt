@@ -1,6 +1,7 @@
 package com.mxclone.player.ui
 
 import android.content.ContentUris
+import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
@@ -100,10 +102,13 @@ class MediaAdapter(
                     binding.ivTypeIcon.setImageResource(
                         if (item.isAudio) R.drawable.ic_music else R.drawable.ic_video
                     )
-                    binding.ivTypeIcon.setColorFilter(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+                    ImageViewCompat.setImageTintList(
+                        binding.ivTypeIcon,
+                        ColorStateList.valueOf(
+                            ContextCompat.getColor(
+                                ctx,
+                                if (item.isAudio) R.color.mx_emerald else R.color.mx_primary_light
+                            )
                         )
                     )
                     binding.ivTypeIcon.visibility = View.VISIBLE
@@ -142,10 +147,13 @@ class MediaAdapter(
                     binding.ivTypeIcon.setImageResource(
                         if (isAudioOnlyFolder) R.drawable.ic_music else R.drawable.ic_folder
                     )
-                    binding.ivTypeIcon.setColorFilter(
-                        ContextCompat.getColor(
-                            ctx,
-                            if (isAudioOnlyFolder) R.color.mx_emerald else R.color.mx_primary_light
+                    ImageViewCompat.setImageTintList(
+                        binding.ivTypeIcon,
+                        ColorStateList.valueOf(
+                            ContextCompat.getColor(
+                                ctx,
+                                if (isAudioOnlyFolder) R.color.mx_emerald else R.color.mx_primary_light
+                            )
                         )
                     )
                     binding.tvBadgeType.visibility = View.GONE

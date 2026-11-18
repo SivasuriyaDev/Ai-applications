@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -34,6 +36,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.core.widget.ImageViewCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -47,10 +50,12 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.databinding.ActivityPlayerBinding
+import com.mxclone.player.databinding.DialogAudioStudioBinding
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.service.PlaybackService
 import java.util.Locale
@@ -90,6 +95,7 @@ class PlayerActivity : AppCompatActivity() {
     private var repeatMode: String = "off" // "off" | "all" | "one"
     private var videoBgPlayEnabled: Boolean = false
     private var currentZoomScale: Float = 1.0f
+    private var colorGradeIndex: Int = 0
     private var isInPipMode: Boolean = false
 
     private var subtitleUri: Uri? = null
@@ -587,6 +593,34 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }
 
+        binding.btnColorGrade.setOnClickListener {
+            val grades = listOf(
+                Triple("Standard", Color.TRANSPARENT, false),
+                Triple("Cinema Warm", Color.argb(38, 245, 158, 11), true),
+                Triple("Vivid Cyan", Color.argb(32, 34, 211, 238), true),
+                Triple("Night Amber", Color.argb(60, 217, 119, 6), true),
+                Triple("Midnight Blue", Color.argb(45, 15, 23, 42), true)
+            )
+            colorGradeIndex = (colorGradeIndex + 1) % grades.size
+            val (label, tintOverlay, showOverlay) = grades[colorGradeIndex]
+            binding.viewColorGradeOverlay.setBackgroundColor(tintOverlay)
+            binding.viewColorGradeOverlay.visibility = if (showOverlay) View.VISIBLE else View.GONE
+            ImageViewCompat.setImageTintList(
+                binding.btnColorGrade,
+                ColorStateList.valueOf(
+                    ContextCompat.getColor(
+                        this,
+                        if (showOverlay) R.color.mx_cyan else R.color.mx_amber
+                    )
+                )
+            )
+            showHud("Color: $label")
+        }
+
+        binding.btnBookmark.setOnClickListener {
+            showBookmarksDialog()
+        }
+
         binding.btnRotate.setOnClickListener {
             userOverrodeOrientation = true
             isLandscapeLocked = !isLandscapeLocked
@@ -623,16 +657,18 @@ class PlayerActivity : AppCompatActivity() {
             when {
                 pointAMs == null -> {
                     pointAMs = pos
-                    binding.btnAbLoop.setColorFilter(
-                        ContextCompat.getColor(this, R.color.mx_primary_light)
+                    ImageViewCompat.setImageTintList(
+                        binding.btnAbLoop,
+                        ColorStateList.valueOf(ContextCompat.getColor(this, R.color.mx_primary_light))
                     )
                     showHud("Loop A Set")
                 }
                 pointBMs == null -> {
                     if (pos > (pointAMs ?: 0L)) {
                         pointBMs = pos
-                        binding.btnAbLoop.setColorFilter(
-                            ContextCompat.getColor(this, R.color.mx_primary_light)
+                        ImageViewCompat.setImageTintList(
+                            binding.btnAbLoop,
+                            ColorStateList.valueOf(ContextCompat.getColor(this, R.color.mx_primary_light))
                         )
                         showHud("A-B Loop Active")
                     }
@@ -640,8 +676,9 @@ class PlayerActivity : AppCompatActivity() {
                 else -> {
                     pointAMs = null
                     pointBMs = null
-                    binding.btnAbLoop.setColorFilter(
-                        ContextCompat.getColor(this, R.color.mx_text_primary)
+                    ImageViewCompat.setImageTintList(
+                        binding.btnAbLoop,
+                        ColorStateList.valueOf(ContextCompat.getColor(this, R.color.mx_text_primary))
                     )
                     showHud("A-B Loop Off")
                 }
@@ -785,10 +822,48 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showBookmarksDialog() {
+        val uriKey = mediaUri?.toString() ?: return
+        val bookmarks = AppPreferences.getBookmarks(this, uriKey)
+        val labels = bookmarks.map { bm ->
+            "${MediaFormatter.formatDuration(bm.timeMs)}  ·  ${bm.label}"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Scene Bookmarks")
+            .apply {
+                if (labels.isNotEmpty()) {
+                    setItems(labels) { _, which ->
+                        val target = bookmarks[which]
+                        player?.seekTo(target.timeMs)
+                        showHud("Jump ${MediaFormatter.formatDuration(target.timeMs)}")
+                    }
+                } else {
+                    setMessage("No bookmarks saved yet for this media.")
+                }
+            }
+            .setPositiveButton("+ Bookmark Here") { _, _ ->
+                val posMs = player?.currentPosition ?: 0L
+                val label = "Scene ${MediaFormatter.formatDuration(posMs)}"
+                AppPreferences.addBookmark(this, uriKey, posMs, label)
+                Toast.makeText(this, "Saved $label", Toast.LENGTH_SHORT).show()
+            }
+            .apply {
+                if (bookmarks.isNotEmpty()) {
+                    setNeutralButton("Clear Last") { _, _ ->
+                        AppPreferences.removeBookmark(this@PlayerActivity, uriKey, bookmarks.lastIndex)
+                        Toast.makeText(this@PlayerActivity, "Removed last bookmark", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
     private fun showEqualizerDialog() {
         val ctrl = player ?: return
         val future = ctrl.sendCustomCommand(
-            SessionCommand(PlaybackService.ACTION_GET_EQ_PRESETS, Bundle.EMPTY),
+            SessionCommand(PlaybackService.ACTION_GET_ATMOS_STATE, Bundle.EMPTY),
             Bundle.EMPTY
         )
         future.addListener({
@@ -797,77 +872,245 @@ class PlayerActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 Bundle.EMPTY
             }
-            val presets = res.getStringArray(PlaybackService.RES_EQ_PRESETS)
-                ?: arrayOf("Normal", "SoundAlive+", "Pop", "Classic", "Jazz", "Rock", "Bass Boost", "Clear Vocal", "Concert Hall", "Tube Amp Pro", "Cinema", "Night Mode")
-            currentBoostPercent = res.getInt(PlaybackService.RES_BOOST_PERCENT, currentBoostPercent)
-            val activePreset = AppPreferences.getSoundAlivePreset(this)
-            val checkedIndex = presets.indexOf(activePreset).coerceAtLeast(0)
-            val deepPct = (AppPreferences.getHeadphoneDeepBass(this) / 10).coerceIn(0, 100)
 
-            AlertDialog.Builder(this)
-                .setTitle("SoundAlive · Boost ${currentBoostPercent}% · Deep Bass ${deepPct}%")
-                .setSingleChoiceItems(presets, checkedIndex) { dialog, which ->
-                    val chosen = presets[which]
-                    val (bassStrength, virtStrength, deepStrength) = when (chosen) {
-                        "SoundAlive+" -> Triple(240, 260, 320)
-                        "Bass Boost" -> Triple(650, 150, 620)
-                        "Concert Hall" -> Triple(300, 700, 340)
-                        "Tube Amp Pro" -> Triple(320, 200, 380)
-                        "Cinema" -> Triple(420, 500, 520)
-                        "Normal" -> Triple(0, 0, 0)
-                        else -> Triple(180, 180, 300)
-                    }
-                    val args = Bundle().apply {
-                        putString(PlaybackService.ARG_SA_PRESET, chosen)
-                        putInt(PlaybackService.ARG_SA_BASS, bassStrength)
-                        putInt(PlaybackService.ARG_SA_DEEP_BASS, deepStrength)
-                        putInt(PlaybackService.ARG_SA_VIRTUALIZER, virtStrength)
-                    }
-                    ctrl.sendCustomCommand(
-                        SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
-                        args
-                    )
-                    dialog.dismiss()
-                    Toast.makeText(this, "SoundAlive: $chosen", Toast.LENGTH_SHORT).show()
+            var atmosEnabled = res.getBoolean(PlaybackService.ARG_ATMOS_ENABLED, AppPreferences.isAtmosEnabled(this))
+            var atmosOutput = res.getString(PlaybackService.ARG_ATMOS_OUTPUT) ?: AppPreferences.getAtmosOutput(this)
+            var atmosMode = res.getString(PlaybackService.ARG_ATMOS_MODE) ?: AppPreferences.getAtmosMode(this)
+            var surroundPct = res.getInt(PlaybackService.ARG_ATMOS_SURROUND, AppPreferences.getAtmosSurround(this))
+            var heightPct = res.getInt(PlaybackService.ARG_ATMOS_HEIGHT, AppPreferences.getAtmosHeight(this))
+            var dialogPct = res.getInt(PlaybackService.ARG_ATMOS_DIALOG, AppPreferences.getAtmosDialog(this))
+            var vBassPct = res.getInt(PlaybackService.ARG_ATMOS_VIRTUAL_BASS, AppPreferences.getAtmosVirtualBass(this))
+            var levelerOn = res.getBoolean(PlaybackService.ARG_ATMOS_LEVELER, AppPreferences.isAtmosLevelerEnabled(this))
+            val detectedOutput = res.getString(PlaybackService.RES_ATMOS_DETECTED_OUTPUT) ?: "speakers"
+            currentBoostPercent = res.getInt(PlaybackService.RES_BOOST_PERCENT, currentBoostPercent)
+
+            val sheetBinding = DialogAudioStudioBinding.inflate(layoutInflater)
+            val dialog = BottomSheetDialog(this)
+            dialog.setContentView(sheetBinding.root)
+            dialog.setOnShowListener {
+                dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+                    ?.setBackgroundColor(Color.TRANSPARENT)
+            }
+
+            fun pushAtmosToService() {
+                val args = Bundle().apply {
+                    putBoolean(PlaybackService.ARG_ATMOS_ENABLED, atmosEnabled)
+                    putString(PlaybackService.ARG_ATMOS_OUTPUT, atmosOutput)
+                    putString(PlaybackService.ARG_ATMOS_MODE, atmosMode)
+                    putInt(PlaybackService.ARG_ATMOS_SURROUND, surroundPct)
+                    putInt(PlaybackService.ARG_ATMOS_HEIGHT, heightPct)
+                    putInt(PlaybackService.ARG_ATMOS_DIALOG, dialogPct)
+                    putInt(PlaybackService.ARG_ATMOS_VIRTUAL_BASS, vBassPct)
+                    putBoolean(PlaybackService.ARG_ATMOS_LEVELER, levelerOn)
                 }
-                .setNeutralButton("Boost (${currentBoostPercent}%)") { _, _ ->
-                    currentBoostPercent = when {
-                        currentBoostPercent < 150 -> 150
-                        currentBoostPercent < 200 -> 200
-                        else -> 100
+                ctrl.sendCustomCommand(
+                    SessionCommand(PlaybackService.ACTION_APPLY_ATMOS, Bundle.EMPTY),
+                    args
+                )
+            }
+
+            fun refreshStudioUi() {
+                val resolvedTarget = when (atmosOutput) {
+                    "headphones" -> "headphones"
+                    "speakers" -> "speakers"
+                    else -> detectedOutput
+                }
+                sheetBinding.tvAtmosLiveRoute.text = if (!atmosEnabled || atmosMode == "off") {
+                    "Dolby Atmos Bypassed"
+                } else if (resolvedTarget == "speakers") {
+                    "${if (atmosOutput == "auto") "Auto -> " else ""}Speakers: Crosstalk + Virtual Bass"
+                } else {
+                    "${if (atmosOutput == "auto") "Auto -> " else ""}Headphones: HRTF + Height Stage"
+                }
+
+                sheetBinding.switchAtmosEnabled.isChecked = atmosEnabled && atmosMode != "off"
+                sheetBinding.switchAtmosLeveler.isChecked = levelerOn
+
+                val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
+                val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
+                val mutedText = ContextCompat.getColor(this, R.color.mx_text_muted)
+
+                sheetBinding.btnTargetAuto.setBackgroundResource(
+                    if (atmosOutput == "auto") R.drawable.bg_btn_gradient_emerald else R.drawable.bg_icon_btn
+                )
+                sheetBinding.btnTargetAuto.setTextColor(if (atmosOutput == "auto") inkDark else primaryText)
+
+                sheetBinding.btnTargetHeadphones.setBackgroundResource(
+                    if (atmosOutput == "headphones") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+                )
+                sheetBinding.btnTargetHeadphones.setTextColor(if (atmosOutput == "headphones") inkDark else primaryText)
+
+                sheetBinding.btnTargetSpeakers.setBackgroundResource(
+                    if (atmosOutput == "speakers") R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
+                )
+                sheetBinding.btnTargetSpeakers.setTextColor(if (atmosOutput == "speakers") inkDark else primaryText)
+
+                val modeViews = listOf(
+                    "movie" to sheetBinding.btnModeMovie,
+                    "music" to sheetBinding.btnModeMusic,
+                    "game" to sheetBinding.btnModeGame,
+                    "voice" to sheetBinding.btnModeVoice,
+                    "off" to sheetBinding.btnModeOff
+                )
+                for ((modeId, tv) in modeViews) {
+                    val isSelected = if (!atmosEnabled) modeId == "off" else atmosMode == modeId
+                    tv.setBackgroundResource(if (isSelected) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn)
+                    tv.setTextColor(
+                        when {
+                            isSelected -> inkDark
+                            modeId == "off" -> mutedText
+                            else -> primaryText
+                        }
+                    )
+                }
+
+                sheetBinding.seekSurround.progress = surroundPct
+                sheetBinding.tvSurroundVal.text = "${surroundPct}%"
+                sheetBinding.seekHeight.progress = heightPct
+                sheetBinding.tvHeightVal.text = "${heightPct}%"
+                sheetBinding.seekDialog.progress = dialogPct
+                sheetBinding.tvDialogVal.text = "${dialogPct}%"
+                sheetBinding.seekVirtualBass.progress = vBassPct
+                sheetBinding.tvVirtualBassVal.text = "${vBassPct}%"
+
+                sheetBinding.btnSoundAlivePreset.text = AppPreferences.getSoundAlivePreset(this)
+                sheetBinding.seekVolumeBoost.progress = (currentBoostPercent - 100).coerceIn(0, 100)
+                sheetBinding.tvBoostVal.text = "${currentBoostPercent}%"
+            }
+
+            refreshStudioUi()
+
+            sheetBinding.switchAtmosEnabled.setOnCheckedChangeListener { _, isChecked ->
+                atmosEnabled = isChecked
+                if (isChecked && atmosMode == "off") {
+                    atmosMode = "movie"
+                }
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+
+            sheetBinding.btnTargetAuto.setOnClickListener {
+                atmosOutput = "auto"
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+            sheetBinding.btnTargetHeadphones.setOnClickListener {
+                atmosOutput = "headphones"
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+            sheetBinding.btnTargetSpeakers.setOnClickListener {
+                atmosOutput = "speakers"
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+
+            fun selectAtmosMode(mode: String) {
+                atmosMode = mode
+                if (mode == "off") {
+                    atmosEnabled = false
+                } else {
+                    atmosEnabled = true
+                    when (mode) {
+                        "movie" -> { surroundPct = 68; heightPct = 62; dialogPct = 54; vBassPct = 56; levelerOn = true }
+                        "music" -> { surroundPct = 52; heightPct = 48; dialogPct = 22; vBassPct = 44; levelerOn = false }
+                        "game" -> { surroundPct = 84; heightPct = 70; dialogPct = 38; vBassPct = 58; levelerOn = true }
+                        "voice" -> { surroundPct = 24; heightPct = 28; dialogPct = 82; vBassPct = 14; levelerOn = true }
                     }
+                }
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+
+            sheetBinding.btnModeMovie.setOnClickListener { selectAtmosMode("movie") }
+            sheetBinding.btnModeMusic.setOnClickListener { selectAtmosMode("music") }
+            sheetBinding.btnModeGame.setOnClickListener { selectAtmosMode("game") }
+            sheetBinding.btnModeVoice.setOnClickListener { selectAtmosMode("voice") }
+            sheetBinding.btnModeOff.setOnClickListener { selectAtmosMode("off") }
+
+            fun bindAtmosSeekBar(bar: SeekBar, onUpdate: (Int) -> Unit) {
+                bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (!fromUser) return
+                        atmosEnabled = true
+                        atmosMode = "custom"
+                        onUpdate(progress)
+                        pushAtmosToService()
+                        refreshStudioUi()
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+
+            bindAtmosSeekBar(sheetBinding.seekSurround) { surroundPct = it }
+            bindAtmosSeekBar(sheetBinding.seekHeight) { heightPct = it }
+            bindAtmosSeekBar(sheetBinding.seekDialog) { dialogPct = it }
+            bindAtmosSeekBar(sheetBinding.seekVirtualBass) { vBassPct = it }
+
+            sheetBinding.switchAtmosLeveler.setOnCheckedChangeListener { _, isChecked ->
+                levelerOn = isChecked
+                pushAtmosToService()
+                refreshStudioUi()
+            }
+
+            sheetBinding.btnSoundAlivePreset.setOnClickListener {
+                val saPresets = arrayOf(
+                    "Normal", "SoundAlive+", "Pop", "Classic", "Jazz", "Rock",
+                    "Bass Boost", "Clear Vocal", "Concert Hall", "Tube Amp Pro", "Cinema", "Night Mode"
+                )
+                val curIdx = saPresets.indexOf(AppPreferences.getSoundAlivePreset(this)).coerceAtLeast(0)
+                AlertDialog.Builder(this)
+                    .setTitle("Samsung SoundAlive Preset")
+                    .setSingleChoiceItems(saPresets, curIdx) { dlg, which ->
+                        val chosen = saPresets[which]
+                        val (bassStrength, virtStrength, deepStrength) = when (chosen) {
+                            "SoundAlive+" -> Triple(240, 260, 320)
+                            "Bass Boost" -> Triple(650, 150, 620)
+                            "Concert Hall" -> Triple(300, 700, 340)
+                            "Tube Amp Pro" -> Triple(320, 200, 380)
+                            "Cinema" -> Triple(420, 500, 520)
+                            "Normal" -> Triple(0, 0, 0)
+                            else -> Triple(180, 180, 300)
+                        }
+                        val args = Bundle().apply {
+                            putString(PlaybackService.ARG_SA_PRESET, chosen)
+                            putInt(PlaybackService.ARG_SA_BASS, bassStrength)
+                            putInt(PlaybackService.ARG_SA_DEEP_BASS, deepStrength)
+                            putInt(PlaybackService.ARG_SA_VIRTUALIZER, virtStrength)
+                            putBoolean(PlaybackService.ARG_SA_LIMITER, true)
+                        }
+                        ctrl.sendCustomCommand(
+                            SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
+                            args
+                        )
+                        sheetBinding.btnSoundAlivePreset.text = chosen
+                        dlg.dismiss()
+                    }
+                    .show()
+            }
+
+            sheetBinding.seekVolumeBoost.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    currentBoostPercent = 100 + progress.coerceIn(0, 100)
+                    sheetBinding.tvBoostVal.text = "${currentBoostPercent}%"
                     if (currentBoostPercent > 100) {
                         val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                         audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVol, 0)
                         player?.volume = 1f
                     }
                     sendBoostToService(currentBoostPercent)
-                    Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
                 }
-                .setPositiveButton("Deep Bass (${deepPct}%)") { _, _ ->
-                    val curDeep = AppPreferences.getHeadphoneDeepBass(this)
-                    val nextDeep = when {
-                        curDeep == 0 -> 320
-                        curDeep <= 350 -> 600
-                        else -> 0
-                    }
-                    val args = Bundle().apply {
-                        putInt(PlaybackService.ARG_SA_DEEP_BASS, nextDeep)
-                        putBoolean(PlaybackService.ARG_SA_LIMITER, true)
-                    }
-                    ctrl.sendCustomCommand(
-                        SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
-                        args
-                    )
-                    val label = when {
-                        nextDeep == 0 -> "Headphone Deep Bass OFF"
-                        nextDeep <= 350 -> "Headphone Deep Bass: Light (32%)"
-                        else -> "Headphone Deep Bass: Rich (60%)"
-                    }
-                    Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
-                }
-                .setNegativeButton("Close", null)
-                .show()
+                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+            })
+
+            sheetBinding.btnCloseAudioStudio.setOnClickListener {
+                dialog.dismiss()
+            }
+
+            dialog.show()
         }, ContextCompat.getMainExecutor(this))
     }
 
@@ -1119,6 +1362,7 @@ class PlayerActivity : AppCompatActivity() {
             if (currentZoomScale > 1.02f) R.color.mx_amber else R.color.mx_primary_light
         )
         binding.btnZoom.setTextColor(tintColor)
+        binding.btnZoom.iconTint = ColorStateList.valueOf(tintColor)
         if (showFeedback) {
             showHud("Zoom ${(currentZoomScale * 100f).roundToInt()}%")
         }
@@ -1130,19 +1374,22 @@ class PlayerActivity : AppCompatActivity() {
         val defaultColor = ContextCompat.getColor(this, R.color.mx_text_primary)
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
 
-        binding.btnShuffle.setColorFilter(if (shuffleEnabled) emeraldColor else mutedColor)
+        ImageViewCompat.setImageTintList(
+            binding.btnShuffle,
+            ColorStateList.valueOf(if (shuffleEnabled) emeraldColor else mutedColor)
+        )
 
         when (repeatMode) {
             "all" -> {
-                binding.btnRepeatTrack.setColorFilter(activeColor)
+                ImageViewCompat.setImageTintList(binding.btnRepeatTrack, ColorStateList.valueOf(activeColor))
                 binding.tvRepeatOneBadge.visibility = View.GONE
             }
             "one" -> {
-                binding.btnRepeatTrack.setColorFilter(activeColor)
+                ImageViewCompat.setImageTintList(binding.btnRepeatTrack, ColorStateList.valueOf(activeColor))
                 binding.tvRepeatOneBadge.visibility = View.VISIBLE
             }
             else -> {
-                binding.btnRepeatTrack.setColorFilter(mutedColor)
+                ImageViewCompat.setImageTintList(binding.btnRepeatTrack, ColorStateList.valueOf(mutedColor))
                 binding.tvRepeatOneBadge.visibility = View.GONE
             }
         }
@@ -1152,7 +1399,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnNextTrack.alpha = if (hasQueue) 1.0f else 0.45f
 
         binding.btnBgPlay.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
-        binding.btnBgPlay.setColorFilter(if (videoBgPlayEnabled) emeraldColor else defaultColor)
+        ImageViewCompat.setImageTintList(
+            binding.btnBgPlay,
+            ColorStateList.valueOf(if (videoBgPlayEnabled) emeraldColor else defaultColor)
+        )
     }
 
     private fun playNextTrack() {

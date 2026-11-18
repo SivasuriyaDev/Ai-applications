@@ -479,7 +479,8 @@
                     android:minWidth="50dp"
                     android:text="1.0x"
                     android:textColor="@color/mx_text_primary"
-                    android:textSize="12sp" />
+                    android:textSize="12sp"
+                    app:backgroundTint="@null" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnZoom"
@@ -494,6 +495,7 @@
                     android:text="1.0x"
                     android:textColor="@color/mx_primary_light"
                     android:textSize="12sp"
+                    app:backgroundTint="@null"
                     app:icon="@drawable/ic_zoom_in"
                     app:iconPadding="4dp"
                     app:iconSize="15dp"

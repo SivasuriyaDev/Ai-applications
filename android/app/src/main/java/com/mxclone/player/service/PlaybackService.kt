@@ -1,12 +1,17 @@
 package com.mxclone.player.service
 
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +26,8 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -35,6 +42,8 @@ import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
+import com.mxclone.player.audio.AtmosConfig
+import com.mxclone.player.audio.AtmosSpatialAudioProcessor
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.ui.PlayerActivity
 
@@ -61,6 +70,19 @@ class PlaybackService : MediaSessionService() {
         const val ARG_SA_DEEP_BASS = "sa_deep_bass"
         const val ARG_SA_VIRTUALIZER = "sa_virtualizer"
         const val ARG_SA_LIMITER = "sa_limiter"
+
+        const val ACTION_APPLY_ATMOS = "mx.action.APPLY_ATMOS"
+        const val ARG_ATMOS_ENABLED = "atmos_enabled"
+        const val ARG_ATMOS_OUTPUT = "atmos_output"
+        const val ARG_ATMOS_MODE = "atmos_mode"
+        const val ARG_ATMOS_SURROUND = "atmos_surround"
+        const val ARG_ATMOS_HEIGHT = "atmos_height"
+        const val ARG_ATMOS_DIALOG = "atmos_dialog"
+        const val ARG_ATMOS_VIRTUAL_BASS = "atmos_virtual_bass"
+        const val ARG_ATMOS_LEVELER = "atmos_leveler"
+
+        const val ACTION_GET_ATMOS_STATE = "mx.action.GET_ATMOS_STATE"
+        const val RES_ATMOS_DETECTED_OUTPUT = "atmos_detected_output"
 
         const val ACTION_STOP_PLAYBACK = "mx.action.STOP_PLAYBACK"
 
@@ -89,6 +111,9 @@ class PlaybackService : MediaSessionService() {
     private var bassBoost: BassBoost? = null
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
+    private val atmosProcessor = AtmosSpatialAudioProcessor()
+    private var audioManager: AudioManager? = null
+    private var audioDeviceCallback: AudioDeviceCallback? = null
     private var currentBoostPercent: Int = 100
     private var lastTrackedMediaId: String? = null
 
@@ -105,6 +130,20 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
 
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        syncAtmosConfig()
+        val devCallback = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                syncAtmosConfig()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                syncAtmosConfig()
+            }
+        }
+        audioDeviceCallback = devCallback
+        audioManager?.registerAudioDeviceCallback(devCallback, handler)
+
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this)
                 .setNotificationId(NOTIFICATION_ID)
@@ -117,7 +156,19 @@ class PlaybackService : MediaSessionService() {
         )
 
         val decoderMode = AppPreferences.getDecoderMode(this)
-        val renderersFactory = DefaultRenderersFactory(this).apply {
+        val renderersFactory = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                return DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(atmosProcessor))
+                    .build()
+            }
+        }.apply {
             val mode = when (decoderMode) {
                 "SW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
@@ -269,6 +320,52 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
+    private fun detectHardwareOutput(): String {
+        val am = audioManager ?: return "speakers"
+        val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        for (device in outputs) {
+            when (device.type) {
+                AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+                AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                AudioDeviceInfo.TYPE_USB_DEVICE -> return "headphones"
+                else -> {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        device.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    ) {
+                        return "headphones"
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                        (device.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            device.type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+                    ) {
+                        return "headphones"
+                    }
+                }
+            }
+        }
+        return "speakers"
+    }
+
+    private fun syncAtmosConfig() {
+        val detected = detectHardwareOutput()
+        atmosProcessor.updateConfig(
+            AtmosConfig(
+                enabled = AppPreferences.isAtmosEnabled(this),
+                outputTarget = AppPreferences.getAtmosOutput(this),
+                detectedOutput = detected,
+                mode = AppPreferences.getAtmosMode(this),
+                surroundPercent = AppPreferences.getAtmosSurround(this),
+                heightPercent = AppPreferences.getAtmosHeight(this),
+                dialogPercent = AppPreferences.getAtmosDialog(this),
+                virtualBassPercent = AppPreferences.getAtmosVirtualBass(this),
+                levelerEnabled = AppPreferences.isAtmosLevelerEnabled(this),
+                smartLimiterEnabled = AppPreferences.isSmartLimiterEnabled(this)
+            )
+        )
+    }
+
     private fun attachAudioEffects(sessionId: Int) {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
         try {
@@ -395,6 +492,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        audioDeviceCallback?.let { audioManager?.unregisterAudioDeviceCallback(it) }
+        audioDeviceCallback = null
         handler.removeCallbacks(resumeSaveRunnable)
         saveCurrentMediaProgress()
         mediaSession?.run {
@@ -422,6 +521,8 @@ class PlaybackService : MediaSessionService() {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(ACTION_APPLY_EQ_PRESET, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_APPLY_ATMOS, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_GET_ATMOS_STATE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SET_BOOST, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_GET_EQ_PRESETS, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
@@ -483,12 +584,75 @@ class PlaybackService : MediaSessionService() {
                     if (args.containsKey(ARG_SA_LIMITER)) {
                         val limiter = args.getBoolean(ARG_SA_LIMITER, true)
                         AppPreferences.setSmartLimiterEnabled(this@PlaybackService, limiter)
+                        syncAtmosConfig()
                         try {
                             loudnessEnhancer?.setTargetGain(computeBoostGainMb(currentBoostPercent))
                         } catch (_: Exception) {
                         }
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_APPLY_ATMOS -> {
+                    if (args.containsKey(ARG_ATMOS_ENABLED)) {
+                        AppPreferences.setAtmosEnabled(
+                            this@PlaybackService,
+                            args.getBoolean(ARG_ATMOS_ENABLED, true)
+                        )
+                    }
+                    args.getString(ARG_ATMOS_OUTPUT)?.let { out ->
+                        AppPreferences.setAtmosOutput(this@PlaybackService, out)
+                    }
+                    args.getString(ARG_ATMOS_MODE)?.let { mode ->
+                        AppPreferences.setAtmosMode(this@PlaybackService, mode)
+                    }
+                    if (args.containsKey(ARG_ATMOS_SURROUND)) {
+                        AppPreferences.setAtmosSurround(
+                            this@PlaybackService,
+                            args.getInt(ARG_ATMOS_SURROUND, 68)
+                        )
+                    }
+                    if (args.containsKey(ARG_ATMOS_HEIGHT)) {
+                        AppPreferences.setAtmosHeight(
+                            this@PlaybackService,
+                            args.getInt(ARG_ATMOS_HEIGHT, 62)
+                        )
+                    }
+                    if (args.containsKey(ARG_ATMOS_DIALOG)) {
+                        AppPreferences.setAtmosDialog(
+                            this@PlaybackService,
+                            args.getInt(ARG_ATMOS_DIALOG, 54)
+                        )
+                    }
+                    if (args.containsKey(ARG_ATMOS_VIRTUAL_BASS)) {
+                        AppPreferences.setAtmosVirtualBass(
+                            this@PlaybackService,
+                            args.getInt(ARG_ATMOS_VIRTUAL_BASS, 56)
+                        )
+                    }
+                    if (args.containsKey(ARG_ATMOS_LEVELER)) {
+                        AppPreferences.setAtmosLevelerEnabled(
+                            this@PlaybackService,
+                            args.getBoolean(ARG_ATMOS_LEVELER, true)
+                        )
+                    }
+                    syncAtmosConfig()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_GET_ATMOS_STATE -> {
+                    val detected = detectHardwareOutput()
+                    val res = Bundle().apply {
+                        putBoolean(ARG_ATMOS_ENABLED, AppPreferences.isAtmosEnabled(this@PlaybackService))
+                        putString(ARG_ATMOS_OUTPUT, AppPreferences.getAtmosOutput(this@PlaybackService))
+                        putString(ARG_ATMOS_MODE, AppPreferences.getAtmosMode(this@PlaybackService))
+                        putInt(ARG_ATMOS_SURROUND, AppPreferences.getAtmosSurround(this@PlaybackService))
+                        putInt(ARG_ATMOS_HEIGHT, AppPreferences.getAtmosHeight(this@PlaybackService))
+                        putInt(ARG_ATMOS_DIALOG, AppPreferences.getAtmosDialog(this@PlaybackService))
+                        putInt(ARG_ATMOS_VIRTUAL_BASS, AppPreferences.getAtmosVirtualBass(this@PlaybackService))
+                        putBoolean(ARG_ATMOS_LEVELER, AppPreferences.isAtmosLevelerEnabled(this@PlaybackService))
+                        putString(RES_ATMOS_DETECTED_OUTPUT, detected)
+                        putInt(RES_BOOST_PERCENT, currentBoostPercent)
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, res))
                 }
                 ACTION_SET_BOOST -> {
                     currentBoostPercent = args.getInt(ARG_BOOST_PERCENT, 100).coerceIn(100, 200)

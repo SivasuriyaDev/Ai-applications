@@ -245,6 +245,7 @@ class DownloaderActivity : AppCompatActivity() {
             val dlBtn = MaterialButton(this).apply {
                 text = if (stream.isDirectDownload) "Video" else "Stream"
                 textSize = 11f
+                setTextColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_ink_dark))
                 setBackgroundColor(ContextCompat.getColor(this@DownloaderActivity, R.color.mx_primary))
                 setOnClickListener {
                     if (stream.isDirectDownload) {
