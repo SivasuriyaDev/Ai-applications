@@ -35,6 +35,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Normal',
     gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     bassBoost: 0,
+    deepBass: 0,
     clarity: 0,
     tubeWarmth: 0,
     concertHall: 0,
@@ -45,6 +46,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'SoundAlive+',
     gains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
     bassBoost: 24,
+    deepBass: 32,
     clarity: 32,
     tubeWarmth: 18,
     concertHall: 12,
@@ -55,6 +57,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Pop',
     gains: [-1, 1, 3, 4, 3, 0, -1, 2, 3, 3],
     bassBoost: 15,
+    deepBass: 28,
     clarity: 25,
     tubeWarmth: 10,
     concertHall: 8,
@@ -65,6 +68,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Classic',
     gains: [4, 3, 2, 1, -1, 0, 1, 3, 4, 5],
     bassBoost: 10,
+    deepBass: 22,
     clarity: 30,
     tubeWarmth: 12,
     concertHall: 28,
@@ -75,6 +79,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Jazz',
     gains: [3, 2, 1, 2, -2, -1, 2, 3, 4, 3],
     bassBoost: 12,
+    deepBass: 30,
     clarity: 24,
     tubeWarmth: 32,
     concertHall: 22,
@@ -85,6 +90,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Rock',
     gains: [5, 4, 2, -1, -1, 1, 3, 4, 5, 5],
     bassBoost: 28,
+    deepBass: 36,
     clarity: 26,
     tubeWarmth: 20,
     concertHall: 10,
@@ -95,6 +101,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Bass Boost',
     gains: [8, 7, 5, 3, 1, 0, 0, 1, 2, 2],
     bassBoost: 55,
+    deepBass: 62,
     clarity: 10,
     tubeWarmth: 16,
     concertHall: 6,
@@ -105,6 +112,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Clear Vocal',
     gains: [-3, -2, 0, 2, 4, 5, 4, 3, 1, 0],
     bassBoost: 0,
+    deepBass: 18,
     clarity: 48,
     tubeWarmth: 8,
     concertHall: 0,
@@ -115,6 +123,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Concert Hall',
     gains: [4, 3, 1, 0, 1, 2, 3, 4, 4, 5],
     bassBoost: 20,
+    deepBass: 34,
     clarity: 28,
     tubeWarmth: 20,
     concertHall: 68,
@@ -125,6 +134,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Tube Amp Pro',
     gains: [3, 3, 2, 1, 1, 0, 1, 2, 2, 1],
     bassBoost: 20,
+    deepBass: 38,
     clarity: 15,
     tubeWarmth: 62,
     concertHall: 14,
@@ -135,6 +145,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Cinema',
     gains: [6, 5, 3, 1, 0, 1, 3, 4, 5, 4],
     bassBoost: 38,
+    deepBass: 52,
     clarity: 30,
     tubeWarmth: 12,
     concertHall: 42,
@@ -145,6 +156,7 @@ export const EQ_PRESETS: EqPreset[] = [
     name: 'Night Mode',
     gains: [-4, -2, 1, 3, 4, 4, 3, 1, -2, -4],
     bassBoost: 0,
+    deepBass: 12,
     clarity: 22,
     tubeWarmth: 10,
     concertHall: 0,
@@ -156,6 +168,7 @@ export const DEFAULT_SOUND_ALIVE_PROFILE: SoundAliveProfile = {
   presetId: 'soundalive',
   eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
   bassBoost: 24,
+  deepBass: 32,
   clarity: 32,
   tubeWarmth: 18,
   concertHall: 12,
@@ -177,6 +190,7 @@ export function applySoundAlivePreset(
     presetId: preset.id,
     eqGains: [...preset.gains] as SoundAliveProfile['eqGains'],
     bassBoost: preset.bassBoost ?? current.bassBoost,
+    deepBass: preset.deepBass ?? current.deepBass,
     clarity: preset.clarity ?? current.clarity,
     tubeWarmth: preset.tubeWarmth ?? current.tubeWarmth,
     concertHall: preset.concertHall ?? current.concertHall,
@@ -185,24 +199,82 @@ export function applySoundAlivePreset(
 }
 
 /**
- * Combines base 10-band EQ gains with Samsung SoundAlive Bass Boost (31-250Hz)
- * and Vocal/Treble Clarity (2kHz-16kHz), clamped safely to [-12, +12] dB.
+ * Computes calibrated sub-bass warmth filter gains for headphone listening
+ * (58Hz sub-shelf + 46Hz body resonance + 220Hz mud-reduction dip).
+ */
+export function computeHeadphoneDeepBassCurve(deepBassPercent: number): {
+  subShelfDb: number;
+  subBodyDb: number;
+  mudCutDb: number;
+} {
+  const norm = clamp(Number.isFinite(deepBassPercent) ? deepBassPercent : 0, 0, 100) / 100;
+  if (norm <= 0.001) {
+    return { subShelfDb: 0, subBodyDb: 0, mudCutDb: 0 };
+  }
+  return {
+    subShelfDb: Number((norm * 6.0).toFixed(2)),
+    subBodyDb: Number((norm * 2.8).toFixed(2)),
+    mudCutDb: Number((-norm * 1.4).toFixed(2)),
+  };
+}
+
+/**
+ * Converts UI volume percentage (0..200%) into a perceptually accurate Web Audio gain multiplier.
+ * - 0%: 0.0 (silent)
+ * - 1..100%: perceptual dB power taper (p^1.85) so 50% sounds genuinely half as loud (~-11dB) and 100% = 1.000
+ * - 101..200%: smooth logarithmic boost from 0dB (1.0x) up to +12dB (~3.98x) before Smart Limiter
+ */
+export function computePerceptualGain(volumePercent: number, isMuted = false): number {
+  if (isMuted || !Number.isFinite(volumePercent) || volumePercent <= 0) {
+    return 0;
+  }
+  const safePct = clamp(volumePercent, 0, 200);
+  if (safePct <= 100) {
+    return Number(Math.pow(safePct / 100, 1.85).toFixed(4));
+  }
+  const boostDb = ((safePct - 100) / 100) * 12;
+  return Number(Math.pow(10, boostDb / 20).toFixed(4));
+}
+
+/**
+ * Converts UI volume percentage into native HTMLMediaElement.volume (0.0..1.0)
+ * matching the same perceptual loudness taper as the Web Audio graph.
+ */
+export function computePerceptualMediaVolume(volumePercent: number, isMuted = false): number {
+  if (isMuted || !Number.isFinite(volumePercent) || volumePercent <= 0) {
+    return 0;
+  }
+  const capped = Math.min(100, volumePercent);
+  return clamp(computePerceptualGain(capped, false), 0, 1);
+}
+
+/**
+ * Combines base 10-band EQ gains with Samsung SoundAlive Bass Boost (31-250Hz),
+ * Vocal/Treble Clarity (2kHz-16kHz), and optional subtle Headphone Deep Bass contour,
+ * clamped safely to [-12, +12] dB.
  */
 export function computeEffectiveEqGains(
   baseGains: readonly number[],
   bassBoostPercent: number,
-  clarityPercent: number
+  clarityPercent: number,
+  deepBassPercent = 0
 ): [number, number, number, number, number, number, number, number, number, number] {
   const bassNorm = clamp(bassBoostPercent, 0, 100) / 100;
   const clarityNorm = clamp(clarityPercent, 0, 100) / 100;
+  const deepNorm = clamp(deepBassPercent, 0, 100) / 100;
 
   // Shaped contour weights across the 10 EQ bands
   const bassWeights = [6.0, 5.2, 3.6, 1.5, 0, 0, 0, 0, 0, 0];
   const clarityWeights = [0, 0, 0, 0, 0.5, 1.6, 3.2, 4.6, 4.8, 3.8];
+  const deepWeights = [2.4, 1.6, 0.4, -0.5, 0, 0, 0, 0, 0, 0];
 
   const out = EQ_BAND_FREQUENCIES.map((_, idx) => {
     const base = Number.isFinite(baseGains[idx]) ? baseGains[idx] : 0;
-    const adjusted = base + bassNorm * bassWeights[idx] + clarityNorm * clarityWeights[idx];
+    const adjusted =
+      base +
+      bassNorm * bassWeights[idx] +
+      clarityNorm * clarityWeights[idx] +
+      deepNorm * deepWeights[idx];
     return Number(clamp(adjusted, -12, 12).toFixed(2));
   });
 

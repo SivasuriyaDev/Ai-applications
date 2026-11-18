@@ -68,6 +68,7 @@ export interface EqPreset {
   name: string;
   gains: [number, number, number, number, number, number, number, number, number, number];
   bassBoost?: number;
+  deepBass?: number;
   clarity?: number;
   tubeWarmth?: number;
   concertHall?: number;
@@ -78,6 +79,7 @@ export interface SoundAliveProfile {
   presetId: string;
   eqGains: [number, number, number, number, number, number, number, number, number, number];
   bassBoost: number;
+  deepBass: number;
   clarity: number;
   tubeWarmth: number;
   concertHall: number;

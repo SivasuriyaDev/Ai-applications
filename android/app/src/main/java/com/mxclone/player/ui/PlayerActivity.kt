@@ -802,23 +802,25 @@ class PlayerActivity : AppCompatActivity() {
             currentBoostPercent = res.getInt(PlaybackService.RES_BOOST_PERCENT, currentBoostPercent)
             val activePreset = AppPreferences.getSoundAlivePreset(this)
             val checkedIndex = presets.indexOf(activePreset).coerceAtLeast(0)
+            val deepPct = (AppPreferences.getHeadphoneDeepBass(this) / 10).coerceIn(0, 100)
 
             AlertDialog.Builder(this)
-                .setTitle("Samsung SoundAlive Studio · Boost ${currentBoostPercent}%")
+                .setTitle("SoundAlive · Boost ${currentBoostPercent}% · Deep Bass ${deepPct}%")
                 .setSingleChoiceItems(presets, checkedIndex) { dialog, which ->
                     val chosen = presets[which]
-                    val (bassStrength, virtStrength) = when (chosen) {
-                        "SoundAlive+" -> 240 to 260
-                        "Bass Boost" -> 650 to 150
-                        "Concert Hall" -> 300 to 700
-                        "Tube Amp Pro" -> 320 to 200
-                        "Cinema" -> 420 to 500
-                        "Normal" -> 0 to 0
-                        else -> 180 to 180
+                    val (bassStrength, virtStrength, deepStrength) = when (chosen) {
+                        "SoundAlive+" -> Triple(240, 260, 320)
+                        "Bass Boost" -> Triple(650, 150, 620)
+                        "Concert Hall" -> Triple(300, 700, 340)
+                        "Tube Amp Pro" -> Triple(320, 200, 380)
+                        "Cinema" -> Triple(420, 500, 520)
+                        "Normal" -> Triple(0, 0, 0)
+                        else -> Triple(180, 180, 300)
                     }
                     val args = Bundle().apply {
                         putString(PlaybackService.ARG_SA_PRESET, chosen)
                         putInt(PlaybackService.ARG_SA_BASS, bassStrength)
+                        putInt(PlaybackService.ARG_SA_DEEP_BASS, deepStrength)
                         putInt(PlaybackService.ARG_SA_VIRTUALIZER, virtStrength)
                     }
                     ctrl.sendCustomCommand(
@@ -834,27 +836,35 @@ class PlayerActivity : AppCompatActivity() {
                         currentBoostPercent < 200 -> 200
                         else -> 100
                     }
+                    if (currentBoostPercent > 100) {
+                        val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVol, 0)
+                        player?.volume = 1f
+                    }
                     sendBoostToService(currentBoostPercent)
                     Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
                 }
-                .setPositiveButton("Hall & Limiter") { _, _ ->
-                    val curVirt = AppPreferences.getVirtualizerStrength(this)
-                    val nextVirt = if (curVirt > 300) 0 else 650
-                    val nextBass = if (AppPreferences.getBassBoostStrength(this) > 300) 200 else 520
+                .setPositiveButton("Deep Bass (${deepPct}%)") { _, _ ->
+                    val curDeep = AppPreferences.getHeadphoneDeepBass(this)
+                    val nextDeep = when {
+                        curDeep == 0 -> 320
+                        curDeep <= 350 -> 600
+                        else -> 0
+                    }
                     val args = Bundle().apply {
-                        putInt(PlaybackService.ARG_SA_BASS, nextBass)
-                        putInt(PlaybackService.ARG_SA_VIRTUALIZER, nextVirt)
+                        putInt(PlaybackService.ARG_SA_DEEP_BASS, nextDeep)
                         putBoolean(PlaybackService.ARG_SA_LIMITER, true)
                     }
                     ctrl.sendCustomCommand(
                         SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
                         args
                     )
-                    Toast.makeText(
-                        this,
-                        if (nextVirt > 0) "Concert Hall & Bass ON" else "Balanced Limiter ON",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val label = when {
+                        nextDeep == 0 -> "Headphone Deep Bass OFF"
+                        nextDeep <= 350 -> "Headphone Deep Bass: Light (32%)"
+                        else -> "Headphone Deep Bass: Rich (60%)"
+                    }
+                    Toast.makeText(this, label, Toast.LENGTH_SHORT).show()
                 }
                 .setNegativeButton("Close", null)
                 .show()
@@ -875,6 +885,37 @@ class PlayerActivity : AppCompatActivity() {
 
     private val hudHideRunnable = Runnable {
         binding.tvGestureHud.visibility = View.GONE
+        binding.llBrightnessHud.visibility = View.GONE
+        binding.llVolumeHud.visibility = View.GONE
+    }
+
+    private fun updateVerticalHudMeter(isVolume: Boolean, barPercent: Int, labelText: String, isBoost: Boolean = false) {
+        if (isInPipMode) return
+        val maxTrackPx = (96f * resources.displayMetrics.density).toInt().coerceAtLeast(1)
+        val fillPx = ((barPercent.coerceIn(0, 100) / 100f) * maxTrackPx).toInt().coerceAtLeast(0)
+        if (isVolume) {
+            binding.llVolumeHud.visibility = View.VISIBLE
+            binding.llBrightnessHud.visibility = View.GONE
+            binding.tvVolumePct.text = labelText
+            val accentColor = ContextCompat.getColor(
+                this,
+                if (isBoost) R.color.mx_amber else R.color.mx_primary_light
+            )
+            binding.tvVolumePct.setTextColor(accentColor)
+            binding.viewVolumeFill.setBackgroundColor(accentColor)
+            binding.viewVolumeFill.layoutParams = binding.viewVolumeFill.layoutParams.apply {
+                height = fillPx
+            }
+            binding.viewVolumeFill.requestLayout()
+        } else {
+            binding.llBrightnessHud.visibility = View.VISIBLE
+            binding.llVolumeHud.visibility = View.GONE
+            binding.tvBrightnessPct.text = labelText
+            binding.viewBrightnessFill.layoutParams = binding.viewBrightnessFill.layoutParams.apply {
+                height = fillPx
+            }
+            binding.viewBrightnessFill.requestLayout()
+        }
     }
 
     private fun setupTouchGestures() {
@@ -901,11 +942,12 @@ class PlayerActivity : AppCompatActivity() {
 
                 val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                 val curSysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                val baseFraction = curSysVol.toFloat() / maxSysVol.toFloat()
-                startVirtualVolume = if (currentBoostPercent > 100) {
+                val finePlayerVol = (player?.volume ?: 1f).coerceIn(0f, 1f)
+                val baseFraction = ((curSysVol.toFloat() * finePlayerVol) / maxSysVol.toFloat()).coerceIn(0f, 1f)
+                startVirtualVolume = if (currentBoostPercent > 100 && curSysVol >= maxSysVol) {
                     (currentBoostPercent / 100f).coerceIn(1f, 2f)
                 } else {
-                    baseFraction.coerceIn(0f, 1f)
+                    baseFraction
                 }
                 seekOriginPosMs = player?.currentPosition ?: 0L
                 return true
@@ -986,30 +1028,49 @@ class PlayerActivity : AppCompatActivity() {
                         val lp = window.attributes
                         lp.screenBrightness = updated
                         window.attributes = lp
-                        showHud("Brightness ${(updated * 100f).roundToInt()}%")
+                        val pct = (updated * 100f).roundToInt()
+                        showHud("Brightness $pct%")
+                        updateVerticalHudMeter(isVolume = false, barPercent = pct, labelText = "$pct%")
                     }
                     GestureAxis.VOLUME -> {
                         val maxBoostFrac = if (decoderMode == "HW") 1.0f else 2.0f
                         val deltaFrac = ((e1.y - e2.y) / effectiveVertSpan) * maxBoostFrac
                         val targetFrac = (startVirtualVolume + deltaFrac).coerceIn(0f, maxBoostFrac)
-
                         val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                        val targetSysStep = (targetFrac.coerceIn(0f, 1f) * maxSysVol).roundToInt().coerceIn(0, maxSysVol)
-                        if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != targetSysStep) {
-                            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetSysStep, 0)
-                        }
+                        val pct = (targetFrac * 100f).roundToInt().coerceIn(0, (maxBoostFrac * 100f).toInt())
 
-                        val pct = (targetFrac * 100f).roundToInt()
                         if (targetFrac > 1.0f) {
+                            if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != maxSysVol) {
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVol, 0)
+                            }
+                            player?.volume = 1.0f
                             currentBoostPercent = pct.coerceIn(100, 200)
                             sendBoostToService(currentBoostPercent)
                             showHud("Boost $pct%")
+                            val barPct = ((pct / (maxBoostFrac * 100f)) * 100f).roundToInt()
+                            updateVerticalHudMeter(isVolume = true, barPercent = barPct, labelText = "$pct%", isBoost = true)
                         } else {
                             if (currentBoostPercent != 100) {
                                 currentBoostPercent = 100
                                 sendBoostToService(100)
                             }
+                            if (pct <= 0) {
+                                if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != 0) {
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+                                }
+                                player?.volume = 0f
+                            } else {
+                                // Fine sub-step interpolation ensures every 1% produces proportional audible change
+                                val exactSysPos = (pct / 100f) * maxSysVol
+                                val ceilStep = kotlin.math.ceil(exactSysPos.toDouble()).toInt().coerceIn(1, maxSysVol)
+                                if (audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) != ceilStep) {
+                                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, ceilStep, 0)
+                                }
+                                player?.volume = (exactSysPos / ceilStep.toFloat()).coerceIn(0.05f, 1.0f)
+                            }
                             showHud("Volume $pct%")
+                            val barPct = ((pct / (maxBoostFrac * 100f)) * 100f).roundToInt()
+                            updateVerticalHudMeter(isVolume = true, barPercent = barPct, labelText = "$pct%", isBoost = false)
                         }
                     }
                     GestureAxis.NONE -> {}

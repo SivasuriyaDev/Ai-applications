@@ -58,6 +58,7 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_APPLY_SOUND_ALIVE = "mx.action.APPLY_SOUND_ALIVE"
         const val ARG_SA_PRESET = "sa_preset"
         const val ARG_SA_BASS = "sa_bass"
+        const val ARG_SA_DEEP_BASS = "sa_deep_bass"
         const val ARG_SA_VIRTUALIZER = "sa_virtualizer"
         const val ARG_SA_LIMITER = "sa_limiter"
 
@@ -277,7 +278,7 @@ class PlaybackService : MediaSessionService() {
             bassBoost?.release()
             bassBoost = try {
                 BassBoost(0, sessionId).apply {
-                    val strength = AppPreferences.getBassBoostStrength(this@PlaybackService).toShort()
+                    val strength = effectiveBassStrength()
                     if (strengthSupported) {
                         setStrength(strength)
                     }
@@ -304,8 +305,7 @@ class PlaybackService : MediaSessionService() {
 
             loudnessEnhancer?.release()
             loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
-                val perStepMb = if (AppPreferences.isSmartLimiterEnabled(this@PlaybackService)) 14 else 18
-                val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * perStepMb
+                val gainMb = computeBoostGainMb(currentBoostPercent)
                 setTargetGain(gainMb)
                 enabled = currentBoostPercent > 100
             }
@@ -313,9 +313,22 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    private fun effectiveBassStrength(): Short {
+        val bass = AppPreferences.getBassBoostStrength(this)
+        val deep = AppPreferences.getHeadphoneDeepBass(this)
+        return maxOf(bass, deep).coerceIn(0, 1000).toShort()
+    }
+
+    private fun computeBoostGainMb(boostPercent: Int): Int {
+        val extraPct = (boostPercent - 100).coerceIn(0, 100)
+        val maxBoostMb = if (AppPreferences.isSmartLimiterEnabled(this)) 1200f else 1500f
+        return ((extraPct / 100f) * maxBoostMb).toInt()
+    }
+
     private fun applySavedSoundAliveCurve() {
         val eq = equalizer ?: return
         val presetName = AppPreferences.getSoundAlivePreset(this)
+        val deepNorm = AppPreferences.getHeadphoneDeepBass(this) / 1000f
         val bands = eq.numberOfBands.toInt()
         if (bands <= 0) return
         val range = eq.bandLevelRange
@@ -338,7 +351,12 @@ class PlaybackService : MediaSessionService() {
         try {
             for (b in 0 until bands) {
                 val mappedIdx = ((b * curveMb.size) / bands).coerceIn(0, curveMb.lastIndex)
-                val clamped = curveMb[mappedIdx].coerceIn(minLv, maxLv).toShort()
+                val deepSubOffsetMb = when (mappedIdx) {
+                    0 -> (deepNorm * 260f).toInt()
+                    1 -> (-deepNorm * 70f).toInt()
+                    else -> 0
+                }
+                val clamped = (curveMb[mappedIdx] + deepSubOffsetMb).coerceIn(minLv, maxLv).toShort()
                 eq.setBandLevel(b.toShort(), clamped)
             }
         } catch (_: Exception) {
@@ -433,19 +451,24 @@ class PlaybackService : MediaSessionService() {
                     val presetName = args.getString(ARG_SA_PRESET)
                     if (!presetName.isNullOrBlank()) {
                         AppPreferences.setSoundAlivePreset(this@PlaybackService, presetName)
-                        applySavedSoundAliveCurve()
                     }
                     if (args.containsKey(ARG_SA_BASS)) {
                         val bass = args.getInt(ARG_SA_BASS, 220).coerceIn(0, 1000)
                         AppPreferences.setBassBoostStrength(this@PlaybackService, bass)
-                        try {
-                            bassBoost?.apply {
-                                if (strengthSupported) setStrength(bass.toShort())
-                                enabled = bass > 0
-                            }
-                        } catch (_: Exception) {
-                        }
                     }
+                    if (args.containsKey(ARG_SA_DEEP_BASS)) {
+                        val deep = args.getInt(ARG_SA_DEEP_BASS, 320).coerceIn(0, 1000)
+                        AppPreferences.setHeadphoneDeepBass(this@PlaybackService, deep)
+                    }
+                    try {
+                        val effBass = effectiveBassStrength()
+                        bassBoost?.apply {
+                            if (strengthSupported) setStrength(effBass)
+                            enabled = effBass > 0
+                        }
+                    } catch (_: Exception) {
+                    }
+                    applySavedSoundAliveCurve()
                     if (args.containsKey(ARG_SA_VIRTUALIZER)) {
                         val virt = args.getInt(ARG_SA_VIRTUALIZER, 250).coerceIn(0, 1000)
                         AppPreferences.setVirtualizerStrength(this@PlaybackService, virt)
@@ -461,8 +484,7 @@ class PlaybackService : MediaSessionService() {
                         val limiter = args.getBoolean(ARG_SA_LIMITER, true)
                         AppPreferences.setSmartLimiterEnabled(this@PlaybackService, limiter)
                         try {
-                            val perStepMb = if (limiter) 14 else 18
-                            loudnessEnhancer?.setTargetGain((currentBoostPercent - 100).coerceAtLeast(0) * perStepMb)
+                            loudnessEnhancer?.setTargetGain(computeBoostGainMb(currentBoostPercent))
                         } catch (_: Exception) {
                         }
                     }
@@ -471,10 +493,8 @@ class PlaybackService : MediaSessionService() {
                 ACTION_SET_BOOST -> {
                     currentBoostPercent = args.getInt(ARG_BOOST_PERCENT, 100).coerceIn(100, 200)
                     try {
-                        val perStepMb = if (AppPreferences.isSmartLimiterEnabled(this@PlaybackService)) 14 else 18
                         loudnessEnhancer?.apply {
-                            val gainMb = (currentBoostPercent - 100) * perStepMb
-                            setTargetGain(gainMb)
+                            setTargetGain(computeBoostGainMb(currentBoostPercent))
                             enabled = currentBoostPercent > 100
                         }
                     } catch (_: Exception) {

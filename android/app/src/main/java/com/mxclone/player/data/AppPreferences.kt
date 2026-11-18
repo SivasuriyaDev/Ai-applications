@@ -27,6 +27,7 @@ object AppPreferences {
     private const val KEY_VIDEO_BG_PLAY = "player_video_bg_play"
     private const val KEY_SOUND_ALIVE_PRESET = "sound_alive_preset"
     private const val KEY_BASS_BOOST_STRENGTH = "sound_alive_bass_boost"
+    private const val KEY_HEADPHONE_DEEP_BASS = "sound_alive_deep_bass"
     private const val KEY_VIRTUALIZER_STRENGTH = "sound_alive_virtualizer"
     private const val KEY_SMART_LIMITER = "sound_alive_smart_limiter"
     private const val KEY_LAST_PLAYED_URI = "last_played_uri"
@@ -286,6 +287,13 @@ object AppPreferences {
 
     fun setBassBoostStrength(context: Context, strength: Int) {
         prefs(context).edit().putInt(KEY_BASS_BOOST_STRENGTH, strength.coerceIn(0, 1000)).apply()
+    }
+
+    fun getHeadphoneDeepBass(context: Context): Int =
+        prefs(context).getInt(KEY_HEADPHONE_DEEP_BASS, 320).coerceIn(0, 1000)
+
+    fun setHeadphoneDeepBass(context: Context, strength: Int) {
+        prefs(context).edit().putInt(KEY_HEADPHONE_DEEP_BASS, strength.coerceIn(0, 1000)).apply()
     }
 
     fun getVirtualizerStrength(context: Context): Int =

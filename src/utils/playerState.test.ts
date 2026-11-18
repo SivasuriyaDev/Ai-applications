@@ -20,6 +20,9 @@ import {
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeEffectiveEqGains,
+  computeHeadphoneDeepBassCurve,
+  computePerceptualGain,
+  computePerceptualMediaVolume,
   computeResumePercent,
   computeSeekFromDrag,
   computeVolumeBarPercent,
@@ -757,5 +760,55 @@ test('Samsung SoundAlive presets, contour EQ math, Tube Amp curve, Concert Hall 
   assert.equal(computeResumePercent(60, 120), 50);
   assert.equal(computeResumePercent(120, 120), 100);
 });
+
+test('perceptual volume gain scaling matches human loudness and Headphone Deep Bass stays subtle & clean', () => {
+  // Mute and 0% always produce exact silence
+  assert.equal(computePerceptualGain(0, false), 0);
+  assert.equal(computePerceptualGain(120, true), 0);
+  assert.equal(computePerceptualMediaVolume(0, false), 0);
+  assert.equal(computePerceptualMediaVolume(85, true), 0);
+
+  // Every single 1% step from 0% to 200% increases monotonically
+  let prev = -1;
+  for (let pct = 0; pct <= 200; pct++) {
+    const g = computePerceptualGain(pct, false);
+    assert.ok(g > prev, `expected gain(${pct}) > gain(${pct - 1})`);
+    prev = g;
+  }
+
+  // Calibrated anchor points: 50% perceptual (~-11dB), 100% unity (1.0), 150% (~+6dB), 200% (~+12dB)
+  const g50 = computePerceptualGain(50, false);
+  assert.ok(g50 > 0.24 && g50 < 0.32, `50% should sit near 0.28 perceptual loudness, got ${g50}`);
+  assert.equal(computePerceptualGain(100, false), 1);
+  const g150 = computePerceptualGain(150, false);
+  const g200 = computePerceptualGain(200, false);
+  assert.ok(g150 > 1.9 && g150 < 2.1, `150% should be ~2.0 (+6dB), got ${g150}`);
+  assert.ok(g200 > 3.9 && g200 < 4.1, `200% should be ~3.98 (+12dB), got ${g200}`);
+
+  // Native HTMLMediaElement volume fallback tracks 0..100% perceptually and clamps at 1.0 above 100%
+  assert.equal(computePerceptualMediaVolume(50, false), g50);
+  assert.equal(computePerceptualMediaVolume(100, false), 1);
+  assert.equal(computePerceptualMediaVolume(180, false), 1);
+
+  // Headphone Deep Bass defaults to subtle 32% and shapes sub-bass cleanly with slight 220Hz mud cut
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 32);
+  assert.deepEqual(computeHeadphoneDeepBassCurve(0), {
+    subShelfDb: 0,
+    subBodyDb: 0,
+    mudCutDb: 0,
+  });
+  const lightDeep = computeHeadphoneDeepBassCurve(32);
+  assert.ok(lightDeep.subShelfDb > 1.5 && lightDeep.subShelfDb < 2.5);
+  assert.ok(lightDeep.subBodyDb > 0.5 && lightDeep.subBodyDb < 1.3);
+  assert.ok(lightDeep.mudCutDb < 0 && lightDeep.mudCutDb > -1.0);
+
+  // Effective EQ gains incorporate deepBass smoothly in sub bands without altering midrange
+  const flatNoDeep = computeEffectiveEqGains([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, 0, 0);
+  const flatWithDeep = computeEffectiveEqGains([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 0, 0, 50);
+  assert.ok(flatWithDeep[0] > flatNoDeep[0]);
+  assert.ok(flatWithDeep[1] > flatNoDeep[1]);
+  assert.equal(flatWithDeep[5], 0);
+});
+
 
 

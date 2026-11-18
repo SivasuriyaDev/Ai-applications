@@ -60,6 +60,9 @@ import {
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeEffectiveEqGains,
+  computeHeadphoneDeepBassCurve,
+  computePerceptualGain,
+  computePerceptualMediaVolume,
   computeSeekFromDrag,
   computeVolumeBarPercent,
   computeVolumeFromDrag,
@@ -156,6 +159,9 @@ export function PlayerModal({
   // Web Audio API refs for Samsung Music SoundAlive Mastering Chain + Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
   const preMixBusRef = useRef<GainNode | null>(null);
+  const subShelfFilterRef = useRef<BiquadFilterNode | null>(null);
+  const subBodyFilterRef = useRef<BiquadFilterNode | null>(null);
+  const mudTrimFilterRef = useRef<BiquadFilterNode | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const tubeShaperRef = useRef<WaveShaperNode | null>(null);
   const dryGainRef = useRef<GainNode | null>(null);
@@ -269,8 +275,14 @@ export function PlayerModal({
   const selectedPresetId = soundAlive.presetId;
   const eqGains = soundAlive.eqGains;
   const effectiveEqGains = useMemo(
-    () => computeEffectiveEqGains(soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity),
-    [soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity]
+    () =>
+      computeEffectiveEqGains(
+        soundAlive.eqGains,
+        soundAlive.bassBoost,
+        soundAlive.clarity,
+        soundAlive.deepBass
+      ),
+    [soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity, soundAlive.deepBass]
   );
 
   useEffect(() => {
@@ -380,12 +392,39 @@ export function PlayerModal({
         preMix.gain.value = 1;
         preMixBusRef.current = preMix;
 
-        // 1. Sub-rumble clean high-pass filter (25 Hz)
+        // 1. Sub-rumble clean high-pass filter (22 Hz) preserves deep headphone sub-bass
         const subFilter = ctx.createBiquadFilter();
         subFilter.type = 'highpass';
-        subFilter.frequency.value = 25;
-        subFilter.Q.value = 0.7;
+        subFilter.frequency.value = 22;
+        subFilter.Q.value = 0.707;
         preMix.connect(subFilter);
+
+        // 1b. Headphone Deep Bass warmth contour (58Hz sub-shelf + 46Hz body + 220Hz mud trim)
+        const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
+        const subShelf = ctx.createBiquadFilter();
+        subShelf.type = 'lowshelf';
+        subShelf.frequency.value = 58;
+        subShelf.Q.value = 0.707;
+        subShelf.gain.value = deepCurve.subShelfDb;
+        subShelfFilterRef.current = subShelf;
+
+        const subBody = ctx.createBiquadFilter();
+        subBody.type = 'peaking';
+        subBody.frequency.value = 46;
+        subBody.Q.value = 1.05;
+        subBody.gain.value = deepCurve.subBodyDb;
+        subBodyFilterRef.current = subBody;
+
+        const mudTrim = ctx.createBiquadFilter();
+        mudTrim.type = 'peaking';
+        mudTrim.frequency.value = 220;
+        mudTrim.Q.value = 1.25;
+        mudTrim.gain.value = deepCurve.mudCutDb;
+        mudTrimFilterRef.current = mudTrim;
+
+        subFilter.connect(subShelf);
+        subShelf.connect(subBody);
+        subBody.connect(mudTrim);
 
         // 2. 10-band SoundAlive EQ
         const filters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
@@ -402,7 +441,7 @@ export function PlayerModal({
           return filter;
         });
 
-        let chainNode: AudioNode = subFilter;
+        let chainNode: AudioNode = mudTrim;
         for (const f of filters) {
           chainNode.connect(f);
           chainNode = f;
@@ -445,29 +484,29 @@ export function PlayerModal({
         wideDelayRef.current = wideDelay;
         wideWetGainRef.current = wideWet;
 
-        // 5. Samsung Smart Volume / Anti-Clipping Mastering Compressor
-        const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = soundAlive.smartLimiter ? -4 : 0;
-        compressor.knee.value = soundAlive.smartLimiter ? 8 : 0;
-        compressor.ratio.value = soundAlive.smartLimiter ? 6 : 1;
-        compressor.attack.value = 0.004;
-        compressor.release.value = 0.18;
-        compressorRef.current = compressor;
-
-        dryGain.connect(compressor);
-        hallWet.connect(compressor);
-        wideWet.connect(compressor);
-
-        // 6. Master Gain (0-200% boost) + Live Spectrum Analyser
+        // 5. Master Perceptual Gain (0-100% perceptual dB taper, 101-200% +12dB boost)
         const gain = ctx.createGain();
-        const targetGain = isMuted ? 0 : volumePercent / 100;
+        const targetGain = computePerceptualGain(volumePercent, isMuted);
         if (soundAlive.crossfadeSec > 0 && targetGain > 0) {
-          gain.gain.setValueAtTime(0.02, ctx.currentTime);
+          gain.gain.setValueAtTime(Math.min(0.015, targetGain * 0.1), ctx.currentTime);
           gain.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + soundAlive.crossfadeSec);
         } else {
           gain.gain.value = targetGain;
         }
         gainNodeRef.current = gain;
+
+        dryGain.connect(gain);
+        hallWet.connect(gain);
+        wideWet.connect(gain);
+
+        // 6. Samsung Smart Volume / Anti-Clipping Limiter AFTER Master Gain so boost never clips
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = soundAlive.smartLimiter ? -2 : 0;
+        compressor.knee.value = soundAlive.smartLimiter ? 12 : 0;
+        compressor.ratio.value = soundAlive.smartLimiter ? 6 : 1;
+        compressor.attack.value = 0.002;
+        compressor.release.value = 0.14;
+        compressorRef.current = compressor;
 
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 128;
@@ -475,8 +514,8 @@ export function PlayerModal({
         analyserRef.current = analyser;
         analyserBinsRef.current = new Uint8Array(analyser.frequencyBinCount);
 
-        compressor.connect(gain);
-        gain.connect(analyser);
+        gain.connect(compressor);
+        compressor.connect(analyser);
         analyser.connect(ctx.destination);
       }
 
@@ -495,18 +534,21 @@ export function PlayerModal({
     }
   };
 
-  // Sync volume & mute to both video & external dubbed audio track
+  // Sync perceptual volume & mute to both Web Audio gain and fallback HTML media elements
   useEffect(() => {
     const gain = gainNodeRef.current;
     const ctx = audioCtxRef.current;
     if (gain && ctx) {
-      const target = isMuted ? 0 : volumePercent / 100;
-      gain.gain.setTargetAtTime(target, ctx.currentTime, 0.03);
+      const target = computePerceptualGain(volumePercent, isMuted);
+      // Cancel any active startup fade-in ramp so volume % changes respond immediately
+      gain.gain.cancelScheduledValues(ctx.currentTime);
+      gain.gain.setTargetAtTime(target, ctx.currentTime, 0.025);
     }
+    const mediaVol = computePerceptualMediaVolume(volumePercent, isMuted);
     if (videoRef.current) {
       videoRef.current.muted = isMuted || usingExternalAudioFile;
       if (!mediaSourceConnectedRef.current) {
-        videoRef.current.volume = Math.min(1, volumePercent / 100);
+        videoRef.current.volume = mediaVol;
       } else {
         videoRef.current.volume = 1;
       }
@@ -514,7 +556,7 @@ export function PlayerModal({
     if (externalAudioRef.current) {
       externalAudioRef.current.muted = isMuted;
       if (!extAudioSourceConnectedRef.current) {
-        externalAudioRef.current.volume = Math.min(1, volumePercent / 100);
+        externalAudioRef.current.volume = mediaVol;
       } else {
         externalAudioRef.current.volume = 1;
       }
@@ -523,6 +565,16 @@ export function PlayerModal({
 
   // Sync Samsung Music SoundAlive DSP parameters live
   useEffect(() => {
+    const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
+    if (subShelfFilterRef.current) {
+      subShelfFilterRef.current.gain.value = deepCurve.subShelfDb;
+    }
+    if (subBodyFilterRef.current) {
+      subBodyFilterRef.current.gain.value = deepCurve.subBodyDb;
+    }
+    if (mudTrimFilterRef.current) {
+      mudTrimFilterRef.current.gain.value = deepCurve.mudCutDb;
+    }
     filtersRef.current.forEach((filter, idx) => {
       filter.gain.value = effectiveEqGains[idx] ?? 0;
     });
@@ -544,11 +596,18 @@ export function PlayerModal({
       );
     }
     if (compressorRef.current) {
-      compressorRef.current.threshold.value = soundAlive.smartLimiter ? -4 : 0;
-      compressorRef.current.knee.value = soundAlive.smartLimiter ? 8 : 0;
+      compressorRef.current.threshold.value = soundAlive.smartLimiter ? -2 : 0;
+      compressorRef.current.knee.value = soundAlive.smartLimiter ? 12 : 0;
       compressorRef.current.ratio.value = soundAlive.smartLimiter ? 6 : 1;
     }
-  }, [effectiveEqGains, soundAlive.tubeWarmth, soundAlive.concertHall, soundAlive.stereoWidth, soundAlive.smartLimiter]);
+  }, [
+    effectiveEqGains,
+    soundAlive.deepBass,
+    soundAlive.tubeWarmth,
+    soundAlive.concertHall,
+    soundAlive.stereoWidth,
+    soundAlive.smartLimiter,
+  ]);
 
   // Sync playback rate
   useEffect(() => {
@@ -890,11 +949,10 @@ export function PlayerModal({
     let lastTs = performance.now();
 
     const img = new Image();
-    if (item.thumbnailUrl) {
-      img.src = item.thumbnailUrl;
-    }
+    let disposed = false;
 
     const renderFrame = (now: number) => {
+      if (disposed) return;
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
 
@@ -926,7 +984,7 @@ export function PlayerModal({
       }
 
       const canvas = canvasRef.current;
-      if (canvas) {
+      if (canvas && !minimized) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
@@ -935,7 +993,7 @@ export function PlayerModal({
           ctx.fillRect(0, 0, w, h);
 
           if (img.complete && img.naturalWidth > 0) {
-            const t = now * 0.00035;
+            const t = isPlaying ? now * 0.00035 : 0;
             const scale = aspectMode === 'crop' ? 1.18 : 1.06 + Math.sin(t) * 0.03;
             const drawW = w * scale;
             const drawH = h * scale;
@@ -977,7 +1035,7 @@ export function PlayerModal({
                 const binIdx = Math.min(bins.length - 1, Math.floor((i / barCount) * bins.length * 0.72));
                 amp = Math.max(0.12, (bins[binIdx] / 255) * 1.15) * eqBoost;
               } else {
-                const phase = now * 0.004 * (isPlaying ? playbackSpeed : 0.2) + i * 0.42;
+                const phase = (isPlaying ? now * 0.004 * playbackSpeed : 0.8) + i * 0.42;
                 amp =
                   (0.2 + 0.55 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
               }
@@ -1000,11 +1058,29 @@ export function PlayerModal({
         }
       }
 
-      rafId = requestAnimationFrame(renderFrame);
+      if (isPlaying && !minimized) {
+        rafId = requestAnimationFrame(renderFrame);
+      }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
-    return () => cancelAnimationFrame(rafId);
+    if (item.thumbnailUrl) {
+      img.onload = () => {
+        if (!disposed && (!isPlaying || minimized)) {
+          renderFrame(performance.now());
+        }
+      };
+      img.src = item.thumbnailUrl;
+    }
+
+    if (isPlaying && !minimized) {
+      rafId = requestAnimationFrame(renderFrame);
+    } else {
+      renderFrame(performance.now());
+    }
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(rafId);
+    };
   }, [
     isRealMediaElement,
     isPlaying,
@@ -1216,6 +1292,10 @@ export function PlayerModal({
       const barPct = computeBrightnessBarPercent(nextB);
       showTempHud('Brightness', `${Math.round(nextB * 100)}%`, 'left', barPct);
     } else if (drag.mode === 'volume') {
+      if (isRealMediaElement) {
+        ensureAudioGraph();
+        audioCtxRef.current?.resume().catch(() => {});
+      }
       const nextVol = computeVolumeFromDrag(drag.startVolume, dy, rect.height, decoderMode);
       setVolumePercent(nextVol);
       if (nextVol > 0 && isMuted) setIsMuted(false);
@@ -1879,7 +1959,7 @@ export function PlayerModal({
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-9.25rem)] sm:w-96"
+            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-11.5rem)] sm:w-96"
           >
             {activeDrawer === 'subtitles' && (
               <div className="space-y-4">
@@ -2113,9 +2193,9 @@ export function PlayerModal({
 
                 {/* Volume & 200% Boost Slider + Smart Limiter */}
                 <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex items-center justify-between text-xs gap-2">
                     <label htmlFor="volume-boost-range" className="font-medium text-slate-200">
-                      Master Gain ({decoderMode === 'HW' ? 'Max 100%' : 'Boost up to 200%'})
+                      Volume ({volumePercent}% · {decoderMode === 'HW' ? '100% Max' : '200% Boost'})
                     </label>
                     <button
                       type="button"
@@ -2124,7 +2204,7 @@ export function PlayerModal({
                       onClick={() =>
                         setSoundAlive((prev) => ({ ...prev, smartLimiter: !prev.smartLimiter }))
                       }
-                      className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                      className={`shrink-0 rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
                         soundAlive.smartLimiter
                           ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
                           : 'bg-slate-800 text-slate-400 border border-white/10'
@@ -2140,6 +2220,10 @@ export function PlayerModal({
                     max={decoderMode === 'HW' ? 100 : 200}
                     value={volumePercent}
                     onChange={(e) => {
+                      if (isRealMediaElement) {
+                        ensureAudioGraph();
+                        audioCtxRef.current?.resume().catch(() => {});
+                      }
                       const val = Number(e.target.value);
                       setVolumePercent(val);
                       if (val > 0 && isMuted) setIsMuted(false);
@@ -2150,7 +2234,7 @@ export function PlayerModal({
 
                 {/* Samsung Music SoundAlive Acoustic Engine */}
                 <div className="rounded-xl border border-emerald-400/25 bg-[#0D0F14] p-3 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-display text-xs font-bold uppercase tracking-wider text-emerald-300">
                       Samsung SoundAlive Studio
                     </span>
@@ -2201,6 +2285,54 @@ export function PlayerModal({
                         );
                       })}
                     </svg>
+                  </div>
+
+                  {/* Dedicated Headphone Light Deep Sub-Bass Control */}
+                  <div className="rounded-lg border border-cyan-400/20 bg-white/[0.03] px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-cyan-200">
+                        <Headphones className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                        Headphone Deep Bass
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] text-cyan-300 tabular-nums">
+                          {soundAlive.deepBass}%
+                        </span>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-label="Toggle Headphone Deep Bass"
+                          aria-checked={soundAlive.deepBass > 0}
+                          onClick={() =>
+                            setSoundAlive((prev) => ({
+                              ...prev,
+                              deepBass: prev.deepBass > 0 ? 0 : 32,
+                            }))
+                          }
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                            soundAlive.deepBass > 0
+                              ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-400/40'
+                              : 'bg-slate-800 text-slate-400 border border-white/10'
+                          }`}
+                        >
+                          {soundAlive.deepBass > 0 ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Headphone Deep Bass level"
+                      min={0}
+                      max={100}
+                      value={soundAlive.deepBass}
+                      onChange={(e) =>
+                        setSoundAlive((prev) => ({
+                          ...prev,
+                          deepBass: Number(e.target.value),
+                        }))
+                      }
+                      className="w-full accent-cyan-400"
+                    />
                   </div>
 
                   {/* SoundAlive Acoustic Dials */}
@@ -2801,13 +2933,25 @@ export function PlayerModal({
                     type="button"
                     onClick={() => setIsMuted((prev) => !prev)}
                     aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                    className="inline-flex min-h-[38px] min-w-[34px] sm:min-h-[40px] sm:min-w-[38px] items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                    className="inline-flex min-h-[38px] sm:min-h-[40px] items-center gap-1 rounded-lg px-1.5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
                   >
                     {isMuted ? (
                       <VolumeX className="h-4 w-4 text-rose-400" aria-hidden="true" />
                     ) : (
-                      <Volume2 className="h-4 w-4" aria-hidden="true" />
+                      <Volume2 className={`h-4 w-4 ${volumePercent > 100 ? 'text-amber-400' : ''}`} aria-hidden="true" />
                     )}
+                    <span
+                      data-testid="player-volume-readout"
+                      className={`font-mono text-[11px] tabular-nums ${
+                        isMuted
+                          ? 'text-rose-400'
+                          : volumePercent > 100
+                            ? 'text-amber-300'
+                            : 'text-slate-300'
+                      }`}
+                    >
+                      {isMuted ? '0%' : `${volumePercent}%`}
+                    </span>
                   </button>
                   <span className="hidden lg:inline-flex items-center gap-1 pl-1 font-mono text-[11px] text-slate-400 tabular-nums">
                     <Sun className="h-3.5 w-3.5" aria-hidden="true" />
