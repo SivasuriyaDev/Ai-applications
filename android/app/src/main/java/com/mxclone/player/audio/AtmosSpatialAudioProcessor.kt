@@ -14,7 +14,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 data class AtmosConfig(
     val enabled: Boolean = true,
@@ -370,7 +369,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
                 // Parallel Virtual Bass from sub-bass mono sum (gives real punch on speakers)
                 val vbSignal = if (vbMix > 0.001f) {
                     val subMono = vbLp.process((cleanL + cleanR) * 0.5f)
-                    val shaped = (tanh(subMono * vbDrive) + 0.28f * subMono * subMono).coerceIn(-1f, 1f)
+                    val shaped = (fastTanh(subMono * vbDrive) + 0.28f * subMono * subMono).coerceIn(-1f, 1f)
                     vbBp.process(shaped) * vbMix
                 } else {
                     0f
@@ -434,7 +433,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
                 val clean = hpfL.process(raw)
                 val vbSignal = if (vbMix > 0.001f) {
                     val subMono = vbLp.process(clean)
-                    val shaped = (tanh(subMono * vbDrive) + 0.28f * subMono * subMono).coerceIn(-1f, 1f)
+                    val shaped = (fastTanh(subMono * vbDrive) + 0.28f * subMono * subMono).coerceIn(-1f, 1f)
                     vbBp.process(shaped) * vbMix
                 } else {
                     0f
@@ -457,11 +456,18 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         outBuffer.flip()
     }
 
+    private inline fun fastTanh(x: Float): Float {
+        if (x >= 3f) return 1f
+        if (x <= -3f) return -1f
+        val x2 = x * x
+        return x * (27f + x2) / (27f + 9f * x2)
+    }
+
     private fun softLimit(sample: Float): Float {
         val absVal = abs(sample)
         if (absVal <= 0.78f) return sample
         val sign = if (sample >= 0f) 1f else -1f
         val excess = absVal - 0.78f
-        return sign * (0.78f + 0.20f * tanh(excess * 4.5f))
+        return sign * (0.78f + 0.20f * fastTanh(excess * 4.5f))
     }
 }

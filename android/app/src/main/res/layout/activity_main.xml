@@ -665,67 +665,6 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- Inbuilt Spotify Web Player Container (controls anchored at bottom of WebView) -->
-        <LinearLayout
-            android:id="@+id/spotifyContainer"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:orientation="vertical"
-            android:paddingHorizontal="14dp"
-            android:visibility="gone">
-
-            <WebView
-                android:id="@+id/spotifyWebView"
-                android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:layout_marginTop="8dp"
-                android:background="@drawable/bg_card_rounded"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingHorizontal="14dp">
-
-                <TextView
-                    android:id="@+id/tvSpotifyStatus"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Spotify Web · Mobile Player"
-                    android:textColor="@color/mx_emerald"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <ImageButton
-                    android:id="@+id/btnSpotifyHome"
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
-                    android:background="@drawable/bg_icon_btn"
-                    android:contentDescription="Spotify Home"
-                    android:padding="7dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_music"
-                    app:tint="@color/mx_emerald" />
-
-                <ImageButton
-                    android:id="@+id/btnSpotifyReload"
-                    android:layout_width="34dp"
-                    android:layout_height="34dp"
-                    android:layout_marginStart="6dp"
-                    android:background="@drawable/bg_icon_btn"
-                    android:contentDescription="Reload Spotify"
-                    android:padding="7dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_refresh"
-                    app:tint="@color/mx_text_primary" />
-            </LinearLayout>
-        </LinearLayout>
-
         <!-- Floating Round Quick-Resume Play Button for Last Played Media -->
         <ImageButton
             android:id="@+id/fabLastResume"
@@ -972,53 +911,6 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Bottom Music Switcher: Spotify Web vs Local Audio (Never at top) -->
-        <LinearLayout
-            android:id="@+id/musicSubBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_glass_dock"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="4dp"
-            android:visibility="gone">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnMusicSpotify"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="Spotify Web"
-                android:textColor="@color/mx_ink_dark"
-                android:textSize="12sp"
-                app:backgroundTint="@color/mx_emerald"
-                app:cornerRadius="14dp"
-                app:icon="@drawable/ic_music"
-                app:iconSize="16dp"
-                app:iconTint="@color/mx_ink_dark" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnMusicLocal"
-                style="@style/Widget.Material3.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="Local Audio"
-                android:textColor="@color/mx_text_primary"
-                android:textSize="12sp"
-                app:backgroundTint="@android:color/transparent"
-                app:cornerRadius="14dp"
-                app:icon="@drawable/ic_audiotrack"
-                app:iconSize="16dp"
-                app:iconTint="@color/mx_text_primary" />
-        </LinearLayout>
-
         <!-- Bottom Unlocked Private Vault Action Bar (Single compact row above dock) -->
         <HorizontalScrollView
             android:id="@+id/vaultUnlockedBar"
@@ -1241,7 +1133,7 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- Expandable Bottom Add / Import Drawer (Scan, Open File, Stream URL, Downloader) -->
+        <!-- Expandable Bottom Add / Import Drawer (Scan, Open File, Stream URL) -->
         <LinearLayout
             android:id="@+id/drawerAdd"
             android:layout_width="match_parent"
@@ -1287,41 +1179,19 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <LinearLayout
+            <TextView
+                android:id="@+id/btnStreamUrl"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
+                android:layout_height="42dp"
                 android:layout_marginTop="8dp"
-                android:orientation="horizontal">
-
-                <TextView
-                    android:id="@+id/btnStreamUrl"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_icon_btn"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="@string/action_open_stream"
-                    android:textColor="@color/mx_amber"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/btnDownloader"
-                    android:layout_width="0dp"
-                    android:layout_height="42dp"
-                    android:layout_weight="1"
-                    android:background="@drawable/bg_icon_btn"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Downloader"
-                    android:textColor="@color/mx_cyan"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:background="@drawable/bg_icon_btn"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="@string/action_open_stream"
+                android:textColor="@color/mx_amber"
+                android:textSize="12sp"
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- Floating Colorful Glass Bottom Navigation & Quick Action Dock -->
@@ -1357,12 +1227,6 @@
                     android:layout_height="wrap_content"
                     android:icon="@drawable/ic_folder"
                     android:text="@string/tab_folders" />
-
-                <com.google.android.material.tabs.TabItem
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:icon="@drawable/ic_video"
-                    android:text="@string/tab_videos" />
 
                 <com.google.android.material.tabs.TabItem
                     android:layout_width="wrap_content"

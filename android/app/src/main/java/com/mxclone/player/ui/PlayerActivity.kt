@@ -110,6 +110,7 @@ class PlayerActivity : AppCompatActivity() {
     private var currentAspectIndex: Int = 0
     private var isLocked: Boolean = false
     private var controlsVisible: Boolean = true
+    private var moreControlsExpanded: Boolean = false
 
     private var pointAMs: Long? = null
     private var pointBMs: Long? = null
@@ -117,6 +118,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var isSeekingByUser = false
+    private var lastSyncedDurationMs: Long = -1L
+    private var lastPositionSec: Long = -1L
+    private var lastDurationSec: Long = -1L
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -154,10 +158,21 @@ class PlayerActivity : AppCompatActivity() {
                 val dur = ctrl.duration
 
                 if (!isSeekingByUser) {
-                    binding.seekBar.max = dur.toInt().coerceAtLeast(1)
+                    if (lastSyncedDurationMs != dur) {
+                        lastSyncedDurationMs = dur
+                        binding.seekBar.max = dur.toInt().coerceAtLeast(1)
+                    }
                     binding.seekBar.progress = pos.toInt().coerceAtLeast(0)
-                    binding.tvPosition.text = MediaFormatter.formatDuration(pos)
-                    binding.tvDuration.text = MediaFormatter.formatDuration(dur)
+                    val posSec = pos / 1000L
+                    if (posSec != lastPositionSec) {
+                        lastPositionSec = posSec
+                        binding.tvPosition.text = MediaFormatter.formatDuration(pos)
+                    }
+                    val durSec = dur / 1000L
+                    if (durSec != lastDurationSec) {
+                        lastDurationSec = durSec
+                        binding.tvDuration.text = MediaFormatter.formatDuration(dur)
+                    }
                 }
 
                 val a = pointAMs
@@ -195,6 +210,9 @@ class PlayerActivity : AppCompatActivity() {
                     ?: (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
             }
             binding.tvVideoTitle.text = mediaTitle
+            lastSyncedDurationMs = -1L
+            lastPositionSec = -1L
+            lastDurationSec = -1L
             pointAMs = null
             pointBMs = null
             hasAutoRotatedForVideo = false
@@ -220,6 +238,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -749,10 +768,16 @@ class PlayerActivity : AppCompatActivity() {
             enterPipSafely()
         }
 
+        binding.btnMoreControls.setOnClickListener {
+            moreControlsExpanded = !moreControlsExpanded
+            updateMoreControlsUi()
+        }
+
         binding.btnLock.setOnClickListener {
             isLocked = true
+            moreControlsExpanded = false
+            updateMoreControlsUi()
             binding.topControls.visibility = View.GONE
-            binding.centerControls.visibility = View.GONE
             binding.bottomControls.visibility = View.GONE
             binding.btnUnlock.visibility = View.VISIBLE
             setImmersiveSystemBars(hidden = true)
@@ -763,7 +788,6 @@ class PlayerActivity : AppCompatActivity() {
             controlsVisible = true
             binding.btnUnlock.visibility = View.GONE
             binding.topControls.visibility = View.VISIBLE
-            binding.centerControls.visibility = View.VISIBLE
             binding.bottomControls.visibility = View.VISIBLE
             setImmersiveSystemBars(hidden = false)
         }
@@ -1199,9 +1223,12 @@ class PlayerActivity : AppCompatActivity() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 if (!isLocked) {
                     controlsVisible = !controlsVisible
+                    if (!controlsVisible) {
+                        moreControlsExpanded = false
+                        updateMoreControlsUi()
+                    }
                     val vis = if (controlsVisible) View.VISIBLE else View.GONE
                     binding.topControls.visibility = vis
-                    binding.centerControls.visibility = vis
                     binding.bottomControls.visibility = vis
                     setImmersiveSystemBars(hidden = !controlsVisible)
                 }
@@ -1405,6 +1432,16 @@ class PlayerActivity : AppCompatActivity() {
         )
     }
 
+    private fun updateMoreControlsUi() {
+        binding.expandableControlsTray.visibility =
+            if (moreControlsExpanded) View.VISIBLE else View.GONE
+        val tintColor = ContextCompat.getColor(
+            this,
+            if (moreControlsExpanded) R.color.mx_amber else R.color.mx_text_primary
+        )
+        ImageViewCompat.setImageTintList(binding.btnMoreControls, ColorStateList.valueOf(tintColor))
+    }
+
     private fun playNextTrack() {
         val ctrl = player ?: return
         if (ctrl.mediaItemCount <= 1) {
@@ -1471,8 +1508,9 @@ class PlayerActivity : AppCompatActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipMode = isInPictureInPictureMode
         if (isInPictureInPictureMode) {
+            moreControlsExpanded = false
+            updateMoreControlsUi()
             binding.topControls.visibility = View.GONE
-            binding.centerControls.visibility = View.GONE
             binding.bottomControls.visibility = View.GONE
             binding.btnUnlock.visibility = View.GONE
             binding.tvGestureHud.visibility = View.GONE
@@ -1484,7 +1522,6 @@ class PlayerActivity : AppCompatActivity() {
             } else {
                 val vis = if (controlsVisible) View.VISIBLE else View.GONE
                 binding.topControls.visibility = vis
-                binding.centerControls.visibility = vis
                 binding.bottomControls.visibility = vis
             }
         }

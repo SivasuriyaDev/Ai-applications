@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import {
   Check,
   CheckSquare,
-  Film,
+  Clapperboard,
+  Disc3,
   Folder,
   FolderOpen,
   FolderSearch,
@@ -13,7 +14,6 @@ import {
   ListMusic,
   Lock,
   LockOpen,
-  Music,
   Pencil,
   Plus,
   RefreshCw,
@@ -154,7 +154,7 @@ export function BottomDock({
     icon: React.FC<{ className?: string }>;
   }[] = [
     { id: 'folders', label: strings.navFolders, icon: FolderOpen },
-    { id: 'music', label: strings.navMusic, icon: Music },
+    { id: 'music', label: strings.navMusic, icon: Disc3 },
     {
       id: 'vault',
       label: strings.navVault,
@@ -327,7 +327,7 @@ export function BottomDock({
                 onClick={onVaultOpenLibraryPicker}
                 className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-2.5 text-[11px] font-medium text-slate-100 transition-colors hover:bg-white/[0.12] whitespace-nowrap cursor-pointer sm:min-h-[36px] sm:px-3 sm:text-xs"
               >
-                <Film className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                <Clapperboard className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                 <span className="sm:hidden">Library</span>
                 <span className="hidden sm:inline">Add from Library</span>
               </button>

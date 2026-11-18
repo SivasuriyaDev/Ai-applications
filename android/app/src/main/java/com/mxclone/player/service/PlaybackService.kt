@@ -162,9 +162,15 @@ class PlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
+                val bufferSizeProvider = DefaultAudioSink.DefaultAudioTrackBufferSizeProvider.Builder()
+                    .setMinPcmBufferDurationUs(250_000)
+                    .setMaxPcmBufferDurationUs(750_000)
+                    .setPcmBufferMultiplicationFactor(4)
+                    .build()
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(atmosProcessor))
                     .build()
             }
@@ -176,16 +182,19 @@ class PlaybackService : MediaSessionService() {
             }
             setExtensionRendererMode(mode)
             setEnableDecoderFallback(true)
+            setAllowedVideoJoiningTimeMs(5_000L)
         }
 
         val bufferProfile = AppPreferences.getBufferProfile(this)
         val loadControl = if (bufferProfile == "fast") {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(4_000, 20_000, 500, 1_500)
+                .setBufferDurationsMs(6_000, 25_000, 500, 1_200)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+                .setBufferDurationsMs(20_000, 60_000, 1_200, 2_500)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }
 
@@ -231,6 +240,7 @@ class PlaybackService : MediaSessionService() {
             .setMediaSourceFactory(mergingAwareFactory)
             .build()
 
+        exo.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
         exo.setAudioAttributes(audioAttributes, true)
         exo.setHandleAudioBecomingNoisy(true)
         exo.setWakeMode(C.WAKE_MODE_LOCAL)

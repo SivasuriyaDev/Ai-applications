@@ -2,7 +2,6 @@ package com.mxclone.player.ui
 
 import android.Manifest
 import android.animation.ObjectAnimator
-import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.ContentUris
 import android.content.ContentValues
@@ -24,14 +23,6 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.util.Size
 import android.view.View
-import android.webkit.CookieManager
-import android.webkit.PermissionRequest
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -69,7 +60,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
 
 class MainActivity : AppCompatActivity() {
 
@@ -78,9 +68,7 @@ class MainActivity : AppCompatActivity() {
 
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
-    private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Videos, 2 = Music, 3 = Vault
-    private var musicSubMode: Int = 0 // 0 = Local Audio (folder-wise), 1 = Inbuilt Spotify Web
-    private var spotifyLoadedOnce: Boolean = false
+    private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Music, 2 = Vault
     private var selectedFolder: String? = null
     private var selectedMusicFolder: String? = null
     private var vaultUnlocked: Boolean = false
@@ -236,7 +224,7 @@ class MainActivity : AppCompatActivity() {
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayerWithContext(item) },
             onFolderClick = { bucket ->
-                if (currentTabIndex == 2 && musicSubMode == 0) {
+                if (currentTabIndex == 1) {
                     selectedMusicFolder = bucket.name
                 } else {
                     selectedFolder = bucket.name
@@ -322,11 +310,6 @@ class MainActivity : AppCompatActivity() {
         binding.btnOpenFile.setOnClickListener(openFileClick)
         binding.btnEmptyOpenFile.setOnClickListener(openFileClick)
 
-        binding.btnDownloader.setOnClickListener {
-            closeDrawers()
-            startActivity(Intent(this, DownloaderActivity::class.java))
-        }
-
         binding.btnSettings.setOnClickListener {
             closeDrawers()
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -352,7 +335,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnGrantPermission.setOnClickListener { requestFullStorageAccess() }
 
         binding.btnBackFolder.setOnClickListener {
-            if (currentTabIndex == 2 && musicSubMode == 0) {
+            if (currentTabIndex == 1) {
                 selectedMusicFolder = null
             } else {
                 selectedFolder = null
@@ -361,7 +344,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnEditFolder.setOnClickListener {
-            if (currentTabIndex == 2 && musicSubMode == 0) {
+            if (currentTabIndex == 1) {
                 val folderName = selectedMusicFolder ?: return@setOnClickListener
                 val items = allAudio.filter { !it.isPrivate && it.folderName == folderName }
                 val bucket = FolderBucket(
@@ -392,7 +375,7 @@ class MainActivity : AppCompatActivity() {
                 selectedFolder = null
                 selectedMusicFolder = null
                 closeDrawers()
-                if (currentTabIndex != 3) {
+                if (currentTabIndex != 2) {
                     vaultPinBuffer = ""
                     updatePinDots()
                 }
@@ -402,31 +385,13 @@ class MainActivity : AppCompatActivity() {
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
                 closeDrawers()
-                if (tab.position == 3 && !vaultUnlocked) {
+                if (tab.position == 2 && !vaultUnlocked) {
                     renderTab()
                 }
             }
         })
 
-        binding.btnMusicSpotify.setOnClickListener {
-            musicSubMode = 1
-            selectedMusicFolder = null
-            renderTab()
-        }
-        binding.btnMusicLocal.setOnClickListener {
-            musicSubMode = 0
-            selectedMusicFolder = null
-            renderTab()
-        }
-        binding.btnSpotifyHome.setOnClickListener {
-            binding.spotifyWebView.loadUrl("https://open.spotify.com")
-        }
-        binding.btnSpotifyReload.setOnClickListener {
-            binding.spotifyWebView.reload()
-        }
-
         setupVaultControls()
-        setupSpotifyWebView()
         setupMiniPlayerControls()
         updateSortButtonsUi()
         updateDrawerUi()
@@ -435,12 +400,10 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (activeDrawer != null) {
                     closeDrawers()
-                } else if (currentTabIndex == 2 && musicSubMode == 1 && binding.spotifyWebView.canGoBack()) {
-                    binding.spotifyWebView.goBack()
                 } else if (currentTabIndex == 0 && selectedFolder != null) {
                     selectedFolder = null
                     renderTab()
-                } else if (currentTabIndex == 2 && musicSubMode == 0 && selectedMusicFolder != null) {
+                } else if (currentTabIndex == 1 && selectedMusicFolder != null) {
                     selectedMusicFolder = null
                     renderTab()
                 } else {
@@ -546,77 +509,6 @@ class MainActivity : AppCompatActivity() {
             "name" -> items.sortedBy { it.title.lowercase() }
             "size" -> items.sortedByDescending { it.sizeBytes }
             else -> items.sortedByDescending { it.dateAddedSec }
-        }
-    }
-
-    @SuppressLint("SetJavaScriptEnabled")
-    private fun setupSpotifyWebView() {
-        val blockedHosts = setOf(
-            "doubleclick.net",
-            "googlesyndication.com",
-            "google-analytics.com",
-            "googletagmanager.com",
-            "scorecardresearch.com",
-            "pubmatic.com",
-            "adnxs.com",
-            "criteo.com"
-        )
-        val wv = binding.spotifyWebView
-        wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
-            mediaPlaybackRequiresUserGesture = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
-            textZoom = 100
-            layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            userAgentString =
-                "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.6478.122 Mobile Safari/537.36"
-        }
-        CookieManager.getInstance().apply {
-            setAcceptCookie(true)
-            setAcceptThirdPartyCookies(wv, true)
-        }
-        wv.webChromeClient = object : WebChromeClient() {
-            override fun onPermissionRequest(request: PermissionRequest) {
-                val protectedMedia = request.resources.filter {
-                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
-                }.toTypedArray()
-                if (protectedMedia.isNotEmpty()) {
-                    request.grant(protectedMedia)
-                } else {
-                    request.deny()
-                }
-            }
-        }
-        wv.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): WebResourceResponse? {
-                val host = request?.url?.host?.lowercase() ?: ""
-                if (blockedHosts.any { host == it || host.endsWith(".$it") }) {
-                    return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                }
-                return super.shouldInterceptRequest(view, request)
-            }
-
-            override fun shouldOverrideUrlLoading(
-                view: WebView?,
-                request: WebResourceRequest?
-            ): Boolean {
-                val url = request?.url?.toString() ?: return false
-                return !(url.startsWith("https://") || url.startsWith("http://"))
-            }
-
-            @Deprecated("Required for API 23 WebView fallback")
-            @Suppress("DEPRECATION")
-            override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                val safeUrl = url ?: return false
-                return !(safeUrl.startsWith("https://") || safeUrl.startsWith("http://"))
-            }
         }
     }
 
@@ -794,10 +686,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStorageBanner() {
-        val showSpotify = currentTabIndex == 2 && musicSubMode == 1
-        val isLockedVault = currentTabIndex == 3 && !vaultUnlocked
+        val isLockedVault = currentTabIndex == 2 && !vaultUnlocked
         binding.bannerFullStorage.visibility =
-            if (!showSpotify && !isLockedVault && !MediaScanner.hasFullAllFilesAccess()) {
+            if (!isLockedVault && !MediaScanner.hasFullAllFilesAccess()) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -884,7 +775,6 @@ class MainActivity : AppCompatActivity() {
     private fun updateDockTabColors() {
         val tabColors = intArrayOf(
             ContextCompat.getColor(this, R.color.mx_amber),
-            ContextCompat.getColor(this, R.color.mx_cyan),
             ContextCompat.getColor(this, R.color.mx_emerald),
             ContextCompat.getColor(this, R.color.mx_rose)
         )
@@ -895,7 +785,7 @@ class MainActivity : AppCompatActivity() {
         binding.tabLayout.setSelectedTabIndicatorColor(activeColor)
         binding.tabLayout.setTabTextColors(mutedColor, activeColor)
 
-        val vaultTab = binding.tabLayout.getTabAt(3)
+        val vaultTab = binding.tabLayout.getTabAt(2)
         vaultTab?.setIcon(if (vaultUnlocked) R.drawable.ic_lock_open else R.drawable.ic_lock)
 
         for (idx in 0 until binding.tabLayout.tabCount) {
@@ -910,40 +800,16 @@ class MainActivity : AppCompatActivity() {
     private fun renderTab() {
         updateDockTabColors()
         val isVideoFolderInside = currentTabIndex == 0 && selectedFolder != null
-        val isMusicFolderInside = currentTabIndex == 2 && musicSubMode == 0 && selectedMusicFolder != null
+        val isMusicFolderInside = currentTabIndex == 1 && selectedMusicFolder != null
         val isFolderInside = isVideoFolderInside || isMusicFolderInside
         binding.folderBreadcrumbBar.visibility = if (isFolderInside) View.VISIBLE else View.GONE
         binding.tvCurrentFolder.text = if (isMusicFolderInside) selectedMusicFolder ?: "" else selectedFolder ?: ""
 
-        val isMusicTab = currentTabIndex == 2
-        binding.musicSubBar.visibility = if (isMusicTab) View.VISIBLE else View.GONE
-
-        if (isMusicTab) {
-            val activeEmerald = ContextCompat.getColor(this, R.color.mx_emerald)
-            val activeAmber = ContextCompat.getColor(this, R.color.mx_primary)
-            val activeInk = ContextCompat.getColor(this, R.color.mx_ink_dark)
-            val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
-            val inactiveBg = Color.TRANSPARENT
-
-            binding.btnMusicSpotify.backgroundTintList =
-                ColorStateList.valueOf(if (musicSubMode == 1) activeEmerald else inactiveBg)
-            binding.btnMusicSpotify.setTextColor(if (musicSubMode == 1) activeInk else primaryText)
-            binding.btnMusicSpotify.iconTint =
-                ColorStateList.valueOf(if (musicSubMode == 1) activeInk else primaryText)
-
-            binding.btnMusicLocal.backgroundTintList =
-                ColorStateList.valueOf(if (musicSubMode == 0) activeAmber else inactiveBg)
-            binding.btnMusicLocal.setTextColor(if (musicSubMode == 0) activeInk else primaryText)
-            binding.btnMusicLocal.iconTint =
-                ColorStateList.valueOf(if (musicSubMode == 0) activeInk else primaryText)
-        }
-
-        val showSpotify = isMusicTab && musicSubMode == 1
-        val isLockedVault = currentTabIndex == 3 && !vaultUnlocked
-        binding.spotifyContainer.visibility = if (showSpotify) View.VISIBLE else View.GONE
+        val isMusicTab = currentTabIndex == 1
+        val isLockedVault = currentTabIndex == 2 && !vaultUnlocked
         binding.vaultLockContainer.visibility = if (isLockedVault) View.VISIBLE else View.GONE
         binding.vaultUnlockedBar.visibility =
-            if (currentTabIndex == 3 && vaultUnlocked) View.VISIBLE else View.GONE
+            if (currentTabIndex == 2 && vaultUnlocked) View.VISIBLE else View.GONE
 
         if (isLockedVault) {
             binding.btnResetVaultPin.visibility =
@@ -959,27 +825,9 @@ class MainActivity : AppCompatActivity() {
                     binding.tvSectionTitle.text = "Auto-Detected Folders"
                 }
             }
-            1 -> binding.tvSectionTitle.text = "All Videos"
-            2 -> binding.tvSectionTitle.text = when {
-                musicSubMode == 1 -> "Spotify Web"
-                selectedMusicFolder != null -> selectedMusicFolder
-                else -> "Music Folders"
-            }
-            3 -> binding.tvSectionTitle.text =
+            1 -> binding.tvSectionTitle.text = selectedMusicFolder ?: "Music Folders"
+            2 -> binding.tvSectionTitle.text =
                 if (vaultUnlocked) "Private Vault" else "Vault Locked"
-        }
-
-        if (showSpotify) {
-            binding.tvSectionCount.text = "Web Stream"
-            binding.bannerFullStorage.visibility = View.GONE
-            binding.libraryColumn.visibility = View.GONE
-            binding.emptyContainer.visibility = View.GONE
-            if (!spotifyLoadedOnce) {
-                spotifyLoadedOnce = true
-                binding.spotifyWebView.loadUrl("https://open.spotify.com")
-            }
-            updateLastResumeFab()
-            return
         }
 
         if (isLockedVault) {
@@ -999,7 +847,7 @@ class MainActivity : AppCompatActivity() {
 
         val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
         val favCount = publicItems.count { AppPreferences.isFavorite(this, it.uri.toString()) }
-        val showFilterChips = currentTabIndex != 3 && publicItems.isNotEmpty()
+        val showFilterChips = currentTabIndex != 2 && publicItems.isNotEmpty()
         binding.quickFilterStrip.visibility = if (showFilterChips) View.VISIBLE else View.GONE
         binding.chipFilterAll.text = "All (${publicItems.size})"
         binding.chipFilterFavorites.text = "★ Favorites ($favCount)"
@@ -1027,7 +875,7 @@ class MainActivity : AppCompatActivity() {
         updateLastResumeFab()
 
         // Update Music Hide Unwanted Audio Bar
-        val showMusicFilters = isMusicTab && musicSubMode == 0
+        val showMusicFilters = isMusicTab
         val publicAudio = allAudio.filter { !it.isPrivate }
         val hiddenAudioCount = publicAudio.count {
             AppPreferences.isAudioHidden(this, it.uri.toString(), it.title, it.folderName, it.durationMs)
@@ -1078,11 +926,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             1 -> {
-                val items = sortMediaList(allVideos.filter { !it.isPrivate && matchesSearch(it) })
-                binding.tvSectionCount.text = "${items.size} ${if (items.size == 1) "video" else "videos"}"
-                items.map { LibraryRow.MediaRow(it) }
-            }
-            2 -> {
                 val filteredAudio = publicAudio.filter { item ->
                     val isHidden = AppPreferences.isAudioHidden(
                         this,
@@ -1118,7 +961,7 @@ class MainActivity : AppCompatActivity() {
                     items.map { LibraryRow.MediaRow(it) }
                 }
             }
-            3 -> {
+            2 -> {
                 val vaultItems = sortMediaList(
                     (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }
                 )
@@ -1134,11 +977,11 @@ class MainActivity : AppCompatActivity() {
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
         binding.recyclerMedia.visibility = if (isEmpty) View.GONE else View.VISIBLE
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
-        binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 3) View.VISIBLE else View.GONE
-        binding.btnEmptyOpenFile.visibility = if (currentTabIndex == 3) View.GONE else View.VISIBLE
+        binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 2) View.VISIBLE else View.GONE
+        binding.btnEmptyOpenFile.visibility = if (currentTabIndex == 2) View.GONE else View.VISIBLE
         binding.tvEmptyMessage.text = when {
-            currentTabIndex == 3 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or open the 3-dot menu on any file to move it to Vault."
-            currentTabIndex == 2 && hiddenAudioCount > 0 && !showHiddenMusic -> "$hiddenAudioCount audio file(s) are currently hidden.\nTap \"Hidden ($hiddenAudioCount)\" above to inspect or restore them."
+            currentTabIndex == 2 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or open the 3-dot menu on any file to move it to Vault."
+            currentTabIndex == 1 && hiddenAudioCount > 0 && !showHiddenMusic -> "$hiddenAudioCount audio file(s) are currently hidden.\nTap \"Hidden ($hiddenAudioCount)\" above to inspect or restore them."
             missingPermission -> getString(R.string.empty_media)
             else -> "No media files found in this view.\nTap \"+ Scan Folders\" in the bottom dock or pick a file."
         }
@@ -1513,7 +1356,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showFolderMoreDialog(bucket: FolderBucket) {
-        val isMusicFolder = currentTabIndex == 2 && musicSubMode == 0
+        val isMusicFolder = currentTabIndex == 1
         val labels = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
 
@@ -1598,10 +1441,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLastResumeFab() {
-        val showSpotify = currentTabIndex == 2 && musicSubMode == 1
-        val isVaultTab = currentTabIndex == 3
+        val isVaultTab = currentTabIndex == 2
         val miniVisible = binding.miniPlayerBar.visibility == View.VISIBLE
-        val target = if (!showSpotify && !isVaultTab && !miniVisible) findLastResumeItem() else null
+        val target = if (!isVaultTab && !miniVisible) findLastResumeItem() else null
         if (target == null) {
             binding.fabLastResume.visibility = View.GONE
             binding.fabLastResume.setOnClickListener(null)
@@ -1674,7 +1516,7 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this, "Folder name cannot be empty", Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
-                val sourcePool = if (currentTabIndex == 2) allAudio else allVideos
+                val sourcePool = if (currentTabIndex == 1) allAudio else allVideos
                 val items = sourcePool.filter { !it.isPrivate && it.folderName == bucket.name }
                 items.forEach { MediaScanner.setCustomFolder(this, it.uri, newName) }
                 if (selectedFolder == bucket.name) {
@@ -1691,7 +1533,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun confirmDeleteFolder(bucket: FolderBucket) {
-        val sourcePool = if (currentTabIndex == 2) allAudio else allVideos
+        val sourcePool = if (currentTabIndex == 1) allAudio else allVideos
         val folderItems = sourcePool.filter { !it.isPrivate && it.folderName == bucket.name }
         if (folderItems.isEmpty()) return
 
@@ -1854,8 +1696,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         disconnectMiniController()
-        binding.spotifyWebView.stopLoading()
-        binding.spotifyWebView.destroy()
         super.onDestroy()
     }
 }

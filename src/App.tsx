@@ -4,15 +4,15 @@ import {
   Bookmark,
   Check,
   ChevronRight,
+  Clapperboard,
+  Disc3,
   Eye,
   EyeOff,
-  Film,
   Folder,
   FolderSearch,
   ListMusic,
   Lock,
   MoreVertical,
-  Music,
   Pencil,
   Play,
   Star,
@@ -1454,8 +1454,10 @@ export default function App() {
                             className="absolute inset-0 h-full w-full object-cover opacity-80 transition-transform duration-300 group-hover:scale-[1.03]"
                           />
                         ) : (
-                          <div className="absolute inset-0 flex items-center justify-center bg-[#121621]">
-                            <Film className="h-10 w-10 text-amber-400" aria-hidden="true" />
+                          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#171E2E] to-[#0B0D13]">
+                            <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/14 text-amber-300 shadow-lg">
+                              <Clapperboard className="h-7 w-7" aria-hidden="true" />
+                            </span>
                           </div>
                         )}
                         <div className="absolute inset-0 bg-gradient-to-t from-[#08090D] via-[#08090D]/55 to-transparent" />
@@ -1582,8 +1584,8 @@ export default function App() {
                                     className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                                   />
                                 ) : (
-                                  <div className="flex h-full w-full items-center justify-center">
-                                    <Film className="h-5 w-5 text-amber-400" aria-hidden="true" />
+                                  <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#161D2C] to-[#0A0C12]">
+                                    <Clapperboard className="h-5 w-5 text-amber-300" aria-hidden="true" />
                                   </div>
                                 )}
                                 <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-white/15">
@@ -1713,13 +1715,13 @@ export default function App() {
                             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-300 tabular-nums">
                               {folder.videoCount > 0 && (
                                 <span className="inline-flex items-center gap-1">
-                                  <Film className="h-3 w-3 text-amber-400" aria-hidden="true" />
+                                  <Clapperboard className="h-3 w-3 text-amber-400" aria-hidden="true" />
                                   {folder.videoCount}
                                 </span>
                               )}
                               {folder.audioCount > 0 && (
                                 <span className="inline-flex items-center gap-1">
-                                  <Music className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+                                  <Disc3 className="h-3 w-3 text-emerald-400" aria-hidden="true" />
                                   {folder.audioCount}
                                 </span>
                               )}
@@ -1901,8 +1903,8 @@ export default function App() {
 
                 {visibleMusic.length === 0 ? (
                   <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
-                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/12 text-emerald-300">
-                      <Music className="h-7 w-7" aria-hidden="true" />
+                    <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/20 to-cyan-500/10 text-emerald-300 shadow-lg">
+                      <Disc3 className="h-7 w-7" aria-hidden="true" />
                     </div>
                     <h2 className="mt-4 font-display text-lg font-bold text-white">
                       {showHiddenMusic
@@ -1990,8 +1992,8 @@ export default function App() {
                             }}
                             className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                           >
-                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-emerald-500/12 text-emerald-300">
-                              <Music className="h-6 w-6" aria-hidden="true" />
+                            <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/18 to-cyan-500/8 text-emerald-300 shadow-inner">
+                              <Disc3 className="h-6 w-6" aria-hidden="true" />
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-emerald-300">
@@ -2196,7 +2198,7 @@ export default function App() {
                       onClick={() => setShowVaultLibraryPicker(true)}
                       className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
                     >
-                      <Film className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                      <Clapperboard className="h-4 w-4 text-amber-300" aria-hidden="true" />
                       Add from Library
                     </button>
                   </div>

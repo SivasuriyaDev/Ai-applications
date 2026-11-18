@@ -54,10 +54,10 @@ const ANDROID_FILES = [
   'android/app/build.gradle.kts',
   'android/app/src/main/java/com/mxclone/player/ui/MainActivity.kt',
   'android/app/src/main/java/com/mxclone/player/ui/PlayerActivity.kt',
-  'android/app/src/main/java/com/mxclone/player/ui/DownloaderActivity.kt',
+  'android/app/src/main/java/com/mxclone/player/service/PlaybackService.kt',
+  'android/app/src/main/java/com/mxclone/player/audio/AtmosSpatialAudioProcessor.kt',
   'android/app/src/main/java/com/mxclone/player/data/MediaScanner.kt',
   'android/app/src/main/java/com/mxclone/player/data/AppPreferences.kt',
-  'android/app/src/main/java/com/mxclone/player/data/VideoDownloader.kt',
 ];
 
 export function ApkBuildPanel() {
@@ -125,7 +125,7 @@ export function ApkBuildPanel() {
               03. Install Release APK
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Grab signed APKs from workflow artifacts with Media3 Transformer downloader, Scene Bookmarks, Favorites, and Color Profiles.
+              Grab signed APKs from workflow artifacts with Dolby Atmos Spatial DSP, Scene Bookmarks, Favorites, and Color Profiles.
             </p>
           </div>
         </div>

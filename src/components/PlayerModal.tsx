@@ -8,6 +8,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Disc3,
   FastForward,
   Headphones,
   Heart,
@@ -17,7 +18,6 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
-  Music,
   Pause,
   PictureInPicture2,
   Play,
@@ -222,6 +222,7 @@ export function PlayerModal({
   const currentTimeRef = useRef<number>(initialResume);
   const pendingResumeSeekRef = useRef<number | null>(initialResume > 0 ? initialResume : null);
   const lastUiSyncRef = useRef<number>(0);
+  const lastSyncedVideoSecRef = useRef<number>(-1);
   const lastSavedProgressAtRef = useRef<number>(0);
   const [durationSec, setDurationSec] = useState(Math.max(1, item.durationSec));
   const durationRef = useRef<number>(Math.max(1, item.durationSec));
@@ -1000,14 +1001,24 @@ export function PlayerModal({
       const t = videoEl.currentTime;
       demoTimeRef.current = t;
       currentTimeRef.current = t;
-      setCurrentTimeSec(t);
 
       const jumpTo = evaluateAbRepeat(t, pointARef.current, pointBRef.current);
       if (jumpTo !== null) {
         videoEl.currentTime = jumpTo;
+        lastSyncedVideoSecRef.current = jumpTo;
+        setCurrentTimeSec(jumpTo);
+        return;
       }
 
       const now = performance.now();
+      const crossedSecond = Math.floor(t) !== Math.floor(lastSyncedVideoSecRef.current);
+      const needsSubtitleTick = now - lastUiSyncRef.current >= 220;
+      if (crossedSecond || needsSubtitleTick) {
+        lastSyncedVideoSecRef.current = t;
+        lastUiSyncRef.current = now;
+        setCurrentTimeSec(t);
+      }
+
       if (now - lastSavedProgressAtRef.current >= 2000) {
         lastSavedProgressAtRef.current = now;
         onProgressUpdateRef.current?.(item.id, t, durationRef.current);
@@ -1816,10 +1827,15 @@ export function PlayerModal({
         >
           <div
             data-testid={!minimized ? 'player-media-transform' : undefined}
-            className="relative flex h-full w-full items-center justify-center transition-transform duration-150"
+            className={`relative flex h-full w-full transform-gpu items-center justify-center ${
+              videoZoom !== 1 || rotationDeg !== 0 ? 'transition-transform duration-150' : ''
+            }`}
             style={{
-              filter: `brightness(${brightness})`,
-              transform: `scale(${videoZoom})${rotationDeg !== 0 ? ` rotate(${rotationDeg}deg)` : ''}`,
+              filter: brightness !== 1 ? `brightness(${brightness})` : undefined,
+              transform:
+                videoZoom !== 1 || rotationDeg !== 0
+                  ? `scale(${videoZoom})${rotationDeg !== 0 ? ` rotate(${rotationDeg}deg)` : ''}`
+                  : undefined,
             }}
           >
             {item.kind === 'audio' ? (
@@ -1828,7 +1844,7 @@ export function PlayerModal({
                   ref={canvasRef}
                   width={1280}
                   height={720}
-                  className={`h-full w-full will-change-transform ${videoObjectClass}`}
+                  className={`h-full w-full transform-gpu will-change-transform ${videoObjectClass}`}
                 />
                 {isRealMediaElement && (
                   <video
@@ -1848,14 +1864,14 @@ export function PlayerModal({
                 playsInline
                 preload="auto"
                 crossOrigin="anonymous"
-                className={`h-full w-full will-change-transform ${videoObjectClass}`}
+                className={`h-full w-full transform-gpu will-change-transform ${videoObjectClass}`}
               />
             ) : (
               <canvas
                 ref={canvasRef}
                 width={1280}
                 height={720}
-                className={`h-full w-full will-change-transform ${videoObjectClass}`}
+                className={`h-full w-full transform-gpu will-change-transform ${videoObjectClass}`}
               />
             )}
           </div>
@@ -1875,8 +1891,9 @@ export function PlayerModal({
                     className="h-24 w-24 rounded-2xl border border-white/15 object-cover shadow-lg sm:h-28 sm:w-28"
                   />
                 ) : (
-                  <div className="flex h-20 w-20 items-center justify-center rounded-2xl border border-emerald-400/30 bg-emerald-500/15 text-emerald-300 shadow-lg sm:h-24 sm:w-24">
-                    <Music className="h-10 w-10" aria-hidden="true" />
+                  <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/20 to-cyan-500/10 text-emerald-300 shadow-lg sm:h-24 sm:w-24">
+                    <span className="absolute inset-2 rounded-xl border border-emerald-300/20" />
+                    <Disc3 className="h-10 w-10" aria-hidden="true" />
                   </div>
                 )}
 
@@ -1950,8 +1967,12 @@ export function PlayerModal({
             }}
             onPointerDown={(e) => e.stopPropagation()}
             aria-label="Reset video zoom"
-            className={`absolute right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-black/75 px-3 py-1.5 font-mono text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-md hover:bg-amber-500 hover:text-slate-950 cursor-pointer ${
-              controlsVisible ? 'bottom-44 sm:bottom-28' : 'bottom-6'
+            className={`absolute right-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-amber-400/50 bg-black/80 px-3 py-1.5 font-mono text-xs font-semibold text-amber-300 shadow-lg hover:bg-amber-500 hover:text-slate-950 cursor-pointer ${
+              controlsVisible
+                ? moreControlsOpen
+                  ? 'bottom-[425px] sm:bottom-[268px]'
+                  : 'bottom-44 sm:bottom-44'
+                : 'bottom-6'
             }`}
           >
             <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1963,12 +1984,16 @@ export function PlayerModal({
         {activeCue && (
           <div
             data-testid="active-subtitle"
-            className={`pointer-events-none absolute inset-x-3 flex justify-center sm:inset-x-6 ${
-              controlsVisible ? 'bottom-44 sm:bottom-28' : 'bottom-8'
+            className={`pointer-events-none absolute inset-x-3 z-20 flex justify-center sm:inset-x-6 ${
+              controlsVisible
+                ? moreControlsOpen
+                  ? 'bottom-[425px] sm:bottom-[268px]'
+                  : 'bottom-44 sm:bottom-44'
+                : 'bottom-8'
             }`}
           >
             <p
-              className={`max-w-3xl whitespace-pre-line rounded-lg bg-black/75 px-4 py-1.5 text-center font-medium leading-snug shadow-lg ${subtitleTextSizeClass} ${subtitleColorClass}`}
+              className={`max-w-3xl whitespace-pre-line rounded-lg bg-black/80 px-4 py-1.5 text-center font-medium leading-snug shadow-lg ${subtitleTextSizeClass} ${subtitleColorClass}`}
             >
               {activeCue.text}
             </p>
@@ -3240,10 +3265,10 @@ export function PlayerModal({
               </span>
             </div>
 
-            {/* 2. Primary Transport Controls Directly Below Song Timeline: Shuffle, Prev, Play/Pause, Next, Like, Repeat */}
+            {/* 2. Primary Transport Controls Directly Below Song Timeline */}
             <div
               data-testid="player-primary-controls"
-              className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-2 sm:mt-3 sm:gap-4"
+              className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-3 sm:mt-3 sm:gap-4"
             >
               {onToggleShuffle && (
                 <button
@@ -3255,7 +3280,7 @@ export function PlayerModal({
                   aria-label="Toggle shuffle"
                   aria-pressed={shuffleEnabled}
                   title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
-                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer ${
+                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
                     shuffleEnabled
                       ? 'bg-emerald-500/20 text-emerald-300'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -3271,7 +3296,7 @@ export function PlayerModal({
                   onClick={() => onPrevTrack(currentTimeSec)}
                   aria-label="Previous track"
                   title="Previous track"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
                 >
                   <SkipBack className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -3296,7 +3321,7 @@ export function PlayerModal({
                   onClick={() => onNextTrack(currentTimeSec, false)}
                   aria-label="Next track"
                   title="Next track"
-                  className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
+                  className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
                 >
                   <SkipForward className="h-5 w-5" aria-hidden="true" />
                 </button>
@@ -3312,7 +3337,7 @@ export function PlayerModal({
                   aria-label={item.isFavorite ? 'Remove from favorites' : 'Like track'}
                   aria-pressed={Boolean(item.isFavorite)}
                   title={item.isFavorite ? 'Liked' : 'Like'}
-                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer ${
+                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
                     item.isFavorite
                       ? 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -3336,7 +3361,7 @@ export function PlayerModal({
                   }}
                   aria-label={`Repeat mode: ${repeatMode}`}
                   title={`Repeat: ${repeatMode.toUpperCase()}`}
-                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer ${
+                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
                     repeatMode !== 'off'
                       ? 'bg-amber-500/20 text-amber-300'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
@@ -3400,7 +3425,7 @@ export function PlayerModal({
                   type="button"
                   onClick={handleFullscreen}
                   aria-label="Toggle fullscreen"
-                  className="inline-flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-white/[0.06] text-slate-200 hover:bg-white/15 cursor-pointer"
+                  className="hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-white/[0.06] text-slate-200 hover:bg-white/15 cursor-pointer sm:inline-flex"
                 >
                   <Maximize2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -3428,13 +3453,90 @@ export function PlayerModal({
               </button>
             </div>
 
-            {/* 4. Separate Expandable Tray for Non-Essential / Secondary Controls */}
+            {/* 4. Separate Expandable Tray for Non-Essential / Overflow Controls */}
             {moreControlsOpen && (
               <div
                 id="player-extra-controls"
                 data-testid="player-extra-controls"
-                className="mx-auto mt-2.5 flex max-w-2xl flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-white/15 bg-[#0D111A]/95 p-2.5 shadow-xl backdrop-blur-xl"
+                className="mx-auto mt-2.5 flex max-h-[42vh] max-w-2xl flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-2xl border border-white/15 bg-[#0D111A]/95 p-2.5 shadow-xl sm:max-h-none sm:overflow-visible"
               >
+                {onToggleShuffle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleShuffle();
+                      showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
+                    }}
+                    aria-label="Shuffle playlist"
+                    aria-pressed={shuffleEnabled}
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                      shuffleEnabled
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Shuffle</span>
+                  </button>
+                )}
+
+                {onCycleRepeat && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextMode =
+                        repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
+                      onCycleRepeat();
+                      showTempHud('Repeat', nextMode);
+                    }}
+                    aria-label="Repeat playlist mode"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                      repeatMode !== 'off'
+                        ? 'bg-amber-500/20 text-amber-300'
+                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    {repeatMode === 'one' ? (
+                      <Repeat1 className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{repeatMode === 'off' ? 'Repeat' : repeatMode === 'all' ? 'All' : 'One'}</span>
+                  </button>
+                )}
+
+                {onToggleFavorite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onToggleFavorite(item.id);
+                      showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
+                    }}
+                    aria-label="Favorite track"
+                    aria-pressed={Boolean(item.isFavorite)}
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                      item.isFavorite
+                        ? 'bg-rose-500/20 text-rose-300'
+                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <Heart
+                      className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-current' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{item.isFavorite ? 'Liked' : 'Like'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleFullscreen}
+                  aria-label="Fullscreen mode"
+                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer sm:hidden"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Full</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -3727,9 +3829,9 @@ export function PlayerModal({
               onClick={() => onMinimizeChange?.(false)}
               className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 text-left cursor-pointer"
             >
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 sm:h-11 sm:w-11">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-400/25 bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-300 sm:h-11 sm:w-11">
                 {item.kind === 'audio' ? (
-                  <Music className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                  <Disc3 className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 ) : (
                   <Headphones className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 )}

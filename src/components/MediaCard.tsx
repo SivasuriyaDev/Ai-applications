@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  Clapperboard,
+  Disc3,
   Eye,
   EyeOff,
-  Film,
   ListPlus,
   Lock,
   LockOpen,
   MoreVertical,
-  Music,
   Pencil,
   Play,
   Star,
@@ -359,11 +359,15 @@ export function MediaCard({
                 className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center bg-[#121621]">
+              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#161D2C] to-[#0B0D13]">
                 {isAudio ? (
-                  <Music className="h-5 w-5 text-emerald-400" aria-hidden="true" />
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-500/12 text-emerald-300 shadow-inner">
+                    <Disc3 className="h-5 w-5" aria-hidden="true" />
+                  </span>
                 ) : (
-                  <Film className="h-5 w-5 text-amber-400" aria-hidden="true" />
+                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/12 text-amber-300 shadow-inner">
+                    <Clapperboard className="h-5 w-5" aria-hidden="true" />
+                  </span>
                 )}
               </div>
             )}
@@ -461,11 +465,15 @@ export function MediaCard({
               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#161B26] to-[#0B0D13]">
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#171E2E] via-[#101420] to-[#090B10]">
               {isAudio ? (
-                <Music className="h-8 w-8 text-emerald-400" aria-hidden="true" />
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/14 text-emerald-300 shadow-lg shadow-emerald-950/50">
+                  <Disc3 className="h-6 w-6" aria-hidden="true" />
+                </span>
               ) : (
-                <Film className="h-8 w-8 text-amber-400" aria-hidden="true" />
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/14 text-amber-300 shadow-lg shadow-amber-950/50">
+                  <Clapperboard className="h-6 w-6" aria-hidden="true" />
+                </span>
               )}
               <span className="font-mono text-[11px] font-medium text-slate-300">
                 {item.codec}
