@@ -174,6 +174,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
     private var pendingConfig = AtmosConfig()
     private var appliedConfig: AtmosConfig? = null
     private var configuredRate = 48000f
+    private var configuredChannels = 2
 
     // Per-channel biquads
     private val hpfL = Biquad()
@@ -234,6 +235,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
             throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
         }
         configuredRate = max(8000f, inputAudioFormat.sampleRate.toFloat())
+        configuredChannels = inputAudioFormat.channelCount
         recomputeCoefficients(pendingConfig, configuredRate)
         return inputAudioFormat
     }
@@ -350,7 +352,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         }
 
         val outBuffer = replaceOutputBuffer(remaining)
-        val channels = inputAudioFormat.channelCount
+        val channels = configuredChannels
 
         if (!latest.isActive() && !smartLimiterEnabled) {
             outBuffer.put(inputBuffer)
@@ -456,7 +458,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         outBuffer.flip()
     }
 
-    private inline fun fastTanh(x: Float): Float {
+    private fun fastTanh(x: Float): Float {
         if (x >= 3f) return 1f
         if (x <= -3f) return -1f
         val x2 = x * x

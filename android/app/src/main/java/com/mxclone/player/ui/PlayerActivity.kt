@@ -891,11 +891,11 @@ class PlayerActivity : AppCompatActivity() {
             Bundle.EMPTY
         )
         future.addListener({
-            val res = try {
+            val res = (try {
                 future.get().extras
             } catch (_: Exception) {
-                Bundle.EMPTY
-            }
+                null
+            }) ?: Bundle.EMPTY
 
             var atmosEnabled = res.getBoolean(PlaybackService.ARG_ATMOS_ENABLED, AppPreferences.isAtmosEnabled(this))
             var atmosOutput = res.getString(PlaybackService.ARG_ATMOS_OUTPUT) ?: AppPreferences.getAtmosOutput(this)

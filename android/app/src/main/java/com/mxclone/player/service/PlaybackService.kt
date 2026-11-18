@@ -21,6 +21,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -28,6 +29,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
@@ -162,7 +164,7 @@ class PlaybackService : MediaSessionService() {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                val bufferSizeProvider = DefaultAudioSink.DefaultAudioTrackBufferSizeProvider.Builder()
+                val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
                     .setMinPcmBufferDurationUs(250_000)
                     .setMaxPcmBufferDurationUs(750_000)
                     .setPcmBufferMultiplicationFactor(4)
@@ -171,7 +173,7 @@ class PlaybackService : MediaSessionService() {
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setAudioProcessors(arrayOf(atmosProcessor))
+                    .setAudioProcessors(arrayOf<AudioProcessor>(atmosProcessor))
                     .build()
             }
         }.apply {
