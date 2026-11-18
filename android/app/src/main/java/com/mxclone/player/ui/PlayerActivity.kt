@@ -1,13 +1,14 @@
 package com.mxclone.player.ui
 
+import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
-import android.media.audiofx.Equalizer
-import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,9 +23,7 @@ import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
-import java.util.Locale
-import kotlin.math.roundToInt
-import kotlin.random.Random
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -35,28 +34,28 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
+import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.databinding.ActivityPlayerBinding
 import com.mxclone.player.model.MediaFormatter
+import com.mxclone.player.service.PlaybackService
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 class PlayerActivity : AppCompatActivity() {
@@ -69,15 +68,13 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST_TITLES = "extra_playlist_titles"
         const val EXTRA_PLAYLIST_IS_AUDIO = "extra_playlist_is_audio"
         const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
+        const val EXTRA_RESUME_ACTIVE_SESSION = "extra_resume_active_session"
     }
 
     private lateinit var binding: ActivityPlayerBinding
-    private var player: ExoPlayer? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var player: MediaController? = null
     private lateinit var audioManager: AudioManager
-    private lateinit var mediaSourceFactory: DefaultMediaSourceFactory
-
-    private var equalizer: Equalizer? = null
-    private var loudnessEnhancer: LoudnessEnhancer? = null
 
     private var mediaUri: Uri? = null
     private var mediaTitle: String = "MX Studio Player"
@@ -86,7 +83,8 @@ class PlayerActivity : AppCompatActivity() {
     private var playlistTitles: List<String> = emptyList()
     private var playlistIsAudio: List<Boolean> = emptyList()
     private var currentTrackIndex: Int = 0
-    private val playHistoryIndices = ArrayDeque<Int>()
+    private var resumeActiveSession: Boolean = false
+    private var exitingViaBack: Boolean = false
 
     private var shuffleEnabled: Boolean = false
     private var repeatMode: String = "off" // "off" | "all" | "one"
@@ -114,6 +112,10 @@ class PlayerActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var isSeekingByUser = false
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
     private val subtitlePickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -140,10 +142,10 @@ class PlayerActivity : AppCompatActivity() {
 
     private val progressRunnable = object : Runnable {
         override fun run() {
-            val exo = player
-            if (exo != null && exo.duration > 0) {
-                val pos = exo.currentPosition
-                val dur = exo.duration
+            val ctrl = player
+            if (ctrl != null && ctrl.duration > 0) {
+                val pos = ctrl.currentPosition
+                val dur = ctrl.duration
 
                 if (!isSeekingByUser) {
                     binding.seekBar.max = dur.toInt().coerceAtLeast(1)
@@ -155,10 +157,58 @@ class PlayerActivity : AppCompatActivity() {
                 val a = pointAMs
                 val b = pointBMs
                 if (a != null && b != null && b > a && pos >= b) {
-                    exo.seekTo(a)
+                    ctrl.seekTo(a)
                 }
             }
             handler.postDelayed(this, 250L)
+        }
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            binding.btnPlayPause.setImageResource(
+                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            )
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val ctrl = player ?: return
+            val idx = ctrl.currentMediaItemIndex
+            if (idx in playlistUris.indices) {
+                currentTrackIndex = idx
+                mediaUri = playlistUris[idx]
+                mediaTitle = playlistTitles.getOrElse(idx) { mediaUri?.lastPathSegment ?: "Track" }
+                currentIsAudio = playlistIsAudio.getOrElse(idx) { currentIsAudio }
+            } else if (mediaItem != null) {
+                mediaUri = mediaItem.localConfiguration?.uri
+                mediaTitle = mediaItem.mediaMetadata.title?.toString()
+                    ?: mediaUri?.lastPathSegment
+                    ?: "Media Playback"
+                currentIsAudio = mediaItem.mediaMetadata.extras
+                    ?.getBoolean(PlaybackService.EXTRA_IS_AUDIO, false)
+                    ?: (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
+            }
+            binding.tvVideoTitle.text = mediaTitle
+            pointAMs = null
+            pointBMs = null
+            hasAutoRotatedForVideo = false
+            applyZoomScale(1.0f, showFeedback = false)
+            updateQueueAndModeButtonsUi()
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0 &&
+                !hasAutoRotatedForVideo && !userOverrodeOrientation
+            ) {
+                hasAutoRotatedForVideo = true
+                if (videoSize.width >= videoSize.height) {
+                    isLandscapeLocked = true
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                } else {
+                    isLandscapeLocked = false
+                    requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                }
+            }
         }
     }
 
@@ -188,10 +238,33 @@ class PlayerActivity : AppCompatActivity() {
         updateQueueAndModeButtonsUi()
         applyZoomScale(1.0f, showFeedback = false)
         setupTouchGestures()
-        initPlayer()
+        ensureNotificationPermissionIfNeeded()
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                exitToLibrary()
+            }
+        })
+
+        connectToPlaybackService()
+    }
+
+    private fun ensureNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            (currentIsAudio || videoBgPlayEnabled) &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     private fun loadIntentTrackAndQueue(sourceIntent: Intent) {
+        resumeActiveSession = sourceIntent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false)
+        if (resumeActiveSession && sourceIntent.getStringExtra(EXTRA_MEDIA_URI) == null && sourceIntent.data == null) {
+            return
+        }
+
         val rawUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
         val rawTitle = sourceIntent.getStringExtra(EXTRA_TITLE)
             ?: rawUri?.lastPathSegment
@@ -228,8 +301,191 @@ class PlayerActivity : AppCompatActivity() {
             playlistIsAudio = if (rawUri != null) listOf(rawIsAudio) else emptyList()
             currentTrackIndex = 0
         }
-        playHistoryIndices.clear()
         binding.tvVideoTitle.text = mediaTitle
+    }
+
+    private fun connectToPlaybackService() {
+        val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        val future = MediaController.Builder(this, sessionToken).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            val ctrl = try {
+                future.get()
+            } catch (_: Exception) {
+                null
+            }
+            if (ctrl == null) {
+                Toast.makeText(this, "Unable to start media playback service", Toast.LENGTH_SHORT).show()
+                finish()
+                return@addListener
+            }
+            onControllerReady(ctrl)
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun onControllerReady(ctrl: MediaController) {
+        player = ctrl
+        binding.playerView.player = ctrl
+        ctrl.addListener(playerListener)
+
+        if (resumeActiveSession && ctrl.mediaItemCount > 0) {
+            syncStateFromActiveController(ctrl)
+            handler.post(progressRunnable)
+            return
+        }
+
+        if (mediaUri == null) {
+            if (ctrl.mediaItemCount > 0) {
+                syncStateFromActiveController(ctrl)
+                handler.post(progressRunnable)
+            } else {
+                Toast.makeText(this, "No media source provided", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+            return
+        }
+
+        loadQueueIntoController(ctrl)
+        handler.post(progressRunnable)
+    }
+
+    private fun syncStateFromActiveController(ctrl: MediaController) {
+        val count = ctrl.mediaItemCount
+        if (count > 0) {
+            val uris = mutableListOf<Uri>()
+            val titles = mutableListOf<String>()
+            val audioFlags = mutableListOf<Boolean>()
+            for (i in 0 until count) {
+                val mi = ctrl.getMediaItemAt(i)
+                val uri = mi.localConfiguration?.uri ?: continue
+                uris += uri
+                titles += (mi.mediaMetadata.title?.toString() ?: uri.lastPathSegment ?: "Track")
+                audioFlags += (mi.mediaMetadata.extras?.getBoolean(PlaybackService.EXTRA_IS_AUDIO, false)
+                    ?: (mi.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC))
+            }
+            if (uris.isNotEmpty()) {
+                playlistUris = uris
+                playlistTitles = titles
+                playlistIsAudio = audioFlags
+                currentTrackIndex = ctrl.currentMediaItemIndex.coerceIn(0, uris.lastIndex)
+                mediaUri = uris[currentTrackIndex]
+                mediaTitle = titles[currentTrackIndex]
+                currentIsAudio = audioFlags[currentTrackIndex]
+            }
+        }
+        binding.tvVideoTitle.text = mediaTitle
+        binding.btnPlayPause.setImageResource(
+            if (ctrl.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        )
+        currentSpeed = ctrl.playbackParameters.speed
+        binding.btnSpeed.text = "${currentSpeed}x"
+        shuffleEnabled = ctrl.shuffleModeEnabled
+        repeatMode = when (ctrl.repeatMode) {
+            Player.REPEAT_MODE_ALL -> "all"
+            Player.REPEAT_MODE_ONE -> "one"
+            else -> "off"
+        }
+        updateQueueAndModeButtonsUi()
+    }
+
+    private fun buildMediaItem(
+        uri: Uri,
+        title: String,
+        isAudio: Boolean,
+        subUri: Uri? = null,
+        extAudio: Uri? = null
+    ): MediaItem {
+        val extras = Bundle().apply {
+            putBoolean(PlaybackService.EXTRA_IS_AUDIO, isAudio)
+            if (extAudio != null) {
+                putString(PlaybackService.EXTRA_EXTERNAL_AUDIO_URI, extAudio.toString())
+            }
+        }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(if (isAudio) "MX Studio Music" else "MX Studio Video")
+            .setAlbumTitle("MX Studio")
+            .setMediaType(
+                if (isAudio) MediaMetadata.MEDIA_TYPE_MUSIC else MediaMetadata.MEDIA_TYPE_VIDEO
+            )
+            .setIsPlayable(true)
+            .setExtras(extras)
+            .build()
+
+        val builder = MediaItem.Builder()
+            .setMediaId(uri.toString())
+            .setUri(uri)
+            .setMediaMetadata(metadata)
+
+        subUri?.let { sub ->
+            val subMime = when {
+                sub.toString().endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
+                sub.toString().endsWith(".ass", true) || sub.toString().endsWith(".ssa", true) ->
+                    MimeTypes.TEXT_SSA
+                else -> MimeTypes.APPLICATION_SUBRIP
+            }
+            val subConfig = MediaItem.SubtitleConfiguration.Builder(sub)
+                .setMimeType(subMime)
+                .setLanguage("en")
+                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                .build()
+            builder.setSubtitleConfigurations(listOf(subConfig))
+        }
+        return builder.build()
+    }
+
+    private fun loadQueueIntoController(ctrl: MediaController) {
+        val uris = if (playlistUris.isNotEmpty()) playlistUris else listOfNotNull(mediaUri)
+        if (uris.isEmpty()) return
+
+        val safeIndex = currentTrackIndex.coerceIn(0, uris.lastIndex)
+        val items = uris.mapIndexed { idx, uri ->
+            val title = playlistTitles.getOrElse(idx) { uri.lastPathSegment ?: "Track" }
+            val isAudio = playlistIsAudio.getOrElse(idx) { currentIsAudio }
+            buildMediaItem(
+                uri = uri,
+                title = title,
+                isAudio = isAudio,
+                subUri = if (idx == safeIndex) subtitleUri else null,
+                extAudio = if (idx == safeIndex) externalAudioUri else null
+            )
+        }
+
+        val activeUri = uris[safeIndex]
+        val activeIsAudio = playlistIsAudio.getOrElse(safeIndex) { currentIsAudio }
+        val resumePos = if (!activeIsAudio) {
+            AppPreferences.getClampedResumePosition(this, activeUri.toString())
+        } else {
+            0L
+        }
+
+        ctrl.shuffleModeEnabled = shuffleEnabled
+        ctrl.repeatMode = when (repeatMode) {
+            "all" -> Player.REPEAT_MODE_ALL
+            "one" -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+
+        ctrl.setMediaItems(items, safeIndex, resumePos)
+        ctrl.prepare()
+        ctrl.playWhenReady = true
+    }
+
+    private fun reloadMediaWithTracks() {
+        val ctrl = player ?: return
+        val uri = mediaUri ?: return
+        val resumePosition = ctrl.currentPosition.coerceAtLeast(0L)
+        val updatedItem = buildMediaItem(
+            uri = uri,
+            title = mediaTitle,
+            isAudio = currentIsAudio,
+            subUri = subtitleUri,
+            extAudio = externalAudioUri
+        )
+        val idx = ctrl.currentMediaItemIndex.takeIf { it in 0 until ctrl.mediaItemCount } ?: 0
+        ctrl.replaceMediaItem(idx, updatedItem)
+        ctrl.seekTo(idx, resumePosition)
+        ctrl.prepare()
     }
 
     private fun applySafeAreaInsetsForFullscreen() {
@@ -277,165 +533,44 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun initPlayer() {
-        if (mediaUri == null) {
-            Toast.makeText(this, "No media source provided", Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
-
-        // FFmpeg extension renderer enabled in HW+ and SW modes for AC3, EAC3, DTS, FLAC, ALAC, OPUS, WMA, APE, WAV
-        val renderersFactory = DefaultRenderersFactory(this).apply {
-            val mode = when (decoderMode) {
-                "SW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
-                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-            }
-            setExtensionRendererMode(mode)
-            setEnableDecoderFallback(true)
-        }
-
-        val bufferProfile = AppPreferences.getBufferProfile(this)
-        val loadControl = if (bufferProfile == "fast") {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(4_000, 20_000, 500, 1_500)
-                .build()
-        } else {
-            DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
-                .build()
-        }
-
-        val extractorsFactory = DefaultExtractorsFactory()
-            .setConstantBitrateSeekingEnabled(true)
-
-        mediaSourceFactory = DefaultMediaSourceFactory(this, extractorsFactory)
-
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-
-        val exo = ExoPlayer.Builder(this, renderersFactory)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .build()
-
-        exo.setAudioAttributes(audioAttributes, true)
-        exo.setHandleAudioBecomingNoisy(true)
-        exo.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-
-        val preferredAudioLang = AppPreferences.getPreferredAudioLanguage(this)
-        exo.trackSelectionParameters = exo.trackSelectionParameters
-            .buildUpon()
-            .setPreferredAudioLanguage(preferredAudioLang)
-            .build()
-
-        player = exo
-        binding.playerView.player = exo
-
-        exo.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY) {
-                    attachAudioEffects(exo.audioSessionId)
-                } else if (playbackState == Player.STATE_ENDED) {
-                    handleTrackCompleted()
-                }
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                binding.btnPlayPause.setImageResource(
-                    if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+    private fun exitToLibrary() {
+        val ctrl = player
+        mediaUri?.let { uri ->
+            if (ctrl != null) {
+                AppPreferences.saveResumePosition(
+                    this,
+                    uri.toString(),
+                    ctrl.currentPosition,
+                    ctrl.duration
                 )
             }
-
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0 &&
-                    !hasAutoRotatedForVideo && !userOverrodeOrientation
-                ) {
-                    hasAutoRotatedForVideo = true
-                    if (videoSize.width >= videoSize.height) {
-                        isLandscapeLocked = true
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    } else {
-                        isLandscapeLocked = false
-                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                    }
-                }
-            }
-        })
-
-        reloadMediaWithTracks()
-        exo.prepare()
-        exo.playWhenReady = true
-        handler.post(progressRunnable)
-    }
-
-    private fun reloadMediaWithTracks() {
-        val exo = player ?: return
-        val uri = mediaUri ?: return
-        val resumePosition = exo.currentPosition.coerceAtLeast(0L)
-
-        val builder = MediaItem.Builder().setUri(uri)
-        subtitleUri?.let { sub ->
-            val subMime = when {
-                sub.toString().endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
-                sub.toString().endsWith(".ass", true) || sub.toString().endsWith(".ssa", true) ->
-                    MimeTypes.TEXT_SSA
-                else -> MimeTypes.APPLICATION_SUBRIP
-            }
-            val subConfig = MediaItem.SubtitleConfiguration.Builder(sub)
-                .setMimeType(subMime)
-                .setLanguage("en")
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                .build()
-            builder.setSubtitleConfigurations(listOf(subConfig))
         }
-
-        val primarySource = mediaSourceFactory.createMediaSource(builder.build())
-        val extAudio = externalAudioUri
-        if (extAudio != null) {
-            val extSource = mediaSourceFactory.createMediaSource(MediaItem.fromUri(extAudio))
-            exo.setMediaSource(MergingMediaSource(primarySource, extSource), resumePosition)
-        } else {
-            exo.setMediaSource(primarySource, resumePosition)
+        val keepBg = (currentIsAudio || videoBgPlayEnabled) &&
+            (ctrl?.isPlaying == true || ctrl?.playWhenReady == true)
+        if (!keepBg) {
+            ctrl?.pause()
         }
-        exo.prepare()
-    }
-
-    private fun attachAudioEffects(sessionId: Int) {
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
-        try {
-            equalizer?.release()
-            equalizer = Equalizer(0, sessionId).apply { enabled = true }
-
-            loudnessEnhancer?.release()
-            loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
-                val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * 18
-                setTargetGain(gainMb)
-                enabled = currentBoostPercent > 100
-            }
-        } catch (_: Exception) {
-        }
+        exitingViaBack = true
+        finish()
     }
 
     private fun setupControls() {
-        binding.btnBack.setOnClickListener { finish() }
+        binding.btnBack.setOnClickListener { exitToLibrary() }
 
         binding.btnPlayPause.setOnClickListener {
-            val exo = player ?: return@setOnClickListener
-            if (exo.isPlaying) exo.pause() else exo.play()
+            val ctrl = player ?: return@setOnClickListener
+            if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
         }
 
         binding.btnRewind.setOnClickListener {
-            val exo = player ?: return@setOnClickListener
-            exo.seekTo((exo.currentPosition - seekStepMs).coerceAtLeast(0L))
+            val ctrl = player ?: return@setOnClickListener
+            ctrl.seekTo((ctrl.currentPosition - seekStepMs).coerceAtLeast(0L))
             showHud("-${seekStepMs / 1000}s")
         }
 
         binding.btnForward.setOnClickListener {
-            val exo = player ?: return@setOnClickListener
-            exo.seekTo((exo.currentPosition + seekStepMs).coerceAtMost(exo.duration.coerceAtLeast(0L)))
+            val ctrl = player ?: return@setOnClickListener
+            ctrl.seekTo((ctrl.currentPosition + seekStepMs).coerceAtMost(ctrl.duration.coerceAtLeast(0L)))
             showHud("+${seekStepMs / 1000}s")
         }
 
@@ -522,6 +657,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnShuffle.setOnClickListener {
             shuffleEnabled = !shuffleEnabled
             AppPreferences.setShuffleEnabled(this, shuffleEnabled)
+            player?.shuffleModeEnabled = shuffleEnabled
             updateQueueAndModeButtonsUi()
             showHud(if (shuffleEnabled) "Shuffle ON" else "Shuffle OFF")
         }
@@ -531,7 +667,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnNextTrack.setOnClickListener {
-            playNextTrack(autoAdvance = false)
+            playNextTrack()
         }
 
         binding.btnRepeatTrack.setOnClickListener {
@@ -541,6 +677,11 @@ class PlayerActivity : AppCompatActivity() {
                 else -> "off"
             }
             AppPreferences.setRepeatMode(this, repeatMode)
+            player?.repeatMode = when (repeatMode) {
+                "all" -> Player.REPEAT_MODE_ALL
+                "one" -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
             updateQueueAndModeButtonsUi()
             val label = when (repeatMode) {
                 "all" -> "Repeat All"
@@ -554,6 +695,7 @@ class PlayerActivity : AppCompatActivity() {
             videoBgPlayEnabled = !videoBgPlayEnabled
             AppPreferences.setVideoBgPlayEnabled(this, videoBgPlayEnabled)
             updateQueueAndModeButtonsUi()
+            ensureNotificationPermissionIfNeeded()
             showHud(
                 if (videoBgPlayEnabled) "BG Audio ON (Minimize keeps sound)"
                 else "PiP Mode ON (Minimize shows mini video)"
@@ -608,8 +750,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showAudioTrackDialog() {
-        val exo = player ?: return
-        val audioGroups = exo.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val ctrl = player ?: return
+        val audioGroups = ctrl.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
 
         val labels = mutableListOf<String>()
         val selections = mutableListOf<Pair<androidx.media3.common.TrackGroup, Int>>()
@@ -630,7 +772,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle("Audio Language & External File")
             .setItems(labels.toTypedArray()) { _, which ->
                 val (trackGroup, trackIdx) = selections[which]
-                exo.trackSelectionParameters = exo.trackSelectionParameters
+                ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
                     .buildUpon()
                     .setOverrideForType(TrackSelectionOverride(trackGroup, trackIdx))
                     .build()
@@ -644,34 +786,47 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showEqualizerDialog() {
-        val eq = equalizer
-        val presets = if (eq != null) {
-            (0 until eq.numberOfPresets).map { idx -> eq.getPresetName(idx.toShort()) }.toTypedArray()
-        } else {
-            arrayOf("Normal", "Bass Boost", "Cinema", "Vocal")
-        }
+        val ctrl = player ?: return
+        val future = ctrl.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_GET_EQ_PRESETS, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
+        future.addListener({
+            val res = try {
+                future.get().extras
+            } catch (_: Exception) {
+                Bundle.EMPTY
+            }
+            val presets = res.getStringArray(PlaybackService.RES_EQ_PRESETS)
+                ?: arrayOf("Normal", "Bass Boost", "Cinema", "Vocal")
+            currentBoostPercent = res.getInt(PlaybackService.RES_BOOST_PERCENT, currentBoostPercent)
 
-        AlertDialog.Builder(this)
-            .setTitle("Audio Equalizer & Boost")
-            .setItems(presets) { _, which ->
-                eq?.let {
-                    try {
-                        it.usePreset(which.toShort())
-                    } catch (_: Exception) {
-                    }
+            AlertDialog.Builder(this)
+                .setTitle("Audio Equalizer & Boost")
+                .setItems(presets) { _, which ->
+                    val args = Bundle().apply { putInt(PlaybackService.ARG_EQ_PRESET_INDEX, which) }
+                    ctrl.sendCustomCommand(
+                        SessionCommand(PlaybackService.ACTION_APPLY_EQ_PRESET, Bundle.EMPTY),
+                        args
+                    )
+                    Toast.makeText(this, "EQ Preset: ${presets[which]}", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(this, "EQ Preset: ${presets[which]}", Toast.LENGTH_SHORT).show()
-            }
-            .setNeutralButton("Toggle 150% Boost") { _, _ ->
-                currentBoostPercent = if (currentBoostPercent > 100) 100 else 150
-                loudnessEnhancer?.apply {
-                    setTargetGain(if (currentBoostPercent > 100) 900 else 0)
-                    enabled = currentBoostPercent > 100
+                .setNeutralButton("Toggle 150% Boost") { _, _ ->
+                    currentBoostPercent = if (currentBoostPercent > 100) 100 else 150
+                    sendBoostToService(currentBoostPercent)
+                    Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+                .setNegativeButton("Close", null)
+                .show()
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun sendBoostToService(boostPct: Int) {
+        val args = Bundle().apply { putInt(PlaybackService.ARG_BOOST_PERCENT, boostPct) }
+        player?.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_SET_BOOST, Bundle.EMPTY),
+            args
+        )
     }
 
     private enum class GestureAxis {
@@ -730,20 +885,20 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (isLocked) return true
-                val exo = player ?: return true
+                val ctrl = player ?: return true
                 val width = binding.playerRoot.width.coerceAtLeast(1)
                 when {
                     e.x < width * 0.35f -> {
-                        exo.seekTo((exo.currentPosition - seekStepMs).coerceAtLeast(0L))
+                        ctrl.seekTo((ctrl.currentPosition - seekStepMs).coerceAtLeast(0L))
                         showHud("-${seekStepMs / 1000}s")
                     }
                     e.x > width * 0.65f -> {
-                        exo.seekTo((exo.currentPosition + seekStepMs).coerceAtMost(exo.duration.coerceAtLeast(0L)))
+                        ctrl.seekTo((ctrl.currentPosition + seekStepMs).coerceAtMost(ctrl.duration.coerceAtLeast(0L)))
                         showHud("+${seekStepMs / 1000}s")
                     }
                     else -> {
-                        if (exo.isPlaying) exo.pause() else exo.play()
-                        showHud(if (exo.isPlaying) "Playing" else "Paused")
+                        if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+                        showHud(if (ctrl.isPlaying) "Playing" else "Paused")
                     }
                 }
                 return true
@@ -760,7 +915,7 @@ class PlayerActivity : AppCompatActivity() {
                 val height = binding.playerRoot.height.coerceAtLeast(1).toFloat()
 
                 accumX += -distanceX
-                accumY += distanceY // positive when dragging UP
+                accumY += distanceY
 
                 if (activeAxis == GestureAxis.NONE) {
                     val totalDx = e2.x - e1.x
@@ -778,11 +933,11 @@ class PlayerActivity : AppCompatActivity() {
                 val effectiveVertSpan = (height * 0.68f).coerceAtLeast(240f)
                 when (activeAxis) {
                     GestureAxis.SEEK -> {
-                        val exo = player ?: return true
-                        val dur = exo.duration.coerceAtLeast(0L)
+                        val ctrl = player ?: return true
+                        val dur = ctrl.duration.coerceAtLeast(0L)
                         val scrubSpanMs = minOf(maxOf(30_000f, dur * 0.45f), 150_000f)
                         val target = (seekOriginPosMs + ((e2.x - e1.x) / width) * scrubSpanMs).toLong().coerceIn(0L, dur)
-                        exo.seekTo(target)
+                        ctrl.seekTo(target)
                         showHud(MediaFormatter.formatDuration(target))
                     }
                     GestureAxis.BRIGHTNESS -> {
@@ -807,17 +962,12 @@ class PlayerActivity : AppCompatActivity() {
                         val pct = (targetFrac * 100f).roundToInt()
                         if (targetFrac > 1.0f) {
                             currentBoostPercent = pct.coerceIn(100, 200)
-                            loudnessEnhancer?.apply {
-                                val gainMb = (currentBoostPercent - 100) * 18
-                                setTargetGain(gainMb)
-                                enabled = true
-                            }
+                            sendBoostToService(currentBoostPercent)
                             showHud("Boost $pct%")
                         } else {
-                            currentBoostPercent = 100
-                            loudnessEnhancer?.apply {
-                                setTargetGain(0)
-                                enabled = false
+                            if (currentBoostPercent != 100) {
+                                currentBoostPercent = 100
+                                sendBoostToService(100)
                             }
                             showHud("Volume $pct%")
                         }
@@ -900,106 +1050,38 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnPrevTrack.alpha = if (hasQueue) 1.0f else 0.45f
         binding.btnNextTrack.alpha = if (hasQueue) 1.0f else 0.45f
 
-        // Music always plays in background; Video offers explicit Background Audio toggle
         binding.btnBgPlay.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
         binding.btnBgPlay.setColorFilter(if (videoBgPlayEnabled) emeraldColor else defaultColor)
     }
 
-    private fun handleTrackCompleted() {
-        val exo = player ?: return
-        if (repeatMode == "one") {
-            exo.seekTo(0L)
-            exo.play()
+    private fun playNextTrack() {
+        val ctrl = player ?: return
+        if (ctrl.mediaItemCount <= 1) {
+            ctrl.seekTo(0L)
+            ctrl.play()
             return
         }
-        if (playlistUris.size > 1 || repeatMode == "all") {
-            playNextTrack(autoAdvance = true)
-        }
-    }
-
-    private fun playNextTrack(autoAdvance: Boolean) {
-        if (playlistUris.isEmpty()) return
-        if (playlistUris.size == 1) {
-            if (repeatMode == "all" || repeatMode == "one" || !autoAdvance) {
-                player?.seekTo(0L)
-                player?.play()
-            }
-            return
-        }
-
-        val nextIdx = if (shuffleEnabled) {
-            val candidates = playlistUris.indices.filter { it != currentTrackIndex }
-            candidates[Random.nextInt(candidates.size)]
+        if (ctrl.hasNextMediaItem()) {
+            ctrl.seekToNextMediaItem()
         } else {
-            val linear = currentTrackIndex + 1
-            if (linear < playlistUris.size) {
-                linear
-            } else if (repeatMode == "all" || !autoAdvance) {
-                0
-            } else {
-                return
-            }
+            ctrl.seekTo(0, 0L)
         }
-
-        if (nextIdx != currentTrackIndex) {
-            playHistoryIndices.addLast(currentTrackIndex)
-            if (playHistoryIndices.size > 30) playHistoryIndices.removeFirst()
-        }
-        switchToTrackIndex(nextIdx)
+        ctrl.play()
     }
 
     private fun playPrevTrack() {
-        if (playlistUris.isEmpty()) return
-        val exo = player
-        if (exo != null && exo.currentPosition > 4_000L && playlistUris.size == 1) {
-            exo.seekTo(0L)
+        val ctrl = player ?: return
+        if (ctrl.mediaItemCount <= 1) {
+            ctrl.seekTo(0L)
+            ctrl.play()
             return
         }
-        if (playlistUris.size == 1) {
-            exo?.seekTo(0L)
-            return
-        }
-
-        val prevIdx = if (shuffleEnabled && playHistoryIndices.isNotEmpty()) {
-            playHistoryIndices.removeLast()
+        if (ctrl.hasPreviousMediaItem()) {
+            ctrl.seekToPreviousMediaItem()
         } else {
-            val linear = currentTrackIndex - 1
-            if (linear >= 0) linear else playlistUris.size - 1
+            ctrl.seekTo(ctrl.mediaItemCount - 1, 0L)
         }
-        switchToTrackIndex(prevIdx)
-    }
-
-    private fun switchToTrackIndex(index: Int) {
-        if (index !in playlistUris.indices) return
-        val exo = player ?: return
-
-        mediaUri?.let { oldUri ->
-            AppPreferences.saveResumePosition(this, oldUri.toString(), exo.currentPosition)
-        }
-
-        currentTrackIndex = index
-        mediaUri = playlistUris[index]
-        mediaTitle = playlistTitles.getOrElse(index) { mediaUri?.lastPathSegment ?: "Track" }
-        currentIsAudio = playlistIsAudio.getOrElse(index) { currentIsAudio }
-        binding.tvVideoTitle.text = mediaTitle
-
-        subtitleUri = null
-        externalAudioUri = null
-        pointAMs = null
-        pointBMs = null
-        hasAutoRotatedForVideo = false
-        applyZoomScale(1.0f, showFeedback = false)
-        updateQueueAndModeButtonsUi()
-
-        val uri = mediaUri ?: return
-        val resumePos = if (AppPreferences.isResumeEnabled(this) && !currentIsAudio) {
-            AppPreferences.getResumePosition(this, uri.toString())
-        } else 0L
-        val source = mediaSourceFactory.createMediaSource(MediaItem.fromUri(uri))
-        exo.setMediaSource(source, resumePos)
-        exo.prepare()
-        exo.playWhenReady = true
-        showHud(mediaTitle)
+        ctrl.play()
     }
 
     private fun enterPipSafely() {
@@ -1060,6 +1142,13 @@ class PlayerActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val isResumeTap = intent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false) &&
+            intent.getStringExtra(EXTRA_MEDIA_URI) == null &&
+            intent.data == null
+        if (isResumeTap) {
+            player?.let { syncStateFromActiveController(it) }
+            return
+        }
         loadIntentTrackAndQueue(intent)
         externalAudioUri = null
         subtitleUri = null
@@ -1067,13 +1156,15 @@ class PlayerActivity : AppCompatActivity() {
         userOverrodeOrientation = false
         applyZoomScale(1.0f, showFeedback = false)
         updateQueueAndModeButtonsUi()
-        reloadMediaWithTracks()
+        ensureNotificationPermissionIfNeeded()
+        player?.let { loadQueueIntoController(it) }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (player?.isPlaying != true) return
-        // Music always plays in background; Videos enter Picture-in-Picture unless Video BG Play is enabled
+        if (exitingViaBack || player?.isPlaying != true) return
+        // Music always plays in background with notification + lock screen controls;
+        // Videos enter PiP unless Video BG Play is enabled.
         if (currentIsAudio || videoBgPlayEnabled) {
             Toast.makeText(this, "Playing in background audio mode", Toast.LENGTH_SHORT).show()
             return
@@ -1085,27 +1176,29 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        val exo = player ?: return
+        val ctrl = player ?: return
         mediaUri?.let { uri ->
-            AppPreferences.saveResumePosition(this, uri.toString(), exo.currentPosition)
+            AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
         }
         // Only pause when backgrounded if it is a video without Background Play & not in PiP
-        if (!isChangingConfigurations && !isInPipMode && !currentIsAudio && !videoBgPlayEnabled) {
-            exo.pause()
+        if (!exitingViaBack && !isChangingConfigurations && !isInPipMode && !currentIsAudio && !videoBgPlayEnabled) {
+            ctrl.pause()
         }
     }
 
     override fun onDestroy() {
         super.onDestroy()
+        val ctrl = player
         mediaUri?.let { uri ->
-            player?.currentPosition?.let { pos ->
-                AppPreferences.saveResumePosition(this, uri.toString(), pos)
+            if (ctrl != null) {
+                AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
             }
         }
         handler.removeCallbacks(progressRunnable)
-        equalizer?.release()
-        loudnessEnhancer?.release()
-        player?.release()
+        ctrl?.removeListener(playerListener)
+        binding.playerView.player = null
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
         player = null
     }
 }

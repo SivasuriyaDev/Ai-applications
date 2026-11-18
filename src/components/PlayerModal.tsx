@@ -51,17 +51,22 @@ import {
   EQ_BAND_FREQUENCIES,
   EQ_PRESETS,
   SPEED_STEPS,
+  buildMediaSessionArtwork,
+  clampResumePosition,
   clampVideoZoom,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
   computeSeekFromDrag,
   computeVolumeBarPercent,
   computeVolumeFromDrag,
+  createSilentWavDataUrl,
   cycleAspectMode,
   cycleDecoderMode,
   cycleVideoZoomPreset,
   evaluateAbRepeat,
+  resolveInitialResumeSec,
   shouldKeepPlayingInBackground,
+  shouldMinimizeOnBackExit,
 } from '../utils/playerState';
 import {
   findActiveCue,
@@ -92,7 +97,8 @@ interface PlayerModalProps {
   onAddBookmark?: (itemId: string, timeSec: number, label: string) => void;
   onRemoveBookmark?: (itemId: string, bookmarkId: string) => void;
   onToggleFavorite?: (itemId: string) => void;
-  onClose: (resumeSec: number) => void;
+  onProgressUpdate?: (itemId: string, currentSec: number, durationSec?: number) => void;
+  onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
 interface RippleSpark {
@@ -128,11 +134,13 @@ export function PlayerModal({
   onAddBookmark,
   onRemoveBookmark,
   onToggleFavorite,
+  onProgressUpdate,
   onClose,
 }: PlayerModalProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const externalAudioRef = useRef<HTMLAudioElement | null>(null);
+  const keepAliveAudioRef = useRef<HTMLAudioElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
   const audioTrackInputRef = useRef<HTMLInputElement | null>(null);
@@ -144,17 +152,24 @@ export function PlayerModal({
   const mediaSourceConnectedRef = useRef(false);
 
   const isRealMediaElement = Boolean(item.sourceUrl);
+  const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
 
-  const initialResume =
-    settings.resumePlayback && item.resumeSec > 0 && item.resumeSec < item.durationSec - 2
-      ? item.resumeSec
-      : 0;
+  const initialResume = resolveInitialResumeSec(
+    item.resumeSec,
+    item.durationSec,
+    settings.resumePlayback
+  );
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTimeSec, setCurrentTimeSec] = useState(initialResume);
   const demoTimeRef = useRef<number>(initialResume);
+  const currentTimeRef = useRef<number>(initialResume);
+  const pendingResumeSeekRef = useRef<number | null>(initialResume > 0 ? initialResume : null);
   const lastUiSyncRef = useRef<number>(0);
+  const lastSavedProgressAtRef = useRef<number>(0);
   const [durationSec, setDurationSec] = useState(Math.max(1, item.durationSec));
+  const durationRef = useRef<number>(Math.max(1, item.durationSec));
+  const isPlayingRef = useRef<boolean>(true);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
   const [decoderMode, setDecoderMode] = useState<DecoderMode>(settings.defaultDecoder);
   const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
@@ -170,6 +185,7 @@ export function PlayerModal({
 
   const backgroundPlayAllowed = shouldKeepPlayingInBackground(item.kind, videoBgPlay);
   const isFloatingPipVideo = minimized && item.kind === 'video' && !videoBgPlay;
+  const minimizeOnBackExit = shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlaying);
 
   // Multi-Language & External Dubbed Audio Tracks state
   const builtInTracks: ExternalAudioTrack[] = useMemo(
@@ -264,6 +280,22 @@ export function PlayerModal({
   const pinchSessionRef = useRef<{ startDist: number; startZoom: number } | null>(null);
   const hudTimeoutRef = useRef<number | null>(null);
   const trackEndedRef = useRef<() => void>(() => {});
+  const pointARef = useRef<number | null>(pointASec);
+  const pointBRef = useRef<number | null>(pointBSec);
+  const onProgressUpdateRef = useRef(onProgressUpdate);
+  const onPrevTrackRef = useRef(onPrevTrack);
+  const onNextTrackRef = useRef(onNextTrack);
+  const onCloseRef = useRef(onClose);
+
+  pointARef.current = pointASec;
+  pointBRef.current = pointBSec;
+  onProgressUpdateRef.current = onProgressUpdate;
+  onPrevTrackRef.current = onPrevTrack;
+  onNextTrackRef.current = onNextTrack;
+  onCloseRef.current = onClose;
+  isPlayingRef.current = isPlaying;
+  currentTimeRef.current = currentTimeSec;
+  durationRef.current = durationSec;
 
   const showTempHud = (
     label: string,
@@ -410,60 +442,150 @@ export function PlayerModal({
     return () => window.clearTimeout(timer);
   }, [sleepRemainingSec]);
 
-  // Real <video> initial resume seek & autoplay
+  // Real <video> initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!isRealMediaElement || !videoEl) return;
 
-    const handleLoadedMetadata = () => {
-      const dur =
+    const applyPendingResumeSeek = (): boolean => {
+      const realDur =
         Number.isFinite(videoEl.duration) && videoEl.duration > 0
           ? videoEl.duration
-          : item.durationSec;
-      setDurationSec(dur);
-      if (settings.resumePlayback && item.resumeSec > 0 && item.resumeSec < dur - 2) {
-        videoEl.currentTime = item.resumeSec;
+          : durationRef.current;
+      if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
+        durationRef.current = videoEl.duration;
+        setDurationSec(videoEl.duration);
       }
-      videoEl.play().catch(() => setIsPlaying(false));
+
+      const target = pendingResumeSeekRef.current;
+      if (target !== null && target > 0) {
+        const safeTarget = clampResumePosition(target, realDur);
+        if (safeTarget <= 0) {
+          pendingResumeSeekRef.current = null;
+          return false;
+        }
+        try {
+          if (videoEl.readyState >= 1 || videoEl.seekable.length > 0) {
+            videoEl.currentTime = safeTarget;
+            demoTimeRef.current = safeTarget;
+            currentTimeRef.current = safeTarget;
+            setCurrentTimeSec(safeTarget);
+            if (videoEl.readyState >= 2 || Math.abs(videoEl.currentTime - safeTarget) < 1.5) {
+              pendingResumeSeekRef.current = null;
+            }
+            return true;
+          }
+        } catch {
+          // Retry on loadeddata / canplay
+        }
+      }
+      return false;
+    };
+
+    const startPlayback = () => {
+      if (!isPlayingRef.current) return;
+      if (videoEl.paused) {
+        videoEl.play().catch(() => setIsPlaying(false));
+      }
+    };
+
+    const handleLoadedMetadata = () => {
+      applyPendingResumeSeek();
+      startPlayback();
+    };
+
+    const handleCanPlay = () => {
+      applyPendingResumeSeek();
+      startPlayback();
     };
 
     const handleTimeUpdate = () => {
+      if (pendingResumeSeekRef.current !== null && videoEl.currentTime < 1) {
+        if (applyPendingResumeSeek()) return;
+      }
       const t = videoEl.currentTime;
+      demoTimeRef.current = t;
+      currentTimeRef.current = t;
       setCurrentTimeSec(t);
-      const jumpTo = evaluateAbRepeat(t, pointASec, pointBSec);
+
+      const jumpTo = evaluateAbRepeat(t, pointARef.current, pointBRef.current);
       if (jumpTo !== null) {
         videoEl.currentTime = jumpTo;
       }
+
+      const now = performance.now();
+      if (now - lastSavedProgressAtRef.current >= 2000) {
+        lastSavedProgressAtRef.current = now;
+        onProgressUpdateRef.current?.(item.id, t, durationRef.current);
+      }
+    };
+
+    const handlePause = () => {
+      onProgressUpdateRef.current?.(item.id, videoEl.currentTime, durationRef.current);
     };
 
     const handleEnded = () => {
+      onProgressUpdateRef.current?.(item.id, durationRef.current, durationRef.current);
       trackEndedRef.current();
     };
 
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
+    videoEl.addEventListener('loadeddata', handleCanPlay);
+    videoEl.addEventListener('canplay', handleCanPlay);
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
+    videoEl.addEventListener('pause', handlePause);
     videoEl.addEventListener('ended', handleEnded);
 
+    // Handle already-ready media element (e.g. cached blob URL)
+    if (videoEl.readyState >= 1) {
+      applyPendingResumeSeek();
+      startPlayback();
+    }
+
     return () => {
+      onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      videoEl.removeEventListener('loadeddata', handleCanPlay);
+      videoEl.removeEventListener('canplay', handleCanPlay);
       videoEl.removeEventListener('timeupdate', handleTimeUpdate);
+      videoEl.removeEventListener('pause', handlePause);
       videoEl.removeEventListener('ended', handleEnded);
     };
-  }, [
-    isRealMediaElement,
-    item.id,
-    item.durationSec,
-    item.resumeSec,
-    settings.resumePlayback,
-    pointASec,
-    pointBSec,
-  ]);
+  }, [isRealMediaElement, item.id, item.sourceUrl]);
+
+  // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
+  useEffect(() => {
+    const flushProgress = () => {
+      onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+    };
+    window.addEventListener('pagehide', flushProgress);
+    window.addEventListener('beforeunload', flushProgress);
+    return () => {
+      flushProgress();
+      window.removeEventListener('pagehide', flushProgress);
+      window.removeEventListener('beforeunload', flushProgress);
+    };
+  }, [item.id]);
+
+  // Keep-alive silent <audio> for demo audio / BG play so OS notification & lock screen controls activate
+  useEffect(() => {
+    const kaEl = keepAliveAudioRef.current;
+    if (!kaEl) return;
+    if (!isRealMediaElement && backgroundPlayAllowed && isPlaying) {
+      kaEl.volume = 1;
+      kaEl.muted = false;
+      kaEl.play().catch(() => {});
+    } else if (!kaEl.paused) {
+      kaEl.pause();
+    }
+  }, [isRealMediaElement, backgroundPlayAllowed, isPlaying, item.id]);
 
   // Background Play policy + MediaSession metadata & lockscreen/notification controls
   useEffect(() => {
     trackEndedRef.current = () => {
       if (repeatMode === 'one') {
         demoTimeRef.current = 0;
+        currentTimeRef.current = 0;
         setCurrentTimeSec(0);
         if (videoRef.current) {
           videoRef.current.currentTime = 0;
@@ -484,7 +606,9 @@ export function PlayerModal({
       } else {
         setIsPlaying(false);
         demoTimeRef.current = durationSec;
+        currentTimeRef.current = durationSec;
         setCurrentTimeSec(durationSec);
+        onProgressUpdateRef.current?.(item.id, durationSec, durationSec);
       }
     };
   });
@@ -494,48 +618,106 @@ export function PlayerModal({
       if (document.hidden && !backgroundPlayAllowed && !document.pictureInPictureElement) {
         videoRef.current?.pause();
         externalAudioRef.current?.pause();
+        keepAliveAudioRef.current?.pause();
         setIsPlaying(false);
+        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [backgroundPlayAllowed]);
+  }, [backgroundPlayAllowed, item.id]);
 
+  // Register MediaSession metadata & action handlers cleanly without re-creating every frame
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       const ms = navigator.mediaSession;
       if (typeof MediaMetadata !== 'undefined') {
+        const artwork = buildMediaSessionArtwork(
+          item.thumbnailUrl,
+          typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+        );
         ms.metadata = new MediaMetadata({
           title: item.title,
           artist: item.folder,
           album: item.kind === 'audio' ? 'MX Studio Music' : 'MX Studio Video',
-          artwork: item.thumbnailUrl ? [{ src: item.thumbnailUrl }] : [],
+          artwork,
         });
       }
-      ms.playbackState = isPlaying ? 'playing' : 'paused';
       ms.setActionHandler('play', () => {
         if (videoRef.current && isRealMediaElement) {
           videoRef.current.play().catch(() => {});
         }
+        keepAliveAudioRef.current?.play().catch(() => {});
         setIsPlaying(true);
       });
       ms.setActionHandler('pause', () => {
         videoRef.current?.pause();
         externalAudioRef.current?.pause();
+        keepAliveAudioRef.current?.pause();
         setIsPlaying(false);
+        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
       });
-      ms.setActionHandler('previoustrack', onPrevTrack ? () => onPrevTrack(currentTimeSec) : null);
+      ms.setActionHandler('stop', () => {
+        videoRef.current?.pause();
+        externalAudioRef.current?.pause();
+        keepAliveAudioRef.current?.pause();
+        setIsPlaying(false);
+        onCloseRef.current(currentTimeRef.current, durationRef.current);
+      });
+      ms.setActionHandler(
+        'previoustrack',
+        onPrevTrackRef.current ? () => onPrevTrackRef.current?.(currentTimeRef.current) : null
+      );
       ms.setActionHandler(
         'nexttrack',
-        onNextTrack ? () => onNextTrack(currentTimeSec, false) : null
+        onNextTrackRef.current ? () => onNextTrackRef.current?.(currentTimeRef.current, false) : null
       );
-      ms.setActionHandler('seekbackward', () => seekTo(currentTimeSec - settings.seekStepSec));
-      ms.setActionHandler('seekforward', () => seekTo(currentTimeSec + settings.seekStepSec));
+      ms.setActionHandler('seekbackward', (details) => {
+        const step = details?.seekOffset ?? settings.seekStepSec;
+        seekTo(currentTimeRef.current - step);
+      });
+      ms.setActionHandler('seekforward', (details) => {
+        const step = details?.seekOffset ?? settings.seekStepSec;
+        seekTo(currentTimeRef.current + step);
+      });
+      ms.setActionHandler('seekto', (details) => {
+        if (typeof details.seekTime === 'number') {
+          seekTo(details.seekTime);
+        }
+      });
     } catch {
       // Ignore browsers with partial MediaSession support
     }
-  });
+    return () => {
+      try {
+        if ('mediaSession' in navigator) {
+          navigator.mediaSession.playbackState = 'none';
+        }
+      } catch {
+        // Ignore
+      }
+    };
+  }, [item.id, item.title, item.folder, item.kind, item.thumbnailUrl, isRealMediaElement, settings.seekStepSec]);
+
+  // Sync MediaSession playbackState & lock screen scrubber position state
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    try {
+      const ms = navigator.mediaSession;
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      if (typeof ms.setPositionState === 'function' && Number.isFinite(durationSec) && durationSec > 0) {
+        const safePos = Math.max(0, Math.min(durationSec, currentTimeSec));
+        ms.setPositionState({
+          duration: durationSec,
+          playbackRate: playbackSpeed || 1,
+          position: safePos,
+        });
+      }
+    } catch {
+      // Ignore partial MediaSession implementations
+    }
+  }, [isPlaying, currentTimeSec, durationSec, playbackSpeed]);
 
   // Demo Canvas Motion Cinema Engine (for built-in seeded clips without external network video)
   useEffect(() => {
@@ -558,6 +740,7 @@ export function PlayerModal({
         if (loopTarget !== null) {
           next = loopTarget;
           demoTimeRef.current = next;
+          currentTimeRef.current = next;
           setCurrentTimeSec(next);
           lastUiSyncRef.current = now;
         } else {
@@ -565,9 +748,14 @@ export function PlayerModal({
             trackEndedRef.current();
           } else {
             demoTimeRef.current = next;
+            currentTimeRef.current = next;
             if (now - lastUiSyncRef.current >= 250) {
               lastUiSyncRef.current = now;
               setCurrentTimeSec(next);
+            }
+            if (now - lastSavedProgressAtRef.current >= 2000) {
+              lastSavedProgressAtRef.current = now;
+              onProgressUpdateRef.current?.(item.id, next, durationSec);
             }
           }
         }
@@ -679,6 +867,8 @@ export function PlayerModal({
       } else if (e.key === 'Escape') {
         if (activeDrawer !== 'none') {
           setActiveDrawer('none');
+        } else {
+          handleExitPlayer();
         }
       }
     };
@@ -686,16 +876,28 @@ export function PlayerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
+  const handleExitPlayer = () => {
+    onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+    if (shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlaying) && onMinimizeChange) {
+      onMinimizeChange(true);
+      return;
+    }
+    onClose(currentTimeRef.current, durationRef.current);
+  };
+
   const seekTo = (targetSec: number) => {
-    const clamped = Math.max(0, Math.min(durationSec, targetSec));
+    const clamped = Math.max(0, Math.min(durationRef.current, targetSec));
     demoTimeRef.current = clamped;
+    currentTimeRef.current = clamped;
     setCurrentTimeSec(clamped);
+    pendingResumeSeekRef.current = null;
     if (videoRef.current) {
       videoRef.current.currentTime = clamped;
     }
     if (externalAudioRef.current && usingExternalAudioFile) {
       externalAudioRef.current.currentTime = Math.max(0, clamped + audioSyncOffsetMs / 1000);
     }
+    onProgressUpdateRef.current?.(item.id, clamped, durationRef.current);
   };
 
   const togglePlay = () => {
@@ -710,9 +912,15 @@ export function PlayerModal({
       } else {
         videoRef.current.pause();
         setIsPlaying(false);
+        onProgressUpdateRef.current?.(item.id, videoRef.current.currentTime, durationRef.current);
       }
     } else {
-      setIsPlaying((prev) => !prev);
+      const next = !isPlayingRef.current;
+      isPlayingRef.current = next;
+      setIsPlaying(next);
+      if (!next) {
+        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+      }
     }
   };
 
@@ -992,251 +1200,26 @@ export function PlayerModal({
       : 'text-white';
 
   const hiddenAudioElement = <audio ref={externalAudioRef} className="hidden" />;
+  const keepAliveAudioElement =
+    !isRealMediaElement && backgroundPlayAllowed ? (
+      <audio
+        ref={keepAliveAudioRef}
+        src={silentWavUrl}
+        loop
+        playsInline
+        preload="auto"
+        className="hidden"
+      />
+    ) : null;
 
-  // Minimized Mode:
-  // - Video with BG Play OFF -> Floating Picture-in-Picture (PiP) Mini Video Window
-  // - Music (always) or Video with BG Play ON -> Background Audio Mini Bar
-  if (minimized) {
-    if (isFloatingPipVideo) {
-      return (
-        <>
-          {hiddenAudioElement}
-          <aside
-            data-testid="pip-mini-player"
-            aria-label="Picture-in-Picture Mini Video Player"
-            className="fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0C0F18]/98 shadow-2xl backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80"
-          >
-            <div className="relative aspect-video w-full overflow-hidden bg-black">
-              <div
-                onClick={() => togglePlay()}
-                className="flex h-full w-full items-center justify-center cursor-pointer"
-                style={{
-                  filter: `brightness(${brightness})`,
-                  transform: `scale(${videoZoom}) rotate(${rotationDeg}deg)`,
-                }}
-              >
-                {isRealMediaElement ? (
-                  <video
-                    ref={videoRef}
-                    src={item.sourceUrl}
-                    playsInline
-                    preload="auto"
-                    crossOrigin="anonymous"
-                    className={`h-full w-full ${videoObjectClass}`}
-                  />
-                ) : (
-                  <canvas
-                    ref={canvasRef}
-                    width={640}
-                    height={360}
-                    className={`h-full w-full ${videoObjectClass}`}
-                  />
-                )}
-              </div>
+  const progressPct =
+    durationSec > 0 ? Math.max(0, Math.min(100, (currentTimeSec / durationSec) * 100)) : 0;
 
-              <div className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-2.5 py-2">
-                <span className="rounded-md bg-amber-500/90 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-950">
-                  PiP{videoZoom > 1.01 ? ` · ${Math.round(videoZoom * 100)}%` : ''}
-                </span>
-                <div className="pointer-events-auto flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => onMinimizeChange?.(false)}
-                    aria-label="Expand Picture-in-Picture player"
-                    title="Expand to full screen"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/65 text-white hover:bg-white/20 cursor-pointer"
-                  >
-                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onClose(currentTimeSec)}
-                    aria-label="Close Picture-in-Picture player"
-                    title="Close"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/65 text-slate-200 hover:bg-rose-500 hover:text-white cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between gap-2 px-3 py-2.5">
-              <div className="min-w-0 flex-1">
-                <div className="truncate font-display text-xs font-semibold text-white">
-                  {item.title}
-                </div>
-                <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400 tabular-nums">
-                  {formatDuration(currentTimeSec)} / {formatDuration(durationSec)}
-                </div>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1">
-                {onPrevTrack && (
-                  <button
-                    type="button"
-                    onClick={() => onPrevTrack(currentTimeSec)}
-                    aria-label="Previous video"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                  >
-                    <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  aria-label={isPlaying ? 'Pause mini video' : 'Play mini video'}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
-                >
-                  {isPlaying ? (
-                    <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  ) : (
-                    <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                  )}
-                </button>
-                {onNextTrack && (
-                  <button
-                    type="button"
-                    onClick={() => onNextTrack(currentTimeSec, false)}
-                    aria-label="Next video"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-                  >
-                    <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-                {onToggleVideoBgPlay && (
-                  <button
-                    type="button"
-                    onClick={onToggleVideoBgPlay}
-                    aria-label="Switch video to background audio play"
-                    title="Switch to Background Audio"
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
-                  >
-                    <Headphones className="h-3 w-3" aria-hidden="true" />
-                    BG
-                  </button>
-                )}
-              </div>
-            </div>
-          </aside>
-        </>
-      );
-    }
-
-    return (
-      <>
-        {hiddenAudioElement}
-        {isRealMediaElement && (
-          <video
-            ref={videoRef}
-            src={item.sourceUrl}
-            playsInline
-            preload="auto"
-            crossOrigin="anonymous"
-            className="hidden"
-          />
-        )}
-        <aside
-          data-testid="bg-mini-player"
-          aria-label="Background Mini Player"
-          className="fixed bottom-24 left-3 right-3 z-50 flex items-center justify-between gap-2.5 rounded-2xl border border-emerald-400/35 bg-[#121622]/98 p-3 shadow-2xl backdrop-blur-xl md:bottom-24 md:left-auto md:right-6 md:w-[420px]"
-        >
-          <button
-            type="button"
-            onClick={() => onMinimizeChange?.(false)}
-            className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
-          >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
-              {item.kind === 'audio' ? (
-                <Music className="h-5 w-5" aria-hidden="true" />
-              ) : (
-                <Headphones className="h-5 w-5" aria-hidden="true" />
-              )}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-display text-xs font-semibold text-white">
-                {item.title}
-              </div>
-              <div className="mt-0.5 truncate font-mono text-[11px] text-slate-400 tabular-nums">
-                BG Play · {formatDuration(currentTimeSec)} / {formatDuration(durationSec)}
-              </div>
-            </div>
-          </button>
-
-          <div className="flex items-center gap-1 shrink-0">
-            {onPrevTrack && (
-              <button
-                type="button"
-                onClick={() => onPrevTrack(currentTimeSec)}
-                aria-label="Previous background track"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <SkipBack className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={togglePlay}
-              aria-label={isPlaying ? 'Pause background playback' : 'Resume background playback'}
-              className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer"
-            >
-              {isPlaying ? (
-                <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
-              ) : (
-                <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-              )}
-            </button>
-            {onNextTrack && (
-              <button
-                type="button"
-                onClick={() => onNextTrack(currentTimeSec, false)}
-                aria-label="Next background track"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
-              >
-                <SkipForward className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            {item.kind === 'video' && onToggleVideoBgPlay && (
-              <button
-                type="button"
-                onClick={onToggleVideoBgPlay}
-                aria-label="Switch back to Picture-in-Picture video window"
-                title="Show Video PiP"
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-amber-300 hover:bg-white/10 cursor-pointer"
-              >
-                <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onMinimizeChange?.(false)}
-              aria-label="Expand player"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer"
-            >
-              <Maximize2 className="h-4 w-4" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onClose(currentTimeSec)}
-              aria-label="Close background player"
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-            >
-              <X className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        </aside>
-      </>
-    );
-  }
-
+  // Persistent single-tree layout so <video>/<canvas> NEVER unmounts across Fullscreen / PiP / BG Audio Minimize
   return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Playing ${item.title}`}
-      className="fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none"
-    >
+    <>
       {hiddenAudioElement}
+      {keepAliveAudioElement}
 
       {/* Hidden inputs for Subtitles & External Audio Track */}
       <input
@@ -1254,43 +1237,104 @@ export function PlayerModal({
         className="hidden"
       />
 
-      {/* Video / Gesture Stage */}
       <div
-        ref={stageRef}
-        data-testid="player-stage"
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
-        onDoubleClick={handleDoubleClick}
-        className="relative flex-1 overflow-hidden bg-black touch-none"
+        role={minimized ? undefined : 'dialog'}
+        aria-modal={minimized ? undefined : true}
+        aria-label={
+          !minimized
+            ? `Playing ${item.title}`
+            : isFloatingPipVideo
+            ? 'Picture-in-Picture Mini Video Player'
+            : undefined
+        }
+        data-testid={isFloatingPipVideo ? 'pip-mini-player' : undefined}
+        className={
+          !minimized
+            ? 'fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none'
+            : isFloatingPipVideo
+            ? 'fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0C0F18]/98 text-white shadow-2xl backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80'
+            : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
+        }
       >
+        {/* Persistent Video / Gesture Stage */}
         <div
-          data-testid="player-media-transform"
-          className="flex h-full w-full items-center justify-center transition-transform duration-150"
-          style={{
-            filter: `brightness(${brightness})`,
-            transform: `scale(${videoZoom})${rotationDeg !== 0 ? ` rotate(${rotationDeg}deg)` : ''}`,
-          }}
+          ref={stageRef}
+          data-testid={!minimized ? 'player-stage' : undefined}
+          onPointerDown={!minimized ? handlePointerDown : undefined}
+          onPointerMove={!minimized ? handlePointerMove : undefined}
+          onPointerUp={!minimized ? handlePointerUp : undefined}
+          onPointerCancel={!minimized ? handlePointerUp : undefined}
+          onDoubleClick={!minimized ? handleDoubleClick : undefined}
+          onClick={isFloatingPipVideo ? () => togglePlay() : undefined}
+          className={
+            !minimized
+              ? 'relative flex-1 overflow-hidden bg-black touch-none'
+              : isFloatingPipVideo
+              ? 'relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
+              : 'h-px w-px overflow-hidden'
+          }
         >
-          {isRealMediaElement ? (
-            <video
-              ref={videoRef}
-              src={item.sourceUrl}
-              playsInline
-              preload="auto"
-              crossOrigin="anonymous"
-              className={`h-full w-full will-change-transform ${videoObjectClass}`}
-            />
-          ) : (
-            <canvas
-              ref={canvasRef}
-              width={1280}
-              height={720}
-              className={`h-full w-full will-change-transform ${videoObjectClass}`}
-            />
+          <div
+            data-testid={!minimized ? 'player-media-transform' : undefined}
+            className="flex h-full w-full items-center justify-center transition-transform duration-150"
+            style={{
+              filter: `brightness(${brightness})`,
+              transform: `scale(${videoZoom})${rotationDeg !== 0 ? ` rotate(${rotationDeg}deg)` : ''}`,
+            }}
+          >
+            {isRealMediaElement ? (
+              <video
+                ref={videoRef}
+                src={item.sourceUrl}
+                playsInline
+                preload="auto"
+                crossOrigin="anonymous"
+                className={`h-full w-full will-change-transform ${videoObjectClass}`}
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={1280}
+                height={720}
+                className={`h-full w-full will-change-transform ${videoObjectClass}`}
+              />
+            )}
+          </div>
+
+          {/* Floating PiP Header Overlay */}
+          {isFloatingPipVideo && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-2.5 py-2"
+            >
+              <span className="rounded-md bg-amber-500/90 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-950">
+                PiP{videoZoom > 1.01 ? ` · ${Math.round(videoZoom * 100)}%` : ''}
+              </span>
+              <div className="pointer-events-auto flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onMinimizeChange?.(false)}
+                  aria-label="Expand Picture-in-Picture player"
+                  title="Expand to full screen"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/65 text-white hover:bg-white/20 cursor-pointer"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onClose(currentTimeRef.current, durationRef.current)}
+                  aria-label="Close Picture-in-Picture player"
+                  title="Close"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-black/65 text-slate-200 hover:bg-rose-500 hover:text-white cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
           )}
-        </div>
+
+          {!minimized && (
+            <>
 
         {/* Floating Zoom Reset Pill when zoomed in */}
         {lockMode === 'none' && videoZoom > 1.01 && (
@@ -1434,8 +1478,13 @@ export function PlayerModal({
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
-                onClick={() => onClose(currentTimeSec)}
-                aria-label="Close player"
+                onClick={handleExitPlayer}
+                aria-label={
+                  minimizeOnBackExit
+                    ? 'Minimize audio player and return to library'
+                    : 'Close player'
+                }
+                title={minimizeOnBackExit ? 'Minimize to Background Audio' : 'Close player'}
                 className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
@@ -2451,7 +2500,173 @@ export function PlayerModal({
             </div>
           </div>
         )}
+          </>
+          )}
+        </div>
+
+        {/* Floating PiP Footer Transport Controls */}
+        {isFloatingPipVideo && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+            <div className="min-w-0 flex-1">
+              <div className="truncate font-display text-xs font-semibold text-white">
+                {item.title}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400 tabular-nums">
+                {formatDuration(currentTimeSec)} / {formatDuration(durationSec)}
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {onPrevTrack && (
+                <button
+                  type="button"
+                  onClick={() => onPrevTrack(currentTimeSec)}
+                  aria-label="Previous video"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'Pause mini video' : 'Play mini video'}
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                {isPlaying ? (
+                  <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                ) : (
+                  <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                )}
+              </button>
+              {onNextTrack && (
+                <button
+                  type="button"
+                  onClick={() => onNextTrack(currentTimeSec, false)}
+                  aria-label="Next video"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              {onToggleVideoBgPlay && (
+                <button
+                  type="button"
+                  onClick={onToggleVideoBgPlay}
+                  aria-label="Switch video to background audio play"
+                  title="Switch to Background Audio"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                >
+                  <Headphones className="h-3 w-3" aria-hidden="true" />
+                  BG
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+
+      {/* Persistent Minimized Background Audio Control Bar */}
+      {minimized && !isFloatingPipVideo && (
+        <aside
+          data-testid="bg-mini-player"
+          aria-label="Background Mini Player"
+          className="fixed bottom-24 left-3 right-3 z-50 overflow-hidden rounded-2xl border border-emerald-400/35 bg-[#121622]/98 shadow-2xl backdrop-blur-xl md:bottom-24 md:left-auto md:right-6 md:w-[460px]"
+        >
+          <div className="h-0.5 w-full bg-white/10" aria-hidden="true">
+            <div
+              className="h-full bg-emerald-400 transition-all duration-200"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 sm:gap-2.5 sm:p-3">
+            <button
+              type="button"
+              onClick={() => onMinimizeChange?.(false)}
+              className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 text-left cursor-pointer"
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300 sm:h-11 sm:w-11">
+                {item.kind === 'audio' ? (
+                  <Music className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                ) : (
+                  <Headphones className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate font-display text-xs font-semibold text-white">
+                  {item.title}
+                </div>
+                <div className="mt-0.5 truncate font-mono text-[10.5px] text-slate-400 tabular-nums sm:text-[11px]">
+                  {isPlaying ? 'Playing' : 'Paused'} · {formatDuration(currentTimeSec)}
+                  <span className="hidden sm:inline"> / {formatDuration(durationSec)}</span>
+                </div>
+              </div>
+            </button>
+
+            <div className="flex items-center gap-0.5 shrink-0 sm:gap-1">
+              {onPrevTrack && (
+                <button
+                  type="button"
+                  onClick={() => onPrevTrack(currentTimeSec)}
+                  aria-label="Previous background track"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+                >
+                  <SkipBack className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={togglePlay}
+                aria-label={isPlaying ? 'Pause background playback' : 'Resume background playback'}
+                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-emerald-500 text-slate-950 hover:bg-emerald-400 cursor-pointer sm:h-10 sm:w-10"
+              >
+                {isPlaying ? (
+                  <Pause className="h-4 w-4 fill-current" aria-hidden="true" />
+                ) : (
+                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                )}
+              </button>
+              {onNextTrack && (
+                <button
+                  type="button"
+                  onClick={() => onNextTrack(currentTimeSec, false)}
+                  aria-label="Next background track"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+                >
+                  <SkipForward className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              {item.kind === 'video' && onToggleVideoBgPlay && (
+                <button
+                  type="button"
+                  onClick={onToggleVideoBgPlay}
+                  aria-label="Switch back to Picture-in-Picture video window"
+                  title="Show Video PiP"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-amber-300 hover:bg-white/10 cursor-pointer sm:h-9 sm:w-9"
+                >
+                  <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onMinimizeChange?.(false)}
+                aria-label="Expand player"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer sm:h-9 sm:w-9"
+              >
+                <Maximize2 className="h-4 w-4" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose(currentTimeRef.current, durationRef.current)}
+                aria-label="Close background player"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </aside>
+      )}
+    </>
   );
 }

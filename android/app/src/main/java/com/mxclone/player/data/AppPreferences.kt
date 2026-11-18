@@ -164,13 +164,37 @@ object AppPreferences {
             .apply()
     }
 
-    fun saveResumePosition(context: Context, uriKey: String, positionMs: Long) {
-        val safePos = positionMs.coerceAtLeast(0L)
+    fun saveResumePosition(
+        context: Context,
+        uriKey: String,
+        positionMs: Long,
+        durationMs: Long = -1L
+    ) {
+        val safePos = if (durationMs > 4_000L && positionMs >= durationMs - 2_000L) {
+            0L
+        } else {
+            positionMs.coerceAtLeast(0L)
+        }
         prefs(context).edit().putLong("resume_pos_${uriKey.hashCode()}", safePos).apply()
     }
 
     fun getResumePosition(context: Context, uriKey: String): Long =
-        prefs(context).getLong("resume_pos_${uriKey.hashCode()}", 0L)
+        prefs(context).getLong("resume_pos_${uriKey.hashCode()}", 0L).coerceAtLeast(0L)
+
+    fun getClampedResumePosition(
+        context: Context,
+        uriKey: String,
+        durationMs: Long = -1L
+    ): Long {
+        if (!isResumeEnabled(context)) return 0L
+        val saved = getResumePosition(context, uriKey)
+        if (saved <= 0L) return 0L
+        if (durationMs > 4_000L && saved >= durationMs - 2_000L) {
+            saveResumePosition(context, uriKey, 0L)
+            return 0L
+        }
+        return saved
+    }
 
     fun getBookmarks(context: Context, uriKey: String): List<SceneBookmark> {
         val raw = prefs(context).getString("bookmarks_${uriKey.hashCode()}", "[]") ?: "[]"

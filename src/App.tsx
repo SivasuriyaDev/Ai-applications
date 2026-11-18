@@ -33,6 +33,7 @@ import type {
 } from './types/media';
 import {
   addBookmarkToItem,
+  clampResumePosition,
   createPlaylist,
   cycleRepeatMode,
   deleteFolderGroup,
@@ -376,7 +377,7 @@ export default function App() {
       const vaultIds: string[] = [];
       for (const item of mediaList) {
         if (item.resumeSec > 0) {
-          progressMap[item.id] = Math.round(item.resumeSec);
+          progressMap[item.id] = Number(item.resumeSec.toFixed(1));
         }
         if (item.isPrivate) {
           vaultIds.push(item.id);
@@ -980,11 +981,49 @@ export default function App() {
     }
   };
 
-  const handleClosePlayer = (resumeSec: number) => {
+  const handlePlayerProgressUpdate = (
+    itemId: string,
+    currentSec: number,
+    realDurationSec?: number
+  ) => {
+    setMediaList((prev) =>
+      prev.map((item) => {
+        if (item.id !== itemId) return item;
+        const nextDuration =
+          typeof realDurationSec === 'number' && Number.isFinite(realDurationSec) && realDurationSec > 1
+            ? Math.round(realDurationSec)
+            : item.durationSec;
+        const nextResume = clampResumePosition(currentSec, nextDuration);
+        if (item.durationSec === nextDuration && Math.abs(item.resumeSec - nextResume) < 0.4) {
+          return item;
+        }
+        return {
+          ...item,
+          durationSec: nextDuration,
+          resumeSec: nextResume,
+        };
+      })
+    );
+  };
+
+  const handleClosePlayer = (resumeSec: number, realDurationSec?: number) => {
     if (activePlayerId) {
       const targetId = activePlayerId;
       setMediaList((prev) =>
-        prev.map((item) => (item.id === targetId ? { ...item, resumeSec } : item))
+        prev.map((item) => {
+          if (item.id !== targetId) return item;
+          const nextDuration =
+            typeof realDurationSec === 'number' &&
+            Number.isFinite(realDurationSec) &&
+            realDurationSec > 1
+              ? Math.round(realDurationSec)
+              : item.durationSec;
+          return {
+            ...item,
+            durationSec: nextDuration,
+            resumeSec: clampResumePosition(resumeSec, nextDuration),
+          };
+        })
       );
     }
     setActivePlayerId(null);
@@ -1233,7 +1272,9 @@ export default function App() {
         setIsDraggingFile(false);
         void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
-      className="relative min-h-screen overflow-x-hidden bg-[#08090D] pb-40 text-slate-100"
+      className={`relative min-h-screen overflow-x-hidden bg-[#08090D] text-slate-100 ${
+        activePlayerItem && playerMinimized ? 'pb-56 sm:pb-44' : 'pb-40'
+      }`}
     >
       {/* Subtle Screening Room Projection Vignette */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
@@ -2586,6 +2627,7 @@ export default function App() {
           onAddBookmark={handleAddBookmark}
           onRemoveBookmark={handleRemoveBookmark}
           onToggleFavorite={handleToggleFavoriteById}
+          onProgressUpdate={handlePlayerProgressUpdate}
           onClose={handleClosePlayer}
         />
       )}

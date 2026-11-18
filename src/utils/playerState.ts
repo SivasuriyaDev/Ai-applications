@@ -509,3 +509,113 @@ export function resolveAdjacentQueueItemId(
   }
 }
 
+/**
+ * Clamps and normalizes a playback position for resume persistence.
+ * Resets to 0 if playback reached within the final 2 seconds of a finite media file (>4s).
+ */
+export function clampResumePosition(posSec: number, durationSec: number): number {
+  if (!Number.isFinite(posSec) || posSec <= 0) return 0;
+  if (Number.isFinite(durationSec) && durationSec > 4 && posSec >= durationSec - 2) {
+    return 0;
+  }
+  const rounded = Number(posSec.toFixed(2));
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    return Number(clamp(rounded, 0, durationSec).toFixed(2));
+  }
+  return Math.max(0, rounded);
+}
+
+/**
+ * Resolves the initial resume position when opening a media file.
+ * Handles items whose metadata duration is not yet known (durationSec <= 0).
+ */
+export function resolveInitialResumeSec(
+  resumeSec: number,
+  durationSec: number,
+  resumeEnabled: boolean
+): number {
+  if (!resumeEnabled || !Number.isFinite(resumeSec) || resumeSec <= 0) return 0;
+  if (Number.isFinite(durationSec) && durationSec > 4 && resumeSec >= durationSec - 2) {
+    return 0;
+  }
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    return Number(clamp(resumeSec, 0, durationSec).toFixed(2));
+  }
+  return Number(Math.max(0, resumeSec).toFixed(2));
+}
+
+/**
+ * Determines whether pressing Back / exiting a playing media file inside the app
+ * should minimize into persistent audio controls instead of terminating playback.
+ */
+export function shouldMinimizeOnBackExit(
+  kind: MediaKind,
+  videoBackgroundPlayEnabled: boolean,
+  isPlaying: boolean
+): boolean {
+  return shouldKeepPlayingInBackground(kind, videoBackgroundPlayEnabled) && isPlaying;
+}
+
+/**
+ * Resolves thumbnail URLs (including relative asset paths) to absolute URLs for OS MediaSession artwork.
+ */
+export function buildMediaSessionArtwork(
+  thumbnailUrl: string | undefined,
+  origin: string
+): { src: string }[] {
+  if (!thumbnailUrl || !thumbnailUrl.trim()) return [];
+  const trimmed = thumbnailUrl.trim();
+  if (
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:')
+  ) {
+    return [{ src: trimmed }];
+  }
+  try {
+    const resolved = new URL(trimmed, origin || 'http://localhost').href;
+    return [{ src: resolved }];
+  } catch {
+    return [{ src: trimmed }];
+  }
+}
+
+/**
+ * Creates a valid tiny PCM silence WAV data URL (8kHz 8-bit mono) so demo audio tracks
+ * activate OS-level MediaSession notification & lock screen controls.
+ */
+export function createSilentWavDataUrl(durationSec = 0.5): string {
+  const sampleRate = 8000;
+  const numSamples = Math.max(800, Math.round(sampleRate * durationSec));
+  const dataSize = numSamples;
+  const bytes = new Uint8Array(44 + dataSize);
+  const view = new DataView(bytes.buffer);
+
+  const writeAscii = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      bytes[offset + i] = str.charCodeAt(i);
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate, true); // byte rate
+  view.setUint16(32, 1, true); // block align
+  view.setUint16(34, 8, true); // bits per sample
+  writeAscii(36, 'data');
+  view.setUint32(40, dataSize, true);
+  bytes.fill(0x80, 44); // unsigned 8-bit PCM midpoint = silence
+
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}

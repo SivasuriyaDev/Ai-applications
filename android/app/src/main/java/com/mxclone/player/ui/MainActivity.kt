@@ -3,6 +3,7 @@ package com.mxclone.player.ui
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
+import android.content.ComponentName
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
@@ -14,6 +15,8 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.text.Editable
@@ -40,9 +43,15 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayout
+import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.data.DeleteOutcome
@@ -53,6 +62,7 @@ import com.mxclone.player.databinding.BottomSheetFileEditBinding
 import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.model.MediaItemModel
+import com.mxclone.player.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -81,6 +91,17 @@ class MainActivity : AppCompatActivity() {
     private var activeDrawer: String? = null // "tools" | "add" | null
     private var activePlayableQueue: List<MediaItemModel> = emptyList()
     private var spotlightThumbJob: Job? = null
+    private var miniControllerFuture: ListenableFuture<MediaController>? = null
+    private var miniController: MediaController? = null
+    private val miniHandler = Handler(Looper.getMainLooper())
+    private val miniProgressRunnable = object : Runnable {
+        override fun run() {
+            updateMiniPlayerUi()
+            if (miniController?.isPlaying == true) {
+                miniHandler.postDelayed(this, 500L)
+            }
+        }
+    }
 
     private var pendingDeleteItems: List<MediaItemModel> = emptyList()
     private var pendingRenameItem: MediaItemModel? = null
@@ -404,6 +425,7 @@ class MainActivity : AppCompatActivity() {
 
         setupVaultControls()
         setupSpotifyWebView()
+        setupMiniPlayerControls()
         updateSortButtonsUi()
         updateDrawerUi()
 
@@ -587,14 +609,174 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        connectMiniController()
+    }
+
     override fun onResume() {
         super.onResume()
         updateStorageBanner()
+        updateMiniPlayerUi()
+        if (allVideos.isNotEmpty() || allAudio.isNotEmpty()) {
+            renderTab()
+        }
         if ((hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) &&
             AppPreferences.isAutoScanEnabled(this)
         ) {
             loadLibraryAsync()
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        disconnectMiniController()
+    }
+
+    private fun setupMiniPlayerControls() {
+        binding.miniPlayerBar.setOnClickListener {
+            val ctrl = miniController ?: return@setOnClickListener
+            if (ctrl.mediaItemCount == 0) return@setOnClickListener
+            startActivity(
+                Intent(this, PlayerActivity::class.java).apply {
+                    putExtra(PlayerActivity.EXTRA_RESUME_ACTIVE_SESSION, true)
+                }
+            )
+        }
+
+        binding.btnMiniPlayPause.setOnClickListener {
+            val ctrl = miniController ?: return@setOnClickListener
+            if (ctrl.isPlaying) {
+                ctrl.pause()
+            } else {
+                ctrl.play()
+            }
+            updateMiniPlayerUi()
+        }
+
+        binding.btnMiniPrev.setOnClickListener {
+            val ctrl = miniController ?: return@setOnClickListener
+            if (ctrl.mediaItemCount == 0) return@setOnClickListener
+            if (ctrl.hasPreviousMediaItem()) {
+                ctrl.seekToPreviousMediaItem()
+            } else {
+                ctrl.seekTo(ctrl.mediaItemCount - 1, 0L)
+            }
+            updateMiniPlayerUi()
+        }
+
+        binding.btnMiniNext.setOnClickListener {
+            val ctrl = miniController ?: return@setOnClickListener
+            if (ctrl.mediaItemCount == 0) return@setOnClickListener
+            if (ctrl.hasNextMediaItem()) {
+                ctrl.seekToNextMediaItem()
+            } else {
+                ctrl.seekTo(0, 0L)
+            }
+            updateMiniPlayerUi()
+        }
+
+        binding.btnMiniClose.setOnClickListener {
+            val ctrl = miniController
+            if (ctrl != null) {
+                ctrl.sendCustomCommand(
+                    SessionCommand(PlaybackService.ACTION_STOP_PLAYBACK, Bundle.EMPTY),
+                    Bundle.EMPTY
+                )
+            }
+            miniHandler.removeCallbacks(miniProgressRunnable)
+            binding.miniPlayerBar.visibility = View.GONE
+        }
+    }
+
+    private fun connectMiniController() {
+        if (miniControllerFuture != null) return
+        val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+        val future = MediaController.Builder(this, sessionToken).buildAsync()
+        miniControllerFuture = future
+        future.addListener({
+            val ctrl = try {
+                future.get()
+            } catch (_: Exception) {
+                null
+            } ?: return@addListener
+            miniController = ctrl
+            ctrl.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    updateMiniPlayerUi()
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    updateMiniPlayerUi()
+                    miniHandler.removeCallbacks(miniProgressRunnable)
+                    if (isPlaying) {
+                        miniHandler.post(miniProgressRunnable)
+                    }
+                }
+
+                override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                    updateMiniPlayerUi()
+                }
+
+                override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+                    updateMiniPlayerUi()
+                }
+            })
+            updateMiniPlayerUi()
+            if (ctrl.isPlaying) {
+                miniHandler.removeCallbacks(miniProgressRunnable)
+                miniHandler.post(miniProgressRunnable)
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun disconnectMiniController() {
+        miniHandler.removeCallbacks(miniProgressRunnable)
+        miniControllerFuture?.let { MediaController.releaseFuture(it) }
+        miniControllerFuture = null
+        miniController = null
+    }
+
+    private fun updateMiniPlayerUi() {
+        val ctrl = miniController
+        if (ctrl == null || ctrl.mediaItemCount == 0 || ctrl.playbackState == Player.STATE_IDLE || ctrl.playbackState == Player.STATE_ENDED) {
+            binding.miniPlayerBar.visibility = View.GONE
+            return
+        }
+        val currentItem = ctrl.currentMediaItem
+        val isAudio = currentItem?.mediaMetadata?.extras?.getBoolean(PlaybackService.EXTRA_IS_AUDIO, false)
+            ?: (currentItem?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
+        val allowMini = isAudio || AppPreferences.isVideoBgPlayEnabled(this) || ctrl.isPlaying
+        if (!allowMini) {
+            binding.miniPlayerBar.visibility = View.GONE
+            return
+        }
+
+        binding.miniPlayerBar.visibility = View.VISIBLE
+        val title = currentItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Now Playing"
+        val pos = ctrl.currentPosition.coerceAtLeast(0L)
+        val dur = ctrl.duration.takeIf { it > 0L } ?: 0L
+        val statusLabel = if (ctrl.isPlaying) "Playing" else "Paused"
+        val durLabel = if (dur > 0L) MediaFormatter.formatDuration(dur) else "--:--"
+
+        binding.tvMiniTitle.text = title
+        binding.tvMiniSubtitle.text = "$statusLabel · ${MediaFormatter.formatDuration(pos)} / $durLabel"
+        binding.pbMiniProgress.progress = if (dur > 0L) ((pos * 1000L) / dur).toInt().coerceIn(0, 1000) else 0
+
+        val accentColor = ContextCompat.getColor(
+            this,
+            if (isAudio) R.color.mx_emerald else R.color.mx_primary_light
+        )
+        binding.ivMiniArt.setImageResource(if (isAudio) R.drawable.ic_music else R.drawable.ic_headphones)
+        binding.ivMiniArt.setColorFilter(accentColor)
+        binding.pbMiniProgress.progressTintList = ColorStateList.valueOf(accentColor)
+
+        binding.btnMiniPlayPause.setImageResource(
+            if (ctrl.isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+        )
+        val hasQueue = ctrl.mediaItemCount > 1
+        binding.btnMiniPrev.alpha = if (hasQueue) 1f else 0.45f
+        binding.btnMiniNext.alpha = if (hasQueue) 1f else 0.45f
     }
 
     private fun updateStorageBanner() {
@@ -1591,6 +1773,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        disconnectMiniController()
         binding.spotifyWebView.stopLoading()
         binding.spotifyWebView.destroy()
         super.onDestroy()

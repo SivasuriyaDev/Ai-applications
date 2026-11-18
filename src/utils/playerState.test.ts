@@ -12,6 +12,8 @@ import {
   EQ_PRESETS,
   SPEED_STEPS,
   addBookmarkToItem,
+  buildMediaSessionArtwork,
+  clampResumePosition,
   clampVideoZoom,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
@@ -19,6 +21,7 @@ import {
   computeVolumeBarPercent,
   computeVolumeFromDrag,
   createPlaylist,
+  createSilentWavDataUrl,
   cycleAspectMode,
   cycleDecoderMode,
   cycleRepeatMode,
@@ -38,8 +41,10 @@ import {
   renameFolderGroup,
   renameMediaItem,
   resolveAdjacentQueueItemId,
+  resolveInitialResumeSec,
   setVaultStateForItems,
   shouldKeepPlayingInBackground,
+  shouldMinimizeOnBackExit,
   sortMediaItems,
   toggleFavoriteItem,
   toggleItemInPlaylist,
@@ -586,3 +591,43 @@ test('resolves folder queue Prev/Next, Shuffle, Repeat modes, Video Zoom, and Ba
   assert.equal(shouldKeepPlayingInBackground('video', false), false);
   assert.equal(shouldKeepPlayingInBackground('video', true), true);
 });
+
+test('clamps/resolves video resume positions, back-exit minimize policy, MediaSession artwork & silent WAV', () => {
+  // Resume clamping resets near end of finite files (>4s)
+  assert.equal(clampResumePosition(42.5, 120), 42.5);
+  assert.equal(clampResumePosition(118.5, 120), 0);
+  assert.equal(clampResumePosition(-5, 120), 0);
+  assert.equal(clampResumePosition(75, 0), 75);
+
+  // Initial resume resolution handles disabled setting, unknown duration, and near-completion
+  assert.equal(resolveInitialResumeSec(164, 512, false), 0);
+  assert.equal(resolveInitialResumeSec(164, 512, true), 164);
+  assert.equal(resolveInitialResumeSec(511, 512, true), 0);
+  assert.equal(resolveInitialResumeSec(90, 0, true), 90);
+
+  // Back-exit minimizes playing music or playing BG-enabled video instead of stopping
+  assert.equal(shouldMinimizeOnBackExit('audio', false, true), true);
+  assert.equal(shouldMinimizeOnBackExit('audio', false, false), false);
+  assert.equal(shouldMinimizeOnBackExit('video', true, true), true);
+  assert.equal(shouldMinimizeOnBackExit('video', false, true), false);
+
+  // MediaSession artwork resolves relative URLs against page origin
+  assert.deepEqual(buildMediaSessionArtwork(undefined, 'https://mx.example.com'), []);
+  assert.deepEqual(
+    buildMediaSessionArtwork('/src/assets/images/cover.jpg', 'https://mx.example.com'),
+    [{ src: 'https://mx.example.com/src/assets/images/cover.jpg' }]
+  );
+  assert.deepEqual(
+    buildMediaSessionArtwork('https://cdn.example.com/a.jpg', 'https://mx.example.com'),
+    [{ src: 'https://cdn.example.com/a.jpg' }]
+  );
+
+  // Silent WAV generator produces valid RIFF/WAVE base64 data URI
+  const wavUrl = createSilentWavDataUrl(0.25);
+  assert.ok(wavUrl.startsWith('data:audio/wav;base64,'));
+  const decoded = Buffer.from(wavUrl.replace('data:audio/wav;base64,', ''), 'base64');
+  assert.equal(decoded.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(decoded.subarray(8, 12).toString('ascii'), 'WAVE');
+  assert.equal(decoded.length, 44 + 2000);
+});
+
