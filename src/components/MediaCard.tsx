@@ -401,6 +401,7 @@ export function MediaCard({
               {item.folder} · {formatFileSize(item.sizeBytes)} · {item.codec}
             </p>
             <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
+              {isAudio && item.filename ? `${item.filename} · ` : ''}
               {item.resolution} · {item.audioTracks.length}{' '}
               {item.audioTracks.length === 1 ? 'track' : 'tracks'}
               {bookmarkCount > 0 ? ` · ${bookmarkCount} scenes` : ''}

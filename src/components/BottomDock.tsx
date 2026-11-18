@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Check,
   CheckSquare,
-  Download,
   Film,
   Folder,
   FolderOpen,
@@ -85,20 +84,10 @@ const TAB_ACCENTS: Record<
     activeText: 'text-amber-300',
     hairline: 'bg-amber-400',
   },
-  videos: {
-    activeBg: 'bg-amber-500/12 border-amber-400/35',
-    activeText: 'text-amber-300',
-    hairline: 'bg-amber-400',
-  },
   music: {
     activeBg: 'bg-emerald-500/12 border-emerald-400/35',
     activeText: 'text-emerald-300',
     hairline: 'bg-emerald-400',
-  },
-  downloader: {
-    activeBg: 'bg-cyan-500/12 border-cyan-400/35',
-    activeText: 'text-cyan-300',
-    hairline: 'bg-cyan-400',
   },
   vault: {
     activeBg: 'bg-rose-500/12 border-rose-400/35',
@@ -165,9 +154,7 @@ export function BottomDock({
     icon: React.FC<{ className?: string }>;
   }[] = [
     { id: 'folders', label: strings.navFolders, icon: FolderOpen },
-    { id: 'videos', label: strings.navVideos, icon: Film },
     { id: 'music', label: strings.navMusic, icon: Music },
-    { id: 'downloader', label: strings.navDownloader, icon: Download },
     {
       id: 'vault',
       label: strings.navVault,
@@ -675,8 +662,8 @@ export function BottomDock({
           aria-label="Bottom navigation dock"
           className="glass-dock flex items-center justify-between gap-1 rounded-2xl px-1 py-1 sm:gap-2 sm:rounded-3xl sm:px-3 sm:py-2"
         >
-          {/* 6 Primary Tabs */}
-          <div className="grid flex-1 grid-cols-6 gap-0.5 sm:gap-1.5">
+          {/* 4 Primary Tabs */}
+          <div className="grid flex-1 grid-cols-4 gap-0.5 sm:gap-1.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;

@@ -16,9 +16,7 @@ export const APP_LANGUAGES: LanguageOption[] = [
 
 export interface TranslationStrings {
   navFolders: string;
-  navVideos: string;
   navMusic: string;
-  navDownloader: string;
   navVault: string;
   navSettings: string;
   scanFolderCta: string;
@@ -27,7 +25,6 @@ export interface TranslationStrings {
   continueWatching: string;
   resumePlayback: string;
   playNow: string;
-  localVideosTitle: string;
   mediaFoldersTitle: string;
   localMusicTitle: string;
   searchPlaceholder: string;
@@ -44,9 +41,7 @@ export interface TranslationStrings {
 export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
   en: {
     navFolders: 'Folders',
-    navVideos: 'Videos',
     navMusic: 'Music',
-    navDownloader: 'Download',
     navVault: 'Vault',
     navSettings: 'Settings',
     scanFolderCta: 'Scan Storage',
@@ -55,7 +50,6 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     continueWatching: 'Continue Watching',
     resumePlayback: 'Resume Playback',
     playNow: 'Play Now',
-    localVideosTitle: 'All Local Videos',
     mediaFoldersTitle: 'Auto-Detected Folders',
     localMusicTitle: 'All-Format Audio Library',
     searchPlaceholder: 'Search folders, videos, audio codecs...',
@@ -72,9 +66,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
   },
   ta: {
     navFolders: 'கோப்புறை',
-    navVideos: 'வீடியோ',
     navMusic: 'இசை',
-    navDownloader: 'டவுன்லோட்',
     navVault: 'ரகசியம்',
     navSettings: 'அமைப்புகள்',
     scanFolderCta: 'ஸ்டோரேஜ் ஸ்கேன்',
@@ -83,7 +75,6 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     continueWatching: 'தொடர்ந்து பார்க்கவும்',
     resumePlayback: 'மீண்டும் இயக்கு',
     playNow: 'இப்போது இயக்கு',
-    localVideosTitle: 'அனைத்து வீடியோக்கள்',
     mediaFoldersTitle: 'தானாக கண்டறிந்த கோப்புறைகள்',
     localMusicTitle: 'அனைத்து ஆடியோ வடிவங்கள்',
     searchPlaceholder: 'கோப்புறை, வீடியோ, ஆடியோ தேடு...',
@@ -100,9 +91,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
   },
   hi: {
     navFolders: 'फ़ोल्डर',
-    navVideos: 'वीडियो',
     navMusic: 'संगीत',
-    navDownloader: 'डाउनलोड',
     navVault: 'वॉल्ट',
     navSettings: 'सेटिंग्स',
     scanFolderCta: 'स्टोरेज स्कैन',
@@ -111,7 +100,6 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     continueWatching: 'देखना जारी रखें',
     resumePlayback: 'प्लेबैक जारी रखें',
     playNow: 'अभी चलाएं',
-    localVideosTitle: 'सभी वीडियो',
     mediaFoldersTitle: 'ऑटो-डिटेक्ट फ़ोल्डर',
     localMusicTitle: 'सभी ऑडियो फ़ॉर्मेट',
     searchPlaceholder: 'फ़ोल्डर, वीडियो या कोडेक खोजें...',
@@ -128,9 +116,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
   },
   es: {
     navFolders: 'Carpetas',
-    navVideos: 'Videos',
     navMusic: 'Música',
-    navDownloader: 'Descargar',
     navVault: 'Bóveda',
     navSettings: 'Ajustes',
     scanFolderCta: 'Escanear',
@@ -139,7 +125,6 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     continueWatching: 'Seguir Viendo',
     resumePlayback: 'Reanudar',
     playNow: 'Reproducir',
-    localVideosTitle: 'Todos los Videos',
     mediaFoldersTitle: 'Carpetas Detectadas',
     localMusicTitle: 'Biblioteca de Audio',
     searchPlaceholder: 'Buscar carpetas, videos o códecs...',
@@ -156,9 +141,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
   },
   ja: {
     navFolders: 'フォルダ',
-    navVideos: '動画',
     navMusic: '音楽',
-    navDownloader: '保存',
     navVault: '金庫',
     navSettings: '設定',
     scanFolderCta: 'スキャン',
@@ -167,7 +150,6 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     continueWatching: '視聴を再開',
     resumePlayback: '再生を再開',
     playNow: '今すぐ再生',
-    localVideosTitle: 'すべての動画',
     mediaFoldersTitle: '自動検出フォルダ',
     localMusicTitle: '全オーディオ形式',
     searchPlaceholder: 'フォルダ、動画、コーデックを検索...',

@@ -51,6 +51,7 @@ import {
   renameMediaItem,
   resolveAdjacentQueueItemId,
   resolveInitialResumeSec,
+  resolveTrackDisplayMeta,
   selectLastResumeItem,
   setVaultStateForItems,
   shouldKeepPlayingInBackground,
@@ -809,6 +810,42 @@ test('perceptual volume gain scaling matches human loudness and Headphone Deep B
   assert.ok(flatWithDeep[1] > flatNoDeep[1]);
   assert.equal(flatWithDeep[5], 0);
 });
+
+test('resolves audio track display title and exact file name cleanly across edge cases', () => {
+  const studioTrack = resolveTrackDisplayMeta({
+    title: 'Studio A — Late Night Tube Mastering',
+    filename: 'Studio_A_Tube_Mastering_24bit.flac',
+    folder: 'Hi-Res Sessions',
+    codec: 'FLAC',
+    kind: 'audio',
+  });
+  assert.equal(studioTrack.primaryTitle, 'Studio A — Late Night Tube Mastering');
+  assert.equal(studioTrack.fileNameLabel, 'Studio_A_Tube_Mastering_24bit.flac');
+  assert.equal(studioTrack.hasDistinctFileName, true);
+
+  const untitledTrack = resolveTrackDisplayMeta({
+    title: '   ',
+    filename: 'Anirudh_Hukum_Master.mp3',
+    folder: 'Downloads',
+    codec: 'MP3',
+    kind: 'audio',
+  });
+  assert.equal(untitledTrack.primaryTitle, 'Anirudh_Hukum_Master');
+  assert.equal(untitledTrack.fileNameLabel, 'Anirudh_Hukum_Master.mp3');
+  assert.equal(untitledTrack.hasDistinctFileName, true);
+
+  const matchingFilenameTrack = resolveTrackDisplayMeta({
+    title: 'Midnight_Drive.flac',
+    filename: 'Midnight_Drive.flac',
+    folder: 'Music',
+    codec: 'FLAC',
+    kind: 'audio',
+  });
+  assert.equal(matchingFilenameTrack.primaryTitle, 'Midnight_Drive.flac');
+  assert.equal(matchingFilenameTrack.fileNameLabel, 'Midnight_Drive.flac');
+  assert.equal(matchingFilenameTrack.hasDistinctFileName, false);
+});
+
 
 
 

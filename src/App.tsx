@@ -15,7 +15,6 @@ import {
   Music,
   Pencil,
   Play,
-  Radio,
   Star,
   Trash2,
   Upload,
@@ -82,8 +81,6 @@ import { MediaCard } from './components/MediaCard';
 import { PlayerModal } from './components/PlayerModal';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
-import { SpotifyMusicView } from './components/SpotifyMusicView';
-import { DownloaderView } from './components/DownloaderView';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -189,7 +186,6 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('folders');
-  const [musicSubTab, setMusicSubTab] = useState<'spotify' | 'local'>('local');
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedMusicFolder, setSelectedMusicFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1016,16 +1012,6 @@ export default function App() {
     setActivePlayerFallback({ ...nextItem, resumeSec: 0, lastPlayedAt: playedAt });
   };
 
-  const handleImportDownloadedMedia = (item: MediaItem, autoPlay: boolean) => {
-    setMediaList((prev) => [
-      item,
-      ...prev.filter((existing) => existing.sourceUrl !== item.sourceUrl),
-    ]);
-    if (autoPlay) {
-      handlePlayItem(item);
-    }
-  };
-
   const handlePlayerProgressUpdate = (
     itemId: string,
     currentSec: number,
@@ -1123,18 +1109,6 @@ export default function App() {
     [publicLibraryItems, lastPlayedId]
   );
 
-  const visibleVideos = useMemo(() => {
-    const filtered = filteredPublicItems.filter(
-      (item) =>
-        item.kind === 'video' &&
-        (queryLower === '' ||
-          item.title.toLowerCase().includes(queryLower) ||
-          item.folder.toLowerCase().includes(queryLower) ||
-          item.codec.toLowerCase().includes(queryLower))
-    );
-    return sortMediaItems(filtered, sortField, sortField === 'title' ? 'asc' : 'desc');
-  }, [filteredPublicItems, queryLower, sortField]);
-
   const folderGroups = useMemo(() => {
     return groupMediaByFolder(filteredPublicItems).filter(
       (folder) =>
@@ -1228,9 +1202,8 @@ export default function App() {
   }, [filteredPublicItems, selectedFolder, queryLower, sortField]);
 
   const currentSelectableItems = useMemo(() => {
-    if (activeTab === 'videos') return visibleVideos;
     if (activeTab === 'folders' && selectedFolder !== null) return activeFolderItems;
-    if (activeTab === 'music' && musicSubTab === 'local' && selectedMusicFolder !== null) {
+    if (activeTab === 'music' && selectedMusicFolder !== null) {
       return activeMusicFolderItems;
     }
     if (activeTab === 'vault' && isVaultUnlocked) return vaultItems;
@@ -1239,18 +1212,15 @@ export default function App() {
     activeTab,
     selectedFolder,
     selectedMusicFolder,
-    musicSubTab,
     isVaultUnlocked,
-    visibleVideos,
     activeFolderItems,
     activeMusicFolderItems,
     vaultItems,
   ]);
 
   const canSelectInCurrentView =
-    activeTab === 'videos' ||
     (activeTab === 'folders' && selectedFolder !== null) ||
-    (activeTab === 'music' && musicSubTab === 'local' && selectedMusicFolder !== null) ||
+    (activeTab === 'music' && selectedMusicFolder !== null) ||
     (activeTab === 'vault' && isVaultUnlocked);
 
   const handleBatchSelectAll = () => {
@@ -1271,20 +1241,13 @@ export default function App() {
         return selectedFolder
           ? { title: selectedFolder, count: `${activeFolderItems.length} files${filterSuffix}` }
           : { title: strings.mediaFoldersTitle, count: `${folderGroups.length} folders${filterSuffix}` };
-      case 'videos':
-        return { title: strings.localVideosTitle, count: `${visibleVideos.length} videos${filterSuffix}` };
       case 'music':
-        if (musicSubTab === 'spotify') {
-          return { title: strings.navMusic, count: 'Spotify Web & Live Search' };
-        }
         return selectedMusicFolder
           ? { title: selectedMusicFolder, count: `${activeMusicFolderItems.length} tracks` }
           : {
               title: strings.navMusic,
               count: `${musicFolderGroups.length} folders · ${visibleMusic.length} tracks`,
             };
-      case 'downloader':
-        return { title: 'FFmpeg Video & Audio Downloader', count: 'All Formats · Paid Auth' };
       case 'vault':
         return {
           title: 'Private Vault',
@@ -1301,9 +1264,7 @@ export default function App() {
     activeMusicFolderItems.length,
     folderGroups.length,
     musicFolderGroups.length,
-    visibleVideos.length,
     visibleMusic.length,
-    musicSubTab,
     isVaultUnlocked,
     vaultItems.length,
     libraryFilter,
@@ -1312,7 +1273,7 @@ export default function App() {
   ]);
 
   const showCollectionStrip =
-    (activeTab === 'folders' || activeTab === 'videos' || (activeTab === 'music' && musicSubTab === 'local')) &&
+    (activeTab === 'folders' || activeTab === 'music') &&
     publicLibraryItems.length > 0;
 
   const spotlightLead = continueWatchingItems[0] ?? null;
@@ -1884,78 +1845,9 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 2: All Videos */}
-        {activeTab === 'videos' && (
-          <section aria-label="Video library">
-            {visibleVideos.length === 0 ? (
-              <div className="mx-panel-enter glass-panel rounded-3xl px-6 py-12 text-center">
-                <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/12 text-amber-300">
-                  <Film className="h-7 w-7" aria-hidden="true" />
-                </div>
-                <h2 className="mt-4 font-display text-lg font-bold text-white">
-                  {searchQuery || libraryFilter !== 'all'
-                    ? 'No matching videos'
-                    : 'No local videos loaded'}
-                </h2>
-                <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                  {searchQuery || libraryFilter !== 'all'
-                    ? 'Reset your filter or search query, or scan additional device folders.'
-                    : 'Scan your storage folder to populate all videos automatically, open a video file, or launch a network stream.'}
-                </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={handleScanStorageFolder}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-amber-400 cursor-pointer"
-                  >
-                    <FolderSearch className="h-4 w-4" aria-hidden="true" />
-                    {strings.connectStorageBtn}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
-                  >
-                    <Upload className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                    {strings.openFileBtn}
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div
-                className={
-                  viewMode === 'grid'
-                    ? 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'
-                    : 'space-y-3'
-                }
-              >
-                {visibleVideos.map((item) => (
-                  <MediaCard
-                    key={item.id}
-                    item={item}
-                    viewMode={viewMode}
-                    selectionMode={selectionMode}
-                    isSelected={selectedIds.has(item.id)}
-                    onToggleSelect={handleToggleSelectItem}
-                    onPlay={(target) => handlePlayItem(target, undefined, visibleVideos)}
-                    onToggleVault={handleToggleVault}
-                    onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
-                    onEnqueueNext={handleEnqueueNext}
-                    onEdit={setEditingItem}
-                    onDelete={(id) => handleDeleteFiles([id])}
-                  />
-                ))}
-              </div>
-            )}
-          </section>
-        )}
-
-        {/* Tab 3: Music — Spotify Web & Folder-Grouped Local Audio */}
+        {/* Tab 2: Music — Folder-Grouped Local Audio */}
         {activeTab === 'music' && (
           <section aria-label="Music library" className="space-y-5">
-            {musicSubTab === 'spotify' ? (
-              <SpotifyMusicView onPlayStreamTrack={(item) => handlePlayItem(item)} />
-            ) : (
               <div className="space-y-4">
                 {/* Music Hide & Cleanup Filter Bar */}
                 <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 sm:px-4">
@@ -2253,66 +2145,14 @@ export default function App() {
                   </div>
                 )}
               </div>
-            )}
 
-            {/* Bottom-anchored Music Source Switcher */}
-            <div className="glass-panel flex flex-col gap-3 rounded-2xl p-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-              <p className="text-xs text-slate-300">
-                {musicSubTab === 'spotify'
-                  ? 'Spotify Web in-app player & stream search inside MX Studio'
-                  : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
-              </p>
-
-              <div
-                role="tablist"
-                aria-label="Music source switch"
-                className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/10 bg-black/40 p-1 sm:w-auto"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={musicSubTab === 'spotify'}
-                  onClick={() => {
-                    setMusicSubTab('spotify');
-                    setSelectedMusicFolder(null);
-                  }}
-                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    musicSubTab === 'spotify'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                  Spotify Web
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={musicSubTab === 'local'}
-                  onClick={() => {
-                    setMusicSubTab('local');
-                    setSelectedMusicFolder(null);
-                  }}
-                  className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
-                    musicSubTab === 'local'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  <Music className="h-3.5 w-3.5" aria-hidden="true" />
-                  Local Audio ({musicFolderGroups.length} folders)
-                </button>
-              </div>
+            <div className="glass-panel rounded-2xl px-4 py-3 text-xs text-slate-300">
+              {ALL_AUDIO_FORMATS_LABEL.join(' · ')}
             </div>
           </section>
         )}
 
-        {/* Tab 4: Inbuilt Video & Embed Downloader */}
-        {activeTab === 'downloader' && (
-          <DownloaderView onImportAndPlay={handleImportDownloadedMedia} />
-        )}
-
-        {/* Tab 5: Usable Private Vault */}
+        {/* Tab 3: Usable Private Vault */}
         {activeTab === 'vault' && (
           <section aria-label="Private Vault">
             <VaultGate

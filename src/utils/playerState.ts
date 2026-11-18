@@ -976,3 +976,30 @@ export function createSilentWavDataUrl(durationSec = 0.5): string {
   }
   return `data:audio/wav;base64,${btoa(binary)}`;
 }
+
+/**
+ * Resolves clean display title and exact file name for playing media (especially audio tracks)
+ * so the track title and underlying file name are always legible even if metadata/title is blank.
+ */
+export function resolveTrackDisplayMeta(
+  item: Pick<MediaItem, 'title' | 'filename' | 'folder' | 'codec' | 'kind'>
+): {
+  primaryTitle: string;
+  fileNameLabel: string;
+  hasDistinctFileName: boolean;
+} {
+  const cleanTitle = (item.title ?? '').trim();
+  const cleanFilename = (item.filename ?? '').trim();
+  const baseFromFilename = cleanFilename.replace(/\.[^/.]+$/, '').trim();
+  const primaryTitle = cleanTitle || baseFromFilename || 'Untitled Track';
+  const fileNameLabel = cleanFilename || primaryTitle;
+  const hasDistinctFileName =
+    Boolean(cleanFilename) && cleanFilename.toLowerCase() !== primaryTitle.toLowerCase();
+
+  return {
+    primaryTitle,
+    fileNameLabel,
+    hasDistinctFileName,
+  };
+}
+
