@@ -2,8 +2,10 @@ package com.mxclone.player.service
 
 import android.app.PendingIntent
 import android.content.Intent
+import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -53,7 +55,28 @@ class PlaybackService : MediaSessionService() {
         const val RES_EQ_PRESETS = "eq_presets"
         const val RES_BOOST_PERCENT = "boost_percent"
 
+        const val ACTION_APPLY_SOUND_ALIVE = "mx.action.APPLY_SOUND_ALIVE"
+        const val ARG_SA_PRESET = "sa_preset"
+        const val ARG_SA_BASS = "sa_bass"
+        const val ARG_SA_VIRTUALIZER = "sa_virtualizer"
+        const val ARG_SA_LIMITER = "sa_limiter"
+
         const val ACTION_STOP_PLAYBACK = "mx.action.STOP_PLAYBACK"
+
+        private val SOUND_ALIVE_NAMES = arrayOf(
+            "Normal",
+            "SoundAlive+",
+            "Pop",
+            "Classic",
+            "Jazz",
+            "Rock",
+            "Bass Boost",
+            "Clear Vocal",
+            "Concert Hall",
+            "Tube Amp Pro",
+            "Cinema",
+            "Night Mode"
+        )
 
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "mx_studio_playback"
@@ -62,6 +85,8 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var equalizer: Equalizer? = null
+    private var bassBoost: BassBoost? = null
+    private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var currentBoostPercent: Int = 100
     private var lastTrackedMediaId: String? = null
@@ -187,7 +212,11 @@ class PlaybackService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 handler.removeCallbacks(resumeSaveRunnable)
                 if (isPlaying) {
-                    lastTrackedMediaId = exo.currentMediaItem?.mediaId
+                    val activeId = exo.currentMediaItem?.mediaId
+                    lastTrackedMediaId = activeId
+                    if (!activeId.isNullOrBlank()) {
+                        AppPreferences.saveLastPlayedUri(this@PlaybackService, activeId)
+                    }
                     handler.postDelayed(resumeSaveRunnable, 2_000L)
                 } else {
                     saveCurrentMediaProgress()
@@ -199,6 +228,9 @@ class PlaybackService : MediaSessionService() {
                     saveCurrentMediaProgress(overrideMediaId = lastTrackedMediaId)
                 }
                 lastTrackedMediaId = mediaItem?.mediaId
+                mediaItem?.mediaId?.let { id ->
+                    AppPreferences.saveLastPlayedUri(this@PlaybackService, id)
+                }
                 syncAudioContentType(mediaItem)
             }
         })
@@ -242,11 +274,72 @@ class PlaybackService : MediaSessionService() {
             equalizer?.release()
             equalizer = Equalizer(0, sessionId).apply { enabled = true }
 
+            bassBoost?.release()
+            bassBoost = try {
+                BassBoost(0, sessionId).apply {
+                    val strength = AppPreferences.getBassBoostStrength(this@PlaybackService).toShort()
+                    if (strengthSupported) {
+                        setStrength(strength)
+                    }
+                    enabled = strength > 0
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            virtualizer?.release()
+            virtualizer = try {
+                Virtualizer(0, sessionId).apply {
+                    val strength = AppPreferences.getVirtualizerStrength(this@PlaybackService).toShort()
+                    if (strengthSupported) {
+                        setStrength(strength)
+                    }
+                    enabled = strength > 0
+                }
+            } catch (_: Exception) {
+                null
+            }
+
+            applySavedSoundAliveCurve()
+
             loudnessEnhancer?.release()
             loudnessEnhancer = LoudnessEnhancer(sessionId).apply {
-                val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * 18
+                val perStepMb = if (AppPreferences.isSmartLimiterEnabled(this@PlaybackService)) 14 else 18
+                val gainMb = ((currentBoostPercent - 100).coerceAtLeast(0)) * perStepMb
                 setTargetGain(gainMb)
                 enabled = currentBoostPercent > 100
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun applySavedSoundAliveCurve() {
+        val eq = equalizer ?: return
+        val presetName = AppPreferences.getSoundAlivePreset(this)
+        val bands = eq.numberOfBands.toInt()
+        if (bands <= 0) return
+        val range = eq.bandLevelRange
+        val minLv = range[0].toInt()
+        val maxLv = range[1].toInt()
+        val curveMb = when (presetName) {
+            "SoundAlive+" -> intArrayOf(400, 150, 50, 250, 450)
+            "Pop" -> intArrayOf(-150, 200, 400, 150, -150)
+            "Classic" -> intArrayOf(350, 150, -100, 250, 350)
+            "Jazz" -> intArrayOf(300, 100, 150, 250, 200)
+            "Rock" -> intArrayOf(450, 150, -150, 250, 400)
+            "Bass Boost" -> intArrayOf(650, 400, 50, -50, 50)
+            "Clear Vocal" -> intArrayOf(-200, 50, 450, 550, 250)
+            "Concert Hall" -> intArrayOf(300, 150, -50, 250, 400)
+            "Tube Amp Pro" -> intArrayOf(350, 250, 100, -100, -150)
+            "Cinema" -> intArrayOf(500, 150, 250, 200, 300)
+            "Night Mode" -> intArrayOf(-300, 150, 350, 100, -250)
+            else -> intArrayOf(0, 0, 0, 0, 0)
+        }
+        try {
+            for (b in 0 until bands) {
+                val mappedIdx = ((b * curveMb.size) / bands).coerceIn(0, curveMb.lastIndex)
+                val clamped = curveMb[mappedIdx].coerceIn(minLv, maxLv).toShort()
+                eq.setBandLevel(b.toShort(), clamped)
             }
         } catch (_: Exception) {
         }
@@ -294,6 +387,10 @@ class PlaybackService : MediaSessionService() {
         player = null
         equalizer?.release()
         equalizer = null
+        bassBoost?.release()
+        bassBoost = null
+        virtualizer?.release()
+        virtualizer = null
         loudnessEnhancer?.release()
         loudnessEnhancer = null
         super.onDestroy()
@@ -306,6 +403,7 @@ class PlaybackService : MediaSessionService() {
         ): MediaSession.ConnectionResult {
             val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(SessionCommand(ACTION_APPLY_EQ_PRESET, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_SET_BOOST, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_GET_EQ_PRESETS, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
@@ -324,9 +422,47 @@ class PlaybackService : MediaSessionService() {
             return when (customCommand.customAction) {
                 ACTION_APPLY_EQ_PRESET -> {
                     val idx = args.getInt(ARG_EQ_PRESET_INDEX, -1)
-                    if (idx >= 0) {
+                    if (idx in SOUND_ALIVE_NAMES.indices) {
+                        val presetName = SOUND_ALIVE_NAMES[idx]
+                        AppPreferences.setSoundAlivePreset(this@PlaybackService, presetName)
+                        applySavedSoundAliveCurve()
+                    }
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_APPLY_SOUND_ALIVE -> {
+                    val presetName = args.getString(ARG_SA_PRESET)
+                    if (!presetName.isNullOrBlank()) {
+                        AppPreferences.setSoundAlivePreset(this@PlaybackService, presetName)
+                        applySavedSoundAliveCurve()
+                    }
+                    if (args.containsKey(ARG_SA_BASS)) {
+                        val bass = args.getInt(ARG_SA_BASS, 220).coerceIn(0, 1000)
+                        AppPreferences.setBassBoostStrength(this@PlaybackService, bass)
                         try {
-                            equalizer?.usePreset(idx.toShort())
+                            bassBoost?.apply {
+                                if (strengthSupported) setStrength(bass.toShort())
+                                enabled = bass > 0
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (args.containsKey(ARG_SA_VIRTUALIZER)) {
+                        val virt = args.getInt(ARG_SA_VIRTUALIZER, 250).coerceIn(0, 1000)
+                        AppPreferences.setVirtualizerStrength(this@PlaybackService, virt)
+                        try {
+                            virtualizer?.apply {
+                                if (strengthSupported) setStrength(virt.toShort())
+                                enabled = virt > 0
+                            }
+                        } catch (_: Exception) {
+                        }
+                    }
+                    if (args.containsKey(ARG_SA_LIMITER)) {
+                        val limiter = args.getBoolean(ARG_SA_LIMITER, true)
+                        AppPreferences.setSmartLimiterEnabled(this@PlaybackService, limiter)
+                        try {
+                            val perStepMb = if (limiter) 14 else 18
+                            loudnessEnhancer?.setTargetGain((currentBoostPercent - 100).coerceAtLeast(0) * perStepMb)
                         } catch (_: Exception) {
                         }
                     }
@@ -335,8 +471,9 @@ class PlaybackService : MediaSessionService() {
                 ACTION_SET_BOOST -> {
                     currentBoostPercent = args.getInt(ARG_BOOST_PERCENT, 100).coerceIn(100, 200)
                     try {
+                        val perStepMb = if (AppPreferences.isSmartLimiterEnabled(this@PlaybackService)) 14 else 18
                         loudnessEnhancer?.apply {
-                            val gainMb = (currentBoostPercent - 100) * 18
+                            val gainMb = (currentBoostPercent - 100) * perStepMb
                             setTargetGain(gainMb)
                             enabled = currentBoostPercent > 100
                         }
@@ -345,14 +482,8 @@ class PlaybackService : MediaSessionService() {
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 ACTION_GET_EQ_PRESETS -> {
-                    val eq = equalizer
-                    val names = if (eq != null) {
-                        Array(eq.numberOfPresets.toInt()) { i -> eq.getPresetName(i.toShort()) }
-                    } else {
-                        arrayOf("Normal", "Bass Boost", "Cinema", "Vocal")
-                    }
                     val res = Bundle().apply {
-                        putStringArray(RES_EQ_PRESETS, names)
+                        putStringArray(RES_EQ_PRESETS, SOUND_ALIVE_NAMES)
                         putInt(RES_BOOST_PERCENT, currentBoostPercent)
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, res))

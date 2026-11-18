@@ -277,19 +277,18 @@
                             android:textSize="11sp" />
                     </LinearLayout>
 
-                    <TextView
+                    <ImageButton
                         android:id="@+id/btnSpotlightResume"
-                        android:layout_width="wrap_content"
-                        android:layout_height="36dp"
-                        android:background="@drawable/bg_btn_gradient_cyan"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:background="@drawable/bg_play_circle"
                         android:clickable="true"
+                        android:contentDescription="Resume playback"
                         android:focusable="true"
-                        android:gravity="center"
-                        android:paddingHorizontal="14dp"
-                        android:text="▶ Resume"
-                        android:textColor="@color/mx_ink_dark"
-                        android:textSize="12sp"
-                        android:textStyle="bold" />
+                        android:padding="13dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_play"
+                        app:tint="@color/mx_ink_dark" />
                 </LinearLayout>
             </LinearLayout>
 
@@ -726,6 +725,23 @@
                     app:tint="@color/mx_text_primary" />
             </LinearLayout>
         </LinearLayout>
+
+        <!-- Floating Round Quick-Resume Play Button for Last Played Media -->
+        <ImageButton
+            android:id="@+id/fabLastResume"
+            android:layout_width="56dp"
+            android:layout_height="56dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="16dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_play_circle"
+            android:contentDescription="Resume last played media"
+            android:elevation="10dp"
+            android:padding="16dp"
+            android:scaleType="centerInside"
+            android:src="@drawable/ic_play"
+            android:visibility="gone"
+            app:tint="@color/mx_ink_dark" />
     </FrameLayout>
 
     <!-- Bottom-Only Controls Stack (ALL tools, search, storage, folder, music, vault & tabs live HERE) -->

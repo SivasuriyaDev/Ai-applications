@@ -741,6 +741,7 @@ class MainActivity : AppCompatActivity() {
         val ctrl = miniController
         if (ctrl == null || ctrl.mediaItemCount == 0 || ctrl.playbackState == Player.STATE_IDLE || ctrl.playbackState == Player.STATE_ENDED) {
             binding.miniPlayerBar.visibility = View.GONE
+            updateLastResumeFab()
             return
         }
         val currentItem = ctrl.currentMediaItem
@@ -749,10 +750,12 @@ class MainActivity : AppCompatActivity() {
         val allowMini = isAudio || AppPreferences.isVideoBgPlayEnabled(this) || ctrl.isPlaying
         if (!allowMini) {
             binding.miniPlayerBar.visibility = View.GONE
+            updateLastResumeFab()
             return
         }
 
         binding.miniPlayerBar.visibility = View.VISIBLE
+        binding.fabLastResume.visibility = View.GONE
         val title = currentItem?.mediaMetadata?.title?.toString()?.takeIf { it.isNotBlank() } ?: "Now Playing"
         val pos = ctrl.currentPosition.coerceAtLeast(0L)
         val dur = ctrl.duration.takeIf { it > 0L } ?: 0L
@@ -937,6 +940,7 @@ class MainActivity : AppCompatActivity() {
                 spotifyLoadedOnce = true
                 binding.spotifyWebView.loadUrl("https://open.spotify.com")
             }
+            updateLastResumeFab()
             return
         }
 
@@ -947,6 +951,7 @@ class MainActivity : AppCompatActivity() {
             binding.libraryColumn.visibility = View.GONE
             binding.emptyContainer.visibility = View.GONE
             updatePinDots()
+            updateLastResumeFab()
             return
         }
 
@@ -971,13 +976,17 @@ class MainActivity : AppCompatActivity() {
         )
         binding.chipFilterFavorites.setTextColor(if (favoritesOnly) inkDark else lightText)
 
-        // Update Continue Watching Spotlight hero on Folders root
+        // Update Continue Watching Spotlight hero on Folders root (prioritizing last played)
+        val lastUri = AppPreferences.getLastPlayedUri(this)
         val spotlightItem = if (currentTabIndex == 0 && selectedFolder == null && !favoritesOnly && searchQuery.isEmpty()) {
-            allVideos
+            allVideos.firstOrNull {
+                !it.isPrivate && it.uri.toString() == lastUri && AppPreferences.getResumePosition(this, it.uri.toString()) > 0L
+            } ?: allVideos
                 .filter { !it.isPrivate && it.durationMs > 0L && AppPreferences.getResumePosition(this, it.uri.toString()) > 0L }
                 .maxByOrNull { AppPreferences.getResumePosition(this, it.uri.toString()) }
         } else null
         updateSpotlightCard(spotlightItem)
+        updateLastResumeFab()
 
         // Update Music Hide Unwanted Audio Bar
         val showMusicFilters = isMusicTab && musicSubMode == 0
@@ -1535,6 +1544,33 @@ class MainActivity : AppCompatActivity() {
         binding.btnSpotlightResume.setOnClickListener(playClick)
     }
 
+    private fun findLastResumeItem(): MediaItemModel? {
+        val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
+        if (publicItems.isEmpty()) return null
+        val lastUri = AppPreferences.getLastPlayedUri(this)
+        if (!lastUri.isNullOrBlank()) {
+            publicItems.firstOrNull { it.uri.toString() == lastUri }?.let { return it }
+        }
+        return publicItems
+            .filter { AppPreferences.getResumePosition(this, it.uri.toString()) > 0L }
+            .maxByOrNull { it.dateAddedSec }
+    }
+
+    private fun updateLastResumeFab() {
+        val showSpotify = currentTabIndex == 2 && musicSubMode == 1
+        val isVaultTab = currentTabIndex == 3
+        val miniVisible = binding.miniPlayerBar.visibility == View.VISIBLE
+        val target = if (!showSpotify && !isVaultTab && !miniVisible) findLastResumeItem() else null
+        if (target == null) {
+            binding.fabLastResume.visibility = View.GONE
+            binding.fabLastResume.setOnClickListener(null)
+            return
+        }
+        binding.fabLastResume.contentDescription = "Resume last played: ${target.title}"
+        binding.fabLastResume.visibility = View.VISIBLE
+        binding.fabLastResume.setOnClickListener { launchPlayerWithContext(target) }
+    }
+
     @Suppress("DEPRECATION")
     private fun loadSpotlightThumbnail(uri: Uri): Bitmap? {
         return try {
@@ -1734,6 +1770,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchPlayerWithQueue(selected: MediaItemModel, queue: List<MediaItemModel>) {
+        if (!selected.isPrivate) {
+            AppPreferences.saveLastPlayedUri(this, selected.uri.toString())
+        }
         val safeQueue = if (queue.any { it.uri == selected.uri }) queue else listOf(selected)
         val index = safeQueue.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
         val intent = Intent(this, PlayerActivity::class.java).apply {

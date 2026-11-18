@@ -25,6 +25,11 @@ object AppPreferences {
     private const val KEY_SHUFFLE_ENABLED = "player_shuffle_enabled"
     private const val KEY_REPEAT_MODE = "player_repeat_mode"
     private const val KEY_VIDEO_BG_PLAY = "player_video_bg_play"
+    private const val KEY_SOUND_ALIVE_PRESET = "sound_alive_preset"
+    private const val KEY_BASS_BOOST_STRENGTH = "sound_alive_bass_boost"
+    private const val KEY_VIRTUALIZER_STRENGTH = "sound_alive_virtualizer"
+    private const val KEY_SMART_LIMITER = "sound_alive_smart_limiter"
+    private const val KEY_LAST_PLAYED_URI = "last_played_uri"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -164,6 +169,15 @@ object AppPreferences {
             .apply()
     }
 
+    fun saveLastPlayedUri(context: Context, uriKey: String) {
+        if (uriKey.isNotBlank()) {
+            prefs(context).edit().putString(KEY_LAST_PLAYED_URI, uriKey).apply()
+        }
+    }
+
+    fun getLastPlayedUri(context: Context): String? =
+        prefs(context).getString(KEY_LAST_PLAYED_URI, null)?.takeIf { it.isNotBlank() }
+
     fun saveResumePosition(
         context: Context,
         uriKey: String,
@@ -258,6 +272,34 @@ object AppPreferences {
 
     fun setVideoBgPlayEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_VIDEO_BG_PLAY, enabled).apply()
+    }
+
+    fun getSoundAlivePreset(context: Context): String =
+        prefs(context).getString(KEY_SOUND_ALIVE_PRESET, "SoundAlive+") ?: "SoundAlive+"
+
+    fun setSoundAlivePreset(context: Context, preset: String) {
+        prefs(context).edit().putString(KEY_SOUND_ALIVE_PRESET, preset).apply()
+    }
+
+    fun getBassBoostStrength(context: Context): Int =
+        prefs(context).getInt(KEY_BASS_BOOST_STRENGTH, 220).coerceIn(0, 1000)
+
+    fun setBassBoostStrength(context: Context, strength: Int) {
+        prefs(context).edit().putInt(KEY_BASS_BOOST_STRENGTH, strength.coerceIn(0, 1000)).apply()
+    }
+
+    fun getVirtualizerStrength(context: Context): Int =
+        prefs(context).getInt(KEY_VIRTUALIZER_STRENGTH, 250).coerceIn(0, 1000)
+
+    fun setVirtualizerStrength(context: Context, strength: Int) {
+        prefs(context).edit().putInt(KEY_VIRTUALIZER_STRENGTH, strength.coerceIn(0, 1000)).apply()
+    }
+
+    fun isSmartLimiterEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SMART_LIMITER, true)
+
+    fun setSmartLimiterEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SMART_LIMITER, enabled).apply()
     }
 
     private fun prefs(context: Context) =

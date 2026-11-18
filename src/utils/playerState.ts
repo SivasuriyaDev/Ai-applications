@@ -9,6 +9,7 @@ import type {
   MediaPlaylist,
   RepeatMode,
   SortField,
+  SoundAliveProfile,
 } from '../types/media';
 
 export const EQ_BANDS = [
@@ -29,15 +30,258 @@ export const EQ_BAND_FREQUENCIES = [
 ] as const;
 
 export const EQ_PRESETS: EqPreset[] = [
-  { id: 'flat', name: 'Flat', gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
-  { id: 'bass', name: 'Bass Boost', gains: [8, 7, 5, 3, 1, 0, 0, 1, 2, 2] },
-  { id: 'vocal', name: 'Clear Vocal', gains: [-3, -2, 0, 2, 4, 5, 4, 3, 1, 0] },
-  { id: 'cinema', name: 'Cinema', gains: [6, 5, 3, 1, 0, 1, 3, 4, 5, 4] },
-  { id: 'night', name: 'Night Mode', gains: [-4, -2, 1, 3, 4, 4, 3, 1, -2, -4] },
-  { id: 'rock', name: 'Rock', gains: [5, 4, 2, -1, -1, 1, 3, 4, 5, 5] },
+  {
+    id: 'flat',
+    name: 'Normal',
+    gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    bassBoost: 0,
+    clarity: 0,
+    tubeWarmth: 0,
+    concertHall: 0,
+    stereoWidth: 0,
+  },
+  {
+    id: 'soundalive',
+    name: 'SoundAlive+',
+    gains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
+    bassBoost: 24,
+    clarity: 32,
+    tubeWarmth: 18,
+    concertHall: 12,
+    stereoWidth: 35,
+  },
+  {
+    id: 'pop',
+    name: 'Pop',
+    gains: [-1, 1, 3, 4, 3, 0, -1, 2, 3, 3],
+    bassBoost: 15,
+    clarity: 25,
+    tubeWarmth: 10,
+    concertHall: 8,
+    stereoWidth: 20,
+  },
+  {
+    id: 'classic',
+    name: 'Classic',
+    gains: [4, 3, 2, 1, -1, 0, 1, 3, 4, 5],
+    bassBoost: 10,
+    clarity: 30,
+    tubeWarmth: 12,
+    concertHall: 28,
+    stereoWidth: 25,
+  },
+  {
+    id: 'jazz',
+    name: 'Jazz',
+    gains: [3, 2, 1, 2, -2, -1, 2, 3, 4, 3],
+    bassBoost: 12,
+    clarity: 24,
+    tubeWarmth: 32,
+    concertHall: 22,
+    stereoWidth: 30,
+  },
+  {
+    id: 'rock',
+    name: 'Rock',
+    gains: [5, 4, 2, -1, -1, 1, 3, 4, 5, 5],
+    bassBoost: 28,
+    clarity: 26,
+    tubeWarmth: 20,
+    concertHall: 10,
+    stereoWidth: 25,
+  },
+  {
+    id: 'bass',
+    name: 'Bass Boost',
+    gains: [8, 7, 5, 3, 1, 0, 0, 1, 2, 2],
+    bassBoost: 55,
+    clarity: 10,
+    tubeWarmth: 16,
+    concertHall: 6,
+    stereoWidth: 18,
+  },
+  {
+    id: 'vocal',
+    name: 'Clear Vocal',
+    gains: [-3, -2, 0, 2, 4, 5, 4, 3, 1, 0],
+    bassBoost: 0,
+    clarity: 48,
+    tubeWarmth: 8,
+    concertHall: 0,
+    stereoWidth: 12,
+  },
+  {
+    id: 'concert',
+    name: 'Concert Hall',
+    gains: [4, 3, 1, 0, 1, 2, 3, 4, 4, 5],
+    bassBoost: 20,
+    clarity: 28,
+    tubeWarmth: 20,
+    concertHall: 68,
+    stereoWidth: 65,
+  },
+  {
+    id: 'tube',
+    name: 'Tube Amp Pro',
+    gains: [3, 3, 2, 1, 1, 0, 1, 2, 2, 1],
+    bassBoost: 20,
+    clarity: 15,
+    tubeWarmth: 62,
+    concertHall: 14,
+    stereoWidth: 22,
+  },
+  {
+    id: 'cinema',
+    name: 'Cinema',
+    gains: [6, 5, 3, 1, 0, 1, 3, 4, 5, 4],
+    bassBoost: 38,
+    clarity: 30,
+    tubeWarmth: 12,
+    concertHall: 42,
+    stereoWidth: 55,
+  },
+  {
+    id: 'night',
+    name: 'Night Mode',
+    gains: [-4, -2, 1, 3, 4, 4, 3, 1, -2, -4],
+    bassBoost: 0,
+    clarity: 22,
+    tubeWarmth: 10,
+    concertHall: 0,
+    stereoWidth: 10,
+  },
 ];
 
+export const DEFAULT_SOUND_ALIVE_PROFILE: SoundAliveProfile = {
+  presetId: 'soundalive',
+  eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
+  bassBoost: 24,
+  clarity: 32,
+  tubeWarmth: 18,
+  concertHall: 12,
+  stereoWidth: 35,
+  smartLimiter: true,
+  crossfadeSec: 2,
+};
+
 export const SPEED_STEPS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0] as const;
+
+export function applySoundAlivePreset(
+  current: SoundAliveProfile,
+  presetId: string
+): SoundAliveProfile {
+  const preset = EQ_PRESETS.find((p) => p.id === presetId);
+  if (!preset) return current;
+  return {
+    ...current,
+    presetId: preset.id,
+    eqGains: [...preset.gains] as SoundAliveProfile['eqGains'],
+    bassBoost: preset.bassBoost ?? current.bassBoost,
+    clarity: preset.clarity ?? current.clarity,
+    tubeWarmth: preset.tubeWarmth ?? current.tubeWarmth,
+    concertHall: preset.concertHall ?? current.concertHall,
+    stereoWidth: preset.stereoWidth ?? current.stereoWidth,
+  };
+}
+
+/**
+ * Combines base 10-band EQ gains with Samsung SoundAlive Bass Boost (31-250Hz)
+ * and Vocal/Treble Clarity (2kHz-16kHz), clamped safely to [-12, +12] dB.
+ */
+export function computeEffectiveEqGains(
+  baseGains: readonly number[],
+  bassBoostPercent: number,
+  clarityPercent: number
+): [number, number, number, number, number, number, number, number, number, number] {
+  const bassNorm = clamp(bassBoostPercent, 0, 100) / 100;
+  const clarityNorm = clamp(clarityPercent, 0, 100) / 100;
+
+  // Shaped contour weights across the 10 EQ bands
+  const bassWeights = [6.0, 5.2, 3.6, 1.5, 0, 0, 0, 0, 0, 0];
+  const clarityWeights = [0, 0, 0, 0, 0.5, 1.6, 3.2, 4.6, 4.8, 3.8];
+
+  const out = EQ_BAND_FREQUENCIES.map((_, idx) => {
+    const base = Number.isFinite(baseGains[idx]) ? baseGains[idx] : 0;
+    const adjusted = base + bassNorm * bassWeights[idx] + clarityNorm * clarityWeights[idx];
+    return Number(clamp(adjusted, -12, 12).toFixed(2));
+  });
+
+  return out as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+}
+
+/**
+ * Generates a Tube Amp Pro soft-clipping WaveShaper curve for warm analog harmonics.
+ */
+export function createTubeWarmthCurve(warmthPercent: number, samples = 1024): Float32Array {
+  const safeSamples = Math.max(64, samples);
+  const curve = new Float32Array(safeSamples);
+  const norm = clamp(warmthPercent, 0, 100) / 100;
+
+  if (norm <= 0.001) {
+    for (let i = 0; i < safeSamples; i++) {
+      curve[i] = (i * 2) / (safeSamples - 1) - 1;
+    }
+    return curve;
+  }
+
+  const drive = 1 + norm * 3.8;
+  const normFactor = Math.tanh(drive);
+  for (let i = 0; i < safeSamples; i++) {
+    const x = (i * 2) / (safeSamples - 1) - 1;
+    // Slight even-harmonic asymmetry + smooth tanh saturation
+    const biased = x + norm * 0.04 * (x * x);
+    curve[i] = clamp(Math.tanh(biased * drive) / normFactor, -1, 1);
+  }
+  return curve;
+}
+
+/**
+ * Synthesizes deterministic stereo impulse response buffers for Concert Hall spatial acoustics.
+ */
+export function createConcertHallImpulseData(
+  sampleRate: number,
+  concertHallPercent: number,
+  durationSec = 1.15
+): { left: Float32Array; right: Float32Array } {
+  const safeRate = Math.max(8000, Math.round(sampleRate));
+  const length = Math.max(256, Math.round(safeRate * clamp(durationSec, 0.2, 2.5)));
+  const left = new Float32Array(length);
+  const right = new Float32Array(length);
+  const intensity = clamp(concertHallPercent, 0, 100) / 100;
+  const decay = 2.4 + (1 - intensity) * 2.2;
+
+  // Deterministic pseudo-random generator (Lehmer LCG) for reproducible acoustic reflections
+  let seedL = 13579;
+  let seedR = 24681;
+  const nextRand = (isLeft: boolean) => {
+    if (isLeft) {
+      seedL = (seedL * 48271) % 2147483647;
+      return (seedL / 2147483647) * 2 - 1;
+    }
+    seedR = (seedR * 48271) % 2147483647;
+    return (seedR / 2147483647) * 2 - 1;
+  };
+
+  for (let i = 0; i < length; i++) {
+    const t = i / length;
+    const envelope = Math.pow(1 - t, decay) * (0.25 + 0.75 * intensity);
+    left[i] = nextRand(true) * envelope;
+    right[i] = nextRand(false) * envelope;
+  }
+
+  return { left, right };
+}
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -356,12 +600,53 @@ export function getContinueWatchingItems(items: MediaItem[], limit = 3): MediaIt
   return items
     .filter(
       (item) =>
+        !item.isPrivate &&
         item.resumeSec > 0 &&
         item.durationSec > 0 &&
         item.resumeSec < Math.max(1, item.durationSec - 2)
     )
-    .sort((a, b) => b.dateAdded.localeCompare(a.dateAdded))
+    .sort((a, b) => {
+      const timeDiff = (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0);
+      if (timeDiff !== 0) return timeDiff;
+      return b.dateAdded.localeCompare(a.dateAdded);
+    })
     .slice(0, Math.max(0, limit));
+}
+
+export function computeResumePercent(resumeSec: number, durationSec: number): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+  if (!Number.isFinite(resumeSec) || resumeSec <= 0) return 0;
+  return Math.round(clamp((resumeSec / durationSec) * 100, 1, 100));
+}
+
+/**
+ * Selects the best single item for the Round Last-Resume Play button:
+ * 1) Explicit lastPlayedId (public & valid, preferring items with resume progress or still playable)
+ * 2) Most recently played public item with resumeSec > 0
+ * 3) Fallback to newest continue-watching item
+ */
+export function selectLastResumeItem(
+  items: MediaItem[],
+  lastPlayedId?: string | null
+): MediaItem | null {
+  const publicItems = items.filter((item) => !item.isPrivate);
+  if (publicItems.length === 0) return null;
+
+  if (lastPlayedId) {
+    const explicit = publicItems.find((item) => item.id === lastPlayedId);
+    if (explicit) {
+      return explicit;
+    }
+  }
+
+  const withRecentPlay = publicItems
+    .filter((item) => (item.lastPlayedAt ?? 0) > 0)
+    .sort((a, b) => (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0));
+  if (withRecentPlay.length > 0) {
+    return withRecentPlay[0];
+  }
+
+  return getContinueWatchingItems(publicItems, 1)[0] ?? null;
 }
 
 const UNWANTED_AUDIO_PATTERN =

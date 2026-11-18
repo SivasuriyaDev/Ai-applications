@@ -798,23 +798,63 @@ class PlayerActivity : AppCompatActivity() {
                 Bundle.EMPTY
             }
             val presets = res.getStringArray(PlaybackService.RES_EQ_PRESETS)
-                ?: arrayOf("Normal", "Bass Boost", "Cinema", "Vocal")
+                ?: arrayOf("Normal", "SoundAlive+", "Pop", "Classic", "Jazz", "Rock", "Bass Boost", "Clear Vocal", "Concert Hall", "Tube Amp Pro", "Cinema", "Night Mode")
             currentBoostPercent = res.getInt(PlaybackService.RES_BOOST_PERCENT, currentBoostPercent)
+            val activePreset = AppPreferences.getSoundAlivePreset(this)
+            val checkedIndex = presets.indexOf(activePreset).coerceAtLeast(0)
 
             AlertDialog.Builder(this)
-                .setTitle("Audio Equalizer & Boost")
-                .setItems(presets) { _, which ->
-                    val args = Bundle().apply { putInt(PlaybackService.ARG_EQ_PRESET_INDEX, which) }
+                .setTitle("Samsung SoundAlive Studio · Boost ${currentBoostPercent}%")
+                .setSingleChoiceItems(presets, checkedIndex) { dialog, which ->
+                    val chosen = presets[which]
+                    val (bassStrength, virtStrength) = when (chosen) {
+                        "SoundAlive+" -> 240 to 260
+                        "Bass Boost" -> 650 to 150
+                        "Concert Hall" -> 300 to 700
+                        "Tube Amp Pro" -> 320 to 200
+                        "Cinema" -> 420 to 500
+                        "Normal" -> 0 to 0
+                        else -> 180 to 180
+                    }
+                    val args = Bundle().apply {
+                        putString(PlaybackService.ARG_SA_PRESET, chosen)
+                        putInt(PlaybackService.ARG_SA_BASS, bassStrength)
+                        putInt(PlaybackService.ARG_SA_VIRTUALIZER, virtStrength)
+                    }
                     ctrl.sendCustomCommand(
-                        SessionCommand(PlaybackService.ACTION_APPLY_EQ_PRESET, Bundle.EMPTY),
+                        SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
                         args
                     )
-                    Toast.makeText(this, "EQ Preset: ${presets[which]}", Toast.LENGTH_SHORT).show()
+                    dialog.dismiss()
+                    Toast.makeText(this, "SoundAlive: $chosen", Toast.LENGTH_SHORT).show()
                 }
-                .setNeutralButton("Toggle 150% Boost") { _, _ ->
-                    currentBoostPercent = if (currentBoostPercent > 100) 100 else 150
+                .setNeutralButton("Boost (${currentBoostPercent}%)") { _, _ ->
+                    currentBoostPercent = when {
+                        currentBoostPercent < 150 -> 150
+                        currentBoostPercent < 200 -> 200
+                        else -> 100
+                    }
                     sendBoostToService(currentBoostPercent)
                     Toast.makeText(this, "Volume Boost: $currentBoostPercent%", Toast.LENGTH_SHORT).show()
+                }
+                .setPositiveButton("Hall & Limiter") { _, _ ->
+                    val curVirt = AppPreferences.getVirtualizerStrength(this)
+                    val nextVirt = if (curVirt > 300) 0 else 650
+                    val nextBass = if (AppPreferences.getBassBoostStrength(this) > 300) 200 else 520
+                    val args = Bundle().apply {
+                        putInt(PlaybackService.ARG_SA_BASS, nextBass)
+                        putInt(PlaybackService.ARG_SA_VIRTUALIZER, nextVirt)
+                        putBoolean(PlaybackService.ARG_SA_LIMITER, true)
+                    }
+                    ctrl.sendCustomCommand(
+                        SessionCommand(PlaybackService.ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY),
+                        args
+                    )
+                    Toast.makeText(
+                        this,
+                        if (nextVirt > 0) "Concert Hall & Bass ON" else "Balanced Limiter ON",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
                 .setNegativeButton("Close", null)
                 .show()

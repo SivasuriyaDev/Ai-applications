@@ -67,6 +67,23 @@ export interface EqPreset {
   id: string;
   name: string;
   gains: [number, number, number, number, number, number, number, number, number, number];
+  bassBoost?: number;
+  clarity?: number;
+  tubeWarmth?: number;
+  concertHall?: number;
+  stereoWidth?: number;
+}
+
+export interface SoundAliveProfile {
+  presetId: string;
+  eqGains: [number, number, number, number, number, number, number, number, number, number];
+  bassBoost: number;
+  clarity: number;
+  tubeWarmth: number;
+  concertHall: number;
+  stereoWidth: number;
+  smartLimiter: boolean;
+  crossfadeSec: 0 | 2 | 5;
 }
 
 export interface MediaItem {
@@ -77,6 +94,7 @@ export interface MediaItem {
   kind: MediaKind;
   durationSec: number;
   resumeSec: number;
+  lastPlayedAt?: number;
   sizeBytes: number;
   resolution: string;
   codec: string;

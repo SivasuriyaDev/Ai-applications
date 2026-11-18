@@ -8,20 +8,26 @@ import {
   parseSubtitles,
 } from './subtitles';
 import {
+  DEFAULT_SOUND_ALIVE_PROFILE,
   EQ_BANDS,
   EQ_PRESETS,
   SPEED_STEPS,
   addBookmarkToItem,
+  applySoundAlivePreset,
   buildMediaSessionArtwork,
   clampResumePosition,
   clampVideoZoom,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
+  computeEffectiveEqGains,
+  computeResumePercent,
   computeSeekFromDrag,
   computeVolumeBarPercent,
   computeVolumeFromDrag,
+  createConcertHallImpulseData,
   createPlaylist,
   createSilentWavDataUrl,
+  createTubeWarmthCurve,
   cycleAspectMode,
   cycleDecoderMode,
   cycleRepeatMode,
@@ -42,6 +48,7 @@ import {
   renameMediaItem,
   resolveAdjacentQueueItemId,
   resolveInitialResumeSec,
+  selectLastResumeItem,
   setVaultStateForItems,
   shouldKeepPlayingInBackground,
   shouldMinimizeOnBackExit,
@@ -630,4 +637,125 @@ test('clamps/resolves video resume positions, back-exit minimize policy, MediaSe
   assert.equal(decoded.subarray(8, 12).toString('ascii'), 'WAVE');
   assert.equal(decoded.length, 44 + 2000);
 });
+
+test('Samsung SoundAlive presets, contour EQ math, Tube Amp curve, Concert Hall impulse & last resume selection', () => {
+  // 12 SoundAlive presets, each with 10 bands
+  assert.equal(EQ_PRESETS.length, 12);
+  assert.ok(EQ_PRESETS.some((p) => p.id === 'soundalive'));
+  assert.ok(EQ_PRESETS.some((p) => p.id === 'concert'));
+  assert.ok(EQ_PRESETS.some((p) => p.id === 'tube'));
+
+  // applySoundAlivePreset preserves smartLimiter & crossfadeSec while updating acoustic dials
+  const customBase = {
+    ...DEFAULT_SOUND_ALIVE_PROFILE,
+    smartLimiter: false,
+    crossfadeSec: 5 as const,
+  };
+  const hallProfile = applySoundAlivePreset(customBase, 'concert');
+  assert.equal(hallProfile.presetId, 'concert');
+  assert.equal(hallProfile.smartLimiter, false);
+  assert.equal(hallProfile.crossfadeSec, 5);
+  assert.ok(hallProfile.concertHall >= 65);
+
+  // computeEffectiveEqGains boosts low bands with bassBoost and vocal bands with clarity, clamped to [-12, 12]
+  const shaped = computeEffectiveEqGains([0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 100, 100);
+  assert.ok(shaped[0] > 0 && shaped[1] > 0); // Bass bands boosted
+  assert.ok(shaped[5] > 0 && shaped[6] > 0); // Vocal presence bands boosted
+  const maxed = computeEffectiveEqGains([12, 12, 12, 12, 12, 12, 12, 12, 12, 12], 100, 100);
+  assert.ok(maxed.every((g) => g <= 12 && g >= -12));
+
+  // Tube Amp curve is linear at 0% and smoothly saturates within [-1, 1] above 0%
+  const linearCurve = createTubeWarmthCurve(0, 129);
+  assert.equal(linearCurve.length, 129);
+  assert.ok(Math.abs(linearCurve[64]) < 1e-6);
+  assert.ok(Math.abs(linearCurve[0] - -1) < 1e-6);
+  const warmCurve = createTubeWarmthCurve(80, 129);
+  assert.ok(warmCurve.every((v) => v >= -1 && v <= 1));
+  assert.ok(warmCurve[96] > linearCurve[96]); // Positive compression lift
+
+  // Concert Hall impulse produces deterministic decaying stereo buffers scaled by intensity
+  const impulseLow = createConcertHallImpulseData(8000, 0);
+  const impulseHall = createConcertHallImpulseData(8000, 90);
+  assert.ok(impulseHall.left.length > 1000);
+  assert.equal(impulseHall.left.length, impulseHall.right.length);
+  const tailIdx = impulseHall.left.length - 10;
+  const earlyEnergyHall = impulseHall.left.slice(0, 200).reduce((s, v) => s + Math.abs(v), 0);
+  const earlyEnergyLow = impulseLow.left.slice(0, 200).reduce((s, v) => s + Math.abs(v), 0);
+  const tailEnergyHall = impulseHall.left.slice(tailIdx - 200, tailIdx).reduce((s, v) => s + Math.abs(v), 0);
+  assert.ok(earlyEnergyHall > earlyEnergyLow);
+  assert.ok(earlyEnergyHall > tailEnergyHall * 10);
+
+  // Continue Watching prioritizes most recent lastPlayedAt over dateAdded, and selectLastResumeItem tracks lastPlayedId
+  const items: MediaItem[] = [
+    {
+      id: 'old-date-recent-play',
+      title: 'Recent Play',
+      filename: 'recent.mp4',
+      folder: 'Cinema',
+      kind: 'video',
+      durationSec: 200,
+      resumeSec: 40,
+      lastPlayedAt: 2_000_000,
+      sizeBytes: 1000,
+      resolution: '1080p',
+      codec: 'MP4',
+      dateAdded: '2026-01-01',
+      isPrivate: false,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'new-date-older-play',
+      title: 'Older Play',
+      filename: 'older.mp4',
+      folder: 'Cinema',
+      kind: 'video',
+      durationSec: 200,
+      resumeSec: 80,
+      lastPlayedAt: 1_000_000,
+      sizeBytes: 1000,
+      resolution: '1080p',
+      codec: 'MP4',
+      dateAdded: '2026-11-16',
+      isPrivate: false,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'private-play',
+      title: 'Secret Clip',
+      filename: 'secret.mp4',
+      folder: 'Vault',
+      kind: 'video',
+      durationSec: 120,
+      resumeSec: 30,
+      lastPlayedAt: 9_000_000,
+      sizeBytes: 500,
+      resolution: '720p',
+      codec: 'MP4',
+      dateAdded: '2026-11-17',
+      isPrivate: true,
+      audioTracks: ['English'],
+      defaultSubtitles: [],
+    },
+  ];
+
+  const orderedCw = getContinueWatchingItems(items, 3);
+  assert.deepEqual(
+    orderedCw.map((m) => m.id),
+    ['old-date-recent-play', 'new-date-older-play']
+  );
+
+  // Explicit lastPlayedId wins if valid & public
+  assert.equal(selectLastResumeItem(items, 'new-date-older-play')?.id, 'new-date-older-play');
+  // Falls back to top Continue Watching item if lastPlayedId is private or missing
+  assert.equal(selectLastResumeItem(items, 'private-play')?.id, 'old-date-recent-play');
+  assert.equal(selectLastResumeItem(items, null)?.id, 'old-date-recent-play');
+
+  assert.equal(computeResumePercent(0, 120), 0);
+  assert.equal(computeResumePercent(1, 500), 1);
+  assert.equal(computeResumePercent(60, 120), 50);
+  assert.equal(computeResumePercent(120, 120), 100);
+});
+
 

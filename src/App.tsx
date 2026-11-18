@@ -34,6 +34,7 @@ import type {
 import {
   addBookmarkToItem,
   clampResumePosition,
+  computeResumePercent,
   createPlaylist,
   cycleRepeatMode,
   deleteFolderGroup,
@@ -51,6 +52,7 @@ import {
   renameFolderGroup,
   renameMediaItem,
   resolveAdjacentQueueItemId,
+  selectLastResumeItem,
   setVaultStateForItems,
   sortMediaItems,
   toggleFavoriteItem,
@@ -93,6 +95,7 @@ const STORAGE_QUEUE_KEY = 'mx_studio_queue_v1';
 const STORAGE_HIDDEN_AUDIO_IDS_KEY = 'mx_studio_hidden_audio_v1';
 const STORAGE_HIDDEN_AUDIO_FOLDERS_KEY = 'mx_studio_hidden_audio_folders_v1';
 const STORAGE_HIDE_SHORT_AUDIO_KEY = 'mx_studio_hide_short_audio_v1';
+const STORAGE_LAST_PLAYED_ID_KEY = 'mx_studio_last_played_id_v1';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
@@ -260,6 +263,13 @@ export default function App() {
 
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
   const [activePlayerFallback, setActivePlayerFallback] = useState<MediaItem | null>(null);
+  const [lastPlayedId, setLastPlayedId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_LAST_PLAYED_ID_KEY);
+    } catch {
+      return null;
+    }
+  });
   const [playerMinimized, setPlayerMinimized] = useState(false);
   const [shuffleEnabled, setShuffleEnabled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
@@ -421,6 +431,18 @@ export default function App() {
       // Ignore
     }
   }, [hideShortAudio]);
+
+  useEffect(() => {
+    try {
+      if (lastPlayedId) {
+        localStorage.setItem(STORAGE_LAST_PLAYED_ID_KEY, lastPlayedId);
+      } else {
+        localStorage.removeItem(STORAGE_LAST_PLAYED_ID_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [lastPlayedId]);
 
   useEffect(() => {
     if (!openFolderMenuKey) return;
@@ -666,6 +688,9 @@ export default function App() {
       setActivePlayerFallback(null);
       setPlayerMinimized(false);
     }
+    if (lastPlayedId && idSet.has(lastPlayedId)) {
+      setLastPlayedId(null);
+    }
     setSelectedIds(new Set());
     setSelectionMode(false);
     showTimedNotice(`Deleted ${ids.length} ${ids.length === 1 ? 'file' : 'files'}.`);
@@ -882,12 +907,25 @@ export default function App() {
     overrideStartSec?: number,
     contextItems?: MediaItem[]
   ) => {
-    const resolvedItem =
-      typeof overrideStartSec === 'number' ? { ...item, resumeSec: overrideStartSec } : item;
-    if (typeof overrideStartSec === 'number') {
-      setMediaList((prev) =>
-        prev.map((m) => (m.id === item.id ? { ...m, resumeSec: overrideStartSec } : m))
-      );
+    const playedAt = Date.now();
+    const resolvedItem: MediaItem = {
+      ...item,
+      lastPlayedAt: playedAt,
+      ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
+    };
+    setMediaList((prev) =>
+      prev.map((m) =>
+        m.id === item.id
+          ? {
+              ...m,
+              lastPlayedAt: playedAt,
+              ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
+            }
+          : m
+      )
+    );
+    if (!item.isPrivate) {
+      setLastPlayedId(item.id);
     }
 
     if (contextItems && contextItems.length > 0) {
@@ -967,8 +1005,15 @@ export default function App() {
     const nextItem = mediaList.find((m) => m.id === targetId);
     if (!nextItem) return;
 
+    const playedAt = Date.now();
+    setMediaList((prev) =>
+      prev.map((m) => (m.id === nextItem.id ? { ...m, lastPlayedAt: playedAt } : m))
+    );
+    if (!nextItem.isPrivate) {
+      setLastPlayedId(nextItem.id);
+    }
     setActivePlayerId(nextItem.id);
-    setActivePlayerFallback({ ...nextItem, resumeSec: 0 });
+    setActivePlayerFallback({ ...nextItem, resumeSec: 0, lastPlayedAt: playedAt });
   };
 
   const handleImportDownloadedMedia = (item: MediaItem, autoPlay: boolean) => {
@@ -986,6 +1031,7 @@ export default function App() {
     currentSec: number,
     realDurationSec?: number
   ) => {
+    const updatedAt = Date.now();
     setMediaList((prev) =>
       prev.map((item) => {
         if (item.id !== itemId) return item;
@@ -1001,6 +1047,7 @@ export default function App() {
           ...item,
           durationSec: nextDuration,
           resumeSec: nextResume,
+          lastPlayedAt: updatedAt,
         };
       })
     );
@@ -1009,6 +1056,7 @@ export default function App() {
   const handleClosePlayer = (resumeSec: number, realDurationSec?: number) => {
     if (activePlayerId) {
       const targetId = activePlayerId;
+      const closedAt = Date.now();
       setMediaList((prev) =>
         prev.map((item) => {
           if (item.id !== targetId) return item;
@@ -1022,9 +1070,14 @@ export default function App() {
             ...item,
             durationSec: nextDuration,
             resumeSec: clampResumePosition(resumeSec, nextDuration),
+            lastPlayedAt: closedAt,
           };
         })
       );
+      const closedItem = mediaList.find((m) => m.id === targetId);
+      if (closedItem && !closedItem.isPrivate) {
+        setLastPlayedId(targetId);
+      }
     }
     setActivePlayerId(null);
     setActivePlayerFallback(null);
@@ -1063,6 +1116,11 @@ export default function App() {
   const continueWatchingItems = useMemo(
     () => getContinueWatchingItems(publicLibraryItems, 3),
     [publicLibraryItems]
+  );
+
+  const lastResumeItem = useMemo(
+    () => selectLastResumeItem(publicLibraryItems, lastPlayedId),
+    [publicLibraryItems, lastPlayedId]
   );
 
   const visibleVideos = useMemo(() => {
@@ -1460,10 +1518,49 @@ export default function App() {
                             <button
                               type="button"
                               onClick={() => handlePlayItem(spotlightLead)}
-                              className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 text-xs font-bold text-slate-950 shadow-lg transition-colors hover:bg-amber-400 cursor-pointer"
+                              aria-label={`Resume ${spotlightLead.title}`}
+                              title={`Resume ${spotlightLead.title}`}
+                              className="group/btn relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
                             >
-                              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                              Resume
+                              {(() => {
+                                const pct = computeResumePercent(
+                                  spotlightLead.resumeSec,
+                                  spotlightLead.durationSec
+                                );
+                                const r = 21;
+                                const circ = 2 * Math.PI * r;
+                                const offset = circ - (pct / 100) * circ;
+                                return (
+                                  <svg
+                                    viewBox="0 0 48 48"
+                                    className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                                    aria-hidden="true"
+                                  >
+                                    <circle
+                                      cx="24"
+                                      cy="24"
+                                      r={r}
+                                      fill="none"
+                                      stroke="rgba(255,255,255,0.16)"
+                                      strokeWidth="2.5"
+                                    />
+                                    <circle
+                                      cx="24"
+                                      cy="24"
+                                      r={r}
+                                      fill="none"
+                                      stroke="#F59E0B"
+                                      strokeWidth="2.5"
+                                      strokeLinecap="round"
+                                      strokeDasharray={circ}
+                                      strokeDashoffset={offset}
+                                    />
+                                  </svg>
+                                );
+                              })()}
+                              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/30 transition-colors group-hover/btn:bg-amber-300">
+                                <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                              </span>
                             </button>
                           </div>
 
@@ -2366,6 +2463,81 @@ export default function App() {
         notice={scanNotice}
         onDismissNotice={() => setScanNotice(null)}
       />
+
+      {/* Floating Quick-Resume Round Play Button (Last Played Media) */}
+      {lastResumeItem &&
+        !activePlayerItem &&
+        activeTab !== 'vault' &&
+        activeTab !== 'settings' && (() => {
+          const pct = computeResumePercent(lastResumeItem.resumeSec, lastResumeItem.durationSec);
+          const radius = 25;
+          const circumference = 2 * Math.PI * radius;
+          const strokeOffset = circumference - (pct / 100) * circumference;
+          return (
+            <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6">
+              <div className="pointer-events-none hidden max-w-[200px] flex-col rounded-xl border border-white/15 bg-[#111520]/95 px-3 py-1.5 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex">
+                <span className="truncate font-display text-xs font-semibold text-white">
+                  {lastResumeItem.title}
+                </span>
+                <span className="font-mono text-[10px] text-amber-300 tabular-nums">
+                  {lastResumeItem.resumeSec > 0
+                    ? `Resume · ${formatDuration(lastResumeItem.resumeSec)} (${pct}%)`
+                    : `Play again · ${lastResumeItem.codec}`}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="last-resume-fab"
+                onClick={() => handlePlayItem(lastResumeItem)}
+                aria-label={`Resume last played: ${lastResumeItem.title}`}
+                title={`Resume ${lastResumeItem.title}${lastResumeItem.resumeSec > 0 ? ` (${formatDuration(lastResumeItem.resumeSec)})` : ''}`}
+                className="relative flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/70 backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+              >
+                {lastResumeItem.thumbnailUrl && (
+                  <img
+                    src={lastResumeItem.thumbnailUrl}
+                    alt=""
+                    className="pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover opacity-35"
+                  />
+                )}
+                <svg
+                  viewBox="0 0 56 56"
+                  className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                  aria-hidden="true"
+                >
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={radius}
+                    fill="none"
+                    stroke="rgba(255,255,255,0.14)"
+                    strokeWidth="3"
+                  />
+                  <circle
+                    cx="28"
+                    cy="28"
+                    r={radius}
+                    fill="none"
+                    stroke={lastResumeItem.kind === 'audio' ? '#10B981' : '#F59E0B'}
+                    strokeWidth="3"
+                    strokeLinecap="round"
+                    strokeDasharray={circumference}
+                    strokeDashoffset={strokeOffset}
+                  />
+                </svg>
+                <span
+                  className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full text-slate-950 shadow-md ${
+                    lastResumeItem.kind === 'audio'
+                      ? 'bg-emerald-400 group-hover:bg-emerald-300'
+                      : 'bg-amber-400 group-hover:bg-amber-300'
+                  }`}
+                >
+                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                </span>
+              </button>
+            </div>
+          );
+        })()}
 
       {/* File Edit Bottom Sheet */}
       {editingItem && (

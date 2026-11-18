@@ -44,22 +44,28 @@ import type {
   MediaItem,
   PlayerSettings,
   RepeatMode,
+  SoundAliveProfile,
   SubtitleCue,
 } from '../types/media';
 import {
+  DEFAULT_SOUND_ALIVE_PROFILE,
   EQ_BANDS,
   EQ_BAND_FREQUENCIES,
   EQ_PRESETS,
   SPEED_STEPS,
+  applySoundAlivePreset,
   buildMediaSessionArtwork,
   clampResumePosition,
   clampVideoZoom,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
+  computeEffectiveEqGains,
   computeSeekFromDrag,
   computeVolumeBarPercent,
   computeVolumeFromDrag,
+  createConcertHallImpulseData,
   createSilentWavDataUrl,
+  createTubeWarmthCurve,
   cycleAspectMode,
   cycleDecoderMode,
   cycleVideoZoomPreset,
@@ -74,6 +80,8 @@ import {
   formatTimeDelta,
   parseSubtitles,
 } from '../utils/subtitles';
+
+const STORAGE_SOUND_ALIVE_KEY = 'mx_studio_soundalive_v1';
 
 interface PlayerModalProps {
   item: MediaItem;
@@ -145,11 +153,22 @@ export function PlayerModal({
   const subtitleInputRef = useRef<HTMLInputElement | null>(null);
   const audioTrackInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Web Audio API refs for live 0-200% Gain + 10-band Equalizer
+  // Web Audio API refs for Samsung Music SoundAlive Mastering Chain + Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const gainNodeRef = useRef<GainNode | null>(null);
+  const preMixBusRef = useRef<GainNode | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
+  const tubeShaperRef = useRef<WaveShaperNode | null>(null);
+  const dryGainRef = useRef<GainNode | null>(null);
+  const hallConvolverRef = useRef<ConvolverNode | null>(null);
+  const hallWetGainRef = useRef<GainNode | null>(null);
+  const wideDelayRef = useRef<DelayNode | null>(null);
+  const wideWetGainRef = useRef<GainNode | null>(null);
+  const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const gainNodeRef = useRef<GainNode | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const analyserBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
   const mediaSourceConnectedRef = useRef(false);
+  const extAudioSourceConnectedRef = useRef(false);
 
   const isRealMediaElement = Boolean(item.sourceUrl);
   const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
@@ -235,9 +254,33 @@ export function PlayerModal({
   const [subtitleSize, setSubtitleSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [subtitleColor, setSubtitleColor] = useState<SubtitleColor>('white');
 
-  // 10-Band EQ, A-B Repeat, Sleep Timer
-  const [selectedPresetId, setSelectedPresetId] = useState('flat');
-  const [eqGains, setEqGains] = useState<EqTenBand>([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  // Samsung Music SoundAlive DSP Profile, 10-Band EQ, A-B Repeat, Sleep Timer
+  const [soundAlive, setSoundAlive] = useState<SoundAliveProfile>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_SOUND_ALIVE_KEY) || 'null');
+      if (raw && Array.isArray(raw.eqGains) && raw.eqGains.length === 10) {
+        return { ...DEFAULT_SOUND_ALIVE_PROFILE, ...raw };
+      }
+    } catch {
+      // Ignore invalid persisted SoundAlive config
+    }
+    return DEFAULT_SOUND_ALIVE_PROFILE;
+  });
+  const selectedPresetId = soundAlive.presetId;
+  const eqGains = soundAlive.eqGains;
+  const effectiveEqGains = useMemo(
+    () => computeEffectiveEqGains(soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity),
+    [soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SOUND_ALIVE_KEY, JSON.stringify(soundAlive));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [soundAlive]);
+
   const [pointASec, setPointASec] = useState<number | null>(null);
   const [pointBSec, setPointBSec] = useState<number | null>(null);
   const [sleepRemainingSec, setSleepRemainingSec] = useState<number | null>(null);
@@ -317,45 +360,136 @@ export function PlayerModal({
     window.setTimeout(() => setNoticeBanner(null), 2800);
   };
 
-  // Initialize Web Audio API GainNode + 10-band Equalizer for real HTMLMediaElement
+  // Initialize Samsung Music SoundAlive Web Audio Mastering Pipeline
   const ensureAudioGraph = () => {
     const videoEl = videoRef.current;
-    if (!videoEl || mediaSourceConnectedRef.current) return;
+    const extEl = externalAudioRef.current;
+    if (!videoEl && !extEl) return;
+
     try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return;
-      const ctx = new AudioCtx();
-      const source = ctx.createMediaElementSource(videoEl);
-      const filters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
-        const filter = ctx.createBiquadFilter();
-        filter.type =
-          idx === 0
-            ? 'lowshelf'
-            : idx === EQ_BAND_FREQUENCIES.length - 1
-            ? 'highshelf'
-            : 'peaking';
-        filter.frequency.value = freq;
-        filter.Q.value = 1.1;
-        filter.gain.value = eqGains[idx] ?? 0;
-        return filter;
-      });
-      const gain = ctx.createGain();
-      gain.gain.value = isMuted ? 0 : volumePercent / 100;
+      let ctx = audioCtxRef.current;
+      if (!ctx) {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        if (!AudioCtx) return;
+        ctx = new AudioCtx();
+        audioCtxRef.current = ctx;
 
-      let prevNode: AudioNode = source;
-      for (const f of filters) {
-        prevNode.connect(f);
-        prevNode = f;
+        const preMix = ctx.createGain();
+        preMix.gain.value = 1;
+        preMixBusRef.current = preMix;
+
+        // 1. Sub-rumble clean high-pass filter (25 Hz)
+        const subFilter = ctx.createBiquadFilter();
+        subFilter.type = 'highpass';
+        subFilter.frequency.value = 25;
+        subFilter.Q.value = 0.7;
+        preMix.connect(subFilter);
+
+        // 2. 10-band SoundAlive EQ
+        const filters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
+          const filter = ctx!.createBiquadFilter();
+          filter.type =
+            idx === 0
+              ? 'lowshelf'
+              : idx === EQ_BAND_FREQUENCIES.length - 1
+              ? 'highshelf'
+              : 'peaking';
+          filter.frequency.value = freq;
+          filter.Q.value = 1.15;
+          filter.gain.value = effectiveEqGains[idx] ?? 0;
+          return filter;
+        });
+
+        let chainNode: AudioNode = subFilter;
+        for (const f of filters) {
+          chainNode.connect(f);
+          chainNode = f;
+        }
+        filtersRef.current = filters;
+
+        // 3. Tube Amp Pro warm harmonic saturation
+        const shaper = ctx.createWaveShaper();
+        shaper.oversample = '2x';
+        shaper.curve = createTubeWarmthCurve(soundAlive.tubeWarmth) as Float32Array<ArrayBuffer>;
+        chainNode.connect(shaper);
+        tubeShaperRef.current = shaper;
+
+        // 4. Parallel Dry + Concert Hall Convolver + Haas Stereo Widener
+        const dryGain = ctx.createGain();
+        dryGain.gain.value = 1.0;
+        shaper.connect(dryGain);
+        dryGainRef.current = dryGain;
+
+        const convolver = ctx.createConvolver();
+        const impulseData = createConcertHallImpulseData(ctx.sampleRate, soundAlive.concertHall);
+        const impulseBuf = ctx.createBuffer(2, impulseData.left.length, ctx.sampleRate);
+        impulseBuf.getChannelData(0).set(impulseData.left);
+        impulseBuf.getChannelData(1).set(impulseData.right);
+        convolver.buffer = impulseBuf;
+        hallConvolverRef.current = convolver;
+
+        const hallWet = ctx.createGain();
+        hallWet.gain.value = (soundAlive.concertHall / 100) * 0.28;
+        shaper.connect(convolver);
+        convolver.connect(hallWet);
+        hallWetGainRef.current = hallWet;
+
+        const wideDelay = ctx.createDelay(0.05);
+        wideDelay.delayTime.value = 0.011;
+        const wideWet = ctx.createGain();
+        wideWet.gain.value = (soundAlive.stereoWidth / 100) * 0.24;
+        shaper.connect(wideDelay);
+        wideDelay.connect(wideWet);
+        wideDelayRef.current = wideDelay;
+        wideWetGainRef.current = wideWet;
+
+        // 5. Samsung Smart Volume / Anti-Clipping Mastering Compressor
+        const compressor = ctx.createDynamicsCompressor();
+        compressor.threshold.value = soundAlive.smartLimiter ? -4 : 0;
+        compressor.knee.value = soundAlive.smartLimiter ? 8 : 0;
+        compressor.ratio.value = soundAlive.smartLimiter ? 6 : 1;
+        compressor.attack.value = 0.004;
+        compressor.release.value = 0.18;
+        compressorRef.current = compressor;
+
+        dryGain.connect(compressor);
+        hallWet.connect(compressor);
+        wideWet.connect(compressor);
+
+        // 6. Master Gain (0-200% boost) + Live Spectrum Analyser
+        const gain = ctx.createGain();
+        const targetGain = isMuted ? 0 : volumePercent / 100;
+        if (soundAlive.crossfadeSec > 0 && targetGain > 0) {
+          gain.gain.setValueAtTime(0.02, ctx.currentTime);
+          gain.gain.linearRampToValueAtTime(targetGain, ctx.currentTime + soundAlive.crossfadeSec);
+        } else {
+          gain.gain.value = targetGain;
+        }
+        gainNodeRef.current = gain;
+
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        analyser.smoothingTimeConstant = 0.78;
+        analyserRef.current = analyser;
+        analyserBinsRef.current = new Uint8Array(analyser.frequencyBinCount);
+
+        compressor.connect(gain);
+        gain.connect(analyser);
+        analyser.connect(ctx.destination);
       }
-      prevNode.connect(gain);
-      gain.connect(ctx.destination);
 
-      audioCtxRef.current = ctx;
-      gainNodeRef.current = gain;
-      filtersRef.current = filters;
-      mediaSourceConnectedRef.current = true;
+      if (videoEl && !mediaSourceConnectedRef.current && preMixBusRef.current) {
+        const videoSource = ctx.createMediaElementSource(videoEl);
+        videoSource.connect(preMixBusRef.current);
+        mediaSourceConnectedRef.current = true;
+      }
+      if (extEl && !extAudioSourceConnectedRef.current && preMixBusRef.current) {
+        const extSource = ctx.createMediaElementSource(extEl);
+        extSource.connect(preMixBusRef.current);
+        extAudioSourceConnectedRef.current = true;
+      }
     } catch {
       // Cross-origin streams without CORS headers fall back to native element volume
     }
@@ -364,12 +498,14 @@ export function PlayerModal({
   // Sync volume & mute to both video & external dubbed audio track
   useEffect(() => {
     const gain = gainNodeRef.current;
-    if (gain) {
-      gain.gain.value = isMuted || usingExternalAudioFile ? 0 : volumePercent / 100;
+    const ctx = audioCtxRef.current;
+    if (gain && ctx) {
+      const target = isMuted ? 0 : volumePercent / 100;
+      gain.gain.setTargetAtTime(target, ctx.currentTime, 0.03);
     }
     if (videoRef.current) {
       videoRef.current.muted = isMuted || usingExternalAudioFile;
-      if (!gain) {
+      if (!mediaSourceConnectedRef.current) {
         videoRef.current.volume = Math.min(1, volumePercent / 100);
       } else {
         videoRef.current.volume = 1;
@@ -377,16 +513,42 @@ export function PlayerModal({
     }
     if (externalAudioRef.current) {
       externalAudioRef.current.muted = isMuted;
-      externalAudioRef.current.volume = Math.min(1, volumePercent / 100);
+      if (!extAudioSourceConnectedRef.current) {
+        externalAudioRef.current.volume = Math.min(1, volumePercent / 100);
+      } else {
+        externalAudioRef.current.volume = 1;
+      }
     }
   }, [volumePercent, isMuted, usingExternalAudioFile]);
 
-  // Sync 10-band EQ
+  // Sync Samsung Music SoundAlive DSP parameters live
   useEffect(() => {
     filtersRef.current.forEach((filter, idx) => {
-      filter.gain.value = eqGains[idx] ?? 0;
+      filter.gain.value = effectiveEqGains[idx] ?? 0;
     });
-  }, [eqGains]);
+    if (tubeShaperRef.current) {
+      tubeShaperRef.current.curve = createTubeWarmthCurve(soundAlive.tubeWarmth) as Float32Array<ArrayBuffer>;
+    }
+    if (hallWetGainRef.current && audioCtxRef.current) {
+      hallWetGainRef.current.gain.setTargetAtTime(
+        (soundAlive.concertHall / 100) * 0.28,
+        audioCtxRef.current.currentTime,
+        0.04
+      );
+    }
+    if (wideWetGainRef.current && audioCtxRef.current) {
+      wideWetGainRef.current.gain.setTargetAtTime(
+        (soundAlive.stereoWidth / 100) * 0.24,
+        audioCtxRef.current.currentTime,
+        0.04
+      );
+    }
+    if (compressorRef.current) {
+      compressorRef.current.threshold.value = soundAlive.smartLimiter ? -4 : 0;
+      compressorRef.current.knee.value = soundAlive.smartLimiter ? 8 : 0;
+      compressorRef.current.ratio.value = soundAlive.smartLimiter ? 6 : 1;
+    }
+  }, [effectiveEqGains, soundAlive.tubeWarmth, soundAlive.concertHall, soundAlive.stereoWidth, soundAlive.smartLimiter]);
 
   // Sync playback rate
   useEffect(() => {
@@ -484,6 +646,8 @@ export function PlayerModal({
 
     const startPlayback = () => {
       if (!isPlayingRef.current) return;
+      ensureAudioGraph();
+      audioCtxRef.current?.resume().catch(() => {});
       if (videoEl.paused) {
         videoEl.play().catch(() => setIsPlaying(false));
       }
@@ -781,19 +945,44 @@ export function PlayerModal({
           }
 
           if (item.kind === 'audio' || item.sceneTheme === 'audio') {
-            ctx.fillStyle = 'rgba(13, 15, 20, 0.58)';
+            ctx.fillStyle = 'rgba(8, 10, 16, 0.66)';
             ctx.fillRect(0, 0, w, h);
+
+            const analyser = analyserRef.current;
+            const bins = analyserBinsRef.current;
+            let hasLiveSpectrum = false;
+            if (analyser && bins && isPlaying) {
+              analyser.getByteFrequencyData(bins);
+              for (let k = 0; k < Math.min(24, bins.length); k++) {
+                if (bins[k] > 2) {
+                  hasLiveSpectrum = true;
+                  break;
+                }
+              }
+            }
+
             const barCount = 40;
             const barWidth = (w * 0.68) / barCount;
             const startX = w * 0.16;
+            const barGrad = ctx.createLinearGradient(0, h * 0.25, 0, h * 0.78);
+            barGrad.addColorStop(0, 'rgba(245, 158, 11, 0.95)');
+            barGrad.addColorStop(0.55, 'rgba(16, 185, 129, 0.92)');
+            barGrad.addColorStop(1, 'rgba(34, 211, 238, 0.85)');
+
             for (let i = 0; i < barCount; i++) {
               const eqIdx = Math.min(9, Math.floor((i / barCount) * 10));
-              const eqBoost = 1 + (eqGains[eqIdx] ?? 0) * 0.05;
-              const phase = now * 0.004 * (isPlaying ? playbackSpeed : 0.2) + i * 0.42;
-              const amp =
-                (0.22 + 0.55 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
-              const barH = Math.min(h * 0.44, h * 0.35 * amp);
-              ctx.fillStyle = 'rgba(59, 130, 246, 0.88)';
+              const eqBoost = 1 + (effectiveEqGains[eqIdx] ?? 0) * 0.045;
+              let amp: number;
+              if (hasLiveSpectrum && bins) {
+                const binIdx = Math.min(bins.length - 1, Math.floor((i / barCount) * bins.length * 0.72));
+                amp = Math.max(0.12, (bins[binIdx] / 255) * 1.15) * eqBoost;
+              } else {
+                const phase = now * 0.004 * (isPlaying ? playbackSpeed : 0.2) + i * 0.42;
+                amp =
+                  (0.2 + 0.55 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
+              }
+              const barH = Math.min(h * 0.46, h * 0.36 * amp);
+              ctx.fillStyle = barGrad;
               ctx.fillRect(
                 startX + i * barWidth + 2,
                 h * 0.52 - barH / 2,
@@ -827,7 +1016,7 @@ export function PlayerModal({
     item.kind,
     item.sceneTheme,
     aspectMode,
-    eqGains,
+    effectiveEqGains,
     minimized,
   ]);
 
@@ -1394,11 +1583,11 @@ export function PlayerModal({
 
             {gestureHud.side === 'right' && typeof gestureHud.percent === 'number' && (
               <div className="pointer-events-none absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-[#0D0F14]/90 px-2.5 py-3 shadow-xl backdrop-blur-md">
-                <Volume2 className="h-4 w-4 text-blue-400" aria-hidden="true" />
+                <Volume2 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
                 <div className="relative h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
                   <div
                     className={`absolute inset-x-0 bottom-0 rounded-full ${
-                      volumePercent > 100 ? 'bg-amber-400' : 'bg-blue-500'
+                      volumePercent > 100 ? 'bg-amber-400' : 'bg-cyan-400'
                     }`}
                     style={{
                       height: `${Math.max(4, Math.min(100, gestureHud.percent))}%`,
@@ -1407,7 +1596,7 @@ export function PlayerModal({
                 </div>
                 <span
                   className={`font-mono text-[10px] font-semibold tabular-nums ${
-                    volumePercent > 100 ? 'text-amber-300' : 'text-blue-300'
+                    volumePercent > 100 ? 'text-amber-300' : 'text-cyan-300'
                   }`}
                 >
                   {gestureHud.value}
@@ -1460,7 +1649,7 @@ export function PlayerModal({
               }}
               className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/20 bg-[#0D0F14]/90 px-4 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-800 cursor-pointer"
             >
-              <LockOpen className="h-4 w-4 text-blue-400" aria-hidden="true" />
+              <LockOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
               {lockMode === 'kids' ? 'Unlock Kids Lock' : 'Unlock Screen'}
             </button>
           </div>
@@ -1514,7 +1703,7 @@ export function PlayerModal({
                   showTempHud('Decoder', next);
                 }}
                 aria-label="Cycle decoder mode"
-                className="min-h-[34px] sm:min-h-[38px] shrink-0 rounded-lg border border-white/15 bg-black/55 px-2 font-mono text-xs font-semibold text-blue-400 hover:bg-white/10 cursor-pointer sm:px-2.5"
+                className="min-h-[34px] sm:min-h-[38px] shrink-0 rounded-lg border border-white/15 bg-black/55 px-2 font-mono text-xs font-semibold text-amber-300 hover:bg-white/10 cursor-pointer sm:px-2.5"
               >
                 {decoderMode}
               </button>
@@ -1527,7 +1716,7 @@ export function PlayerModal({
                 aria-label="Subtitle settings"
                 className={`inline-flex min-h-[34px] min-w-[34px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
                   activeDrawer === 'subtitles'
-                    ? 'bg-blue-600 text-white'
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
                     : 'bg-black/55 text-slate-200 hover:bg-white/10'
                 }`}
               >
@@ -1538,15 +1727,15 @@ export function PlayerModal({
               <button
                 type="button"
                 onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
-                aria-label="Audio tracks and Equalizer"
+                aria-label="Audio tracks and SoundAlive Equalizer"
                 className={`inline-flex min-h-[34px] min-w-[34px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
                   activeDrawer === 'audio'
-                    ? 'bg-blue-600 text-white'
+                    ? 'bg-emerald-500 text-slate-950 font-semibold'
                     : 'bg-black/55 text-slate-200 hover:bg-white/10'
                 }`}
               >
                 <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="hidden md:inline">Audio & EQ</span>
+                <span className="hidden md:inline">Audio &amp; EQ</span>
               </button>
 
               {onToggleFavorite && (
@@ -1581,7 +1770,7 @@ export function PlayerModal({
                   title="Bookmarks"
                   className={`inline-flex min-h-[34px] min-w-[34px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer ${
                     activeDrawer === 'bookmarks'
-                      ? 'bg-blue-600 text-white'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
                       : 'bg-black/55 text-slate-200 hover:bg-white/10'
                   }`}
                 >
@@ -1602,7 +1791,7 @@ export function PlayerModal({
                   title="Up Next Queue"
                   className={`inline-flex min-h-[34px] min-w-[34px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs font-medium cursor-pointer ${
                     activeDrawer === 'queue'
-                      ? 'bg-blue-600 text-white'
+                      ? 'bg-amber-500 text-slate-950 font-semibold'
                       : 'bg-black/55 text-slate-200 hover:bg-white/10'
                   }`}
                 >
@@ -1690,7 +1879,7 @@ export function PlayerModal({
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-5.5rem)] sm:w-96"
+            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-9.25rem)] sm:w-96"
           >
             {activeDrawer === 'subtitles' && (
               <div className="space-y-4">
@@ -1701,7 +1890,7 @@ export function PlayerModal({
                       type="button"
                       onClick={() => setSubtitlesEnabled((prev) => !prev)}
                       className={`rounded-md px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                        subtitlesEnabled ? 'bg-blue-600 text-white' : 'bg-slate-800 text-slate-300'
+                        subtitlesEnabled ? 'bg-amber-500 text-slate-950' : 'bg-slate-800 text-slate-300'
                       }`}
                     >
                       {subtitlesEnabled ? 'On' : 'Off'}
@@ -1736,7 +1925,7 @@ export function PlayerModal({
                           }}
                           className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
                             subtitleLabel === track.label && subtitlesEnabled
-                              ? 'bg-blue-600 text-white'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
                           }`}
                         >
@@ -1799,7 +1988,7 @@ export function PlayerModal({
                           onClick={() => setSubtitleSize(sz)}
                           className={`h-9 rounded-lg text-xs font-medium uppercase cursor-pointer ${
                             subtitleSize === sz
-                              ? 'bg-blue-600 text-white'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
                           }`}
                         >
@@ -1818,7 +2007,7 @@ export function PlayerModal({
                           onClick={() => setSubtitleColor(col)}
                           className={`h-9 rounded-lg text-[11px] font-medium capitalize cursor-pointer ${
                             subtitleColor === col
-                              ? 'bg-blue-600 text-white'
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
                           }`}
                         >
@@ -1834,11 +2023,16 @@ export function PlayerModal({
             {activeDrawer === 'audio' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-white">
-                    {strings.audioTracksHeading}
-                  </h2>
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-white">
+                      {strings.audioTracksHeading}
+                    </h2>
+                    <p className="font-mono text-[10px] text-emerald-300/90">
+                      SoundAlive Mastering DSP · {soundAlive.smartLimiter ? 'Smart Limiter ON' : 'Limiter Off'}
+                    </p>
+                  </div>
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-blue-400 tabular-nums">
+                    <span className="font-mono text-xs text-amber-300 tabular-nums">
                       {volumePercent}%
                     </span>
                     <button
@@ -1872,7 +2066,7 @@ export function PlayerModal({
                         }}
                         className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
                           activeAudioTrackId === track.id
-                            ? 'bg-blue-600 text-white'
+                            ? 'bg-emerald-500 text-slate-950 font-semibold'
                             : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:bg-slate-800'
                         }`}
                       >
@@ -1885,7 +2079,7 @@ export function PlayerModal({
                   <button
                     type="button"
                     onClick={() => audioTrackInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-blue-500/40 bg-blue-600/15 px-3 text-xs font-semibold text-blue-300 transition-colors hover:bg-blue-600 hover:text-white cursor-pointer"
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-amber-400/35 bg-amber-500/12 px-3 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500 hover:text-slate-950 cursor-pointer"
                   >
                     <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     {strings.loadAudioFileBtn}
@@ -1917,14 +2111,28 @@ export function PlayerModal({
                   )}
                 </div>
 
-                {/* Volume & 200% Boost Slider */}
-                <div>
-                  <label
-                    htmlFor="volume-boost-range"
-                    className="flex items-center justify-between text-xs text-slate-300"
-                  >
-                    <span>Volume ({decoderMode === 'HW' ? 'Max 100%' : 'Boost up to 200%'})</span>
-                  </label>
+                {/* Volume & 200% Boost Slider + Smart Limiter */}
+                <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="volume-boost-range" className="font-medium text-slate-200">
+                      Master Gain ({decoderMode === 'HW' ? 'Max 100%' : 'Boost up to 200%'})
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={soundAlive.smartLimiter}
+                      onClick={() =>
+                        setSoundAlive((prev) => ({ ...prev, smartLimiter: !prev.smartLimiter }))
+                      }
+                      className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                        soundAlive.smartLimiter
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                          : 'bg-slate-800 text-slate-400 border border-white/10'
+                      }`}
+                    >
+                      Smart Limiter {soundAlive.smartLimiter ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
                   <input
                     id="volume-boost-range"
                     type="range"
@@ -1936,26 +2144,171 @@ export function PlayerModal({
                       setVolumePercent(val);
                       if (val > 0 && isMuted) setIsMuted(false);
                     }}
-                    className="mt-1.5 w-full accent-blue-500"
+                    className="w-full accent-amber-400"
                   />
                 </div>
 
-                {/* 10-Band Graphic Equalizer */}
-                <div>
-                  <span className="block text-xs text-slate-300">10-Band Equalizer</span>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {/* Samsung Music SoundAlive Acoustic Engine */}
+                <div className="rounded-xl border border-emerald-400/25 bg-[#0D0F14] p-3 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="font-display text-xs font-bold uppercase tracking-wider text-emerald-300">
+                      Samsung SoundAlive Studio
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSoundAlive((prev) => applySoundAlivePreset(prev, 'flat'))
+                      }
+                      className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:text-white cursor-pointer"
+                    >
+                      Reset 0dB
+                    </button>
+                  </div>
+
+                  {/* Live Frequency Response Curve */}
+                  <div className="overflow-hidden rounded-lg border border-white/10 bg-[#07090E] px-2 py-1.5">
+                    <svg
+                      viewBox="0 0 220 46"
+                      className="h-11 w-full"
+                      aria-label="SoundAlive frequency response curve"
+                    >
+                      <line x1="0" y1="23" x2="220" y2="23" stroke="rgba(255,255,255,0.12)" strokeDasharray="3 3" />
+                      <polyline
+                        fill="none"
+                        stroke="#10B981"
+                        strokeWidth="2.2"
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        points={effectiveEqGains
+                          .map((g, idx) => {
+                            const x = 10 + (idx / 9) * 200;
+                            const y = 23 - (g / 12) * 18;
+                            return `${x.toFixed(1)},${y.toFixed(1)}`;
+                          })
+                          .join(' ')}
+                      />
+                      {effectiveEqGains.map((g, idx) => {
+                        const x = 10 + (idx / 9) * 200;
+                        const y = 23 - (g / 12) * 18;
+                        return (
+                          <circle
+                            key={EQ_BANDS[idx]}
+                            cx={x}
+                            cy={y}
+                            r="2.4"
+                            fill="#F59E0B"
+                          />
+                        );
+                      })}
+                    </svg>
+                  </div>
+
+                  {/* SoundAlive Acoustic Dials */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Bass Boost</span>
+                        <span className="font-mono text-amber-300 tabular-nums">{soundAlive.bassBoost}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="SoundAlive Bass Boost"
+                        min={0}
+                        max={100}
+                        value={soundAlive.bassBoost}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            presetId: 'custom',
+                            bassBoost: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Vocal Clarity</span>
+                        <span className="font-mono text-cyan-300 tabular-nums">{soundAlive.clarity}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="SoundAlive Vocal Clarity"
+                        min={0}
+                        max={100}
+                        value={soundAlive.clarity}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            presetId: 'custom',
+                            clarity: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-cyan-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Tube Amp Pro</span>
+                        <span className="font-mono text-amber-300 tabular-nums">{soundAlive.tubeWarmth}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Tube Amp Pro warmth"
+                        min={0}
+                        max={100}
+                        value={soundAlive.tubeWarmth}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            presetId: 'custom',
+                            tubeWarmth: Number(e.target.value),
+                          }))
+                        }
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between text-[11px] text-slate-300">
+                        <span>Concert Hall</span>
+                        <span className="font-mono text-emerald-300 tabular-nums">{soundAlive.concertHall}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Concert Hall spatial depth"
+                        min={0}
+                        max={100}
+                        value={soundAlive.concertHall}
+                        onChange={(e) =>
+                          setSoundAlive((prev) => ({
+                            ...prev,
+                            presetId: 'custom',
+                            concertHall: Number(e.target.value),
+                            stereoWidth: Math.max(prev.stereoWidth, Math.round(Number(e.target.value) * 0.8)),
+                          }))
+                        }
+                        className="mt-1 w-full accent-emerald-400"
+                      />
+                    </div>
+                  </div>
+
+                  {/* SoundAlive Presets */}
+                  <div className="flex flex-wrap gap-1.5">
                     {EQ_PRESETS.map((preset) => (
                       <button
                         key={preset.id}
                         type="button"
                         onClick={() => {
-                          setSelectedPresetId(preset.id);
-                          setEqGains([...preset.gains]);
+                          setSoundAlive((prev) => applySoundAlivePreset(prev, preset.id));
+                          showTempHud('SoundAlive', preset.name);
                         }}
-                        className={`rounded-md px-2.5 py-1 text-xs font-medium cursor-pointer ${
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-colors ${
                           selectedPresetId === preset.id
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                            ? 'bg-emerald-500 text-slate-950'
+                            : 'border border-white/10 bg-[#141923] text-slate-300 hover:bg-slate-800 hover:text-white'
                         }`}
                       >
                         {preset.name}
@@ -1963,9 +2316,41 @@ export function PlayerModal({
                     ))}
                   </div>
 
-                  <div className="mt-3 grid grid-cols-5 gap-2 sm:grid-cols-10 sm:gap-1">
+                  {/* Crossfade Duration */}
+                  <div className="flex items-center justify-between border-t border-white/10 pt-2">
+                    <span className="text-[11px] text-slate-300">Smooth Fade-In</span>
+                    <div className="flex gap-1">
+                      {([0, 2, 5] as const).map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          onClick={() => setSoundAlive((prev) => ({ ...prev, crossfadeSec: sec }))}
+                          className={`rounded-md px-2 py-0.5 font-mono text-[10px] font-semibold cursor-pointer ${
+                            soundAlive.crossfadeSec === sec
+                              ? 'bg-amber-400 text-slate-950'
+                              : 'bg-[#141923] text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {sec === 0 ? 'Off' : `${sec}s`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 10-Band Graphic Equalizer */}
+                <div>
+                  <div className="flex items-center justify-between text-xs text-slate-300">
+                    <span>10-Band Fine Equalizer</span>
+                    <span className="font-mono text-[10px] text-slate-400">±12 dB</span>
+                  </div>
+
+                  <div className="mt-2.5 grid grid-cols-5 gap-2 sm:grid-cols-10 sm:gap-1">
                     {EQ_BANDS.map((band, idx) => (
                       <div key={band} className="flex flex-col items-center gap-1">
+                        <span className="font-mono text-[9px] text-amber-300 tabular-nums">
+                          {effectiveEqGains[idx] >= 0 ? `+${Math.round(effectiveEqGains[idx])}` : Math.round(effectiveEqGains[idx])}
+                        </span>
                         <input
                           type="range"
                           min={-12}
@@ -1975,10 +2360,13 @@ export function PlayerModal({
                           onChange={(e) => {
                             const updated: EqTenBand = [...eqGains];
                             updated[idx] = Number(e.target.value);
-                            setSelectedPresetId('custom');
-                            setEqGains(updated);
+                            setSoundAlive((prev) => ({
+                              ...prev,
+                              presetId: 'custom',
+                              eqGains: updated,
+                            }));
                           }}
-                          className="h-14 w-4 accent-blue-500 [writing-mode:vertical-lr] [direction:rtl]"
+                          className="h-14 w-4 accent-emerald-400 [writing-mode:vertical-lr] [direction:rtl]"
                         />
                         <span className="font-mono text-[9px] text-slate-400">{band}</span>
                       </div>
@@ -1991,7 +2379,7 @@ export function PlayerModal({
                   <div>
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="inline-flex items-center gap-1.5">
-                        <Repeat className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                        <Repeat className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                         A-B Repeat
                       </span>
                       <span className="font-mono text-[11px] text-slate-400 tabular-nums">
@@ -2034,7 +2422,7 @@ export function PlayerModal({
                   <div>
                     <div className="flex items-center justify-between text-xs text-slate-300">
                       <span className="inline-flex items-center gap-1.5">
-                        <Clock className="h-3.5 w-3.5 text-blue-400" aria-hidden="true" />
+                        <Clock className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                         Sleep Timer
                       </span>
                       <span className="font-mono text-[11px] text-slate-400 tabular-nums">
@@ -2049,8 +2437,8 @@ export function PlayerModal({
                           onClick={() => setSleepRemainingSec(mins === 0 ? null : mins * 60)}
                           className={`h-8 rounded-lg text-xs font-medium cursor-pointer ${
                             (mins === 0 && sleepRemainingSec === null) ||
-                            (mins > 0 && sleepRemainingSec !== null)
-                              ? 'bg-[#0D0F14] text-slate-200 hover:bg-slate-800'
+                            (mins > 0 && sleepRemainingSec === mins * 60)
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
                           }`}
                         >
@@ -2102,11 +2490,11 @@ export function PlayerModal({
                         onChange={(e) => setBookmarkLabelInput(e.target.value)}
                         placeholder={`Label (e.g. Intro at ${formatDuration(currentTimeSec)})`}
                         aria-label="Bookmark label"
-                        className="h-9 min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#141923] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-blue-500 focus:outline-none"
+                        className="h-9 min-w-0 flex-1 rounded-lg border border-slate-700 bg-[#141923] px-2.5 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                       />
                       <button
                         type="submit"
-                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-blue-600 px-3 text-xs font-semibold text-white hover:bg-blue-500 cursor-pointer"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg bg-amber-500 px-3 text-xs font-semibold text-slate-950 hover:bg-amber-400 cursor-pointer"
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         Add
@@ -2196,7 +2584,7 @@ export function PlayerModal({
                           key={queued.id}
                           className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
                             isCurrent
-                              ? 'border-blue-500/60 bg-blue-600/15'
+                              ? 'border-amber-400/55 bg-amber-500/12'
                               : 'border-slate-800 bg-[#0D0F14]'
                           }`}
                         >
@@ -2209,7 +2597,7 @@ export function PlayerModal({
                             }}
                             className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
                           >
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-blue-400">
+                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-amber-400">
                               <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
                             </div>
                             <div className="min-w-0 flex-1">
@@ -2267,7 +2655,7 @@ export function PlayerModal({
                 step={0.1}
                 value={currentTimeSec}
                 onChange={(e) => seekTo(Number(e.target.value))}
-                className="h-1.5 flex-1 cursor-pointer accent-blue-500"
+                className="h-1.5 flex-1 cursor-pointer accent-amber-400"
               />
               <span className="font-mono text-xs tabular-nums text-slate-400">
                 {formatDuration(durationSec)}
@@ -2325,7 +2713,7 @@ export function PlayerModal({
                   type="button"
                   onClick={togglePlay}
                   aria-label={isPlaying ? 'Pause playback' : 'Resume playback'}
-                  className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-blue-600 text-white shadow-lg transition-transform hover:bg-blue-500 active:scale-95 cursor-pointer sm:h-12 sm:w-12"
+                  className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/25 transition-transform hover:bg-amber-300 active:scale-95 cursor-pointer sm:h-12 sm:w-12"
                 >
                   {isPlaying ? (
                     <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
