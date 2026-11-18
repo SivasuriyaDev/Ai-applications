@@ -93,6 +93,13 @@ import {
   formatTimeDelta,
   parseSubtitles,
 } from '../utils/subtitles';
+import {
+  createReverbImpulseResponse,
+  createTubeModeCurve,
+  dspStateFromSoundAlive,
+  syncSoundAliveFromDspState,
+  type DspEngineState,
+} from '../utils/dspEngine';
 
 const STORAGE_SOUND_ALIVE_KEY = 'mx_studio_soundalive_v1';
 
@@ -119,6 +126,10 @@ interface PlayerModalProps {
   onRemoveBookmark?: (itemId: string, bookmarkId: string) => void;
   onToggleFavorite?: (itemId: string) => void;
   onProgressUpdate?: (itemId: string, currentSec: number, durationSec?: number) => void;
+  dspState?: DspEngineState;
+  onDspStateChange?: (updater: (prev: DspEngineState) => DspEngineState) => void;
+  onOpenAudioStudio?: () => void;
+  onAnalyserReady?: (analyser: AnalyserNode | null) => void;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
@@ -156,6 +167,10 @@ export function PlayerModal({
   onRemoveBookmark,
   onToggleFavorite,
   onProgressUpdate,
+  dspState,
+  onDspStateChange,
+  onOpenAudioStudio,
+  onAnalyserReady,
   onClose,
 }: PlayerModalProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -200,6 +215,10 @@ export function PlayerModal({
   const hallWetGainRef = useRef<GainNode | null>(null);
   const wideDelayRef = useRef<DelayNode | null>(null);
   const wideWetGainRef = useRef<GainNode | null>(null);
+  const lpfFilterRef = useRef<BiquadFilterNode | null>(null);
+  const hearingLeftFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const hearingRightFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const reverbSigRef = useRef<string>('');
   const compressorRef = useRef<DynamicsCompressorNode | null>(null);
   const gainNodeRef = useRef<GainNode | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -351,13 +370,35 @@ export function PlayerModal({
     [soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity, soundAlive.deepBass]
   );
 
+  const lastSyncedSoundAliveSigRef = useRef<string>('');
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_SOUND_ALIVE_KEY, JSON.stringify(soundAlive));
     } catch {
       // Ignore storage quota errors
     }
-  }, [soundAlive]);
+    if (onDspStateChange) {
+      const sig = JSON.stringify(soundAlive);
+      if (sig !== lastSyncedSoundAliveSigRef.current) {
+        lastSyncedSoundAliveSigRef.current = sig;
+        onDspStateChange((prev) => dspStateFromSoundAlive(soundAlive, prev));
+      }
+    }
+  }, [soundAlive, onDspStateChange]);
+
+  useEffect(() => {
+    if (!dspState) return;
+    setSoundAlive((prev) => {
+      const mapped = syncSoundAliveFromDspState(dspState, prev);
+      const nextSig = JSON.stringify(mapped);
+      if (nextSig === lastSyncedSoundAliveSigRef.current) {
+        return prev;
+      }
+      lastSyncedSoundAliveSigRef.current = nextSig;
+      return mapped;
+    });
+  }, [dspState]);
 
   const [pointASec, setPointASec] = useState<number | null>(null);
   const [pointBSec, setPointBSec] = useState<number | null>(null);
@@ -517,11 +558,26 @@ export function PlayerModal({
         }
         filtersRef.current = filters;
 
-        // 3. Tube Amp Pro warm harmonic saturation
+        // 2b. Optional ultrasonic LPF protection filter
+        const lpfFilter = ctx.createBiquadFilter();
+        lpfFilter.type = 'lowpass';
+        lpfFilter.frequency.value = dspState?.eqLpfEnabled ? dspState.eqLpfHz : 20000;
+        lpfFilter.Q.value = 0.707;
+        chainNode.connect(lpfFilter);
+        lpfFilterRef.current = lpfFilter;
+
+        // 3. Tube Amp Pro warm harmonic saturation (5 modes, 2x oversampled)
         const shaper = ctx.createWaveShaper();
         shaper.oversample = '2x';
-        shaper.curve = createTubeWarmthCurve(soundAlive.tubeWarmth) as Float32Array<ArrayBuffer>;
-        chainNode.connect(shaper);
+        shaper.curve = (dspState
+          ? createTubeModeCurve(
+              dspState.tubeMode,
+              dspState.tubeEnabled && !dspState.masterBypass ? dspState.tubeDrive : 0,
+              dspState.tubeBias,
+              dspState.tubeOddEvenMix
+            )
+          : createTubeWarmthCurve(soundAlive.tubeWarmth)) as Float32Array<ArrayBuffer>;
+        lpfFilter.connect(shaper);
         tubeShaperRef.current = shaper;
 
         // 3b. Dolby Atmos Object Spatializer (M/S Matrix + Headphone HRTF ITD Crossfeed + Speaker Dipole Crosstalk)
@@ -671,7 +727,17 @@ export function PlayerModal({
         dryGainRef.current = dryGain;
 
         const convolver = ctx.createConvolver();
-        const impulseData = createConcertHallImpulseData(ctx.sampleRate, soundAlive.concertHall);
+        const impulseData = dspState
+          ? createReverbImpulseResponse(
+              ctx.sampleRate,
+              dspState.reverbPreset,
+              dspState.reverbRoomSize,
+              dspState.reverbDecaySec,
+              dspState.reverbDamping,
+              dspState.reverbPreDelayMs,
+              dspState.reverbDiffusion
+            )
+          : createConcertHallImpulseData(ctx.sampleRate, soundAlive.concertHall);
         const impulseBuf = ctx.createBuffer(2, impulseData.left.length, ctx.sampleRate);
         impulseBuf.getChannelData(0).set(impulseData.left);
         impulseBuf.getChannelData(1).set(impulseData.right);
@@ -692,6 +758,52 @@ export function PlayerModal({
         wideDelay.connect(wideWet);
         wideDelayRef.current = wideDelay;
         wideWetGainRef.current = wideWet;
+
+        // 4a. Independent Left/Right Adaptive Hearing Filter Bank
+        const hearingBus = ctx.createGain();
+        hearingBus.gain.value = 1.0;
+        dryGain.connect(hearingBus);
+        hallWet.connect(hearingBus);
+        wideWet.connect(hearingBus);
+
+        const hearingSplitter = ctx.createChannelSplitter(2);
+        const hearingMerger = ctx.createChannelMerger(2);
+        hearingBus.connect(hearingSplitter);
+
+        const leftHearingFilters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
+          const f = ctx!.createBiquadFilter();
+          f.type = 'peaking';
+          f.frequency.value = freq;
+          f.Q.value = 1.25;
+          f.gain.value = dspState?.hearingEnabled && !dspState?.masterBypass ? (dspState.hearingLeftDb[idx] ?? 0) : 0;
+          return f;
+        });
+        const rightHearingFilters = EQ_BAND_FREQUENCIES.map((freq, idx) => {
+          const f = ctx!.createBiquadFilter();
+          f.type = 'peaking';
+          f.frequency.value = freq;
+          f.Q.value = 1.25;
+          f.gain.value = dspState?.hearingEnabled && !dspState?.masterBypass ? (dspState.hearingRightDb[idx] ?? 0) : 0;
+          return f;
+        });
+        hearingLeftFiltersRef.current = leftHearingFilters;
+        hearingRightFiltersRef.current = rightHearingFilters;
+
+        let lNode: AudioNode = hearingSplitter;
+        leftHearingFilters.forEach((f, idx) => {
+          if (idx === 0) hearingSplitter.connect(f, 0);
+          else lNode.connect(f);
+          lNode = f;
+        });
+        lNode.connect(hearingMerger, 0, 0);
+
+        let rNode: AudioNode = hearingSplitter;
+        rightHearingFilters.forEach((f, idx) => {
+          if (idx === 0) hearingSplitter.connect(f, 1);
+          else rNode.connect(f);
+          rNode = f;
+        });
+        rNode.connect(hearingMerger, 0, 1);
 
         // 4b. Dolby Atmos Intelligent Volume Leveler
         const leveler = ctx.createDynamicsCompressor();
@@ -717,9 +829,7 @@ export function PlayerModal({
         }
         gainNodeRef.current = gain;
 
-        dryGain.connect(leveler);
-        hallWet.connect(leveler);
-        wideWet.connect(leveler);
+        hearingMerger.connect(leveler);
         leveler.connect(levelerMakeup);
         levelerMakeup.connect(gain);
 
@@ -733,10 +843,11 @@ export function PlayerModal({
         compressorRef.current = compressor;
 
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 128;
+        analyser.fftSize = 2048;
         analyser.smoothingTimeConstant = 0.78;
         analyserRef.current = analyser;
         analyserBinsRef.current = new Uint8Array(analyser.frequencyBinCount);
+        onAnalyserReady?.(analyser);
 
         gain.connect(compressor);
         compressor.connect(analyser);
@@ -787,46 +898,105 @@ export function PlayerModal({
     }
   }, [volumePercent, isMuted, usingExternalAudioFile]);
 
-  // Sync Dolby Atmos + Samsung Music SoundAlive DSP parameters live
+  // Sync Dolby Atmos + Samsung Music SoundAlive + Unified DspEngineState parameters live
   useEffect(() => {
-    const now = audioCtxRef.current?.currentTime ?? 0;
-    const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
+    const ctx = audioCtxRef.current;
+    const now = ctx?.currentTime ?? 0;
+    const bypassed = Boolean(dspState?.masterBypass);
+    const deepCurve = computeHeadphoneDeepBassCurve(bypassed ? 0 : soundAlive.deepBass);
     if (subRumbleFilterRef.current) {
-      subRumbleFilterRef.current.frequency.value = atmosDsp.highPassHz;
+      subRumbleFilterRef.current.frequency.value = bypassed
+        ? 18
+        : dspState?.eqHpfEnabled
+        ? dspState.eqHpfHz
+        : atmosDsp.highPassHz;
+    }
+    if (lpfFilterRef.current) {
+      lpfFilterRef.current.frequency.value =
+        !bypassed && dspState?.eqLpfEnabled ? dspState.eqLpfHz : 20000;
     }
     if (subShelfFilterRef.current) {
-      subShelfFilterRef.current.gain.value =
-        deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
+      subShelfFilterRef.current.gain.value = bypassed
+        ? 0
+        : deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
     }
     if (subBodyFilterRef.current) {
       subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 96 : 46;
-      subBodyFilterRef.current.gain.value =
-        deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
+      subBodyFilterRef.current.gain.value = bypassed
+        ? 0
+        : deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
     }
     if (mudTrimFilterRef.current) {
-      mudTrimFilterRef.current.gain.value = deepCurve.mudCutDb;
+      mudTrimFilterRef.current.gain.value = bypassed ? 0 : deepCurve.mudCutDb;
     }
     filtersRef.current.forEach((filter, idx) => {
-      filter.gain.value = effectiveEqGains[idx] ?? 0;
+      if (dspState && (bypassed || !dspState.eqEnabled)) {
+        filter.gain.value = 0;
+      } else {
+        if (dspState) {
+          filter.Q.value = dspState.eqQ[idx] ?? 1.15;
+          filter.type = dspState.eqShapes[idx] ?? filter.type;
+        }
+        filter.gain.value = effectiveEqGains[idx] ?? 0;
+      }
+    });
+    hearingLeftFiltersRef.current.forEach((filter, idx) => {
+      filter.gain.value =
+        !bypassed && dspState?.hearingEnabled ? (dspState.hearingLeftDb[idx] ?? 0) : 0;
+    });
+    hearingRightFiltersRef.current.forEach((filter, idx) => {
+      filter.gain.value =
+        !bypassed && dspState?.hearingEnabled ? (dspState.hearingRightDb[idx] ?? 0) : 0;
     });
     if (tubeShaperRef.current) {
-      tubeShaperRef.current.curve = createTubeWarmthCurve(soundAlive.tubeWarmth) as Float32Array<ArrayBuffer>;
+      tubeShaperRef.current.curve = (dspState
+        ? createTubeModeCurve(
+            dspState.tubeMode,
+            !bypassed && dspState.tubeEnabled ? dspState.tubeDrive : 0,
+            dspState.tubeBias,
+            dspState.tubeOddEvenMix
+          )
+        : createTubeWarmthCurve(bypassed ? 0 : soundAlive.tubeWarmth)) as Float32Array<ArrayBuffer>;
+    }
+    if (ctx && hallConvolverRef.current && dspState) {
+      const nextRevSig = `${dspState.reverbPreset}|${dspState.reverbRoomSize}|${dspState.reverbDecaySec}|${dspState.reverbDamping}|${dspState.reverbPreDelayMs}|${dspState.reverbDiffusion}`;
+      if (nextRevSig !== reverbSigRef.current) {
+        reverbSigRef.current = nextRevSig;
+        const ir = createReverbImpulseResponse(
+          ctx.sampleRate,
+          dspState.reverbPreset,
+          dspState.reverbRoomSize,
+          dspState.reverbDecaySec,
+          dspState.reverbDamping,
+          dspState.reverbPreDelayMs,
+          dspState.reverbDiffusion
+        );
+        const buf = ctx.createBuffer(2, ir.left.length, ctx.sampleRate);
+        buf.getChannelData(0).set(ir.left);
+        buf.getChannelData(1).set(ir.right);
+        hallConvolverRef.current.buffer = buf;
+      }
     }
     // Atmos Spatial Matrix & Crossfeed / Crosstalk sync
-    const normScale = 1 / Math.max(1, 1 + (atmosDsp.sideWidth - 1) * 0.25);
-    const sameGainVal = ((1 + atmosDsp.sideWidth) * 0.5) * normScale;
-    const oppGainVal = ((1 - atmosDsp.sideWidth) * 0.5) * normScale;
-    if (audioCtxRef.current) {
+    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth;
+    const normScale = 1 / Math.max(1, 1 + (sideWidth - 1) * 0.25);
+    const sameGainVal = ((1 + sideWidth) * 0.5) * normScale;
+    const oppGainVal = ((1 - sideWidth) * 0.5) * normScale;
+    if (ctx) {
       atmosDirectLRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
       atmosDirectRRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
       atmosCrossLtoRRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
       atmosCrossRtoLRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
-      atmosHrtfGainLRef.current?.gain.setTargetAtTime(atmosDsp.crossfeedGain, now, 0.03);
-      atmosHrtfGainRRef.current?.gain.setTargetAtTime(atmosDsp.crossfeedGain, now, 0.03);
-      atmosXtalkGainLRef.current?.gain.setTargetAtTime(-atmosDsp.crosstalkCancelGain, now, 0.03);
-      atmosXtalkGainRRef.current?.gain.setTargetAtTime(-atmosDsp.crosstalkCancelGain, now, 0.03);
-      atmosVbGainRef.current?.gain.setTargetAtTime(atmosDsp.virtualBassMix, now, 0.03);
-      atmosLevelerMakeupRef.current?.gain.setTargetAtTime(atmosDsp.levelerMakeupGain, now, 0.04);
+      atmosHrtfGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
+      atmosHrtfGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
+      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain, now, 0.03);
+      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain, now, 0.03);
+      atmosVbGainRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.virtualBassMix, now, 0.03);
+      atmosLevelerMakeupRef.current?.gain.setTargetAtTime(
+        bypassed ? 1 : atmosDsp.levelerMakeupGain,
+        now,
+        0.04
+      );
     }
     if (atmosHrtfShadowLRef.current) {
       atmosHrtfShadowLRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
@@ -835,41 +1005,50 @@ export function PlayerModal({
       atmosHrtfShadowRRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
     }
     if (atmosHeightShelfRef.current) {
-      atmosHeightShelfRef.current.gain.value = atmosDsp.heightAirDb;
+      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb;
     }
     if (atmosAirShelfRef.current) {
-      atmosAirShelfRef.current.gain.value = atmosDsp.heightUpperAirDb;
+      atmosAirShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightUpperAirDb;
     }
     if (atmosDialogPeakRef.current) {
-      atmosDialogPeakRef.current.gain.value = atmosDsp.dialogBoostDb;
+      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb;
     }
     if (atmosVbShaperRef.current) {
       atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(
-        atmosDsp.virtualBassDrive
+        bypassed ? 0 : atmosDsp.virtualBassDrive
       ) as Float32Array<ArrayBuffer>;
     }
     if (atmosLevelerRef.current) {
-      atmosLevelerRef.current.threshold.value = atmosDsp.levelerThresholdDb;
-      atmosLevelerRef.current.ratio.value = atmosDsp.levelerRatio;
+      atmosLevelerRef.current.threshold.value =
+        dspState && !bypassed && dspState.compressorEnabled
+          ? dspState.compThresholdDb
+          : atmosDsp.levelerThresholdDb;
+      atmosLevelerRef.current.ratio.value =
+        bypassed
+          ? 1
+          : dspState?.compressorEnabled
+          ? dspState.compRatio
+          : atmosDsp.levelerRatio;
     }
-    if (hallWetGainRef.current && audioCtxRef.current) {
+    if (hallWetGainRef.current && ctx) {
       hallWetGainRef.current.gain.setTargetAtTime(
-        (soundAlive.concertHall / 100) * 0.28,
+        bypassed ? 0 : (soundAlive.concertHall / 100) * 0.28,
         now,
         0.04
       );
     }
-    if (wideWetGainRef.current && audioCtxRef.current) {
+    if (wideWetGainRef.current && ctx) {
       wideWetGainRef.current.gain.setTargetAtTime(
-        (soundAlive.stereoWidth / 100) * 0.24,
+        bypassed ? 0 : (soundAlive.stereoWidth / 100) * 0.24,
         now,
         0.04
       );
     }
     if (compressorRef.current) {
-      compressorRef.current.threshold.value = soundAlive.smartLimiter ? -2 : 0;
-      compressorRef.current.knee.value = soundAlive.smartLimiter ? 12 : 0;
-      compressorRef.current.ratio.value = soundAlive.smartLimiter ? 6 : 1;
+      const limOn = !bypassed && soundAlive.smartLimiter;
+      compressorRef.current.threshold.value = limOn ? (dspState?.limiterCeilingDb ?? -2) : 0;
+      compressorRef.current.knee.value = limOn ? 12 : 0;
+      compressorRef.current.ratio.value = limOn ? 8 : 1;
     }
   }, [
     atmosDsp,
@@ -879,6 +1058,7 @@ export function PlayerModal({
     soundAlive.concertHall,
     soundAlive.stereoWidth,
     soundAlive.smartLimiter,
+    dspState,
   ]);
 
   // Sync playback rate
@@ -1381,6 +1561,7 @@ export function PlayerModal({
   // Cleanup URLs and AudioContext
   useEffect(() => {
     return () => {
+      onAnalyserReady?.(null);
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
@@ -1389,7 +1570,7 @@ export function PlayerModal({
         if (t.url.startsWith('blob:')) URL.revokeObjectURL(t.url);
       });
     };
-  }, [customAudioTracks]);
+  }, [customAudioTracks, onAnalyserReady]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -2343,6 +2524,17 @@ export function PlayerModal({
                     </button>
                   </div>
                 </div>
+
+                {onOpenAudioStudio && (
+                  <button
+                    type="button"
+                    onClick={onOpenAudioStudio}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 text-xs font-bold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 cursor-pointer"
+                  >
+                    <Sliders className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Open Full Audio DSP Studio (14 Profiles · FFT · Hearing L/R · A/B)
+                  </button>
+                )}
 
                 {/* Multi-Language Audio Track Switcher + External Dubbed File Loader */}
                 <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">

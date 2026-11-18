@@ -1130,6 +1130,11 @@ class PlayerActivity : AppCompatActivity() {
                 override fun onStopTrackingTouch(seekBar: SeekBar?) {}
             })
 
+            sheetBinding.btnOpenFullAudioStudio.setOnClickListener {
+                dialog.dismiss()
+                startActivity(Intent(this, AudioStudioActivity::class.java))
+            }
+
             sheetBinding.btnCloseAudioStudio.setOnClickListener {
                 dialog.dismiss()
             }

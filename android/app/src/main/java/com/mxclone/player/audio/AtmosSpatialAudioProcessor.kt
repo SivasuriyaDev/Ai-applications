@@ -219,6 +219,8 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
     private var attackCoeff = 0.01f
     private var releaseCoeff = 0.0005f
 
+    private val nativeEngine = DspEngineHolder.engine
+
     fun updateConfig(config: AtmosConfig) {
         pendingConfig = config
     }
@@ -236,15 +238,24 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         }
         configuredRate = max(8000f, inputAudioFormat.sampleRate.toFloat())
         configuredChannels = inputAudioFormat.channelCount
+        if (nativeEngine.isAvailable()) {
+            nativeEngine.prepare(configuredRate, configuredChannels)
+        }
         recomputeCoefficients(pendingConfig, configuredRate)
         return inputAudioFormat
     }
 
     override fun onFlush() {
+        if (nativeEngine.isAvailable()) {
+            nativeEngine.reset()
+        }
         resetDspState()
     }
 
     override fun onReset() {
+        if (nativeEngine.isAvailable()) {
+            nativeEngine.reset()
+        }
         resetDspState()
         appliedConfig = null
     }
@@ -353,6 +364,14 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
 
         val outBuffer = replaceOutputBuffer(remaining)
         val channels = configuredChannels
+
+        // Fast zero-copy direct-buffer path into C++17 NDK real-time DSP pipeline
+        if (nativeEngine.isAvailable()) {
+            outBuffer.put(inputBuffer)
+            outBuffer.flip()
+            nativeEngine.processPcm16Direct(outBuffer, 0, remaining, channels)
+            return
+        }
 
         if (!latest.isActive() && !smartLimiterEnabled) {
             outBuffer.put(inputBuffer)

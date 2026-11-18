@@ -46,6 +46,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.audio.AtmosConfig
 import com.mxclone.player.audio.AtmosSpatialAudioProcessor
+import com.mxclone.player.audio.DspEngineHolder
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.ui.PlayerActivity
 
@@ -362,6 +363,8 @@ class PlaybackService : MediaSessionService() {
 
     private fun syncAtmosConfig() {
         val detected = detectHardwareOutput()
+        val isSpeakers = detected == "speakers"
+        DspEngineHolder.updateDetectedOutput(this, isSpeakers)
         atmosProcessor.updateConfig(
             AtmosConfig(
                 enabled = AppPreferences.isAtmosEnabled(this),
@@ -380,6 +383,16 @@ class PlaybackService : MediaSessionService() {
 
     private fun attachAudioEffects(sessionId: Int) {
         if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
+        // When C++17 native DSP engine is active, bypass Android platform Equalizer/BassBoost/Virtualizer
+        // to avoid double-EQ coloration and unpredictable manufacturer headroom capping.
+        if (DspEngineHolder.engine.isAvailable()) {
+            equalizer?.release(); equalizer = null
+            bassBoost?.release(); bassBoost = null
+            virtualizer?.release(); virtualizer = null
+            loudnessEnhancer?.release(); loudnessEnhancer = null
+            DspEngineHolder.updateState(this, DspEngineHolder.getState(this), persist = false)
+            return
+        }
         try {
             equalizer?.release()
             equalizer = Equalizer(0, sessionId).apply { enabled = true }
@@ -556,6 +569,9 @@ class PlaybackService : MediaSessionService() {
                     if (idx in SOUND_ALIVE_NAMES.indices) {
                         val presetName = SOUND_ALIVE_NAMES[idx]
                         AppPreferences.setSoundAlivePreset(this@PlaybackService, presetName)
+                        val mappedId = DspEngineHolder.getState(this@PlaybackService)
+                            .modePresetProfileIdFromLegacyName(presetName)
+                        DspEngineHolder.applyProfile(this@PlaybackService, mappedId)
                         applySavedSoundAliveCurve()
                     }
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -564,6 +580,9 @@ class PlaybackService : MediaSessionService() {
                     val presetName = args.getString(ARG_SA_PRESET)
                     if (!presetName.isNullOrBlank()) {
                         AppPreferences.setSoundAlivePreset(this@PlaybackService, presetName)
+                        val mappedId = DspEngineHolder.getState(this@PlaybackService)
+                            .modePresetProfileIdFromLegacyName(presetName)
+                        DspEngineHolder.applyProfile(this@PlaybackService, mappedId)
                     }
                     if (args.containsKey(ARG_SA_BASS)) {
                         val bass = args.getInt(ARG_SA_BASS, 220).coerceIn(0, 1000)
@@ -573,6 +592,18 @@ class PlaybackService : MediaSessionService() {
                         val deep = args.getInt(ARG_SA_DEEP_BASS, 320).coerceIn(0, 1000)
                         AppPreferences.setHeadphoneDeepBass(this@PlaybackService, deep)
                     }
+                    val curDsp = DspEngineHolder.getState(this@PlaybackService)
+                    val updatedDsp = curDsp.copy(
+                        bassIntensity = (AppPreferences.getBassBoostStrength(this@PlaybackService) / 1000f).coerceIn(0f, 1f),
+                        subBassLevel = (AppPreferences.getHeadphoneDeepBass(this@PlaybackService) / 1000f).coerceIn(0f, 1f),
+                        spatialIntensity = if (args.containsKey(ARG_SA_VIRTUALIZER)) {
+                            args.getInt(ARG_SA_VIRTUALIZER, 250).coerceIn(0, 1000) / 1000f
+                        } else curDsp.spatialIntensity,
+                        limiterEnabled = if (args.containsKey(ARG_SA_LIMITER)) {
+                            args.getBoolean(ARG_SA_LIMITER, true)
+                        } else curDsp.limiterEnabled
+                    )
+                    DspEngineHolder.updateState(this@PlaybackService, updatedDsp, persist = true)
                     try {
                         val effBass = effectiveBassStrength()
                         bassBoost?.apply {
@@ -647,6 +678,24 @@ class PlaybackService : MediaSessionService() {
                             args.getBoolean(ARG_ATMOS_LEVELER, true)
                         )
                     }
+                    val cur = DspEngineHolder.getState(this@PlaybackService)
+                    val enabledAtmos = AppPreferences.isAtmosEnabled(this@PlaybackService)
+                    val modeStr = AppPreferences.getAtmosMode(this@PlaybackService)
+                    val outTargetInt = when (AppPreferences.getAtmosOutput(this@PlaybackService)) {
+                        "headphones" -> 1
+                        "speakers" -> 2
+                        else -> 0
+                    }
+                    val updated = cur.copy(
+                        spatialEnabled = enabledAtmos && modeStr != "off",
+                        outputTarget = outTargetInt,
+                        spatialIntensity = AppPreferences.getAtmosSurround(this@PlaybackService) / 100f,
+                        heightAir = AppPreferences.getAtmosHeight(this@PlaybackService) / 100f,
+                        dialogClarity = AppPreferences.getAtmosDialog(this@PlaybackService) / 100f,
+                        subBassLevel = AppPreferences.getAtmosVirtualBass(this@PlaybackService) / 100f,
+                        compressorEnabled = AppPreferences.isAtmosLevelerEnabled(this@PlaybackService)
+                    )
+                    DspEngineHolder.updateState(this@PlaybackService, updated, persist = true)
                     syncAtmosConfig()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
@@ -668,6 +717,12 @@ class PlaybackService : MediaSessionService() {
                 }
                 ACTION_SET_BOOST -> {
                     currentBoostPercent = args.getInt(ARG_BOOST_PERCENT, 100).coerceIn(100, 200)
+                    val cur = DspEngineHolder.getState(this@PlaybackService)
+                    DspEngineHolder.updateState(
+                        this@PlaybackService,
+                        cur.copy(volumeBoostPercent = currentBoostPercent),
+                        persist = true
+                    )
                     try {
                         loudnessEnhancer?.apply {
                             setTargetGain(computeBoostGainMb(currentBoostPercent))

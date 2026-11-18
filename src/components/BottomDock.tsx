@@ -73,6 +73,7 @@ interface BottomDockProps {
   // Status toast rendered inside bottom stack
   notice?: string | null;
   onDismissNotice?: () => void;
+  onOpenAudioStudio?: () => void;
 }
 
 const TAB_ACCENTS: Record<
@@ -143,6 +144,7 @@ export function BottomDock({
   onVaultLock,
   notice,
   onDismissNotice,
+  onOpenAudioStudio,
 }: BottomDockProps) {
   const [drawerOpen, setDrawerOpen] = useState<'none' | 'tools' | 'add'>('none');
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
@@ -372,18 +374,33 @@ export function BottomDock({
             aria-label="Search, sort, playlists, view and language options"
             className="mx-sheet-enter glass-dock max-h-[65vh] overflow-y-auto rounded-2xl p-4"
           >
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <span className="font-display text-xs font-bold uppercase tracking-widest text-amber-300">
                 Library Controls &amp; Playlists
               </span>
-              <button
-                type="button"
-                onClick={() => setDrawerOpen('none')}
-                aria-label="Close library controls"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
+              <div className="flex items-center gap-2">
+                {onOpenAudioStudio && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDrawerOpen('none');
+                      onOpenAudioStudio();
+                    }}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                    Audio DSP Studio
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDrawerOpen('none')}
+                  aria-label="Close library controls"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              </div>
             </div>
 
             <div className="grid gap-3 md:grid-cols-12">

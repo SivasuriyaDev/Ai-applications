@@ -48,6 +48,10 @@
             android:exported="false" />
 
         <activity
+            android:name=".ui.AudioStudioActivity"
+            android:exported="false" />
+
+        <activity
             android:name=".ui.PlayerActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
             android:exported="true"

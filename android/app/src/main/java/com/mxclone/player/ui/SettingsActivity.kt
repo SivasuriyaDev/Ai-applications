@@ -42,6 +42,9 @@ class SettingsActivity : AppCompatActivity() {
         binding.rowDecoderMode.setOnClickListener { showDecoderPicker() }
         binding.rowBufferProfile.setOnClickListener { showBufferPicker() }
         binding.rowSeekStep.setOnClickListener { showSeekStepPicker() }
+        binding.rowOpenDspStudio.setOnClickListener {
+            startActivity(android.content.Intent(this, AudioStudioActivity::class.java))
+        }
 
         binding.switchAutoScan.isChecked = AppPreferences.isAutoScanEnabled(this)
         binding.switchAutoScan.setOnCheckedChangeListener { _, checked ->

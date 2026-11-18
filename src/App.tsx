@@ -81,6 +81,8 @@ import { MediaCard } from './components/MediaCard';
 import { PlayerModal } from './components/PlayerModal';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
+import { AudioStudioModal } from './components/audio/AudioStudioModal';
+import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -93,6 +95,7 @@ const STORAGE_HIDDEN_AUDIO_IDS_KEY = 'mx_studio_hidden_audio_v1';
 const STORAGE_HIDDEN_AUDIO_FOLDERS_KEY = 'mx_studio_hidden_audio_folders_v1';
 const STORAGE_HIDE_SHORT_AUDIO_KEY = 'mx_studio_hide_short_audio_v1';
 const STORAGE_LAST_PLAYED_ID_KEY = 'mx_studio_last_played_id_v1';
+const STORAGE_DSP_STATE_KEY = 'mx_studio_dsp_v1';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
@@ -132,6 +135,28 @@ export default function App() {
       return DEFAULT_SETTINGS;
     }
   });
+
+  const [dspState, setDspState] = useState<DspEngineState>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_DSP_STATE_KEY) || 'null');
+      if (saved && Array.isArray(saved.eqGains) && saved.eqGains.length === 10) {
+        return { ...createDefaultDspState(), ...saved };
+      }
+    } catch {
+      // Ignore corrupt DSP storage
+    }
+    return createDefaultDspState();
+  });
+  const [showAudioStudio, setShowAudioStudio] = useState(false);
+  const [playbackAnalyser, setPlaybackAnalyser] = useState<AnalyserNode | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_DSP_STATE_KEY, JSON.stringify(dspState));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [dspState]);
 
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => {
     try {
@@ -2240,6 +2265,8 @@ export default function App() {
             connectedFolderName={connectedFolderName}
             detectedFileCount={detectedFileCount}
             hasSavedStorageHandle={Boolean(savedDirHandle)}
+            activeDspProfileName={dspState.profileId}
+            onOpenAudioStudio={() => setShowAudioStudio(true)}
             onUpdateSettings={updateSettings}
             onScanStorageFolder={handleScanStorageFolder}
             onRescanSavedStorage={handleRescanSavedStorage}
@@ -2304,6 +2331,7 @@ export default function App() {
         }}
         notice={scanNotice}
         onDismissNotice={() => setScanNotice(null)}
+        onOpenAudioStudio={() => setShowAudioStudio(true)}
       />
 
       {/* Floating Quick-Resume Round Play Button (Last Played Media) */}
@@ -2642,9 +2670,22 @@ export default function App() {
           onRemoveBookmark={handleRemoveBookmark}
           onToggleFavorite={handleToggleFavoriteById}
           onProgressUpdate={handlePlayerProgressUpdate}
+          dspState={dspState}
+          onDspStateChange={setDspState}
+          onOpenAudioStudio={() => setShowAudioStudio(true)}
+          onAnalyserReady={setPlaybackAnalyser}
           onClose={handleClosePlayer}
         />
       )}
+
+      {/* Full Audio DSP Mastering Studio */}
+      <AudioStudioModal
+        isOpen={showAudioStudio}
+        dspState={dspState}
+        activePlaybackAnalyser={playbackAnalyser}
+        onChangeDspState={setDspState}
+        onClose={() => setShowAudioStudio(false)}
+      />
     </div>
   );
 }

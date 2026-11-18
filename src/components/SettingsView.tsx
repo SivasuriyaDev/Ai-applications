@@ -21,6 +21,8 @@ interface SettingsViewProps {
   connectedFolderName: string | null;
   detectedFileCount: number;
   hasSavedStorageHandle: boolean;
+  activeDspProfileName?: string;
+  onOpenAudioStudio?: () => void;
   onUpdateSettings: (patch: Partial<PlayerSettings>) => void;
   onScanStorageFolder: () => void;
   onRescanSavedStorage: () => void;
@@ -33,6 +35,8 @@ export function SettingsView({
   connectedFolderName,
   detectedFileCount,
   hasSavedStorageHandle,
+  activeDspProfileName = 'soundalive',
+  onOpenAudioStudio,
   onUpdateSettings,
   onScanStorageFolder,
   onRescanSavedStorage,
@@ -284,11 +288,23 @@ export function SettingsView({
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5 border-t border-white/[0.08] pt-3.5 text-xs text-slate-300">
-              <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
-              <span>
-                Attach external dubbed audio tracks (.mp3, .aac, .flac, .opus, .ac3, .dts) directly inside the Player&apos;s <span className="font-mono text-white">Audio &amp; EQ</span> panel with A/V sync offset.
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.08] pt-3.5 text-xs text-slate-300">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span>
+                  DSP Profile: <span className="font-mono text-amber-300">{activeDspProfileName}</span> · 10-Band EQ, Tube Amp, Spatial, Reverb, Hearing L/R &amp; WAV A/B
+                </span>
+              </div>
+              {onOpenAudioStudio && (
+                <button
+                  type="button"
+                  onClick={onOpenAudioStudio}
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-bold text-slate-950 shadow-sm hover:bg-amber-300 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Sliders className="h-3.5 w-3.5" aria-hidden="true" />
+                  Open Audio DSP Studio
+                </button>
+              )}
             </div>
           </section>
         </div>

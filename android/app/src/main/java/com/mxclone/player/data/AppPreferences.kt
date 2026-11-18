@@ -374,6 +374,189 @@ object AppPreferences {
         prefs(context).edit().putBoolean(KEY_ATMOS_LEVELER, enabled).apply()
     }
 
+    private const val KEY_DSP_ENGINE_STATE = "mx_dsp_engine_state_v2"
+
+    fun getDspEngineState(context: Context): com.mxclone.player.audio.DspEngineState {
+        val raw = prefs(context).getString(KEY_DSP_ENGINE_STATE, null)
+        if (raw.isNullOrBlank()) {
+            // Seed from existing Atmos + SoundAlive preferences on first run
+            val legacyMode = getAtmosMode(context)
+            val legacyEnabled = isAtmosEnabled(context)
+            val seededProfile = com.mxclone.player.audio.DspEngineState()
+                .modePresetProfileIdFromLegacyName(getSoundAlivePreset(context))
+            val base = com.mxclone.player.audio.DspEngineState().applyProfilePreset(seededProfile)
+            return base.copy(
+                outputTarget = when (getAtmosOutput(context)) {
+                    "headphones" -> 1
+                    "speakers" -> 2
+                    else -> 0
+                },
+                spatialEnabled = legacyEnabled && legacyMode != "off",
+                spatialIntensity = getAtmosSurround(context) / 100f,
+                heightAir = getAtmosHeight(context) / 100f,
+                dialogClarity = getAtmosDialog(context) / 100f,
+                subBassLevel = getAtmosVirtualBass(context) / 100f,
+                compressorEnabled = isAtmosLevelerEnabled(context),
+                limiterEnabled = isSmartLimiterEnabled(context)
+            )
+        }
+        return try {
+            val o = JSONObject(raw)
+            val defaults = com.mxclone.player.audio.DspEngineState()
+            fun floatList(key: String, fallback: List<Float>): List<Float> {
+                val arr = o.optJSONArray(key) ?: return fallback
+                if (arr.length() != fallback.size) return fallback
+                return List(arr.length()) { i -> arr.optDouble(i, fallback[i].toDouble()).toFloat() }
+            }
+            fun intList(key: String, fallback: List<Int>): List<Int> {
+                val arr = o.optJSONArray(key) ?: return fallback
+                if (arr.length() != fallback.size) return fallback
+                return List(arr.length()) { i -> arr.optInt(i, fallback[i]) }
+            }
+            defaults.copy(
+                globalBypass = o.optBoolean("globalBypass", defaults.globalBypass),
+                profileId = o.optInt("profileId", defaults.profileId),
+                masterInputGainDb = o.optDouble("masterInputGainDb", defaults.masterInputGainDb.toDouble()).toFloat(),
+                masterOutputGainDb = o.optDouble("masterOutputGainDb", defaults.masterOutputGainDb.toDouble()).toFloat(),
+                volumeBoostPercent = o.optInt("volumeBoostPercent", defaults.volumeBoostPercent).coerceIn(0, 200),
+                moduleOrder = intList("moduleOrder", defaults.moduleOrder),
+                eqEnabled = o.optBoolean("eqEnabled", defaults.eqEnabled),
+                eqFreqsHz = floatList("eqFreqsHz", defaults.eqFreqsHz),
+                eqGainsDb = floatList("eqGainsDb", defaults.eqGainsDb),
+                eqQ = floatList("eqQ", defaults.eqQ),
+                eqShapes = intList("eqShapes", defaults.eqShapes),
+                eqHpfEnabled = o.optBoolean("eqHpfEnabled", defaults.eqHpfEnabled),
+                eqHpfFreqHz = o.optDouble("eqHpfFreqHz", defaults.eqHpfFreqHz.toDouble()).toFloat(),
+                eqLpfEnabled = o.optBoolean("eqLpfEnabled", defaults.eqLpfEnabled),
+                eqLpfFreqHz = o.optDouble("eqLpfFreqHz", defaults.eqLpfFreqHz.toDouble()).toFloat(),
+                bassEnabled = o.optBoolean("bassEnabled", defaults.bassEnabled),
+                bassMode = o.optInt("bassMode", defaults.bassMode),
+                bassIntensity = o.optDouble("bassIntensity", defaults.bassIntensity.toDouble()).toFloat(),
+                bassFrequencyHz = o.optDouble("bassFrequencyHz", defaults.bassFrequencyHz.toDouble()).toFloat(),
+                bassHarmonics = o.optDouble("bassHarmonics", defaults.bassHarmonics.toDouble()).toFloat(),
+                bassSaturation = o.optDouble("bassSaturation", defaults.bassSaturation.toDouble()).toFloat(),
+                bassBlend = o.optDouble("bassBlend", defaults.bassBlend.toDouble()).toFloat(),
+                bassOutputGainDb = o.optDouble("bassOutputGainDb", defaults.bassOutputGainDb.toDouble()).toFloat(),
+                subBassLevel = o.optDouble("subBassLevel", defaults.subBassLevel.toDouble()).toFloat(),
+                tubeEnabled = o.optBoolean("tubeEnabled", defaults.tubeEnabled),
+                tubeMode = o.optInt("tubeMode", defaults.tubeMode),
+                tubeDrive = o.optDouble("tubeDrive", defaults.tubeDrive.toDouble()).toFloat(),
+                tubeBias = o.optDouble("tubeBias", defaults.tubeBias.toDouble()).toFloat(),
+                tubeHarmonicBlend = o.optDouble("tubeHarmonicBlend", defaults.tubeHarmonicBlend.toDouble()).toFloat(),
+                tubeInputGainDb = o.optDouble("tubeInputGainDb", defaults.tubeInputGainDb.toDouble()).toFloat(),
+                tubeOutputGainDb = o.optDouble("tubeOutputGainDb", defaults.tubeOutputGainDb.toDouble()).toFloat(),
+                spatialEnabled = o.optBoolean("spatialEnabled", defaults.spatialEnabled),
+                spatialMode = o.optInt("spatialMode", defaults.spatialMode),
+                outputTarget = o.optInt("outputTarget", defaults.outputTarget),
+                stereoWidth = o.optDouble("stereoWidth", defaults.stereoWidth.toDouble()).toFloat(),
+                centerImage = o.optDouble("centerImage", defaults.centerImage.toDouble()).toFloat(),
+                sideGain = o.optDouble("sideGain", defaults.sideGain.toDouble()).toFloat(),
+                phaseDecorrelation = o.optDouble("phaseDecorrelation", defaults.phaseDecorrelation.toDouble()).toFloat(),
+                spatialIntensity = o.optDouble("spatialIntensity", defaults.spatialIntensity.toDouble()).toFloat(),
+                heightAir = o.optDouble("heightAir", defaults.heightAir.toDouble()).toFloat(),
+                dialogClarity = o.optDouble("dialogClarity", defaults.dialogClarity.toDouble()).toFloat(),
+                reverbEnabled = o.optBoolean("reverbEnabled", defaults.reverbEnabled),
+                reverbPreset = o.optInt("reverbPreset", defaults.reverbPreset),
+                reverbRoomSize = o.optDouble("reverbRoomSize", defaults.reverbRoomSize.toDouble()).toFloat(),
+                reverbDecaySec = o.optDouble("reverbDecaySec", defaults.reverbDecaySec.toDouble()).toFloat(),
+                reverbDamping = o.optDouble("reverbDamping", defaults.reverbDamping.toDouble()).toFloat(),
+                reverbPreDelayMs = o.optDouble("reverbPreDelayMs", defaults.reverbPreDelayMs.toDouble()).toFloat(),
+                reverbWetLevel = o.optDouble("reverbWetLevel", defaults.reverbWetLevel.toDouble()).toFloat(),
+                reverbDryLevel = o.optDouble("reverbDryLevel", defaults.reverbDryLevel.toDouble()).toFloat(),
+                reverbWidth = o.optDouble("reverbWidth", defaults.reverbWidth.toDouble()).toFloat(),
+                hearingEnabled = o.optBoolean("hearingEnabled", defaults.hearingEnabled),
+                hearingLeftDb = floatList("hearingLeftDb", defaults.hearingLeftDb),
+                hearingRightDb = floatList("hearingRightDb", defaults.hearingRightDb),
+                compressorEnabled = o.optBoolean("compressorEnabled", defaults.compressorEnabled),
+                compressorMode = o.optInt("compressorMode", defaults.compressorMode),
+                compressorRmsDetection = o.optBoolean("compressorRmsDetection", defaults.compressorRmsDetection),
+                compThresholdDb = o.optDouble("compThresholdDb", defaults.compThresholdDb.toDouble()).toFloat(),
+                compRatio = o.optDouble("compRatio", defaults.compRatio.toDouble()).toFloat(),
+                compAttackMs = o.optDouble("compAttackMs", defaults.compAttackMs.toDouble()).toFloat(),
+                compReleaseMs = o.optDouble("compReleaseMs", defaults.compReleaseMs.toDouble()).toFloat(),
+                compKneeDb = o.optDouble("compKneeDb", defaults.compKneeDb.toDouble()).toFloat(),
+                compMakeupDb = o.optDouble("compMakeupDb", defaults.compMakeupDb.toDouble()).toFloat(),
+                limiterEnabled = o.optBoolean("limiterEnabled", defaults.limiterEnabled),
+                limiterCeilingDb = o.optDouble("limiterCeilingDb", defaults.limiterCeilingDb.toDouble()).toFloat(),
+                limiterReleaseMs = o.optDouble("limiterReleaseMs", defaults.limiterReleaseMs.toDouble()).toFloat(),
+                limiterSoftClip = o.optBoolean("limiterSoftClip", defaults.limiterSoftClip)
+            )
+        } catch (_: Exception) {
+            com.mxclone.player.audio.DspEngineState()
+        }
+    }
+
+    fun saveDspEngineState(context: Context, s: com.mxclone.player.audio.DspEngineState) {
+        val o = JSONObject()
+        o.put("globalBypass", s.globalBypass)
+        o.put("profileId", s.profileId)
+        o.put("masterInputGainDb", s.masterInputGainDb.toDouble())
+        o.put("masterOutputGainDb", s.masterOutputGainDb.toDouble())
+        o.put("volumeBoostPercent", s.volumeBoostPercent)
+        o.put("moduleOrder", JSONArray(s.moduleOrder))
+        o.put("eqEnabled", s.eqEnabled)
+        o.put("eqFreqsHz", JSONArray(s.eqFreqsHz.map { it.toDouble() }))
+        o.put("eqGainsDb", JSONArray(s.eqGainsDb.map { it.toDouble() }))
+        o.put("eqQ", JSONArray(s.eqQ.map { it.toDouble() }))
+        o.put("eqShapes", JSONArray(s.eqShapes))
+        o.put("eqHpfEnabled", s.eqHpfEnabled)
+        o.put("eqHpfFreqHz", s.eqHpfFreqHz.toDouble())
+        o.put("eqLpfEnabled", s.eqLpfEnabled)
+        o.put("eqLpfFreqHz", s.eqLpfFreqHz.toDouble())
+        o.put("bassEnabled", s.bassEnabled)
+        o.put("bassMode", s.bassMode)
+        o.put("bassIntensity", s.bassIntensity.toDouble())
+        o.put("bassFrequencyHz", s.bassFrequencyHz.toDouble())
+        o.put("bassHarmonics", s.bassHarmonics.toDouble())
+        o.put("bassSaturation", s.bassSaturation.toDouble())
+        o.put("bassBlend", s.bassBlend.toDouble())
+        o.put("bassOutputGainDb", s.bassOutputGainDb.toDouble())
+        o.put("subBassLevel", s.subBassLevel.toDouble())
+        o.put("tubeEnabled", s.tubeEnabled)
+        o.put("tubeMode", s.tubeMode)
+        o.put("tubeDrive", s.tubeDrive.toDouble())
+        o.put("tubeBias", s.tubeBias.toDouble())
+        o.put("tubeHarmonicBlend", s.tubeHarmonicBlend.toDouble())
+        o.put("tubeInputGainDb", s.tubeInputGainDb.toDouble())
+        o.put("tubeOutputGainDb", s.tubeOutputGainDb.toDouble())
+        o.put("spatialEnabled", s.spatialEnabled)
+        o.put("spatialMode", s.spatialMode)
+        o.put("outputTarget", s.outputTarget)
+        o.put("stereoWidth", s.stereoWidth.toDouble())
+        o.put("centerImage", s.centerImage.toDouble())
+        o.put("sideGain", s.sideGain.toDouble())
+        o.put("phaseDecorrelation", s.phaseDecorrelation.toDouble())
+        o.put("spatialIntensity", s.spatialIntensity.toDouble())
+        o.put("heightAir", s.heightAir.toDouble())
+        o.put("dialogClarity", s.dialogClarity.toDouble())
+        o.put("reverbEnabled", s.reverbEnabled)
+        o.put("reverbPreset", s.reverbPreset)
+        o.put("reverbRoomSize", s.reverbRoomSize.toDouble())
+        o.put("reverbDecaySec", s.reverbDecaySec.toDouble())
+        o.put("reverbDamping", s.reverbDamping.toDouble())
+        o.put("reverbPreDelayMs", s.reverbPreDelayMs.toDouble())
+        o.put("reverbWetLevel", s.reverbWetLevel.toDouble())
+        o.put("reverbDryLevel", s.reverbDryLevel.toDouble())
+        o.put("reverbWidth", s.reverbWidth.toDouble())
+        o.put("hearingEnabled", s.hearingEnabled)
+        o.put("hearingLeftDb", JSONArray(s.hearingLeftDb.map { it.toDouble() }))
+        o.put("hearingRightDb", JSONArray(s.hearingRightDb.map { it.toDouble() }))
+        o.put("compressorEnabled", s.compressorEnabled)
+        o.put("compressorMode", s.compressorMode)
+        o.put("compressorRmsDetection", s.compressorRmsDetection)
+        o.put("compThresholdDb", s.compThresholdDb.toDouble())
+        o.put("compRatio", s.compRatio.toDouble())
+        o.put("compAttackMs", s.compAttackMs.toDouble())
+        o.put("compReleaseMs", s.compReleaseMs.toDouble())
+        o.put("compKneeDb", s.compKneeDb.toDouble())
+        o.put("compMakeupDb", s.compMakeupDb.toDouble())
+        o.put("limiterEnabled", s.limiterEnabled)
+        o.put("limiterCeilingDb", s.limiterCeilingDb.toDouble())
+        o.put("limiterReleaseMs", s.limiterReleaseMs.toDouble())
+        o.put("limiterSoftClip", s.limiterSoftClip)
+        prefs(context).edit().putString(KEY_DSP_ENGINE_STATE, o.toString()).apply()
+    }
+
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 }

@@ -31,6 +31,7 @@ jobs:
 const GRADLE_SNIPPET = `android {
     namespace = "com.mxclone.player"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
     defaultConfig {
         applicationId = "com.mxstudio.player"
         minSdk = 23
@@ -38,26 +39,37 @@ const GRADLE_SNIPPET = `android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_shared")
+                cppFlags("-std=c++17")
+            }
+        }
+    }
+    buildFeatures {
+        prefab = true
+        viewBinding = true
     }
 }
 
 dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.0")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
-    implementation("androidx.media3:media3-exoplayer-dash:1.5.0")
-    implementation("androidx.media3:media3-transformer:1.5.0")
-    implementation("androidx.media3:media3-ui:1.5.0")
+    implementation("com.google.oboe:oboe:1.9.3")
 }`;
 
 const ANDROID_FILES = [
   '.github/workflows/build-apk.yml',
   'android/app/build.gradle.kts',
-  'android/app/src/main/java/com/mxclone/player/ui/MainActivity.kt',
+  'android/app/src/main/cpp/CMakeLists.txt',
+  'android/app/src/main/cpp/dsp/DspPipeline.cpp',
+  'android/app/src/main/cpp/oboe/OboeAudioEngine.cpp',
+  'android/app/src/main/cpp/jni/JniDspBridge.cpp',
+  'android/app/src/main/java/com/mxclone/player/audio/NativeDspEngine.kt',
+  'android/app/src/main/java/com/mxclone/player/audio/AtmosSpatialAudioProcessor.kt',
+  'android/app/src/main/java/com/mxclone/player/ui/AudioStudioActivity.kt',
   'android/app/src/main/java/com/mxclone/player/ui/PlayerActivity.kt',
   'android/app/src/main/java/com/mxclone/player/service/PlaybackService.kt',
-  'android/app/src/main/java/com/mxclone/player/audio/AtmosSpatialAudioProcessor.kt',
-  'android/app/src/main/java/com/mxclone/player/data/MediaScanner.kt',
-  'android/app/src/main/java/com/mxclone/player/data/AppPreferences.kt',
+  'docs/DSP_ARCHITECTURE.md',
 ];
 
 export function ApkBuildPanel() {

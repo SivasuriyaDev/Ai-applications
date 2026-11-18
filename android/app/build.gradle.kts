@@ -8,6 +8,7 @@ plugins {
 android {
     namespace = "com.mxclone.player"
     compileSdk = 35
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         applicationId = "com.mxstudio.player"
@@ -20,6 +21,20 @@ android {
         // Universal ARM compatibility for Samsung Galaxy M32 (ARM64-v8a + armeabi-v7a fallback)
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_shared")
+                cppFlags("-std=c++17")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -93,6 +108,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        prefab = true
     }
 
     lint {
@@ -117,6 +133,9 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.multidex:multidex:2.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // Google Oboe low-latency C++ audio engine
+    implementation("com.google.oboe:oboe:1.9.3")
 
     // Jetpack Media3 (ExoPlayer) + FFmpeg Decoder Extension (ARM64-v8a & armeabi-v7a)
     implementation("androidx.media3:media3-exoplayer:1.5.0")

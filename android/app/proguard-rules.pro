@@ -1,2 +1,4 @@
 -keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
+-keep class com.mxclone.player.audio.NativeDspEngine { *; }
+-keep class com.google.oboe.** { *; }
