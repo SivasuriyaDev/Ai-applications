@@ -198,7 +198,9 @@ object AppPreferences {
         } else {
             AppCompatDelegate.MODE_NIGHT_YES
         }
-        AppCompatDelegate.setDefaultNightMode(nightMode)
+        if (AppCompatDelegate.getDefaultNightMode() != nightMode) {
+            AppCompatDelegate.setDefaultNightMode(nightMode)
+        }
     }
 
     fun isSubtitlesEnabled(context: Context): Boolean =

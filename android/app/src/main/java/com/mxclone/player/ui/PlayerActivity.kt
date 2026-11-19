@@ -120,6 +120,7 @@ class PlayerActivity : AppCompatActivity() {
     private var currentBoostPercent: Int = 100
 
     private val handler = Handler(Looper.getMainLooper())
+    private var serviceConnectRetries: Int = 0
     private var isSeekingByUser = false
     private var lastSyncedDurationMs: Long = -1L
     private var lastPositionSec: Long = -1L
@@ -315,8 +316,12 @@ class PlayerActivity : AppCompatActivity() {
         )
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
+    override fun attachBaseContext(newBase: Context) {
         delegate.localNightMode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
+        super.attachBaseContext(newBase)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         binding = ActivityPlayerBinding.inflate(layoutInflater)
@@ -412,20 +417,38 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun connectToPlaybackService() {
-        val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        val future = MediaController.Builder(this, sessionToken).buildAsync()
+        val appCtx = applicationContext
+        val sessionToken = SessionToken(appCtx, ComponentName(appCtx, PlaybackService::class.java))
+        val future = MediaController.Builder(appCtx, sessionToken).buildAsync()
         controllerFuture = future
         future.addListener({
+            if (isFinishing || isDestroyed || future.isCancelled || controllerFuture !== future) {
+                MediaController.releaseFuture(future)
+                return@addListener
+            }
             val ctrl = try {
                 future.get()
+            } catch (_: java.util.concurrent.CancellationException) {
+                return@addListener
             } catch (_: Exception) {
                 null
             }
             if (ctrl == null) {
-                Toast.makeText(this, "Unable to start media playback service", Toast.LENGTH_SHORT).show()
-                finish()
+                if (serviceConnectRetries < 1 && !isFinishing && !isDestroyed) {
+                    serviceConnectRetries++
+                    controllerFuture = null
+                    handler.postDelayed({
+                        if (!isFinishing && !isDestroyed) {
+                            connectToPlaybackService()
+                        }
+                    }, 250L)
+                } else {
+                    Toast.makeText(this, "Unable to start media playback service", Toast.LENGTH_SHORT).show()
+                    finish()
+                }
                 return@addListener
             }
+            serviceConnectRetries = 0
             onControllerReady(ctrl)
         }, ContextCompat.getMainExecutor(this))
     }
@@ -1791,7 +1814,7 @@ class PlayerActivity : AppCompatActivity() {
                 AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
             }
         }
-        handler.removeCallbacks(progressRunnable)
+        handler.removeCallbacksAndMessages(null)
         ctrl?.removeListener(playerListener)
         binding.playerView.player = null
         controllerFuture?.let { MediaController.releaseFuture(it) }

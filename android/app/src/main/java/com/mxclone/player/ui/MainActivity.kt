@@ -595,10 +595,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun connectMiniController() {
         if (miniControllerFuture != null) return
-        val sessionToken = SessionToken(this, ComponentName(this, PlaybackService::class.java))
-        val future = MediaController.Builder(this, sessionToken).buildAsync()
+        val appCtx = applicationContext
+        val sessionToken = SessionToken(appCtx, ComponentName(appCtx, PlaybackService::class.java))
+        val future = MediaController.Builder(appCtx, sessionToken).buildAsync()
         miniControllerFuture = future
         future.addListener({
+            if (isFinishing || isDestroyed || future.isCancelled || miniControllerFuture !== future) {
+                MediaController.releaseFuture(future)
+                return@addListener
+            }
             val ctrl = try {
                 future.get()
             } catch (_: Exception) {
