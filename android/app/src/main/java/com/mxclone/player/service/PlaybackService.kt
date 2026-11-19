@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
+import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -743,7 +744,7 @@ class PlaybackService : MediaSessionService() {
                     saveCurrentMediaProgress()
                     player?.pause()
                     player?.clearMediaItems()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this@PlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }

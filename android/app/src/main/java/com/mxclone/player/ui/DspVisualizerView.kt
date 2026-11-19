@@ -84,8 +84,8 @@ class DspVisualizerView @JvmOverloads constructor(
             0f, h.toFloat(), 0f, 0f,
             intArrayOf(
                 0x6610B981,
-                0xAA22D3EE,
-                0xDDF59E0B
+                0xAA22D3EE.toInt(),
+                0xDDF59E0B.toInt()
             ),
             null,
             Shader.TileMode.CLAMP

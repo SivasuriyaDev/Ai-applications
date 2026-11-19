@@ -1,10 +1,11 @@
 #pragma once
 
 #include "../dsp/DspPipeline.h"
+#include <cstdint>
+#include <cstring>
 #include <oboe/Oboe.h>
 #include <array>
 #include <atomic>
-#include <cstdint>
 #include <memory>
 #include <vector>
 

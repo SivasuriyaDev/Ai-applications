@@ -41,6 +41,7 @@ target_compile_options(
 
 target_link_libraries(
     mx_dsp_engine
+    PRIVATE
     oboe::oboe
     log
     android

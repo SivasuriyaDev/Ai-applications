@@ -3,9 +3,13 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -22,11 +26,38 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK 35
+      - name: Configure Android SDK 35, NDK 27 & CMake 3.22.1
+        shell: bash
         run: |
-          SDK_MGR="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDK_MGR" --licenses >/dev/null || true
-          "$SDK_MGR" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+          SDK_MGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDK_MGR" ]; then
+            SDK_MGR="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1)"
+          fi
+          if [ -z "$SDK_MGR" ] || [ ! -x "$SDK_MGR" ]; then
+            SDK_MGR="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDK_MGR" ]; then
+            echo "ERROR: sdkmanager not found under $SDK_ROOT"
+            exit 1
+          fi
+
+          yes | "$SDK_MGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          set +e
+          yes | "$SDK_MGR" --sdk_root="$SDK_ROOT" --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.0.12077973" \
+            "cmake;3.22.1"
+          SDK_RC=${PIPESTATUS[1]}
+          set -e
+          if [ "$SDK_RC" -ne 0 ]; then
+            echo "ERROR: sdkmanager install failed with exit code $SDK_RC"
+            exit "$SDK_RC"
+          fi
 
       - name: Prepare Release Keystore
         env:
@@ -67,7 +98,7 @@ jobs:
 
       - name: Build Universal ARM Debug & Signed Release APKs
         working-directory: android
-        run: gradle assembleDebug assembleRelease --no-daemon
+        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Rename, Verify Signature, Zipalign & Check Samsung Galaxy M32 Compatibility
         working-directory: android
@@ -77,7 +108,8 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk build/outputs/apk-artifacts/MXClone-release.apk
 
           BUILD_TOOLS="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/35.0.0"
-          "$BUILD_TOOLS/zipalign" -c -v 4 build/outputs/apk-artifacts/MXClone-release.apk
+          "$BUILD_TOOLS/zipalign" -c 4 build/outputs/apk-artifacts/MXClone-release.apk
+          echo "zipalign 4-byte alignment verified OK"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXClone-debug.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXClone-release.apk
           "$BUILD_TOOLS/aapt2" dump badging build/outputs/apk-artifacts/MXClone-release.apk | grep -E "package:|sdkVersion:|targetSdkVersion:|native-code:"
@@ -102,9 +134,15 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG_NAME="${GITHUB_REF_NAME}"
-          gh release create "$TAG_NAME" \
-            android/build/outputs/apk-artifacts/MXClone-release.apk \
-            android/build/outputs/apk-artifacts/MXClone-debug.apk \
-            --title "MX Studio $TAG_NAME" \
-            --notes "Universal ARM64-v8a / armeabi-v7a signed Android 6-15 APK for $TAG_NAME" \
-            --clobber
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" \
+              android/build/outputs/apk-artifacts/MXClone-release.apk \
+              android/build/outputs/apk-artifacts/MXClone-debug.apk \
+              --clobber
+          else
+            gh release create "$TAG_NAME" \
+              android/build/outputs/apk-artifacts/MXClone-release.apk \
+              android/build/outputs/apk-artifacts/MXClone-debug.apk \
+              --title "MX Studio $TAG_NAME" \
+              --notes "Universal ARM64-v8a / armeabi-v7a signed Android 6-15 APK for $TAG_NAME"
+          fi
