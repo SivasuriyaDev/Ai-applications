@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  AudioLines,
   Baby,
   Bookmark,
   Camera,
@@ -23,6 +24,7 @@ import {
   PictureInPicture2,
   Play,
   Plus,
+  Ratio,
   RefreshCw,
   Repeat,
   Repeat1,
@@ -683,7 +685,7 @@ export function PlayerModal({
 
         // 3b. True 4th-Order Linkwitz-Riley (LR4) 100Hz Theater Sub-LFE Crossover + Mid/Side Instrument Clarity
         const initSubSep = (dspState?.theaterSubSeparation ?? 78) / 100;
-        const initInstClarity = (dspState?.instrumentClarity ?? 72) / 100;
+        const initInstClarity = (dspState?.instrumentClarity ?? 76) / 100;
 
         // Dedicated <100Hz Theater Subwoofer LFE Bus (2x cascaded 100Hz LP -> 100% mono -> 78Hz LFE depth shelf)
         const spatialLowLp1 = ctx.createBiquadFilter();
@@ -702,7 +704,7 @@ export function PlayerModal({
         lfeSubShelf.type = 'lowshelf';
         lfeSubShelf.frequency.value = 78;
         lfeSubShelf.Q.value = 0.65;
-        lfeSubShelf.gain.value = initSubSep * 3.4;
+        lfeSubShelf.gain.value = initSubSep * 2.8;
         lfeSubShelfRef.current = lfeSubShelf;
 
         tubeOutBus.connect(spatialLowLp1);
@@ -710,7 +712,7 @@ export function PlayerModal({
         spatialLowLp2.connect(spatialLowMono);
         spatialLowMono.connect(lfeSubShelf);
 
-        // Upper Instrument Stage (>100Hz LR4 HP + 205Hz clean bass-instrument separation valley)
+        // Upper Instrument Stage (>100Hz LR4 HP + surgical 205Hz separation dip preserving vocal chest warmth)
         const spatialHighHp1 = ctx.createBiquadFilter();
         spatialHighHp1.type = 'highpass';
         spatialHighHp1.frequency.value = 100;
@@ -722,28 +724,29 @@ export function PlayerModal({
         const sepPocket = ctx.createBiquadFilter();
         sepPocket.type = 'peaking';
         sepPocket.frequency.value = 205;
-        sepPocket.Q.value = 1.05;
-        sepPocket.gain.value = -initSubSep * 2.5;
+        sepPocket.Q.value = 1.55;
+        sepPocket.gain.value = -initSubSep * 1.75;
         sepPocketFilterRef.current = sepPocket;
 
         tubeOutBus.connect(spatialHighHp1);
         spatialHighHp1.connect(spatialHighHp2);
         spatialHighHp2.connect(sepPocket);
 
-        // True Mid/Side Matrix on Upper Stage so Side-channel instruments get >2.6kHz clarity sparkle cleanly
+        // True Mid/Side Matrix on Upper Stage: Mid vocals are NEVER attenuated; Side instruments get crisp presence
         const splitter = ctx.createChannelSplitter(2);
         const merger = ctx.createChannelMerger(2);
         sepPocket.connect(splitter);
 
         const effSideWidth = atmosDsp.sideWidth * (1 + initInstClarity * 0.18);
-        const normScale = 1 / Math.max(1, 1 + Math.max(0, effSideWidth - 1) * 0.22);
+        const centerLift = 1 + initInstClarity * 0.06;
+        const sideNorm = 1 / Math.max(1, 1 + Math.max(0, effSideWidth - 1.25) * 0.25);
 
         const midLIn = ctx.createGain();
         midLIn.gain.value = 0.5;
         const midRIn = ctx.createGain();
         midRIn.gain.value = 0.5;
         const midGain = ctx.createGain();
-        midGain.gain.value = normScale;
+        midGain.gain.value = centerLift;
         atmosMidGainRef.current = midGain;
 
         splitter.connect(midLIn, 0);
@@ -768,7 +771,7 @@ export function PlayerModal({
         sideClarityShelf.gain.value = initInstClarity * 3.4;
         sideClarityShelfRef.current = sideClarityShelf;
         const sideGain = ctx.createGain();
-        sideGain.gain.value = effSideWidth * normScale;
+        sideGain.gain.value = effSideWidth * sideNorm;
         atmosSideGainRef.current = sideGain;
         const sideInvertR = ctx.createGain();
         sideInvertR.gain.value = -1.0;
@@ -815,33 +818,28 @@ export function PlayerModal({
         atmosHrtfGainLRef.current = hrtfGainL;
         atmosHrtfGainRRef.current = hrtfGainR;
 
-        // Speaker Dipole Crosstalk Cancellation
-        const xtalkDelayL = ctx.createDelay(0.01);
-        xtalkDelayL.delayTime.value = atmosDsp.crosstalkDelaySec;
+        // Mid-Preserving Side-Only Speaker Spatial Expansion (0 dB vocal comb-filtering!)
+        const xtalkDelaySide = ctx.createDelay(0.01);
+        xtalkDelaySide.delayTime.value = atmosDsp.crosstalkDelaySec;
         const xtalkGainL = ctx.createGain();
-        xtalkGainL.gain.value = -atmosDsp.crosstalkCancelGain;
-
-        const xtalkDelayR = ctx.createDelay(0.01);
-        xtalkDelayR.delayTime.value = atmosDsp.crosstalkDelaySec;
+        xtalkGainL.gain.value = atmosDsp.crosstalkCancelGain * 0.85;
         const xtalkGainR = ctx.createGain();
-        xtalkGainR.gain.value = -atmosDsp.crosstalkCancelGain;
+        xtalkGainR.gain.value = -atmosDsp.crosstalkCancelGain * 0.85;
 
-        splitter.connect(xtalkDelayL, 0);
-        xtalkDelayL.connect(xtalkGainL);
-        xtalkGainL.connect(merger, 0, 1);
-
-        splitter.connect(xtalkDelayR, 1);
-        xtalkDelayR.connect(xtalkGainR);
-        xtalkGainR.connect(merger, 0, 0);
+        sideHpf.connect(xtalkDelaySide);
+        xtalkDelaySide.connect(xtalkGainL);
+        xtalkGainL.connect(merger, 0, 0);
+        xtalkDelaySide.connect(xtalkGainR);
+        xtalkGainR.connect(merger, 0, 1);
 
         atmosXtalkGainLRef.current = xtalkGainL;
         atmosXtalkGainRRef.current = xtalkGainR;
 
-        // Atmos Height/Pinna Elevation & Dialogue Clarity Filters
+        // Atmos Height/Pinna Elevation & Open Vocal Clarity Filters
         const heightShelf = ctx.createBiquadFilter();
         heightShelf.type = 'highshelf';
-        heightShelf.frequency.value = 7500;
-        heightShelf.gain.value = atmosDsp.heightAirDb;
+        heightShelf.frequency.value = 7800;
+        heightShelf.gain.value = atmosDsp.heightAirDb + initInstClarity * 1.3;
         atmosHeightShelfRef.current = heightShelf;
 
         const airShelf = ctx.createBiquadFilter();
@@ -852,9 +850,9 @@ export function PlayerModal({
 
         const dialogPeak = ctx.createBiquadFilter();
         dialogPeak.type = 'peaking';
-        dialogPeak.frequency.value = 2500;
-        dialogPeak.Q.value = 1.15;
-        dialogPeak.gain.value = atmosDsp.dialogBoostDb;
+        dialogPeak.frequency.value = 2300;
+        dialogPeak.Q.value = 0.95;
+        dialogPeak.gain.value = atmosDsp.dialogBoostDb + initInstClarity * 1.5;
         atmosDialogPeakRef.current = dialogPeak;
 
         const atmosStageOut = ctx.createGain();
@@ -1155,21 +1153,22 @@ export function PlayerModal({
         hallConvolverRef.current.buffer = buf;
       }
     }
-    // Theater Sub Isolation + Side-Channel Instrument Clarity + Atmos Spatial Matrix sync
+    // Theater Sub Isolation + Open Mid Vocal Clarity + Mid-Preserving Speaker Expansion sync
     const subSepNorm = bypassed ? 0 : (dspState?.theaterSubSeparation ?? 78) / 100;
-    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 72) / 100;
+    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 76) / 100;
     const sideWidth = bypassed ? 1 : atmosDsp.sideWidth * (1 + instClarityNorm * 0.18);
-    const normScale = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1) * 0.22);
+    const centerLift = bypassed ? 1 : 1 + instClarityNorm * 0.06;
+    const sideNorm = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1.25) * 0.25);
     if (ctx) {
-      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 3.4, now, 0.03);
-      sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 2.5, now, 0.03);
+      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 2.8, now, 0.03);
+      sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 1.75, now, 0.03);
       sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 3.4, now, 0.03);
-      atmosMidGainRef.current?.gain.setTargetAtTime(normScale, now, 0.03);
-      atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * normScale, now, 0.03);
+      atmosMidGainRef.current?.gain.setTargetAtTime(centerLift, now, 0.03);
+      atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * sideNorm, now, 0.03);
       atmosHrtfGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
       atmosHrtfGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
-      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain, now, 0.03);
-      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain, now, 0.03);
+      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crosstalkCancelGain * 0.85, now, 0.03);
+      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain * 0.85, now, 0.03);
       atmosVbGainRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.virtualBassMix, now, 0.03);
       atmosLevelerMakeupRef.current?.gain.setTargetAtTime(
         bypassed ? 1 : atmosDsp.levelerMakeupGain,
@@ -1184,13 +1183,13 @@ export function PlayerModal({
       atmosHrtfShadowRRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
     }
     if (atmosHeightShelfRef.current) {
-      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb;
+      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb + instClarityNorm * 1.3;
     }
     if (atmosAirShelfRef.current) {
       atmosAirShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightUpperAirDb;
     }
     if (atmosDialogPeakRef.current) {
-      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb;
+      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb + instClarityNorm * 1.5;
     }
     if (atmosVbShaperRef.current) {
       atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(
@@ -3775,14 +3774,15 @@ export function PlayerModal({
               </span>
             </div>
 
-            {/* 2. Primary Transport Controls Directly Below Song Timeline */}
+            {/* 2. Primary Transport Controls Directly Below Song Timeline (Shuffle always visible!) */}
             <div
               data-testid="player-primary-controls"
-              className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-3 sm:mt-3 sm:gap-4"
+              className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-2.5 sm:mt-3 sm:gap-4"
             >
               {onToggleShuffle && (
                 <button
                   type="button"
+                  data-testid="player-shuffle-btn"
                   onClick={() => {
                     onToggleShuffle();
                     showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
@@ -3790,9 +3790,9 @@ export function PlayerModal({
                   aria-label="Toggle shuffle"
                   aria-pressed={shuffleEnabled}
                   title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
-                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
                     shuffleEnabled
-                      ? 'bg-emerald-500/20 text-emerald-300'
+                      ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
@@ -3863,6 +3863,7 @@ export function PlayerModal({
               {onCycleRepeat && (
                 <button
                   type="button"
+                  data-testid="player-repeat-btn"
                   onClick={() => {
                     const nextMode =
                       repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
@@ -3871,9 +3872,9 @@ export function PlayerModal({
                   }}
                   aria-label={`Repeat mode: ${repeatMode}`}
                   title={`Repeat: ${repeatMode.toUpperCase()}`}
-                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
+                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
                     repeatMode !== 'off'
-                      ? 'bg-amber-500/20 text-amber-300'
+                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35'
                       : 'text-slate-300 hover:bg-white/10 hover:text-white'
                   }`}
                 >
@@ -3886,9 +3887,49 @@ export function PlayerModal({
               )}
             </div>
 
-            {/* 3. Essential Utility Strip + Expand Toggle for Secondary Controls */}
-            <div className="mx-auto mt-2 flex max-w-2xl items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            {/* 3. Direct Below-Timeline Quick Strip: Audio Track Select, Aspect Ratio, Volume, Speed & More */}
+            <div
+              data-testid="player-quick-controls"
+              className="mx-auto mt-2 flex max-w-2xl flex-wrap items-center justify-between gap-1.5"
+            >
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="player-audio-track-btn"
+                  onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
+                  aria-label="Select audio track"
+                  aria-pressed={activeDrawer === 'audio'}
+                  title={selectedAudioTrack?.label ?? 'Audio Track'}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer ${
+                    activeDrawer === 'audio'
+                      ? 'bg-emerald-500 text-slate-950 font-semibold'
+                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/15'
+                  }`}
+                >
+                  <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>Audio</span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="player-aspect-btn"
+                  onClick={() => {
+                    const next = cycleAspectMode(aspectMode);
+                    setAspectMode(next);
+                    showTempHud('Aspect', next.toUpperCase());
+                  }}
+                  aria-label="Cycle aspect ratio"
+                  title={`Aspect Ratio: ${aspectMode.toUpperCase()}`}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium uppercase transition-colors cursor-pointer ${
+                    aspectMode !== 'fit'
+                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30'
+                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/15'
+                  }`}
+                >
+                  <Ratio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{aspectMode}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => setIsMuted((prev) => !prev)}
@@ -3970,51 +4011,6 @@ export function PlayerModal({
                 data-testid="player-extra-controls"
                 className="mx-auto mt-2.5 flex max-h-[42vh] max-w-2xl flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-2xl border border-white/15 bg-[#0D111A]/95 p-2.5 shadow-xl sm:max-h-none sm:overflow-visible"
               >
-                {onToggleShuffle && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onToggleShuffle();
-                      showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
-                    }}
-                    aria-label="Shuffle playlist"
-                    aria-pressed={shuffleEnabled}
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
-                      shuffleEnabled
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
-                    }`}
-                  >
-                    <Shuffle className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Shuffle</span>
-                  </button>
-                )}
-
-                {onCycleRepeat && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const nextMode =
-                        repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
-                      onCycleRepeat();
-                      showTempHud('Repeat', nextMode);
-                    }}
-                    aria-label="Repeat playlist mode"
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
-                      repeatMode !== 'off'
-                        ? 'bg-amber-500/20 text-amber-300'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
-                    }`}
-                  >
-                    {repeatMode === 'one' ? (
-                      <Repeat1 className="h-3.5 w-3.5" aria-hidden="true" />
-                    ) : (
-                      <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
-                    )}
-                    <span>{repeatMode === 'off' ? 'Repeat' : repeatMode === 'all' ? 'All' : 'One'}</span>
-                  </button>
-                )}
-
                 {onToggleFavorite && (
                   <button
                     type="button"
@@ -4179,19 +4175,6 @@ export function PlayerModal({
                 >
                   <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
                   <span>{videoZoom.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}x</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = cycleAspectMode(aspectMode);
-                    setAspectMode(next);
-                    showTempHud('Aspect', next.toUpperCase());
-                  }}
-                  aria-label="Cycle aspect ratio"
-                  className="inline-flex min-h-[36px] items-center rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium uppercase text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  {aspectMode}
                 </button>
 
                 <button

@@ -84,40 +84,47 @@ DspConfig buildSoundProfileConfig(int profileIndex, const DspConfig* baseConfig)
             cfg.compMakeupDb = 0.5f;
             break;
 
-        case 1: // 2. Dynamic / SoundAlive+ (Detached Theater Sub + Crisp Instrument Separation)
-            cfg.eqGainsDb = {3.6f, 2.8f, -0.6f, -1.6f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 2.6f};
+        case 1: // 2. Dynamic / SoundAlive+ (Open Vocal/Instrument Balance + Detached Theater Sub)
+            cfg.eqGainsDb = {2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f};
             cfg.bassMode = static_cast<int>(BassMode::Deep);
-            cfg.bassIntensity = 0.52f;
-            cfg.subBassLevel = 0.48f;
-            cfg.bassHarmonics = 0.28f;
+            cfg.bassIntensity = 0.36f;
+            cfg.subBassLevel = 0.36f;
+            cfg.bassHarmonics = 0.22f;
             cfg.spatialMode = static_cast<int>(SpatialMode::Surround);
             cfg.stereoWidth = 1.32f;
-            cfg.sideGain = 1.22f;
+            cfg.centerImage = 1.08f;
+            cfg.sideGain = 1.24f;
             cfg.spatialIntensity = 0.68f;
-            cfg.heightAir = 0.55f;
-            cfg.dialogClarity = 0.48f;
+            cfg.heightAir = 0.64f;
+            cfg.dialogClarity = 0.62f;
             cfg.theaterSubSeparation = 0.78f;
-            cfg.instrumentClarity = 0.72f;
-            cfg.compressorMode = static_cast<int>(CompressorMode::Punchy);
-            cfg.compThresholdDb = -15.5f;
-            cfg.compRatio = 2.5f;
-            cfg.compAttackMs = 20.0f;
-            cfg.compMakeupDb = 1.5f;
+            cfg.instrumentClarity = 0.76f;
+            cfg.compressorMode = static_cast<int>(CompressorMode::Gentle);
+            cfg.compThresholdDb = -10.5f;
+            cfg.compRatio = 1.65f;
+            cfg.compAttackMs = 24.0f;
+            cfg.compMakeupDb = 1.4f;
             break;
 
-        case 2: // 3. Bass (Deep Isolated Subwoofer + Clean Mid Separation)
-            cfg.eqGainsDb = {5.8f, 4.8f, 1.2f, -1.4f, -1.0f, 0.2f, 1.0f, 2.0f, 2.4f, 2.0f};
+        case 2: // 3. Bass (Deep Isolated Subwoofer + Clear Upfront Vocals & Instruments)
+            cfg.eqGainsDb = {4.8f, 3.8f, 0.4f, -0.6f, 0.6f, 1.6f, 2.4f, 2.8f, 3.0f, 2.6f};
             cfg.bassMode = static_cast<int>(BassMode::Deep);
-            cfg.bassIntensity = 0.82f;
-            cfg.subBassLevel = 0.78f;
+            cfg.bassIntensity = 0.66f;
+            cfg.subBassLevel = 0.64f;
             cfg.bassFrequencyHz = 62.0f;
-            cfg.bassHarmonics = 0.45f;
-            cfg.bassSaturation = 0.32f;
-            cfg.bassBlend = 0.62f;
-            cfg.spatialIntensity = 0.48f;
-            cfg.theaterSubSeparation = 0.92f;
-            cfg.instrumentClarity = 0.68f;
-            cfg.compressorMode = static_cast<int>(CompressorMode::Punchy);
+            cfg.bassHarmonics = 0.38f;
+            cfg.bassSaturation = 0.26f;
+            cfg.bassBlend = 0.58f;
+            cfg.centerImage = 1.06f;
+            cfg.spatialIntensity = 0.56f;
+            cfg.heightAir = 0.54f;
+            cfg.dialogClarity = 0.54f;
+            cfg.theaterSubSeparation = 0.90f;
+            cfg.instrumentClarity = 0.74f;
+            cfg.compressorMode = static_cast<int>(CompressorMode::Gentle);
+            cfg.compThresholdDb = -11.0f;
+            cfg.compRatio = 1.75f;
+            cfg.compMakeupDb = 1.2f;
             break;
 
         case 3: // 4. Warm (Tube Amp Pro inspired warmth + smooth highs)

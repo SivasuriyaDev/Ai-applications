@@ -477,6 +477,46 @@ int main() {
                   << " dB vs Side 4kHz=" << side4kDb << " dB)\n";
     }
 
+    // 12. Test Open Speaker Vocal Preservation (Zero Comb-Filter Cancellation) & Bass-Vocal-Music Balance
+    {
+        DspPipeline pipe;
+        pipe.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(1); // Default SoundAlive+
+        cfg.outputTarget = static_cast<int>(OutputTarget::Speakers);
+        cfg.adaptiveEnabled = false;
+        pipe.setConfig(cfg);
+
+        auto measureMonoGainDb = [&](float freqHz) {
+            pipe.reset();
+            std::vector<float> buf(kFrames * 2, 0.0f);
+            for (int blk = 0; blk < 4; ++blk) {
+                for (int i = 0; i < kFrames; ++i) {
+                    const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                    const float s = 0.14f * std::sin(2.0f * static_cast<float>(kPi) * freqHz * t);
+                    buf[i * 2] = s;
+                    buf[i * 2 + 1] = s;
+                }
+                pipe.processFloatInterleaved(buf.data(), kFrames, 2);
+            }
+            const float inRms = 0.14f / std::sqrt(2.0f);
+            return 20.0f * std::log10(std::max(1e-7f, rmsOf(buf, 0, 2)) / inRms);
+        };
+
+        const float body500Db = measureMonoGainDb(500.0f);
+        const float vocal1kDb = measureMonoGainDb(1000.0f);
+        const float vocal2k3Db = measureMonoGainDb(2300.0f);
+        const float air8kDb = measureMonoGainDb(8000.0f);
+        const float sub55Db = measureMonoGainDb(55.0f);
+
+        assert(body500Db > 0.0f);  // Vocal & instrument body stays full (never boxed-in or hollowed!)
+        assert(vocal1kDb > 1.5f);  // Center vocal projects cleanly on Speakers (zero crosstalk comb-filter drop!)
+        assert(vocal2k3Db > 3.5f); // Clear, open vocal & lead instrument presence
+        assert(air8kDb > 3.5f);    // Free, airy top-end outside the speaker
+        assert(sub55Db > 3.0f && sub55Db < 9.5f); // Rich detached bass without overwhelming vocals!
+        std::cout << "[PASS] Speaker Vocal Openness & Balance (55Hz=" << sub55Db << " dB, 500Hz=" << body500Db
+                  << " dB, 1kHz=" << vocal1kDb << " dB, 2.3kHz=" << vocal2k3Db << " dB, 8kHz=" << air8kDb << " dB)\n";
+    }
+
     std::cout << "ALL C++17 DSP ENGINE TESTS PASSED!\n";
     return 0;
 }

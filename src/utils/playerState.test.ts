@@ -799,8 +799,8 @@ test('perceptual volume gain scaling matches human loudness and Headphone Deep B
   assert.equal(computePerceptualMediaVolume(100, false), 1);
   assert.equal(computePerceptualMediaVolume(180, false), 1);
 
-  // Headphone Deep Bass defaults to rich, clean 44% and shapes sub-bass cleanly with slight 220Hz mud cut
-  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 44);
+  // Headphone Deep Bass defaults to balanced 36% so sub stays rich without overpowering vocals
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 36);
   assert.deepEqual(computeHeadphoneDeepBassCurve(0), {
     subShelfDb: 0,
     subBodyDb: 0,

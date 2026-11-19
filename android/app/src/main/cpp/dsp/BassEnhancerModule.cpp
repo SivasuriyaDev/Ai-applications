@@ -88,10 +88,10 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
         mode != lastMode_ ||
         isSpeakers != lastIsSpeakers_) {
 
-        // Deep, smooth sub-bloom shelf + controlled body warmth + proactive 240 Hz mud clearing
-        const float subDb = std::min(7.8f, (subLevel * 5.6f + intensity * 2.4f) * shelfScale);
-        const float punchDb = std::min(4.8f, intensity * 3.4f * punchScale);
-        const float mudDb = -std::min(3.4f, (intensity * 1.1f + subLevel * 1.25f) * mudCutScale);
+        // Balanced sub-bloom shelf + focused kick punch + gentle surgical 195 Hz tidy dip (never hollows vocal body!)
+        const float subDb = std::min(5.6f, (subLevel * 4.2f + intensity * 1.8f) * shelfScale);
+        const float punchDb = std::min(3.6f, intensity * 2.6f * punchScale);
+        const float mudDb = -std::min(1.4f, (intensity * 0.55f + subLevel * 0.60f) * mudCutScale);
 
         protectHpfL_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
         protectHpfR_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
@@ -104,9 +104,9 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
         punchPeakL_.configure(FilterShape::Peaking, sampleRate_, freq, qPunch, punchDb);
         punchPeakR_.configure(FilterShape::Peaking, sampleRate_, freq, qPunch, punchDb);
 
-        // Clear 215 Hz lower-mid mud pocket so sub-bass feels physically detached underneath instruments
-        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 215.0, 1.10, mudDb);
-        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 215.0, 1.10, mudDb);
+        // Gentle tight 195 Hz tidy dip preserves 250-500 Hz vocal & guitar chest warmth
+        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 195.0, 1.45, mudDb);
+        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 195.0, 1.45, mudDb);
 
         harmLp_.configure(FilterShape::LowPass, sampleRate_, std::min(105.0f, freq * 1.35f), 0.75, 0.0);
         harmBp_.configure(FilterShape::BandPass, sampleRate_, std::min(185.0f, freq * 1.85f), 0.90, 0.0);

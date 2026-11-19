@@ -405,4 +405,42 @@ test('Bone-Dry Sub Reverb (185Hz HPF) keeps 55Hz sub-bass tight while blooming 1
   );
 });
 
+test('SoundAlive+ default preset keeps vocals and instruments open and forward while balancing theater sub-bass', () => {
+  const sr = 48000;
+  const state = createDefaultDspState();
+  state.limiterEnabled = false;
+
+  const measureGainDb = (freqHz: number) => {
+    const tone = generateTestSignalBuffer('sine', sr, 0.4, freqHz, -16);
+    const proc = processStereoBlockOffline(tone.left, tone.right, sr, state);
+    const start = Math.round(sr * 0.14);
+    let inE = 0;
+    let outE = 0;
+    for (let i = start; i < tone.left.length; i++) {
+      inE += tone.left[i] * tone.left[i];
+      outE += proc.left[i] * proc.left[i];
+    }
+    return 10 * Math.log10((outE + 1e-12) / (inE + 1e-12));
+  };
+
+  const g55 = measureGainDb(55);
+  const g500 = measureGainDb(500);
+  const g1000 = measureGainDb(1000);
+  const g2300 = measureGainDb(2300);
+  const g8000 = measureGainDb(8000);
+
+  assert.ok(g500 > 0.0, `Expected 500Hz vocal body > 0 dB (not hollow), got ${g500.toFixed(2)} dB`);
+  assert.ok(g1000 > 1.5, `Expected 1kHz lead vocal > +1.5 dB, got ${g1000.toFixed(2)} dB`);
+  assert.ok(g2300 > 3.0, `Expected 2.3kHz vocal/instrument presence > +3.0 dB, got ${g2300.toFixed(2)} dB`);
+  assert.ok(g8000 > 3.0, `Expected 8kHz open air/sparkle > +3.0 dB, got ${g8000.toFixed(2)} dB`);
+  assert.ok(
+    g55 > 2.5 && g55 < 10.0,
+    `Expected 55Hz theater sub rich yet balanced (2.5..10.0 dB), got ${g55.toFixed(2)} dB`
+  );
+  assert.ok(
+    g55 - g2300 < 5.0,
+    `Expected sub-bass (${g55.toFixed(2)} dB) not to bury 2.3kHz vocals (${g2300.toFixed(2)} dB)`
+  );
+});
+
 

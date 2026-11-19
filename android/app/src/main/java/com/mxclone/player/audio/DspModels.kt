@@ -73,7 +73,7 @@ data class DspEngineState(
     // Module 1: 10-band Graphic/Parametric EQ
     val eqEnabled: Boolean = true,
     val eqFreqsHz: List<Float> = DspConstants.DEFAULT_EQ_FREQS.toList(),
-    val eqGainsDb: List<Float> = listOf(3.6f, 2.8f, -0.6f, -1.6f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 2.6f),
+    val eqGainsDb: List<Float> = listOf(2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f),
     val eqQ: List<Float> = DspConstants.DEFAULT_EQ_Q.toList(),
     val eqShapes: List<Int> = DspConstants.DEFAULT_EQ_SHAPES.toList(),
     val eqHpfEnabled: Boolean = false,
@@ -83,14 +83,14 @@ data class DspEngineState(
 
     // Module 2: Bass Enhancement
     val bassEnabled: Boolean = true,
-    val bassMode: Int = 0, // 0..4
-    val bassIntensity: Float = 0.38f,
-    val bassFrequencyHz: Float = 72f,
-    val bassHarmonics: Float = 0.28f,
-    val bassSaturation: Float = 0.22f,
+    val bassMode: Int = 1, // Deep
+    val bassIntensity: Float = 0.36f,
+    val bassFrequencyHz: Float = 66f,
+    val bassHarmonics: Float = 0.22f,
+    val bassSaturation: Float = 0.18f,
     val bassBlend: Float = 0.45f,
     val bassOutputGainDb: Float = 0f,
-    val subBassLevel: Float = 0.34f,
+    val subBassLevel: Float = 0.36f,
 
     // Module 3: Tube Amp
     val tubeEnabled: Boolean = false,
@@ -106,15 +106,15 @@ data class DspEngineState(
     val spatialMode: Int = 2, // Surround
     val outputTarget: Int = 0, // 0=Auto, 1=Headphones, 2=Speakers
     val detectedOutput: Int = 1, // 1=Headphones, 2=Speakers
-    val stereoWidth: Float = 1.24f,
-    val centerImage: Float = 1.02f,
-    val sideGain: Float = 1.14f,
-    val phaseDecorrelation: Float = 0.28f,
-    val spatialIntensity: Float = 0.62f,
-    val heightAir: Float = 0.46f,
-    val dialogClarity: Float = 0.38f,
+    val stereoWidth: Float = 1.28f,
+    val centerImage: Float = 1.08f,
+    val sideGain: Float = 1.20f,
+    val phaseDecorrelation: Float = 0.24f,
+    val spatialIntensity: Float = 0.64f,
+    val heightAir: Float = 0.60f,
+    val dialogClarity: Float = 0.60f,
     val theaterSubSeparation: Float = 0.78f,
-    val instrumentClarity: Float = 0.72f,
+    val instrumentClarity: Float = 0.76f,
 
     // Module 5: Concert Hall Reverb
     val reverbEnabled: Boolean = false,
@@ -134,14 +134,14 @@ data class DspEngineState(
 
     // Module 7: Dynamic Range Compressor
     val compressorEnabled: Boolean = true,
-    val compressorMode: Int = 1, // Balanced
+    val compressorMode: Int = 0, // Gentle
     val compressorRmsDetection: Boolean = true,
-    val compThresholdDb: Float = -14f,
-    val compRatio: Float = 2.1f,
-    val compAttackMs: Float = 18f,
+    val compThresholdDb: Float = -10.5f,
+    val compRatio: Float = 1.65f,
+    val compAttackMs: Float = 24f,
     val compReleaseMs: Float = 190f,
     val compKneeDb: Float = 8f,
-    val compMakeupDb: Float = 1.0f,
+    val compMakeupDb: Float = 1.4f,
 
     // Module 8: Limiter & Protection
     val limiterEnabled: Boolean = true,
@@ -169,16 +169,16 @@ data class DspEngineState(
                 reverbEnabled = false,
                 compressorEnabled = false
             )
-            1 -> base.copy( // SoundAlive+ (Detached Theater Sub + Crisp Instrument Separation)
+            1 -> base.copy( // SoundAlive+ (Open Vocal/Instrument Balance + Detached Theater Sub)
                 eqEnabled = true,
-                eqGainsDb = listOf(3.6f, 2.8f, -0.6f, -1.6f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 2.6f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.48f, subBassLevel = 0.46f, bassHarmonics = 0.24f,
+                eqGainsDb = listOf(2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.36f, subBassLevel = 0.36f, bassHarmonics = 0.22f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 2, stereoWidth = 1.28f, spatialIntensity = 0.62f,
-                heightAir = 0.46f, dialogClarity = 0.38f,
-                theaterSubSeparation = 0.78f, instrumentClarity = 0.72f,
+                spatialEnabled = true, spatialMode = 2, stereoWidth = 1.28f, centerImage = 1.08f, spatialIntensity = 0.64f,
+                heightAir = 0.60f, dialogClarity = 0.60f,
+                theaterSubSeparation = 0.78f, instrumentClarity = 0.76f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 1, compThresholdDb = -14f, compRatio = 2.1f, compAttackMs = 18f, compMakeupDb = 1.0f
+                compressorEnabled = true, compressorMode = 0, compThresholdDb = -10.5f, compRatio = 1.65f, compAttackMs = 24f, compMakeupDb = 1.4f
             )
             2 -> base.copy( // Pop
                 eqEnabled = true,
@@ -235,15 +235,16 @@ data class DspEngineState(
                 reverbEnabled = true, reverbPreset = 2, reverbRoomSize = 0.72f, reverbDecaySec = 2.25f, reverbWetLevel = 0.28f,
                 compressorEnabled = true, compressorMode = 1
             )
-            9 -> base.copy( // Bass Boost (Deep Detached Theater Sub)
+            9 -> base.copy( // Bass Boost (Deep Detached Theater Sub + Clear Upfront Vocals)
                 eqEnabled = true,
-                eqGainsDb = listOf(5.8f, 4.8f, 1.0f, -1.6f, -0.8f, 0.2f, 1.0f, 2.0f, 2.4f, 2.0f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.76f, subBassLevel = 0.74f, bassHarmonics = 0.38f,
+                eqGainsDb = listOf(4.8f, 3.8f, 0.4f, -0.6f, 0.6f, 1.6f, 2.4f, 2.8f, 3.0f, 2.6f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.64f, subBassLevel = 0.64f, bassHarmonics = 0.34f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.14f,
-                theaterSubSeparation = 0.92f, instrumentClarity = 0.68f,
+                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.18f, centerImage = 1.06f,
+                heightAir = 0.54f, dialogClarity = 0.54f,
+                theaterSubSeparation = 0.90f, instrumentClarity = 0.74f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 2, compThresholdDb = -14.5f, compRatio = 2.2f, compAttackMs = 20f, compMakeupDb = 1.0f
+                compressorEnabled = true, compressorMode = 0, compThresholdDb = -11.0f, compRatio = 1.75f, compAttackMs = 22f, compMakeupDb = 1.2f
             )
             10 -> base.copy( // Clear Vocal
                 eqEnabled = true,

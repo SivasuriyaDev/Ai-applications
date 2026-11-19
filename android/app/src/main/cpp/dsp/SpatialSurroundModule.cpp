@@ -115,8 +115,10 @@ void SpatialSurroundModule::update(const DspConfig& cfg) noexcept {
     const float effWidth = clampFloat(cfg.stereoWidth * widthMul, 0.0f, 2.0f);
     const float effSideGain = clampFloat(cfg.sideGain, 0.0f, 2.0f) * effWidth;
 
-    centerGain_.setTarget(cfg.spatialEnabled ? clampFloat(cfg.centerImage, 0.5f, 1.5f) : 1.0f);
-    // Slight clean Side boost when Instrument Clarity is active so stereo instruments open out cleanly
+    // Never attenuate center vocals relative to bass: gentle upfront anchor when Instrument Clarity is active
+    const float baseCenter = cfg.spatialEnabled ? clampFloat(cfg.centerImage, 0.5f, 1.5f) : 1.0f;
+    centerGain_.setTarget(baseCenter * (1.0f + instClarity * 0.06f));
+    // Slight clean Side lift when Instrument Clarity is active so stereo instruments open out freely
     const float claritySideLift = 1.0f + instClarity * 0.18f;
     sideGain_.setTarget((1.0f + (effSideGain - 1.0f) * intensity) * claritySideLift);
     decorrMix_.setTarget(clampFloat(cfg.phaseDecorrelation, 0.0f, 1.0f) * decorrScale * intensity);
@@ -125,23 +127,25 @@ void SpatialSurroundModule::update(const DspConfig& cfg) noexcept {
     if (isSpeakers_) {
         delaySamples_ = clampFloat(0.00018f * sampleRate_, 1.0f, static_cast<float>(kRingSize - 2));
         crossfeedGain_.setTarget(0.0f);
-        xtalkCancelGain_.setTarget(0.30f * intensity);
+        // Applied to stereo Side difference ONLY so center vocals have 0.00 dB comb-filter cancellation!
+        xtalkCancelGain_.setTarget(0.24f * intensity);
     } else {
         delaySamples_ = clampFloat(0.00048f * sampleRate_, 1.0f, static_cast<float>(kRingSize - 2));
         const float alpha = static_cast<float>(2.0 * kPi * 4600.0 / sampleRate_);
         shadowCoeff_ = clampFloat(alpha / (1.0f + alpha), 0.05f, 0.95f);
-        // Subtle natural crossfeed (0.03..0.08 instead of muddy 0.24) so L/R instruments stay razor-separated!
+        // Subtle natural crossfeed (0.025..0.08) keeps L/R instruments sharply separated
         crossfeedGain_.setTarget(intensity > 0.01f ? (0.025f + 0.055f * intensity) : 0.0f);
         xtalkCancelGain_.setTarget(0.0f);
     }
 
     if (std::fabs(subSep - lastSubSep_) > 0.01f) {
-        // Dedicated Theater LFE Sub-Bus depth (<100 Hz ONLY) + surgical 205 Hz separation valley on upper stage
-        const float lfeDb = subSep * 3.4f;
-        const float sepCutDb = -subSep * 2.5f;
+        // Dedicated Theater LFE Sub-Bus depth (<100 Hz ONLY) + tight surgical 205 Hz separation dip
+        // Higher Q (1.55) keeps 300-500 Hz vocal/instrument warmth full instead of hollowing out the speaker!
+        const float lfeDb = subSep * 2.8f;
+        const float sepCutDb = -subSep * 1.75f;
         subLfeShelf_.configure(FilterShape::LowShelf, sampleRate_, 78.0, 0.65, lfeDb);
-        sepCutL_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.05, sepCutDb);
-        sepCutR_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.05, sepCutDb);
+        sepCutL_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.55, sepCutDb);
+        sepCutR_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.55, sepCutDb);
         lastSubSep_ = subSep;
     }
 
@@ -152,17 +156,18 @@ void SpatialSurroundModule::update(const DspConfig& cfg) noexcept {
         lastClarity_ = instClarity;
     }
 
-    const float heightDb = clampFloat(cfg.heightAir, 0.0f, 1.0f) * 3.8f * heightMul * intensity;
-    const float dialogDb = clampFloat(cfg.dialogClarity, 0.0f, 1.0f) * 4.0f * dialogMul * intensity;
+    // Open-speaker vocal presence & silky top-end air so voices and instruments project freely outside the speaker
+    const float heightDb = clampFloat(cfg.heightAir, 0.0f, 1.0f) * 3.8f * heightMul * intensity + instClarity * 1.3f;
+    const float dialogDb = clampFloat(cfg.dialogClarity, 0.0f, 1.0f) * 4.2f * dialogMul * intensity + instClarity * 1.5f;
 
     if (std::fabs(heightDb - lastHeightDb_) > 0.05f) {
-        heightL_.configure(FilterShape::HighShelf, sampleRate_, 8200.0, 0.72, heightDb);
-        heightR_.configure(FilterShape::HighShelf, sampleRate_, 8200.0, 0.72, heightDb);
+        heightL_.configure(FilterShape::HighShelf, sampleRate_, 7800.0, 0.70, heightDb);
+        heightR_.configure(FilterShape::HighShelf, sampleRate_, 7800.0, 0.70, heightDb);
         lastHeightDb_ = heightDb;
     }
     if (std::fabs(dialogDb - lastDialogDb_) > 0.05f) {
-        dialogL_.configure(FilterShape::Peaking, sampleRate_, 2500.0, 1.15, dialogDb);
-        dialogR_.configure(FilterShape::Peaking, sampleRate_, 2500.0, 1.15, dialogDb);
+        dialogL_.configure(FilterShape::Peaking, sampleRate_, 2300.0, 0.95, dialogDb);
+        dialogR_.configure(FilterShape::Peaking, sampleRate_, 2300.0, 0.95, dialogDb);
         lastDialogDb_ = dialogDb;
     }
 }
@@ -194,22 +199,28 @@ void SpatialSurroundModule::process(float* left, float* right, int numFrames, in
         // 1. True LR4 100 Hz Split: Dedicated Theater Subwoofer Bus (<100 Hz) vs Upper Instrument Stage (>100 Hz)
         const float lowL = bassLpL2_.process(bassLpL1_.process(inL));
         const float lowR = bassLpR2_.process(bassLpR1_.process(inR));
-        // 100% phase-coherent dedicated Theater LFE Subwoofer channel — NEVER touches instruments or reverb!
-        const float lfeSub = subLfeShelf_.process(0.5f * (lowL + lowR));
+        // 100% phase-coherent dedicated Theater LFE Subwoofer channel with independent soft headroom guard
+        // so big bass drops NEVER slam the master limiter and duck vocals/instruments!
+        float lfeSub = subLfeShelf_.process(0.5f * (lowL + lowR));
+        const float absSub = std::fabs(lfeSub);
+        if (absSub > 0.62f) {
+            const float sign = (lfeSub >= 0.0f) ? 1.0f : -1.0f;
+            lfeSub = sign * (0.62f + 0.24f * fastTanh((absSub - 0.62f) / 0.24f));
+        }
 
-        // Upper stage (>100 Hz) with surgical 205 Hz separation valley so instruments float cleanly above sub
+        // Upper stage (>100 Hz) with surgical tight 205 Hz separation valley
         const float hiL = sepCutL_.process(highHpL2_.process(highHpL1_.process(inL)));
         const float hiR = sepCutR_.process(highHpR2_.process(highHpR1_.process(inR)));
 
-        // 2. Clean Mid/Side Instrument Separation (Center Vocal Anchor + Wide Shimmering Instrument Sides)
+        // 2. Open Mid/Side Stage: NEVER attenuate center Mid vocals; only tame excessive Side overshoot
         const float mid = 0.5f * (hiL + hiR) * cGain;
         const float cleanSide = sideClarityShelf_.process(sideHpf_.process(0.5f * (hiL - hiR)));
         const float apSide = decorrAp2_.process(decorrAp1_.process(cleanSide));
-        const float side = ((1.0f - dMix) * cleanSide + dMix * apSide) * sGain;
+        const float sideNorm = 1.0f / std::max(1.0f, 1.0f + std::max(0.0f, sGain - 1.25f) * 0.25f);
+        const float side = ((1.0f - dMix) * cleanSide + dMix * apSide) * sGain * sideNorm;
 
-        const float norm = 1.0f / std::max(1.0f, 1.0f + std::max(0.0f, sGain - 1.0f) * 0.22f);
-        float outHiL = (mid + side) * norm;
-        float outHiR = (mid - side) * norm;
+        float outHiL = mid + side;
+        float outHiR = mid - side;
 
         // 3. Harmonic-Free Micro-Transient Articulation (>550 Hz plucked/percussion clarity)
         if (tAmt > 0.001f) {
@@ -228,7 +239,7 @@ void SpatialSurroundModule::process(float* left, float* right, int numFrames, in
             outHiR += detR * edgeR * tAmt;
         }
 
-        // 4. Subtle Acoustic Spatial Crossfeed (Headphones) / Dipole Crosstalk Cancellation (Speakers)
+        // 4. Subtle Acoustic Spatial Crossfeed (Headphones) / Mid-Preserving Stereo Expansion (Speakers)
         delayL_[ringIdx_] = hiL;
         delayR_[ringIdx_] = hiR;
         const int readIdx = (ringIdx_ - delaySamples_) & kRingMask;
@@ -242,11 +253,13 @@ void SpatialSurroundModule::process(float* left, float* right, int numFrames, in
             outHiL += shadowR_ * cFeed;
             outHiR += shadowL_ * cFeed;
         } else if (xTalk > 0.0001f) {
-            outHiL -= delR * xTalk;
-            outHiR -= delL * xTalk;
+            // Pure Side-difference dipole expansion: 0.00 dB cancellation on center mono vocals (delL == delR)!
+            const float delSide = 0.5f * (delL - delR);
+            outHiL += delSide * xTalk;
+            outHiR -= delSide * xTalk;
         }
 
-        // 5. Apply Vocal Presence & Air ONLY to Upper Instrument Stage, then sum with isolated Theater Sub-LFE!
+        // 5. Apply Vocal Openness & Air ONLY to Upper Instrument Stage, then sum with isolated Theater Sub-LFE!
         const float shapedHiL = dialogL_.process(heightL_.process(outHiL));
         const float shapedHiR = dialogR_.process(heightR_.process(outHiR));
 

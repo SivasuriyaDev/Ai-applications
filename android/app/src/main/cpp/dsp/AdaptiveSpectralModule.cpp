@@ -90,28 +90,27 @@ void AdaptiveSpectralModule::updateAdaptiveFilters() noexcept {
         const float vocalRel = 10.0f * std::log10(std::max(1.0e-10f, envVocalSq_)) - totalDb;
         const float airRel = 10.0f * std::log10(std::max(1.0e-10f, envAirSq_)) - totalDb;
 
-        // Reference spectral balance for open, rich modern mastering:
-        //  - Bass (<155 Hz): ~ -3.5 dB below fullband RMS
-        //  - Mud (260 Hz BP): ~ -11.5 dB below fullband RMS
-        //  - Vocal (2.2 kHz BP): ~ -10.5 dB below fullband RMS
-        //  - Air (>6.5 kHz HP): ~ -15.5 dB below fullband RMS
-        const float bassErr = (-3.5f) - bassRel;
-        const float mudExcess = mudRel - (-11.5f);
-        const float vocalErr = (-10.5f) - vocalRel;
-        const float airErr = (-15.5f) - airRel;
+        // Reference spectral balance for open, balanced vocal + instrument + deep bass mastering:
+        //  - Bass (<155 Hz): ~ -4.5 dB below fullband RMS
+        //  - Mud (260 Hz BP): ~ -11.0 dB below fullband RMS
+        //  - Vocal (2.2 kHz BP): ~ -9.0 dB below fullband RMS (more upfront, never boxed-in)
+        //  - Air (>6.5 kHz HP): ~ -14.5 dB below fullband RMS
+        const float bassErr = (-4.5f) - bassRel;
+        const float mudExcess = mudRel - (-11.0f);
+        const float vocalErr = (-9.0f) - vocalRel;
+        const float airErr = (-14.5f) - airRel;
 
-        // Thin songs get rich open sub lift (+4.5 dB); already bass-heavy songs back off (-2.8 dB)
-        // so bass never chokes, booms, or clips!
-        targetBass = clampFloat(bassErr * 0.42f * strength_, -2.8f, 4.5f);
+        // Thin songs get rich open sub lift (+3.2 dB); bass-heavy songs ease back (-3.2 dB) so vocals stay clear
+        targetBass = clampFloat(bassErr * 0.36f * strength_, -3.2f, 3.2f);
 
-        // Muddy/boomy low-mids get cleaned automatically (-3.6 dB max); thin low-mids get subtle +1.0 dB warmth
-        targetMud = clampFloat(-mudExcess * 0.36f * strength_, -3.6f, 1.0f);
+        // Gentle mud cleanup (-2.2 dB max) avoids hollowing vocal/piano chest warmth
+        targetMud = clampFloat(-mudExcess * 0.28f * strength_, -2.2f, 1.2f);
 
-        // Recessed vocals get gentle clarity (+2.8 dB); shouty mids get tamed (-2.2 dB)
-        targetVocal = clampFloat(vocalErr * 0.30f * strength_, -2.2f, 2.8f);
+        // Bring recessed vocals & lead instruments freely forward (+3.8 dB max; gentle -1.0 dB floor)
+        targetVocal = clampFloat(vocalErr * 0.38f * strength_, -1.0f, 3.8f);
 
-        // Dull recordings get open silky air (+3.5 dB); harsh bright tracks ease down (-2.2 dB)
-        targetAir = clampFloat(airErr * 0.28f * strength_, -2.2f, 3.5f);
+        // Open, silky top-end air (+3.8 dB max) so speakers sound wide and un-trapped
+        targetAir = clampFloat(airErr * 0.34f * strength_, -1.5f, 3.8f);
     }
 
     // Smooth gain slewing per ~12ms update (~0.35s glide, zero zipper noise)
