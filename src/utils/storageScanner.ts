@@ -1,4 +1,6 @@
-import type { MediaItem, MediaKind } from '../types/media';
+import type { MediaItem, MediaKind, SubtitleTrack } from '../types/media';
+import { isSubtitleFilename, matchSidecarSubtitleFilenames } from './playerState';
+import { parseSubtitles } from './subtitles';
 
 export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
   'mp4',
@@ -150,8 +152,66 @@ export function buildMediaItemsFromScannedFiles(entries: ScannedFileEntry[]): Me
   return items;
 }
 
+export async function attachSidecarSubtitlesFromEntries(
+  items: MediaItem[],
+  entries: ScannedFileEntry[]
+): Promise<MediaItem[]> {
+  const subsByFolder = new Map<string, File[]>();
+  for (const entry of entries) {
+    if (isSubtitleFilename(entry.file.name)) {
+      const folderKey = entry.folderName || 'Storage';
+      const list = subsByFolder.get(folderKey) ?? [];
+      list.push(entry.file);
+      subsByFolder.set(folderKey, list);
+    }
+  }
+  if (subsByFolder.size === 0) return items;
+
+  const updated = await Promise.all(
+    items.map(async (item) => {
+      if (item.kind !== 'video') return item;
+      const folderSubs = subsByFolder.get(item.folder);
+      if (!folderSubs || folderSubs.length === 0) return item;
+
+      const matches = matchSidecarSubtitleFilenames(
+        item.filename,
+        folderSubs.map((f) => f.name)
+      );
+      if (matches.length === 0) return item;
+
+      const tracks: SubtitleTrack[] = [...(item.subtitleTracks ?? [])];
+      for (const match of matches) {
+        const file = folderSubs.find((f) => f.name === match.filename);
+        if (!file) continue;
+        try {
+          const text = await file.text();
+          const cues = parseSubtitles(text);
+          if (cues.length > 0) {
+            tracks.push({
+              lang: match.lang,
+              label: match.label,
+              cues,
+            });
+          }
+        } catch {
+          // Ignore unreadable sidecar file
+        }
+      }
+
+      if (tracks.length === 0) return item;
+      return {
+        ...item,
+        defaultSubtitles: item.defaultSubtitles.length > 0 ? item.defaultSubtitles : tracks[0].cues,
+        subtitleTracks: tracks,
+      };
+    })
+  );
+
+  return updated;
+}
+
 /**
- * Recursively scans a FileSystemDirectoryHandle (granted once by user) and collects all video & audio files grouped by subfolder.
+ * Recursively scans a FileSystemDirectoryHandle (granted once by user) and collects all video, audio, and sidecar subtitle files grouped by subfolder.
  */
 export async function scanDirectoryHandleRecursive(
   dirHandle: FileSystemDirectoryHandle,
@@ -169,7 +229,7 @@ export async function scanDirectoryHandleRecursive(
   for await (const handle of iterator) {
     if (handle.kind === 'file') {
       const file = await (handle as FileSystemFileHandle).getFile();
-      if (classifyMediaExtension(file.name, file.type)) {
+      if (classifyMediaExtension(file.name, file.type) || isSubtitleFilename(file.name)) {
         entries.push({ file, folderName: currentFolder || 'Storage' });
       }
     } else if (handle.kind === 'directory') {

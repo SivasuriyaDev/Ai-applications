@@ -14,6 +14,7 @@ import {
   ListMusic,
   Lock,
   LockOpen,
+  Moon,
   Pencil,
   Plus,
   RefreshCw,
@@ -21,12 +22,13 @@ import {
   Settings,
   SlidersHorizontal,
   Star,
+  Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { APP_LANGUAGES, type TranslationStrings } from '../i18n/translations';
-import type { ActiveTab, AppLanguage, MediaPlaylist, SortField } from '../types/media';
+import type { ActiveTab, AppLanguage, AppTheme, MediaPlaylist, SortField } from '../types/media';
 
 interface BottomDockProps {
   activeTab: ActiveTab;
@@ -35,6 +37,7 @@ interface BottomDockProps {
   sortField: SortField;
   viewMode: 'grid' | 'list';
   language: AppLanguage;
+  theme: AppTheme;
   selectionMode: boolean;
   selectedCount: number;
   canSelectInCurrentView: boolean;
@@ -49,6 +52,7 @@ interface BottomDockProps {
   onSortChange: (sort: SortField) => void;
   onViewModeChange: (mode: 'grid' | 'list') => void;
   onLanguageChange: (lang: AppLanguage) => void;
+  onThemeChange: (theme: AppTheme) => void;
   onToggleSelectionMode: () => void;
   onLibraryFilterChange: (filter: 'all' | 'favorites' | string) => void;
   onCreatePlaylist: (name: string) => void;
@@ -109,6 +113,7 @@ export function BottomDock({
   sortField,
   viewMode,
   language,
+  theme,
   selectionMode,
   selectedCount,
   canSelectInCurrentView,
@@ -123,6 +128,7 @@ export function BottomDock({
   onSortChange,
   onViewModeChange,
   onLanguageChange,
+  onThemeChange,
   onToggleSelectionMode,
   onLibraryFilterChange,
   onCreatePlaylist,
@@ -379,6 +385,25 @@ export function BottomDock({
                 Library Controls &amp; Playlists
               </span>
               <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="quick-theme-toggle"
+                  onClick={() => onThemeChange(theme === 'dark' ? 'light' : 'dark')}
+                  aria-label={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} theme`}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {theme === 'dark' ? (
+                    <>
+                      <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                      Light
+                    </>
+                  ) : (
+                    <>
+                      <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                      Dark
+                    </>
+                  )}
+                </button>
                 {onOpenAudioStudio && (
                   <button
                     type="button"

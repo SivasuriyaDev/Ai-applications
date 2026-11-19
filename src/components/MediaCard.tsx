@@ -348,7 +348,7 @@ export function MediaCard({
             type="button"
             onClick={handlePrimaryClick}
             aria-label={`Play ${item.title}`}
-            className="relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 sm:w-28"
+            className="mx-keep-dark relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 sm:w-28"
           >
             {item.thumbnailUrl && !imgFailed ? (
               <img
@@ -449,7 +449,7 @@ export function MediaCard({
           : 'hover:border-white/20 hover:bg-white/[0.04]'
       }`}
     >
-      <div className="relative overflow-hidden rounded-t-2xl">
+      <div className="mx-keep-dark relative overflow-hidden rounded-t-2xl">
         <button
           type="button"
           onClick={handlePrimaryClick}

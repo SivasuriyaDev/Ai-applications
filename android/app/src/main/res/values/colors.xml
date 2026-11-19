@@ -1,22 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="mx_bg">#08090D</color>
-    <color name="mx_surface">#11141D</color>
-    <color name="mx_surface_elevated">#181C27</color>
-    <color name="mx_primary">#F59E0B</color>
-    <color name="mx_primary_light">#FCD34D</color>
-    <color name="mx_cyan">#22D3EE</color>
-    <color name="mx_violet">#8B5CF6</color>
-    <color name="mx_fuchsia">#D946EF</color>
-    <color name="mx_emerald">#10B981</color>
-    <color name="mx_rose">#F43F5E</color>
-    <color name="mx_amber">#F59E0B</color>
+    <color name="mx_bg">#F1F4F9</color>
+    <color name="mx_surface">#FFFFFF</color>
+    <color name="mx_surface_elevated">#F8FAFC</color>
+    <color name="mx_primary">#D97706</color>
+    <color name="mx_primary_light">#B45309</color>
+    <color name="mx_cyan">#0891B2</color>
+    <color name="mx_violet">#7C3AED</color>
+    <color name="mx_fuchsia">#C026D3</color>
+    <color name="mx_emerald">#059669</color>
+    <color name="mx_rose">#E11D48</color>
+    <color name="mx_amber">#D97706</color>
     <color name="mx_ink_dark">#020617</color>
-    <color name="mx_glass_stroke">#20FFFFFF</color>
-    <color name="mx_glass_fill">#E611141D</color>
-    <color name="mx_text_primary">#F8FAFC</color>
-    <color name="mx_text_muted">#94A3B8</color>
-    <color name="mx_divider">#20FFFFFF</color>
-    <color name="mx_error">#F43F5E</color>
+    <color name="mx_glass_stroke">#1A0F172A</color>
+    <color name="mx_glass_fill">#F2FFFFFF</color>
+    <color name="mx_text_primary">#0F172A</color>
+    <color name="mx_text_muted">#475569</color>
+    <color name="mx_divider">#1A0F172A</color>
+    <color name="mx_error">#E11D48</color>
     <color name="black">#000000</color>
 </resources>

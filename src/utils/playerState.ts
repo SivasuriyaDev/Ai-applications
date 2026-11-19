@@ -932,15 +932,20 @@ export function computeResumePercent(resumeSec: number, durationSec: number): nu
 
 /**
  * Selects the best single item for the Round Last-Resume Play button:
- * 1) Explicit lastPlayedId (public & valid, preferring items with resume progress or still playable)
- * 2) Most recently played public item with resumeSec > 0
- * 3) Fallback to newest continue-watching item
+ * 1) Explicit lastPlayedId (public & valid, matching optional kindFilter)
+ * 2) Most recently played public item matching optional kindFilter
+ * 3) Fallback to newest continue-watching item matching optional kindFilter
+ * 4) Optional fallbackToFirst: when a dedicated Video/Song page needs a ready play target
  */
 export function selectLastResumeItem(
   items: MediaItem[],
-  lastPlayedId?: string | null
+  lastPlayedId?: string | null,
+  kindFilter?: 'video' | 'audio',
+  fallbackToFirst = false
 ): MediaItem | null {
-  const publicItems = items.filter((item) => !item.isPrivate);
+  const publicItems = items.filter(
+    (item) => !item.isPrivate && (!kindFilter || item.kind === kindFilter)
+  );
   if (publicItems.length === 0) return null;
 
   if (lastPlayedId) {
@@ -957,7 +962,67 @@ export function selectLastResumeItem(
     return withRecentPlay[0];
   }
 
-  return getContinueWatchingItems(publicItems, 1)[0] ?? null;
+  const continueWatching = getContinueWatchingItems(publicItems, 1)[0] ?? null;
+  if (continueWatching) return continueWatching;
+
+  return fallbackToFirst ? publicItems[0] : null;
+}
+
+/** Dedicated selector for the Video / Folders page Resume Video button */
+export function selectLastResumeVideo(
+  items: MediaItem[],
+  lastVideoId?: string | null
+): MediaItem | null {
+  return selectLastResumeItem(items, lastVideoId, 'video', true);
+}
+
+/** Dedicated selector for the Songs / Music page Resume Song button */
+export function selectLastResumeAudio(
+  items: MediaItem[],
+  lastAudioId?: string | null
+): MediaItem | null {
+  return selectLastResumeItem(items, lastAudioId, 'audio', true);
+}
+
+const SUBTITLE_EXTENSIONS = new Set(['srt', 'vtt', 'ass', 'ssa', 'sub']);
+
+/** Checks if a filename is a supported sidecar subtitle file (.srt, .vtt, .ass, .ssa, .sub) */
+export function isSubtitleFilename(filename: string): boolean {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  return SUBTITLE_EXTENSIONS.has(ext);
+}
+
+/**
+ * Matches sidecar subtitle filenames in the same folder that belong to a video file
+ * (e.g. "Movie.mp4" matches "Movie.srt", "Movie.en.vtt", "Movie_Tamil.ass").
+ */
+export function matchSidecarSubtitleFilenames(
+  videoFilename: string,
+  candidateFilenames: string[]
+): { filename: string; label: string; lang: string }[] {
+  const baseName = videoFilename.replace(/\.[^/.]+$/, '').trim().toLowerCase();
+  if (!baseName) return [];
+
+  const matched: { filename: string; label: string; lang: string }[] = [];
+  for (const cand of candidateFilenames) {
+    if (!isSubtitleFilename(cand)) continue;
+    const candNoExt = cand.replace(/\.[^/.]+$/, '').trim();
+    const candLower = candNoExt.toLowerCase();
+    if (
+      candLower === baseName ||
+      candLower.startsWith(`${baseName}.`) ||
+      candLower.startsWith(`${baseName}_`) ||
+      candLower.startsWith(`${baseName}-`) ||
+      candLower.startsWith(`${baseName} `)
+    ) {
+      const suffix = candNoExt.slice(baseName.length).replace(/^[._\-\s]+/, '').trim();
+      const ext = cand.split('.').pop()?.toUpperCase() ?? 'SUB';
+      const label = suffix ? `${suffix} (${ext})` : `Bundled (${ext})`;
+      const lang = suffix ? suffix.slice(0, 8).toLowerCase() : 'sub';
+      matched.push({ filename: cand, label, lang });
+    }
+  }
+  return matched;
 }
 
 const UNWANTED_AUDIO_PATTERN =

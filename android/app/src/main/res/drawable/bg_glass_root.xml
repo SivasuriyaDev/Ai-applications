@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Carbon obsidian canvas -->
+    <!-- Crisp Studio Daylight canvas -->
     <item>
         <shape android:shape="rectangle">
-            <solid android:color="#08090D" />
+            <solid android:color="#F1F4F9" />
         </shape>
     </item>
-    <!-- Top cinema projection amber-gold vignette -->
+    <!-- Soft warm daylight top highlight -->
     <item>
         <shape android:shape="rectangle">
             <gradient
@@ -14,11 +14,11 @@
                 android:centerX="0.50"
                 android:centerY="0.00"
                 android:gradientRadius="420dp"
-                android:startColor="#1DF59E0B"
-                android:endColor="#0008090D" />
+                android:startColor="#18F59E0B"
+                android:endColor="#00F1F4F9" />
         </shape>
     </item>
-    <!-- Subtle upper-right glacial cyan telemetry accent -->
+    <!-- Subtle upper-right cool sky tint -->
     <item>
         <shape android:shape="rectangle">
             <gradient
@@ -26,8 +26,8 @@
                 android:centerX="0.92"
                 android:centerY="0.10"
                 android:gradientRadius="320dp"
-                android:startColor="#1022D3EE"
-                android:endColor="#0008090D" />
+                android:startColor="#120EA5E9"
+                android:endColor="#00F1F4F9" />
         </shape>
     </item>
 </layer-list>

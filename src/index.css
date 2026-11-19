@@ -18,6 +18,12 @@
     background-color: #08090D;
     color: #F4F6FA;
     overflow-x: hidden;
+    transition: background-color 180ms ease, color 180ms ease;
+  }
+
+  html.light body {
+    background-color: #F1F4F9;
+    color: #0F172A;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -83,6 +89,128 @@
 .glass-input:focus {
   border-color: rgba(245, 158, 11, 0.65);
   background: rgba(8, 10, 15, 0.92);
+}
+
+/* Crisp Studio Daylight · Light Theme Palette */
+html.light .glass-panel {
+  background: linear-gradient(
+    155deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(246, 248, 252, 0.96) 100%
+  );
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow:
+    0 14px 32px -12px rgba(15, 23, 42, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html.light .glass-card {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(248, 250, 252, 0.96) 100%
+  );
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow:
+    0 10px 24px -10px rgba(15, 23, 42, 0.10),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+html.light .glass-dock {
+  background: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(244, 247, 252, 0.97) 100%
+  );
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  box-shadow:
+    0 18px 42px -10px rgba(15, 23, 42, 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.light .glass-input {
+  background: rgba(241, 245, 249, 0.92);
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  color: #0F172A;
+}
+
+html.light .glass-input:focus {
+  border-color: rgba(217, 119, 6, 0.7);
+  background: #FFFFFF;
+}
+
+/* Adaptive Light Theme Typography & Surface Overrides (excluding dark cinema media thumbnails & player) */
+html.light .mx-app-shell {
+  background-color: #F1F4F9;
+  color: #0F172A;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-white {
+  color: #0F172A;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-slate-100,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-slate-200 {
+  color: #1E293B;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-slate-300 {
+  color: #475569;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-slate-400 {
+  color: #64748B;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-amber-300,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-amber-200,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-amber-400 {
+  color: #B45309;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-emerald-300,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-emerald-200 {
+  color: #047857;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-cyan-300,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-cyan-200 {
+  color: #0E7490;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-rose-300,
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-rose-200 {
+  color: #BE123C;
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="border-white/"] {
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"] {
+  background-color: rgba(15, 23, 42, 0.05);
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"]:hover {
+  background-color: rgba(15, 23, 42, 0.10);
+}
+
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#111520]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#121622]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#0D111A]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#0B0D13]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-black/40"] {
+  background-color: rgba(255, 255, 255, 0.94);
+}
+
+html.light .mx-app-shell select option {
+  background-color: #FFFFFF;
+  color: #0F172A;
+}
+
+html.light .mx-app-shell .bg-rose-600,
+html.light .mx-app-shell .bg-rose-500 {
+  color: #FFFFFF !important;
 }
 
 /* Smooth GPU-composited micro-transitions */

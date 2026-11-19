@@ -29,6 +29,7 @@ class SettingsActivity : AppCompatActivity() {
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPreferences.applyTheme(this)
         super.onCreate(savedInstanceState)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
@@ -37,6 +38,7 @@ class SettingsActivity : AppCompatActivity() {
 
         refreshLabels()
 
+        binding.rowAppTheme.setOnClickListener { showThemePicker() }
         binding.rowAppLanguage.setOnClickListener { showLanguagePicker() }
         binding.rowAudioLanguage.setOnClickListener { showAudioLanguagePicker() }
         binding.rowDecoderMode.setOnClickListener { showDecoderPicker() }
@@ -58,6 +60,13 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun refreshLabels() {
+        val currentTheme = AppPreferences.getThemeMode(this)
+        binding.tvAppThemeValue.text = if (currentTheme == "light") {
+            "Light Theme (Studio Daylight)"
+        } else {
+            "Dark Theme (Obsidian)"
+        }
+
         val currentLang = AppPreferences.getAppLanguage(this)
         binding.tvAppLanguageValue.text =
             appLanguages.firstOrNull { it.first == currentLang }?.second ?: "English"
@@ -81,6 +90,21 @@ class SettingsActivity : AppCompatActivity() {
         }
 
         binding.tvSeekValue.text = "${AppPreferences.getSeekSeconds(this)} seconds"
+    }
+
+    private fun showThemePicker() {
+        val labels = arrayOf("Dark Theme (Obsidian)", "Light Theme (Studio Daylight)")
+        val checked = if (AppPreferences.getThemeMode(this) == "light") 1 else 0
+        AlertDialog.Builder(this)
+            .setTitle("Select UI Theme")
+            .setSingleChoiceItems(labels, checked) { dialog, which ->
+                val mode = if (which == 1) "light" else "dark"
+                AppPreferences.setThemeMode(this, mode)
+                refreshLabels()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showLanguagePicker() {

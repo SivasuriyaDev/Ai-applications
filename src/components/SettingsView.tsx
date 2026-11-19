@@ -4,14 +4,22 @@ import {
   Globe,
   Headphones,
   Languages,
+  Moon,
   RefreshCw,
   ShieldCheck,
   Sliders,
+  Sun,
   Trash2,
   Zap,
 } from 'lucide-react';
 import { APP_LANGUAGES, type TranslationStrings } from '../i18n/translations';
-import type { AppLanguage, BufferProfile, DecoderMode, PlayerSettings } from '../types/media';
+import type {
+  AppLanguage,
+  AppTheme,
+  BufferProfile,
+  DecoderMode,
+  PlayerSettings,
+} from '../types/media';
 import { ALL_AUDIO_FORMATS_LABEL } from '../utils/storageScanner';
 import { ApkBuildPanel } from './ApkBuildPanel';
 
@@ -50,34 +58,78 @@ export function SettingsView({
         </p>
 
         <div className="grid gap-5 lg:grid-cols-2">
-          {/* App Language Selection */}
-          <section className="glass-panel rounded-2xl p-5 sm:p-6">
-            <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
-              <Languages className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
-              <span>App Interface Language</span>
+          {/* Appearance Theme (Dark / Light) & App Language */}
+          <section className="glass-panel space-y-5 rounded-2xl p-5 sm:p-6">
+            <div>
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
+                {settings.theme === 'light' ? (
+                  <Sun className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+                ) : (
+                  <Moon className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+                )}
+                <span>UI Theme (Dark &amp; Light)</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-300">
+                Switch between Obsidian Dark and Studio Daylight themes across the library.
+              </p>
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                {(
+                  [
+                    { id: 'dark', label: 'Dark Theme', icon: Moon },
+                    { id: 'light', label: 'Light Theme', icon: Sun },
+                  ] as { id: AppTheme; label: string; icon: React.FC<{ className?: string }> }[]
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = settings.theme === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`theme-option-${opt.id}`}
+                      onClick={() => onUpdateSettings({ theme: opt.id })}
+                      aria-pressed={active}
+                      className={`inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl px-3.5 text-xs font-bold transition-all duration-150 cursor-pointer ${
+                        active
+                          ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                          : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
+                      }`}
+                    >
+                      <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <p className="mt-1 text-xs text-slate-300">
-              Switch menus, navigation, and library controls across multiple languages.
-            </p>
-            <div className="mt-4 flex flex-wrap gap-2">
-              {APP_LANGUAGES.map((lang) => {
-                const active = settings.language === lang.code;
-                return (
-                  <button
-                    key={lang.code}
-                    type="button"
-                    onClick={() => onUpdateSettings({ language: lang.code as AppLanguage })}
-                    aria-pressed={active}
-                    className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
-                      active
-                        ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
-                        : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
-                    }`}
-                  >
-                    {lang.nativeLabel}
-                  </button>
-                );
-              })}
+
+            <div className="border-t border-white/[0.08] pt-4">
+              <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
+                <Languages className="h-4 w-4 text-amber-400 shrink-0" aria-hidden="true" />
+                <span>App Interface Language</span>
+              </div>
+              <p className="mt-1 text-xs text-slate-300">
+                Switch menus, navigation, and library controls across multiple languages.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {APP_LANGUAGES.map((lang) => {
+                  const active = settings.language === lang.code;
+                  return (
+                    <button
+                      key={lang.code}
+                      type="button"
+                      onClick={() => onUpdateSettings({ language: lang.code as AppLanguage })}
+                      aria-pressed={active}
+                      className={`min-h-[40px] rounded-xl px-3.5 text-xs font-semibold transition-all duration-150 cursor-pointer ${
+                        active
+                          ? 'bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
+                          : 'border border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
+                      }`}
+                    >
+                      {lang.nativeLabel}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </section>
 

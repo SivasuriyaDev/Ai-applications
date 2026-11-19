@@ -100,6 +100,7 @@ class PlayerActivity : AppCompatActivity() {
     private var isInPipMode: Boolean = false
 
     private var subtitleUri: Uri? = null
+    private var subtitlesEnabled: Boolean = true
     private var externalAudioUri: Uri? = null
     private var isLandscapeLocked: Boolean = false
     private var hasAutoRotatedForVideo: Boolean = false
@@ -133,8 +134,11 @@ class PlayerActivity : AppCompatActivity() {
     ) { uri: Uri? ->
         if (uri != null) {
             subtitleUri = uri
+            subtitlesEnabled = true
+            AppPreferences.setSubtitlesEnabled(this, true)
             reloadMediaWithTracks()
-            Toast.makeText(this, "Subtitle loaded", Toast.LENGTH_SHORT).show()
+            applySubtitlePreference(showFeedback = false)
+            Toast.makeText(this, "Subtitle loaded & enabled", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -212,6 +216,13 @@ class PlayerActivity : AppCompatActivity() {
                     ?: (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
             }
             binding.tvVideoTitle.text = mediaTitle
+            mediaUri?.toString()?.let { uriStr ->
+                if (currentIsAudio) {
+                    AppPreferences.saveLastPlayedAudioUri(this@PlayerActivity, uriStr)
+                } else {
+                    AppPreferences.saveLastPlayedVideoUri(this@PlayerActivity, uriStr)
+                }
+            }
             lastSyncedDurationMs = -1L
             lastPositionSec = -1L
             lastDurationSec = -1L
@@ -221,6 +232,7 @@ class PlayerActivity : AppCompatActivity() {
             hasAutoRotatedForVideo = false
             applyZoomScale(1.0f, showFeedback = false)
             updateQueueAndModeButtonsUi()
+            updateSubtitleButtonUi()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -304,6 +316,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        delegate.localNightMode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
         super.onCreate(savedInstanceState)
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
         binding = ActivityPlayerBinding.inflate(layoutInflater)
@@ -322,12 +335,14 @@ class PlayerActivity : AppCompatActivity() {
         shuffleEnabled = AppPreferences.isShuffleEnabled(this)
         repeatMode = AppPreferences.getRepeatMode(this)
         videoBgPlayEnabled = AppPreferences.isVideoBgPlayEnabled(this)
+        subtitlesEnabled = AppPreferences.isSubtitlesEnabled(this)
         binding.btnDecoder.text = decoderMode
 
         loadIntentTrackAndQueue(intent)
 
         setupControls()
         updateQueueAndModeButtonsUi()
+        updateSubtitleButtonUi()
         applyZoomScale(1.0f, showFeedback = false)
         setupTouchGestures()
         ensureNotificationPermissionIfNeeded()
@@ -509,7 +524,8 @@ class PlayerActivity : AppCompatActivity() {
             .setUri(uri)
             .setMediaMetadata(metadata)
 
-        subUri?.let { sub ->
+        val effectiveSubUri = subUri ?: if (!isAudio) findSidecarSubtitleUri(uri) else null
+        effectiveSubUri?.let { sub ->
             val subMime = when {
                 sub.toString().endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
                 sub.toString().endsWith(".ass", true) || sub.toString().endsWith(".ssa", true) ->
@@ -524,6 +540,31 @@ class PlayerActivity : AppCompatActivity() {
             builder.setSubtitleConfigurations(listOf(subConfig))
         }
         return builder.build()
+    }
+
+    private fun findSidecarSubtitleUri(videoUri: Uri): Uri? {
+        return try {
+            val filePath = if (videoUri.scheme == "file") videoUri.path else null
+            if (filePath.isNullOrBlank()) return null
+            val videoFile = java.io.File(filePath)
+            val parent = videoFile.parentFile ?: return null
+            val baseName = videoFile.nameWithoutExtension
+            val exts = listOf("srt", "vtt", "ass", "ssa")
+            for (ext in exts) {
+                val direct = java.io.File(parent, "$baseName.$ext")
+                if (direct.exists() && direct.isFile) {
+                    return Uri.fromFile(direct)
+                }
+            }
+            val match = parent.listFiles()?.firstOrNull { f ->
+                f.isFile &&
+                    exts.contains(f.extension.lowercase()) &&
+                    f.nameWithoutExtension.startsWith(baseName, ignoreCase = true)
+            }
+            match?.let { Uri.fromFile(it) }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun loadQueueIntoController(ctrl: MediaController) {
@@ -557,10 +598,15 @@ class PlayerActivity : AppCompatActivity() {
             "one" -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
         }
+        ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            .build()
 
         ctrl.setMediaItems(items, safeIndex, resumePos)
         ctrl.prepare()
         ctrl.playWhenReady = true
+        updateSubtitleButtonUi()
     }
 
     private fun reloadMediaWithTracks() {
@@ -775,7 +821,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnSubtitle.setOnClickListener {
-            subtitlePickerLauncher.launch(arrayOf("*/*"))
+            showSubtitleDialog()
         }
 
         binding.btnEqualizer.setOnClickListener { showEqualizerDialog() }
@@ -911,6 +957,94 @@ class PlayerActivity : AppCompatActivity() {
             }
             .setNeutralButton("+ Select Audio File") { _, _ ->
                 externalAudioPickerLauncher.launch(arrayOf("audio/*", "*/*"))
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun updateSubtitleButtonUi() {
+        binding.btnSubtitle.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
+        val tintColor = ContextCompat.getColor(
+            this,
+            if (subtitlesEnabled) R.color.mx_primary_light else R.color.mx_text_muted
+        )
+        ImageViewCompat.setImageTintList(binding.btnSubtitle, ColorStateList.valueOf(tintColor))
+        binding.btnSubtitle.contentDescription =
+            if (subtitlesEnabled) "Subtitles ON" else "Subtitles OFF"
+    }
+
+    private fun applySubtitlePreference(showFeedback: Boolean) {
+        val ctrl = player
+        if (ctrl != null) {
+            ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+                .build()
+        }
+        AppPreferences.setSubtitlesEnabled(this, subtitlesEnabled)
+        updateSubtitleButtonUi()
+        if (showFeedback) {
+            showHud(if (subtitlesEnabled) "Subtitles ON" else "Subtitles OFF")
+        }
+    }
+
+    private fun showSubtitleDialog() {
+        val ctrl = player ?: return
+        val textGroups = ctrl.currentTracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+
+        val labels = mutableListOf<String>()
+        val selections = mutableListOf<Pair<androidx.media3.common.TrackGroup, Int>?>()
+
+        // Option 0: Always offer instant Off / On toggle for video-bundled & sidecar subtitles
+        labels.add(if (!subtitlesEnabled) "Subtitles OFF (Active)" else "Turn Subtitles OFF")
+        selections.add(null)
+
+        textGroups.forEachIndexed { groupIdx, group ->
+            for (trackIdx in 0 until group.length) {
+                val format = group.getTrackFormat(trackIdx)
+                val lang = format.language?.uppercase()
+                    ?: format.label
+                    ?: "SUBTITLE ${groupIdx + 1}"
+                val mime = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "TEXT"
+                val activeTag = if (subtitlesEnabled && group.isTrackSelected(trackIdx)) " (Active)" else ""
+                labels.add("$lang · $mime$activeTag".trim())
+                selections.add(group.mediaTrackGroup to trackIdx)
+            }
+        }
+
+        if (textGroups.isEmpty()) {
+            labels.add(
+                if (subtitlesEnabled) "Auto-Enable Embedded Subtitles (ON)"
+                else "Enable Embedded Subtitles"
+            )
+            selections.add(null)
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Subtitles (On / Off & Tracks)")
+            .setItems(labels.toTypedArray()) { _, which ->
+                val choice = selections[which]
+                if (which == 0) {
+                    subtitlesEnabled = false
+                    applySubtitlePreference(showFeedback = true)
+                } else if (choice != null) {
+                    val (trackGroup, trackIdx) = choice
+                    subtitlesEnabled = true
+                    AppPreferences.setSubtitlesEnabled(this, true)
+                    ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setOverrideForType(TrackSelectionOverride(trackGroup, trackIdx))
+                        .build()
+                    updateSubtitleButtonUi()
+                    showHud("Subtitles: ${labels[which].removeSuffix(" (Active)")}")
+                } else {
+                    subtitlesEnabled = true
+                    applySubtitlePreference(showFeedback = true)
+                }
+            }
+            .setNeutralButton("+ Load .SRT / .VTT File") { _, _ ->
+                subtitlePickerLauncher.launch(arrayOf("*/*"))
             }
             .setNegativeButton("Close", null)
             .show()

@@ -51,7 +51,8 @@ import {
   renameFolderGroup,
   renameMediaItem,
   resolveAdjacentQueueItemId,
-  selectLastResumeItem,
+  selectLastResumeAudio,
+  selectLastResumeVideo,
   setVaultStateForItems,
   sortMediaItems,
   toggleFavoriteItem,
@@ -67,6 +68,7 @@ import {
 } from './utils/mediaStorage';
 import {
   ALL_AUDIO_FORMATS_LABEL,
+  attachSidecarSubtitlesFromEntries,
   buildMediaItemsFromScannedFiles,
   clearSavedDirectoryHandle,
   loadSavedDirectoryHandle,
@@ -94,11 +96,13 @@ const STORAGE_QUEUE_KEY = 'mx_studio_queue_v1';
 const STORAGE_HIDDEN_AUDIO_IDS_KEY = 'mx_studio_hidden_audio_v1';
 const STORAGE_HIDDEN_AUDIO_FOLDERS_KEY = 'mx_studio_hidden_audio_folders_v1';
 const STORAGE_HIDE_SHORT_AUDIO_KEY = 'mx_studio_hide_short_audio_v1';
-const STORAGE_LAST_PLAYED_ID_KEY = 'mx_studio_last_played_id_v1';
+const STORAGE_LAST_PLAYED_VIDEO_ID_KEY = 'mx_studio_last_played_video_id_v1';
+const STORAGE_LAST_PLAYED_AUDIO_ID_KEY = 'mx_studio_last_played_audio_id_v1';
 const STORAGE_DSP_STATE_KEY = 'mx_studio_dsp_v1';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
+  theme: 'dark',
   defaultDecoder: 'HW+',
   bufferProfile: 'smooth',
   seekStepSec: 10,
@@ -284,9 +288,16 @@ export default function App() {
 
   const [activePlayerId, setActivePlayerId] = useState<string | null>(null);
   const [activePlayerFallback, setActivePlayerFallback] = useState<MediaItem | null>(null);
-  const [lastPlayedId, setLastPlayedId] = useState<string | null>(() => {
+  const [lastPlayedVideoId, setLastPlayedVideoId] = useState<string | null>(() => {
     try {
-      return localStorage.getItem(STORAGE_LAST_PLAYED_ID_KEY);
+      return localStorage.getItem(STORAGE_LAST_PLAYED_VIDEO_ID_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const [lastPlayedAudioId, setLastPlayedAudioId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(STORAGE_LAST_PLAYED_AUDIO_ID_KEY);
     } catch {
       return null;
     }
@@ -383,6 +394,16 @@ export default function App() {
     } catch {
       // Ignore
     }
+    const root = document.documentElement;
+    if (settings.theme === 'light') {
+      root.classList.remove('dark');
+      root.classList.add('light');
+      root.setAttribute('data-theme', 'light');
+    } else {
+      root.classList.remove('light');
+      root.classList.add('dark');
+      root.setAttribute('data-theme', 'dark');
+    }
   }, [settings]);
 
   useEffect(() => {
@@ -455,15 +476,27 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (lastPlayedId) {
-        localStorage.setItem(STORAGE_LAST_PLAYED_ID_KEY, lastPlayedId);
+      if (lastPlayedVideoId) {
+        localStorage.setItem(STORAGE_LAST_PLAYED_VIDEO_ID_KEY, lastPlayedVideoId);
       } else {
-        localStorage.removeItem(STORAGE_LAST_PLAYED_ID_KEY);
+        localStorage.removeItem(STORAGE_LAST_PLAYED_VIDEO_ID_KEY);
       }
     } catch {
       // Ignore
     }
-  }, [lastPlayedId]);
+  }, [lastPlayedVideoId]);
+
+  useEffect(() => {
+    try {
+      if (lastPlayedAudioId) {
+        localStorage.setItem(STORAGE_LAST_PLAYED_AUDIO_ID_KEY, lastPlayedAudioId);
+      } else {
+        localStorage.removeItem(STORAGE_LAST_PLAYED_AUDIO_ID_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [lastPlayedAudioId]);
 
   useEffect(() => {
     if (!openFolderMenuKey) return;
@@ -502,16 +535,17 @@ export default function App() {
     setSelectedIds(new Set());
   };
 
-  const mergeScannedEntries = (
+  const mergeScannedEntries = async (
     entries: ScannedFileEntry[],
     rootName: string,
     switchToFolders = true
   ) => {
-    const newItems = buildMediaItemsFromScannedFiles(entries);
-    if (newItems.length === 0) {
+    const rawItems = buildMediaItemsFromScannedFiles(entries);
+    if (rawItems.length === 0) {
       showTimedNotice(`Scanned "${rootName}" — no supported video or audio files found.`);
       return;
     }
+    const newItems = await attachSidecarSubtitlesFromEntries(rawItems, entries);
     setConnectedFolderName(rootName);
     setDetectedFileCount(newItems.length);
     setMediaList((prev) => {
@@ -617,15 +651,16 @@ export default function App() {
           ? 'Local Audio'
           : 'Local Imports',
     }));
-    const added = buildMediaItemsFromScannedFiles(entries).map((item) => ({
+    const rawAdded = buildMediaItemsFromScannedFiles(entries).map((item) => ({
       ...item,
       isPrivate: targetPrivate,
     }));
+    const added = await attachSidecarSubtitlesFromEntries(rawAdded, entries);
 
     if (added.length > 0) {
       await Promise.all(
-        added.map((item, idx) => {
-          const matchingFile = fileArray[idx];
+        added.map((item) => {
+          const matchingFile = fileArray.find((f) => f.name === item.filename);
           return matchingFile ? saveMediaBlob(item.id, matchingFile) : Promise.resolve();
         })
       );
@@ -709,8 +744,11 @@ export default function App() {
       setActivePlayerFallback(null);
       setPlayerMinimized(false);
     }
-    if (lastPlayedId && idSet.has(lastPlayedId)) {
-      setLastPlayedId(null);
+    if (lastPlayedVideoId && idSet.has(lastPlayedVideoId)) {
+      setLastPlayedVideoId(null);
+    }
+    if (lastPlayedAudioId && idSet.has(lastPlayedAudioId)) {
+      setLastPlayedAudioId(null);
     }
     setSelectedIds(new Set());
     setSelectionMode(false);
@@ -946,7 +984,11 @@ export default function App() {
       )
     );
     if (!item.isPrivate) {
-      setLastPlayedId(item.id);
+      if (item.kind === 'audio') {
+        setLastPlayedAudioId(item.id);
+      } else {
+        setLastPlayedVideoId(item.id);
+      }
     }
 
     if (contextItems && contextItems.length > 0) {
@@ -1031,7 +1073,11 @@ export default function App() {
       prev.map((m) => (m.id === nextItem.id ? { ...m, lastPlayedAt: playedAt } : m))
     );
     if (!nextItem.isPrivate) {
-      setLastPlayedId(nextItem.id);
+      if (nextItem.kind === 'audio') {
+        setLastPlayedAudioId(nextItem.id);
+      } else {
+        setLastPlayedVideoId(nextItem.id);
+      }
     }
     setActivePlayerId(nextItem.id);
     setActivePlayerFallback({ ...nextItem, resumeSec: 0, lastPlayedAt: playedAt });
@@ -1087,7 +1133,11 @@ export default function App() {
       );
       const closedItem = mediaList.find((m) => m.id === targetId);
       if (closedItem && !closedItem.isPrivate) {
-        setLastPlayedId(targetId);
+        if (closedItem.kind === 'audio') {
+          setLastPlayedAudioId(targetId);
+        } else {
+          setLastPlayedVideoId(targetId);
+        }
       }
     }
     setActivePlayerId(null);
@@ -1129,9 +1179,14 @@ export default function App() {
     [publicLibraryItems]
   );
 
-  const lastResumeItem = useMemo(
-    () => selectLastResumeItem(publicLibraryItems, lastPlayedId),
-    [publicLibraryItems, lastPlayedId]
+  const lastResumeVideo = useMemo(
+    () => selectLastResumeVideo(publicLibraryItems, lastPlayedVideoId),
+    [publicLibraryItems, lastPlayedVideoId]
+  );
+
+  const lastResumeAudio = useMemo(
+    () => selectLastResumeAudio(publicLibraryItems, lastPlayedAudioId),
+    [publicLibraryItems, lastPlayedAudioId]
   );
 
   const folderGroups = useMemo(() => {
@@ -1316,7 +1371,7 @@ export default function App() {
         setIsDraggingFile(false);
         void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
-      className={`relative min-h-screen overflow-x-hidden bg-[#08090D] text-slate-100 ${
+      className={`mx-app-shell relative min-h-screen overflow-x-hidden bg-[#08090D] text-slate-100 ${
         activePlayerItem && playerMinimized ? 'pb-56 sm:pb-44' : 'pb-40'
       }`}
     >
@@ -1326,7 +1381,9 @@ export default function App() {
           className="absolute inset-x-0 top-0 h-[420px]"
           style={{
             background:
-              'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.08), rgba(34, 211, 238, 0.04) 45%, transparent 78%)',
+              settings.theme === 'light'
+                ? 'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.10), rgba(14, 165, 233, 0.06) 45%, transparent 78%)'
+                : 'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.08), rgba(34, 211, 238, 0.04) 45%, transparent 78%)',
           }}
         />
       </div>
@@ -1336,7 +1393,7 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff"
+        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff,.srt,.vtt,.ass,.ssa,.sub"
         onChange={(e) => {
           void addLocalFiles(e.target.files, false);
           e.target.value = '';
@@ -1470,7 +1527,7 @@ export default function App() {
 
                   <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr] lg:items-start">
                     {/* Primary Resume Hero */}
-                    <div className="group relative min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0A0C12]">
+                    <div className="mx-keep-dark group relative min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0A0C12]">
                       <div className="relative flex min-h-[216px] w-full flex-col justify-end sm:min-h-[224px]">
                         {spotlightLead.thumbnailUrl ? (
                           <img
@@ -2283,6 +2340,7 @@ export default function App() {
         sortField={sortField}
         viewMode={viewMode}
         language={settings.language}
+        theme={settings.theme}
         selectionMode={selectionMode}
         selectedCount={selectedIds.size}
         canSelectInCurrentView={canSelectInCurrentView}
@@ -2297,6 +2355,7 @@ export default function App() {
         onSortChange={setSortField}
         onViewModeChange={setViewMode}
         onLanguageChange={(lang) => updateSettings({ language: lang })}
+        onThemeChange={(theme) => updateSettings({ theme })}
         onToggleSelectionMode={() => {
           setSelectionMode((prev) => !prev);
           setSelectedIds(new Set());
@@ -2334,38 +2393,56 @@ export default function App() {
         onOpenAudioStudio={() => setShowAudioStudio(true)}
       />
 
-      {/* Floating Quick-Resume Round Play Button (Last Played Media) */}
-      {lastResumeItem &&
-        !activePlayerItem &&
-        activeTab !== 'vault' &&
-        activeTab !== 'settings' && (() => {
-          const pct = computeResumePercent(lastResumeItem.resumeSec, lastResumeItem.durationSec);
+      {/* Separate Dedicated Floating Quick-Resume Play Button: Video Page -> Resume Video, Songs Page -> Resume Song */}
+      {!activePlayerItem &&
+        (activeTab === 'folders' || activeTab === 'music') && (() => {
+          const isMusicPage = activeTab === 'music';
+          const contextualResumeItem = isMusicPage ? lastResumeAudio : lastResumeVideo;
+          if (!contextualResumeItem) return null;
+
+          const pct = computeResumePercent(
+            contextualResumeItem.resumeSec,
+            contextualResumeItem.durationSec
+          );
           const radius = 25;
           const circumference = 2 * Math.PI * radius;
           const strokeOffset = circumference - (pct / 100) * circumference;
+          const resumeKindLabel = isMusicPage ? 'Resume Song' : 'Resume Video';
+
           return (
             <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6">
-              <div className="pointer-events-none hidden max-w-[200px] flex-col rounded-xl border border-white/15 bg-[#111520]/95 px-3 py-1.5 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex">
-                <span className="truncate font-display text-xs font-semibold text-white">
-                  {lastResumeItem.title}
+              <div className="pointer-events-none hidden max-w-[210px] flex-col rounded-xl border border-white/15 bg-[#111520]/95 px-3 py-1.5 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {resumeKindLabel}
                 </span>
-                <span className="font-mono text-[10px] text-amber-300 tabular-nums">
-                  {lastResumeItem.resumeSec > 0
-                    ? `Resume · ${formatDuration(lastResumeItem.resumeSec)} (${pct}%)`
-                    : `Play again · ${lastResumeItem.codec}`}
+                <span className="truncate font-display text-xs font-semibold text-white">
+                  {contextualResumeItem.title}
+                </span>
+                <span
+                  className={`font-mono text-[10px] tabular-nums ${
+                    isMusicPage ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {contextualResumeItem.resumeSec > 0
+                    ? `${formatDuration(contextualResumeItem.resumeSec)} (${pct}%)`
+                    : `${contextualResumeItem.codec} · Ready`}
                 </span>
               </div>
               <button
                 type="button"
-                data-testid="last-resume-fab"
-                onClick={() => handlePlayItem(lastResumeItem)}
-                aria-label={`Resume last played: ${lastResumeItem.title}`}
-                title={`Resume ${lastResumeItem.title}${lastResumeItem.resumeSec > 0 ? ` (${formatDuration(lastResumeItem.resumeSec)})` : ''}`}
-                className="relative flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/70 backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+                data-testid={isMusicPage ? 'resume-song-fab' : 'resume-video-fab'}
+                onClick={() => handlePlayItem(contextualResumeItem)}
+                aria-label={`${resumeKindLabel}: ${contextualResumeItem.title}`}
+                title={`${resumeKindLabel}: ${contextualResumeItem.title}${
+                  contextualResumeItem.resumeSec > 0
+                    ? ` (${formatDuration(contextualResumeItem.resumeSec)})`
+                    : ''
+                }`}
+                className="mx-keep-dark relative flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/50 backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
               >
-                {lastResumeItem.thumbnailUrl && (
+                {contextualResumeItem.thumbnailUrl && (
                   <img
-                    src={lastResumeItem.thumbnailUrl}
+                    src={contextualResumeItem.thumbnailUrl}
                     alt=""
                     className="pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover opacity-35"
                   />
@@ -2388,7 +2465,7 @@ export default function App() {
                     cy="28"
                     r={radius}
                     fill="none"
-                    stroke={lastResumeItem.kind === 'audio' ? '#10B981' : '#F59E0B'}
+                    stroke={isMusicPage ? '#10B981' : '#F59E0B'}
                     strokeWidth="3"
                     strokeLinecap="round"
                     strokeDasharray={circumference}
@@ -2397,12 +2474,24 @@ export default function App() {
                 </svg>
                 <span
                   className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full text-slate-950 shadow-md ${
-                    lastResumeItem.kind === 'audio'
+                    isMusicPage
                       ? 'bg-emerald-400 group-hover:bg-emerald-300'
                       : 'bg-amber-400 group-hover:bg-amber-300'
                   }`}
                 >
                   <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                </span>
+                <span
+                  aria-hidden="true"
+                  className={`absolute -bottom-1 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-[#08090D] shadow ${
+                    isMusicPage ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
+                  }`}
+                >
+                  {isMusicPage ? (
+                    <Disc3 className="h-3 w-3" />
+                  ) : (
+                    <Clapperboard className="h-3 w-3" />
+                  )}
                 </span>
               </button>
             </div>

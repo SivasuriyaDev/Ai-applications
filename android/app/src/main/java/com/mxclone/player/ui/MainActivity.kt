@@ -213,6 +213,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppPreferences.applyTheme(this)
         val savedLang = AppPreferences.getAppLanguage(this)
         AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(savedLang))
         super.onCreate(savedInstanceState)
@@ -1428,28 +1429,65 @@ class MainActivity : AppCompatActivity() {
         binding.btnSpotlightResume.setOnClickListener(playClick)
     }
 
-    private fun findLastResumeItem(): MediaItemModel? {
-        val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
-        if (publicItems.isEmpty()) return null
-        val lastUri = AppPreferences.getLastPlayedUri(this)
-        if (!lastUri.isNullOrBlank()) {
-            publicItems.firstOrNull { it.uri.toString() == lastUri }?.let { return it }
+    private fun findLastResumeVideo(): MediaItemModel? {
+        val publicVideos = allVideos.filter { !it.isPrivate }
+        if (publicVideos.isEmpty()) return null
+        val lastVideoUri = AppPreferences.getLastPlayedVideoUri(this)
+        if (!lastVideoUri.isNullOrBlank()) {
+            publicVideos.firstOrNull { it.uri.toString() == lastVideoUri }?.let { return it }
         }
-        return publicItems
+        return publicVideos
             .filter { AppPreferences.getResumePosition(this, it.uri.toString()) > 0L }
             .maxByOrNull { it.dateAddedSec }
+            ?: publicVideos.firstOrNull()
+    }
+
+    private fun findLastResumeAudio(): MediaItemModel? {
+        val publicSongs = allAudio.filter {
+            !it.isPrivate && !AppPreferences.isAudioHidden(
+                this,
+                it.uri.toString(),
+                it.title,
+                it.folderName,
+                it.durationMs
+            )
+        }
+        if (publicSongs.isEmpty()) return null
+        val lastAudioUri = AppPreferences.getLastPlayedAudioUri(this)
+        if (!lastAudioUri.isNullOrBlank()) {
+            publicSongs.firstOrNull { it.uri.toString() == lastAudioUri }?.let { return it }
+        }
+        return publicSongs
+            .filter { AppPreferences.getResumePosition(this, it.uri.toString()) > 0L }
+            .maxByOrNull { it.dateAddedSec }
+            ?: publicSongs.firstOrNull()
     }
 
     private fun updateLastResumeFab() {
         val isVaultTab = currentTabIndex == 2
+        val isMusicTab = currentTabIndex == 1
         val miniVisible = binding.miniPlayerBar.visibility == View.VISIBLE
-        val target = if (!isVaultTab && !miniVisible) findLastResumeItem() else null
+        val target = when {
+            isVaultTab || miniVisible -> null
+            isMusicTab -> findLastResumeAudio()
+            else -> findLastResumeVideo()
+        }
         if (target == null) {
             binding.fabLastResume.visibility = View.GONE
             binding.fabLastResume.setOnClickListener(null)
             return
         }
-        binding.fabLastResume.contentDescription = "Resume last played: ${target.title}"
+        binding.fabLastResume.setBackgroundResource(
+            if (isMusicTab) R.drawable.bg_play_circle_emerald else R.drawable.bg_play_circle
+        )
+        binding.fabLastResume.setImageResource(
+            if (isMusicTab) R.drawable.ic_music else R.drawable.ic_play
+        )
+        binding.fabLastResume.contentDescription = if (isMusicTab) {
+            "Resume Song: ${target.title}"
+        } else {
+            "Resume Video: ${target.title}"
+        }
         binding.fabLastResume.visibility = View.VISIBLE
         binding.fabLastResume.setOnClickListener { launchPlayerWithContext(target) }
     }
@@ -1654,7 +1692,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchPlayerWithQueue(selected: MediaItemModel, queue: List<MediaItemModel>) {
         if (!selected.isPrivate) {
-            AppPreferences.saveLastPlayedUri(this, selected.uri.toString())
+            if (selected.isAudio) {
+                AppPreferences.saveLastPlayedAudioUri(this, selected.uri.toString())
+            } else {
+                AppPreferences.saveLastPlayedVideoUri(this, selected.uri.toString())
+            }
         }
         val safeQueue = if (queue.any { it.uri == selected.uri }) queue else listOf(selected)
         val index = safeQueue.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)

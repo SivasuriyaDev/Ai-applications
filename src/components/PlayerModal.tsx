@@ -347,7 +347,7 @@ export function PlayerModal({
   );
   const usingExternalAudioFile = Boolean(selectedAudioTrack?.isExternalFile && selectedAudioTrack.url);
 
-  // Subtitles state
+  // Subtitles state (supports embedded video.textTracks + bundled sidecar .srt/.vtt + manual upload)
   const availableSubtitleTracks = item.subtitleTracks ?? [];
   const [subtitlesEnabled, setSubtitlesEnabled] = useState(item.defaultSubtitles.length > 0);
   const [subtitleCues, setSubtitleCues] = useState<SubtitleCue[]>(item.defaultSubtitles);
@@ -355,9 +355,75 @@ export function PlayerModal({
     availableSubtitleTracks[0]?.label ??
       (item.defaultSubtitles.length > 0 ? 'English' : 'None loaded')
   );
+  const [embeddedSubtitleTracks, setEmbeddedSubtitleTracks] = useState<
+    { index: number; label: string; lang: string }[]
+  >([]);
+  const [activeEmbeddedSubIdx, setActiveEmbeddedSubIdx] = useState<number | null>(null);
   const [subtitleOffsetMs, setSubtitleOffsetMs] = useState(0);
   const [subtitleSize, setSubtitleSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [subtitleColor, setSubtitleColor] = useState<SubtitleColor>('white');
+
+  // Reset subtitle tracks when media item changes
+  useEffect(() => {
+    const nextTracks = item.subtitleTracks ?? [];
+    setSubtitleCues(item.defaultSubtitles);
+    setSubtitleLabel(
+      nextTracks[0]?.label ?? (item.defaultSubtitles.length > 0 ? 'English' : 'None loaded')
+    );
+    setSubtitlesEnabled(item.defaultSubtitles.length > 0);
+    setActiveEmbeddedSubIdx(null);
+    setEmbeddedSubtitleTracks([]);
+  }, [item.id, item.defaultSubtitles, item.subtitleTracks]);
+
+  // Discover built-in / embedded subtitle tracks that come inside the video file (<video>.textTracks)
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl || item.kind !== 'video') return;
+
+    const refreshEmbeddedTracks = () => {
+      const list: { index: number; label: string; lang: string }[] = [];
+      const tracks = videoEl.textTracks;
+      for (let i = 0; i < tracks.length; i++) {
+        const t = tracks[i];
+        if (t.kind === 'subtitles' || t.kind === 'captions' || !t.kind) {
+          const langCode = t.language ? t.language.toUpperCase() : `TRK ${i + 1}`;
+          list.push({
+            index: i,
+            label: t.label || `Embedded (${langCode})`,
+            lang: t.language || `track-${i}`,
+          });
+        }
+      }
+      setEmbeddedSubtitleTracks(list);
+      if (list.length > 0 && item.defaultSubtitles.length === 0) {
+        setActiveEmbeddedSubIdx((prev) => (prev === null ? list[0].index : prev));
+        setSubtitleLabel((prev) => (prev === 'None loaded' ? list[0].label : prev));
+        setSubtitlesEnabled(true);
+      }
+    };
+
+    refreshEmbeddedTracks();
+    videoEl.addEventListener('loadedmetadata', refreshEmbeddedTracks);
+    videoEl.textTracks.addEventListener?.('addtrack', refreshEmbeddedTracks);
+    videoEl.textTracks.addEventListener?.('removetrack', refreshEmbeddedTracks);
+    return () => {
+      videoEl.removeEventListener('loadedmetadata', refreshEmbeddedTracks);
+      videoEl.textTracks.removeEventListener?.('addtrack', refreshEmbeddedTracks);
+      videoEl.textTracks.removeEventListener?.('removetrack', refreshEmbeddedTracks);
+    };
+  }, [item.id, item.kind, item.defaultSubtitles.length]);
+
+  // Sync subtitlesEnabled ON/OFF cleanly to native embedded <video>.textTracks
+  useEffect(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl || item.kind !== 'video') return;
+    const tracks = videoEl.textTracks;
+    for (let i = 0; i < tracks.length; i++) {
+      const shouldShow =
+        subtitlesEnabled && activeEmbeddedSubIdx !== null && i === activeEmbeddedSubIdx;
+      tracks[i].mode = shouldShow ? 'showing' : 'disabled';
+    }
+  }, [subtitlesEnabled, activeEmbeddedSubIdx, embeddedSubtitleTracks, item.kind]);
 
   // Samsung Music SoundAlive DSP Profile, 10-Band EQ, A-B Repeat, Sleep Timer
   const [soundAlive, setSoundAlive] = useState<SoundAliveProfile>(() => {
@@ -2074,10 +2140,32 @@ export function PlayerModal({
     if (!file) return;
     const text = await file.text();
     const parsed = parseSubtitles(text);
+    setActiveEmbeddedSubIdx(null);
     setSubtitleCues(parsed);
     setSubtitleLabel(file.name);
     setSubtitlesEnabled(parsed.length > 0);
     showTempHud('Subtitles', `${parsed.length} cues loaded`);
+  };
+
+  const hasAnySubtitles =
+    subtitleCues.length > 0 ||
+    availableSubtitleTracks.length > 0 ||
+    embeddedSubtitleTracks.length > 0;
+
+  const handleQuickSubtitleToggle = () => {
+    if (!hasAnySubtitles) {
+      setActiveDrawer('subtitles');
+      return;
+    }
+    setSubtitlesEnabled((prev) => {
+      const next = !prev;
+      if (next && subtitleCues.length === 0 && embeddedSubtitleTracks.length > 0 && activeEmbeddedSubIdx === null) {
+        setActiveEmbeddedSubIdx(embeddedSubtitleTracks[0].index);
+        setSubtitleLabel(embeddedSubtitleTracks[0].label);
+      }
+      showTempHud('Subtitles', next ? `ON (${subtitleLabel})` : 'OFF');
+      return next;
+    });
   };
 
   const handleExternalAudioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2155,9 +2243,9 @@ export function PlayerModal({
   };
 
   const activeCue = useMemo(() => {
-    if (!subtitlesEnabled) return null;
+    if (!subtitlesEnabled || activeEmbeddedSubIdx !== null) return null;
     return findActiveCue(subtitleCues, currentTimeSec * 1000, subtitleOffsetMs);
-  }, [subtitlesEnabled, subtitleCues, currentTimeSec, subtitleOffsetMs]);
+  }, [subtitlesEnabled, activeEmbeddedSubIdx, subtitleCues, currentTimeSec, subtitleOffsetMs]);
 
   const videoObjectClass =
     aspectMode === 'fill'
@@ -2237,9 +2325,9 @@ export function PlayerModal({
         data-testid={isFloatingPipVideo ? 'pip-mini-player' : undefined}
         className={
           !minimized
-            ? 'fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none'
+            ? 'mx-keep-dark fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none'
             : isFloatingPipVideo
-            ? 'fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0C0F18]/98 text-white shadow-2xl backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80'
+            ? 'mx-keep-dark fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0C0F18]/98 text-white shadow-2xl backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80'
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
         }
       >
@@ -2701,24 +2789,74 @@ export function PlayerModal({
                 </div>
 
                 <div className="text-xs text-slate-400">
-                  Track: <span className="text-slate-200">{subtitleLabel}</span> ({subtitleCues.length} cues)
+                  Track:{' '}
+                  <span className="text-slate-200">
+                    {subtitlesEnabled ? subtitleLabel : 'Off (Disabled)'}
+                  </span>
+                  {activeEmbeddedSubIdx !== null
+                    ? ' · Embedded in Video'
+                    : subtitleCues.length > 0
+                    ? ` (${subtitleCues.length} cues)`
+                    : ''}
                 </div>
 
-                {availableSubtitleTracks.length > 0 && (
+                {(availableSubtitleTracks.length > 0 || embeddedSubtitleTracks.length > 0) && (
                   <div>
-                    <span className="block text-xs text-slate-300">Subtitle Language</span>
+                    <span className="block text-xs text-slate-300">
+                      Video &amp; Bundled Subtitle Tracks
+                    </span>
                     <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="subtitle-track-off"
+                        onClick={() => {
+                          setSubtitlesEnabled(false);
+                          showTempHud('Subtitles', 'OFF');
+                        }}
+                        className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                          !subtitlesEnabled
+                            ? 'bg-rose-500/85 text-white font-semibold'
+                            : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                        }`}
+                      >
+                        Off
+                      </button>
+
+                      {embeddedSubtitleTracks.map((track) => (
+                        <button
+                          key={`embedded-${track.index}`}
+                          type="button"
+                          onClick={() => {
+                            setActiveEmbeddedSubIdx(track.index);
+                            setSubtitleLabel(track.label);
+                            setSubtitlesEnabled(true);
+                            showTempHud('Subtitles', track.label);
+                          }}
+                          className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
+                            subtitlesEnabled && activeEmbeddedSubIdx === track.index
+                              ? 'bg-amber-500 text-slate-950 font-semibold'
+                              : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
+                          }`}
+                        >
+                          {track.label}
+                        </button>
+                      ))}
+
                       {availableSubtitleTracks.map((track) => (
                         <button
                           key={track.lang}
                           type="button"
                           onClick={() => {
+                            setActiveEmbeddedSubIdx(null);
                             setSubtitleCues(track.cues);
                             setSubtitleLabel(track.label);
                             setSubtitlesEnabled(true);
+                            showTempHud('Subtitles', track.label);
                           }}
                           className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
-                            subtitleLabel === track.label && subtitlesEnabled
+                            subtitlesEnabled &&
+                            activeEmbeddedSubIdx === null &&
+                            subtitleLabel === track.label
                               ? 'bg-amber-500 text-slate-950 font-semibold'
                               : 'bg-[#0D0F14] text-slate-300 hover:bg-slate-800'
                           }`}
@@ -3927,6 +4065,29 @@ export function PlayerModal({
                   <Ratio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{aspectMode}</span>
                 </button>
+
+                {item.kind === 'video' && (
+                  <button
+                    type="button"
+                    data-testid="player-subtitle-toggle"
+                    onClick={handleQuickSubtitleToggle}
+                    aria-label={subtitlesEnabled ? 'Turn subtitles off' : 'Turn subtitles on'}
+                    aria-pressed={subtitlesEnabled}
+                    title={
+                      subtitlesEnabled
+                        ? `Subtitles ON (${subtitleLabel}) — tap to turn OFF`
+                        : 'Subtitles OFF — tap to turn ON'
+                    }
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      subtitlesEnabled
+                        ? 'bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/25'
+                        : 'bg-white/[0.06] text-slate-300 hover:bg-white/15 hover:text-white'
+                    }`}
+                  >
+                    <Captions className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{subtitlesEnabled ? 'CC On' : 'CC Off'}</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

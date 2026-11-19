@@ -52,6 +52,8 @@ import {
   moveMediaItemsToFolder,
   removeBookmarkFromItem,
   removeFromQueue,
+  isSubtitleFilename,
+  matchSidecarSubtitleFilenames,
   renameFolderGroup,
   renameMediaItem,
   resolveAdjacentQueueItemId,
@@ -60,7 +62,9 @@ import {
   resolveInitialVideoLoadStage,
   resolveNextVideoFallbackStage,
   resolveTrackDisplayMeta,
+  selectLastResumeAudio,
   selectLastResumeItem,
+  selectLastResumeVideo,
   setVaultStateForItems,
   shouldKeepPlayingInBackground,
   shouldMinimizeOnBackExit,
@@ -967,3 +971,105 @@ test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only bla
   assert.match(networkErr.title, /Network/i);
   assert.equal(networkErr.canRetryDirect, true);
 });
+
+test('Separate Video and Song resume selectors isolate video page resume from songs page resume', () => {
+  const mixedItems: MediaItem[] = [
+    {
+      id: 'vid-1',
+      title: 'Leo 4K',
+      filename: 'Leo_4K.mkv',
+      folder: 'Movies',
+      kind: 'video',
+      durationSec: 7200,
+      resumeSec: 1240,
+      lastPlayedAt: 1000,
+      sizeBytes: 4_000_000_000,
+      resolution: '3840x2160',
+      codec: 'HEVC',
+      dateAdded: '2026-11-18',
+      isPrivate: false,
+      audioTracks: ['Tamil 5.1'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'song-1',
+      title: 'Naa Ready',
+      filename: 'Naa_Ready.flac',
+      folder: 'Tamil Hits',
+      kind: 'audio',
+      durationSec: 248,
+      resumeSec: 94,
+      lastPlayedAt: 5000,
+      sizeBytes: 42_000_000,
+      resolution: 'FLAC',
+      codec: 'FLAC',
+      dateAdded: '2026-11-19',
+      isPrivate: false,
+      audioTracks: ['FLAC'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'song-2',
+      title: 'Anbenum',
+      filename: 'Anbenum.mp3',
+      folder: 'Tamil Hits',
+      kind: 'audio',
+      durationSec: 220,
+      resumeSec: 0,
+      sizeBytes: 8_000_000,
+      resolution: 'MP3',
+      codec: 'MP3',
+      dateAdded: '2026-11-17',
+      isPrivate: false,
+      audioTracks: ['MP3'],
+      defaultSubtitles: [],
+    },
+    {
+      id: 'vid-private',
+      title: 'Secret Clip',
+      filename: 'Secret.mp4',
+      folder: 'Vault',
+      kind: 'video',
+      durationSec: 300,
+      resumeSec: 50,
+      lastPlayedAt: 9999,
+      sizeBytes: 100_000_000,
+      resolution: '1080p',
+      codec: 'H.264',
+      dateAdded: '2026-11-19',
+      isPrivate: true,
+      audioTracks: ['AAC'],
+      defaultSubtitles: [],
+    },
+  ];
+
+  // Even though song-1 was played more recently (5000 > 1000), Video page strictly resumes vid-1
+  assert.equal(selectLastResumeVideo(mixedItems, null)?.id, 'vid-1');
+  assert.equal(selectLastResumeVideo(mixedItems, 'song-1')?.id, 'vid-1');
+  assert.equal(selectLastResumeVideo(mixedItems, 'vid-private')?.id, 'vid-1');
+
+  // Songs page strictly resumes song-1 (or explicit song-2), never vid-1
+  assert.equal(selectLastResumeAudio(mixedItems, null)?.id, 'song-1');
+  assert.equal(selectLastResumeAudio(mixedItems, 'song-2')?.id, 'song-2');
+  assert.equal(selectLastResumeAudio(mixedItems, 'vid-1')?.id, 'song-1');
+});
+
+test('Sidecar subtitle matcher auto-detects .srt, .vtt, and .ass files bundled alongside a video', () => {
+  assert.equal(isSubtitleFilename('Movie.srt'), true);
+  assert.equal(isSubtitleFilename('Movie.en.vtt'), true);
+  assert.equal(isSubtitleFilename('Movie_Tamil.ass'), true);
+  assert.equal(isSubtitleFilename('Movie.mp4'), false);
+
+  const matches = matchSidecarSubtitleFilenames('Vikram_4K.mkv', [
+    'Vikram_4K.srt',
+    'Vikram_4K.Tamil.vtt',
+    'Vikram_4K_English.ass',
+    'OtherMovie.srt',
+    'Vikram_4K.mp4',
+  ]);
+  assert.equal(matches.length, 3);
+  assert.equal(matches[0].label, 'Bundled (SRT)');
+  assert.equal(matches[1].label, 'Tamil (VTT)');
+  assert.equal(matches[2].label, 'English (ASS)');
+});
+

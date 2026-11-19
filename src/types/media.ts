@@ -25,8 +25,11 @@ export interface MediaPlaylist {
   createdAt: string;
 }
 
+export type AppTheme = 'dark' | 'light';
+
 export interface PlayerSettings {
   language: AppLanguage;
+  theme: AppTheme;
   defaultDecoder: DecoderMode;
   bufferProfile: BufferProfile;
   seekStepSec: 5 | 10 | 15 | 30;

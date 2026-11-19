@@ -1,6 +1,7 @@
 package com.mxclone.player.data
 
 import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +40,10 @@ object AppPreferences {
     private const val KEY_ATMOS_VIRTUAL_BASS = "dolby_atmos_virtual_bass"
     private const val KEY_ATMOS_LEVELER = "dolby_atmos_leveler"
     private const val KEY_LAST_PLAYED_URI = "last_played_uri"
+    private const val KEY_LAST_PLAYED_VIDEO_URI = "last_played_video_uri"
+    private const val KEY_LAST_PLAYED_AUDIO_URI = "last_played_audio_uri"
+    private const val KEY_THEME_MODE = "app_theme_mode"
+    private const val KEY_SUBTITLES_ENABLED = "player_subtitles_enabled"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -178,6 +183,31 @@ object AppPreferences {
             .apply()
     }
 
+    fun getThemeMode(context: Context): String =
+        prefs(context).getString(KEY_THEME_MODE, "dark") ?: "dark"
+
+    fun setThemeMode(context: Context, mode: String) {
+        val safe = if (mode == "light") "light" else "dark"
+        prefs(context).edit().putString(KEY_THEME_MODE, safe).apply()
+        applyTheme(context)
+    }
+
+    fun applyTheme(context: Context) {
+        val nightMode = if (getThemeMode(context) == "light") {
+            AppCompatDelegate.MODE_NIGHT_NO
+        } else {
+            AppCompatDelegate.MODE_NIGHT_YES
+        }
+        AppCompatDelegate.setDefaultNightMode(nightMode)
+    }
+
+    fun isSubtitlesEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SUBTITLES_ENABLED, true)
+
+    fun setSubtitlesEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SUBTITLES_ENABLED, enabled).apply()
+    }
+
     fun saveLastPlayedUri(context: Context, uriKey: String) {
         if (uriKey.isNotBlank()) {
             prefs(context).edit().putString(KEY_LAST_PLAYED_URI, uriKey).apply()
@@ -186,6 +216,30 @@ object AppPreferences {
 
     fun getLastPlayedUri(context: Context): String? =
         prefs(context).getString(KEY_LAST_PLAYED_URI, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastPlayedVideoUri(context: Context, uriKey: String) {
+        if (uriKey.isNotBlank()) {
+            prefs(context).edit()
+                .putString(KEY_LAST_PLAYED_VIDEO_URI, uriKey)
+                .putString(KEY_LAST_PLAYED_URI, uriKey)
+                .apply()
+        }
+    }
+
+    fun getLastPlayedVideoUri(context: Context): String? =
+        prefs(context).getString(KEY_LAST_PLAYED_VIDEO_URI, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLastPlayedAudioUri(context: Context, uriKey: String) {
+        if (uriKey.isNotBlank()) {
+            prefs(context).edit()
+                .putString(KEY_LAST_PLAYED_AUDIO_URI, uriKey)
+                .putString(KEY_LAST_PLAYED_URI, uriKey)
+                .apply()
+        }
+    }
+
+    fun getLastPlayedAudioUri(context: Context): String? =
+        prefs(context).getString(KEY_LAST_PLAYED_AUDIO_URI, null)?.takeIf { it.isNotBlank() }
 
     fun saveResumePosition(
         context: Context,
