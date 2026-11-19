@@ -68,12 +68,12 @@ data class DspEngineState(
 
     // Per-Song Adaptive Frequency-Aware Sound Enhancement
     val adaptiveEnabled: Boolean = true,
-    val adaptiveStrength: Float = 0.72f,
+    val adaptiveStrength: Float = 0.62f,
 
-    // Module 1: 10-band Graphic/Parametric EQ
+    // Module 1: 10-band Graphic/Parametric EQ (Subtractive-first zero-fatigue curve)
     val eqEnabled: Boolean = true,
     val eqFreqsHz: List<Float> = DspConstants.DEFAULT_EQ_FREQS.toList(),
-    val eqGainsDb: List<Float> = listOf(2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f),
+    val eqGainsDb: List<Float> = listOf(1.4f, 1.0f, -0.4f, -1.4f, -0.2f, 0.2f, 0.6f, 0.4f, 1.2f, 2.0f),
     val eqQ: List<Float> = DspConstants.DEFAULT_EQ_Q.toList(),
     val eqShapes: List<Int> = DspConstants.DEFAULT_EQ_SHAPES.toList(),
     val eqHpfEnabled: Boolean = false,
@@ -81,16 +81,16 @@ data class DspEngineState(
     val eqLpfEnabled: Boolean = false,
     val eqLpfFreqHz: Float = 19500f,
 
-    // Module 2: Bass Enhancement
+    // Module 2: Bass Enhancement (Liquid clean sub without speaker push or grit)
     val bassEnabled: Boolean = true,
     val bassMode: Int = 1, // Deep
-    val bassIntensity: Float = 0.36f,
-    val bassFrequencyHz: Float = 66f,
-    val bassHarmonics: Float = 0.22f,
-    val bassSaturation: Float = 0.18f,
+    val bassIntensity: Float = 0.24f,
+    val bassFrequencyHz: Float = 62f,
+    val bassHarmonics: Float = 0.08f,
+    val bassSaturation: Float = 0.05f,
     val bassBlend: Float = 0.45f,
     val bassOutputGainDb: Float = 0f,
-    val subBassLevel: Float = 0.36f,
+    val subBassLevel: Float = 0.28f,
 
     // Module 3: Tube Amp
     val tubeEnabled: Boolean = false,
@@ -101,20 +101,20 @@ data class DspEngineState(
     val tubeInputGainDb: Float = 0f,
     val tubeOutputGainDb: Float = 0f,
 
-    // Module 4: Spatial Surround
+    // Module 4: Spatial Surround (Natural effortless stage, zero earphone fatigue)
     val spatialEnabled: Boolean = true,
-    val spatialMode: Int = 2, // Surround
+    val spatialMode: Int = 0, // Natural
     val outputTarget: Int = 0, // 0=Auto, 1=Headphones, 2=Speakers
     val detectedOutput: Int = 1, // 1=Headphones, 2=Speakers
-    val stereoWidth: Float = 1.28f,
-    val centerImage: Float = 1.08f,
-    val sideGain: Float = 1.20f,
-    val phaseDecorrelation: Float = 0.24f,
-    val spatialIntensity: Float = 0.64f,
-    val heightAir: Float = 0.60f,
-    val dialogClarity: Float = 0.60f,
-    val theaterSubSeparation: Float = 0.78f,
-    val instrumentClarity: Float = 0.76f,
+    val stereoWidth: Float = 1.18f,
+    val centerImage: Float = 1.00f,
+    val sideGain: Float = 1.12f,
+    val phaseDecorrelation: Float = 0.14f,
+    val spatialIntensity: Float = 0.52f,
+    val heightAir: Float = 0.48f,
+    val dialogClarity: Float = 0.40f,
+    val theaterSubSeparation: Float = 0.72f,
+    val instrumentClarity: Float = 0.62f,
 
     // Module 5: Concert Hall Reverb
     val reverbEnabled: Boolean = false,
@@ -132,20 +132,20 @@ data class DspEngineState(
     val hearingLeftDb: List<Float> = List(DspConstants.NUM_EQ_BANDS) { 0f },
     val hearingRightDb: List<Float> = List(DspConstants.NUM_EQ_BANDS) { 0f },
 
-    // Module 7: Dynamic Range Compressor
-    val compressorEnabled: Boolean = true,
+    // Module 7: Dynamic Range Compressor (Off by default on SoundAlive+ for free, unstrained micro-dynamics)
+    val compressorEnabled: Boolean = false,
     val compressorMode: Int = 0, // Gentle
     val compressorRmsDetection: Boolean = true,
-    val compThresholdDb: Float = -10.5f,
-    val compRatio: Float = 1.65f,
-    val compAttackMs: Float = 24f,
+    val compThresholdDb: Float = -8.0f,
+    val compRatio: Float = 1.4f,
+    val compAttackMs: Float = 28f,
     val compReleaseMs: Float = 190f,
     val compKneeDb: Float = 8f,
-    val compMakeupDb: Float = 1.4f,
+    val compMakeupDb: Float = 0.0f,
 
     // Module 8: Limiter & Protection
     val limiterEnabled: Boolean = true,
-    val limiterCeilingDb: Float = -0.3f,
+    val limiterCeilingDb: Float = -0.6f,
     val limiterReleaseMs: Float = 95f,
     val limiterSoftClip: Boolean = true
 ) {
@@ -169,16 +169,16 @@ data class DspEngineState(
                 reverbEnabled = false,
                 compressorEnabled = false
             )
-            1 -> base.copy( // SoundAlive+ (Open Vocal/Instrument Balance + Detached Theater Sub)
+            1 -> base.copy( // SoundAlive+ (Effortless Free Clarity & Zero Ear-Fatigue)
                 eqEnabled = true,
-                eqGainsDb = listOf(2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.36f, subBassLevel = 0.36f, bassHarmonics = 0.22f,
+                eqGainsDb = listOf(1.4f, 1.0f, -0.4f, -1.4f, -0.2f, 0.2f, 0.6f, 0.4f, 1.2f, 2.0f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.24f, subBassLevel = 0.28f, bassHarmonics = 0.08f, bassSaturation = 0.05f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 2, stereoWidth = 1.28f, centerImage = 1.08f, spatialIntensity = 0.64f,
-                heightAir = 0.60f, dialogClarity = 0.60f,
-                theaterSubSeparation = 0.78f, instrumentClarity = 0.76f,
+                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.18f, centerImage = 1.00f, spatialIntensity = 0.52f,
+                heightAir = 0.48f, dialogClarity = 0.40f,
+                theaterSubSeparation = 0.72f, instrumentClarity = 0.62f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 0, compThresholdDb = -10.5f, compRatio = 1.65f, compAttackMs = 24f, compMakeupDb = 1.4f
+                compressorEnabled = false, compressorMode = 0, compThresholdDb = -8.0f, compRatio = 1.4f, compAttackMs = 28f, compMakeupDb = 0.0f
             )
             2 -> base.copy( // Pop
                 eqEnabled = true,
@@ -235,16 +235,16 @@ data class DspEngineState(
                 reverbEnabled = true, reverbPreset = 2, reverbRoomSize = 0.72f, reverbDecaySec = 2.25f, reverbWetLevel = 0.28f,
                 compressorEnabled = true, compressorMode = 1
             )
-            9 -> base.copy( // Bass Boost (Deep Detached Theater Sub + Clear Upfront Vocals)
+            9 -> base.copy( // Bass Boost (Deep Detached Theater Sub + Effortless Zero-Fatigue Vocals)
                 eqEnabled = true,
-                eqGainsDb = listOf(4.8f, 3.8f, 0.4f, -0.6f, 0.6f, 1.6f, 2.4f, 2.8f, 3.0f, 2.6f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.64f, subBassLevel = 0.64f, bassHarmonics = 0.34f,
+                eqGainsDb = listOf(3.2f, 2.4f, -0.2f, -1.4f, -0.2f, 0.4f, 0.8f, 0.6f, 1.2f, 1.8f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.54f, subBassLevel = 0.54f, bassHarmonics = 0.18f, bassSaturation = 0.12f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.18f, centerImage = 1.06f,
-                heightAir = 0.54f, dialogClarity = 0.54f,
-                theaterSubSeparation = 0.90f, instrumentClarity = 0.74f,
+                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.14f, centerImage = 1.00f,
+                heightAir = 0.44f, dialogClarity = 0.40f,
+                theaterSubSeparation = 0.85f, instrumentClarity = 0.64f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 0, compThresholdDb = -11.0f, compRatio = 1.75f, compAttackMs = 22f, compMakeupDb = 1.2f
+                compressorEnabled = false, compressorMode = 0, compThresholdDb = -8.0f, compRatio = 1.5f, compAttackMs = 26f, compMakeupDb = 0.0f
             )
             10 -> base.copy( // Clear Vocal
                 eqEnabled = true,

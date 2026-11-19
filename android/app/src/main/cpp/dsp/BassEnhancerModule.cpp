@@ -88,10 +88,10 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
         mode != lastMode_ ||
         isSpeakers != lastIsSpeakers_) {
 
-        // Balanced sub-bloom shelf + focused kick punch + gentle surgical 195 Hz tidy dip (never hollows vocal body!)
-        const float subDb = std::min(5.6f, (subLevel * 4.2f + intensity * 1.8f) * shelfScale);
-        const float punchDb = std::min(3.6f, intensity * 2.6f * punchScale);
-        const float mudDb = -std::min(1.4f, (intensity * 0.55f + subLevel * 0.60f) * mudCutScale);
+        // Effortless, clean sub-bloom shelf + natural kick weight + gentle 195 Hz tidy dip (zero speaker strain!)
+        const float subDb = std::min(4.5f, (subLevel * 3.4f + intensity * 1.3f) * shelfScale);
+        const float punchDb = std::min(2.6f, intensity * 1.9f * punchScale);
+        const float mudDb = -std::min(1.2f, (intensity * 0.45f + subLevel * 0.50f) * mudCutScale);
 
         protectHpfL_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
         protectHpfR_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
@@ -119,9 +119,9 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
     }
 
     const float harmAmount = clampFloat(cfg.bassHarmonics, 0.0f, 1.0f) * clampFloat(cfg.bassBlend, 0.0f, 1.0f);
-    // Headphones play true deep sub-bass directly; keep upper harmonics subtle (0.12) to avoid muddying instruments
-    harmBlend_.setTarget(harmAmount * (isSpeakers ? 0.40f : 0.12f));
-    satDrive_.setTarget(1.0f + clampFloat(cfg.bassSaturation, 0.0f, 1.0f) * 2.4f);
+    // Keep harmonics whisper-clean so speakers never buzz and earphones stay 100% distortion-free
+    harmBlend_.setTarget(harmAmount * (isSpeakers ? 0.24f : 0.07f));
+    satDrive_.setTarget(1.0f + clampFloat(cfg.bassSaturation, 0.0f, 1.0f) * 1.5f);
     outGain_.setTarget(dbToLinear(clampFloat(cfg.bassOutputGainDb, -6.0f, 6.0f)));
 }
 

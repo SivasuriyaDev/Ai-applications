@@ -90,27 +90,27 @@ void AdaptiveSpectralModule::updateAdaptiveFilters() noexcept {
         const float vocalRel = 10.0f * std::log10(std::max(1.0e-10f, envVocalSq_)) - totalDb;
         const float airRel = 10.0f * std::log10(std::max(1.0e-10f, envAirSq_)) - totalDb;
 
-        // Reference spectral balance for open, balanced vocal + instrument + deep bass mastering:
-        //  - Bass (<155 Hz): ~ -4.5 dB below fullband RMS
-        //  - Mud (260 Hz BP): ~ -11.0 dB below fullband RMS
-        //  - Vocal (2.2 kHz BP): ~ -9.0 dB below fullband RMS (more upfront, never boxed-in)
-        //  - Air (>6.5 kHz HP): ~ -14.5 dB below fullband RMS
-        const float bassErr = (-4.5f) - bassRel;
-        const float mudExcess = mudRel - (-11.0f);
-        const float vocalErr = (-9.0f) - vocalRel;
-        const float airErr = (-14.5f) - airRel;
+        // Audiophile gentle per-song micro-balancing (never pushes loudness or creates ear fatigue!):
+        //  - Bass (<155 Hz): ~ -4.8 dB below fullband RMS
+        //  - Mud (260 Hz BP): ~ -11.2 dB below fullband RMS
+        //  - Vocal (2.2 kHz BP): ~ -10.2 dB below fullband RMS (relaxed, never shouty)
+        //  - Air (>6.5 kHz HP): ~ -15.0 dB below fullband RMS
+        const float bassErr = (-4.8f) - bassRel;
+        const float mudExcess = mudRel - (-11.2f);
+        const float vocalErr = (-10.2f) - vocalRel;
+        const float airErr = (-15.0f) - airRel;
 
-        // Thin songs get rich open sub lift (+3.2 dB); bass-heavy songs ease back (-3.2 dB) so vocals stay clear
-        targetBass = clampFloat(bassErr * 0.36f * strength_, -3.2f, 3.2f);
+        // Subtle, effortless low-end polish (thin songs fill in gently; heavy tracks relax cleanly)
+        targetBass = clampFloat(bassErr * 0.26f * strength_, -2.2f, 2.0f);
 
-        // Gentle mud cleanup (-2.2 dB max) avoids hollowing vocal/piano chest warmth
-        targetMud = clampFloat(-mudExcess * 0.28f * strength_, -2.2f, 1.2f);
+        // Subtractive boxiness trim (-1.8 dB max) creates natural free clarity without boosting
+        targetMud = clampFloat(-mudExcess * 0.24f * strength_, -1.8f, 0.4f);
 
-        // Bring recessed vocals & lead instruments freely forward (+3.8 dB max; gentle -1.0 dB floor)
-        targetVocal = clampFloat(vocalErr * 0.38f * strength_, -1.0f, 3.8f);
+        // Smooth, fatigue-free vocal micro-balance (capped at +1.6 dB so earphones stay effortless for hours)
+        targetVocal = clampFloat(vocalErr * 0.22f * strength_, -1.2f, 1.6f);
 
-        // Open, silky top-end air (+3.8 dB max) so speakers sound wide and un-trapped
-        targetAir = clampFloat(airErr * 0.34f * strength_, -1.5f, 3.8f);
+        // Silky high-frequency air micro-polish (+1.8 dB max at 10.5 kHz)
+        targetAir = clampFloat(airErr * 0.22f * strength_, -1.4f, 1.8f);
     }
 
     // Smooth gain slewing per ~12ms update (~0.35s glide, zero zipper noise)
@@ -120,10 +120,10 @@ void AdaptiveSpectralModule::updateAdaptiveFilters() noexcept {
     curVocalDb_ += kGlide * (targetVocal - curVocalDb_);
     curAirDb_ += kGlide * (targetAir - curAirDb_);
 
-    const auto cBass = BiquadFilter::computeRbj(FilterShape::LowShelf, sampleRate_, 68.0, 0.62, curBassDb_);
-    const auto cMud = BiquadFilter::computeRbj(FilterShape::Peaking, sampleRate_, 250.0, 1.15, curMudDb_);
-    const auto cVocal = BiquadFilter::computeRbj(FilterShape::Peaking, sampleRate_, 2500.0, 1.10, curVocalDb_);
-    const auto cAir = BiquadFilter::computeRbj(FilterShape::HighShelf, sampleRate_, 9200.0, 0.70, curAirDb_);
+    const auto cBass = BiquadFilter::computeRbj(FilterShape::LowShelf, sampleRate_, 64.0, 0.62, curBassDb_);
+    const auto cMud = BiquadFilter::computeRbj(FilterShape::Peaking, sampleRate_, 240.0, 1.20, curMudDb_);
+    const auto cVocal = BiquadFilter::computeRbj(FilterShape::Peaking, sampleRate_, 2200.0, 0.85, curVocalDb_);
+    const auto cAir = BiquadFilter::computeRbj(FilterShape::HighShelf, sampleRate_, 10500.0, 0.68, curAirDb_);
 
     bassShelfL_.setCoeffs(cBass);
     bassShelfR_.setCoeffs(cBass);

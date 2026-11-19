@@ -684,8 +684,8 @@ export function PlayerModal({
         shaper.connect(tubeOutBus);
 
         // 3b. True 4th-Order Linkwitz-Riley (LR4) 100Hz Theater Sub-LFE Crossover + Mid/Side Instrument Clarity
-        const initSubSep = (dspState?.theaterSubSeparation ?? 78) / 100;
-        const initInstClarity = (dspState?.instrumentClarity ?? 76) / 100;
+        const initSubSep = (dspState?.theaterSubSeparation ?? 72) / 100;
+        const initInstClarity = (dspState?.instrumentClarity ?? 62) / 100;
 
         // Dedicated <100Hz Theater Subwoofer LFE Bus (2x cascaded 100Hz LP -> 100% mono -> 78Hz LFE depth shelf)
         const spatialLowLp1 = ctx.createBiquadFilter();
@@ -704,7 +704,7 @@ export function PlayerModal({
         lfeSubShelf.type = 'lowshelf';
         lfeSubShelf.frequency.value = 78;
         lfeSubShelf.Q.value = 0.65;
-        lfeSubShelf.gain.value = initSubSep * 2.8;
+        lfeSubShelf.gain.value = initSubSep * 2.65;
         lfeSubShelfRef.current = lfeSubShelf;
 
         tubeOutBus.connect(spatialLowLp1);
@@ -712,7 +712,7 @@ export function PlayerModal({
         spatialLowLp2.connect(spatialLowMono);
         spatialLowMono.connect(lfeSubShelf);
 
-        // Upper Instrument Stage (>100Hz LR4 HP + surgical 205Hz separation dip preserving vocal chest warmth)
+        // Upper Instrument Stage (>100Hz LR4 HP + surgical 205Hz boxiness trim for effortless free clarity)
         const spatialHighHp1 = ctx.createBiquadFilter();
         spatialHighHp1.type = 'highpass';
         spatialHighHp1.frequency.value = 100;
@@ -724,7 +724,7 @@ export function PlayerModal({
         const sepPocket = ctx.createBiquadFilter();
         sepPocket.type = 'peaking';
         sepPocket.frequency.value = 205;
-        sepPocket.Q.value = 1.55;
+        sepPocket.Q.value = 1.45;
         sepPocket.gain.value = -initSubSep * 1.75;
         sepPocketFilterRef.current = sepPocket;
 
@@ -732,13 +732,12 @@ export function PlayerModal({
         spatialHighHp1.connect(spatialHighHp2);
         spatialHighHp2.connect(sepPocket);
 
-        // True Mid/Side Matrix on Upper Stage: Mid vocals are NEVER attenuated; Side instruments get crisp presence
+        // Effortless Mid/Side Matrix: Mid stays honest at unity (1.0); Side gets silky 3.2kHz clarity
         const splitter = ctx.createChannelSplitter(2);
         const merger = ctx.createChannelMerger(2);
         sepPocket.connect(splitter);
 
-        const effSideWidth = atmosDsp.sideWidth * (1 + initInstClarity * 0.18);
-        const centerLift = 1 + initInstClarity * 0.06;
+        const effSideWidth = atmosDsp.sideWidth * (1 + initInstClarity * 0.16);
         const sideNorm = 1 / Math.max(1, 1 + Math.max(0, effSideWidth - 1.25) * 0.25);
 
         const midLIn = ctx.createGain();
@@ -746,7 +745,7 @@ export function PlayerModal({
         const midRIn = ctx.createGain();
         midRIn.gain.value = 0.5;
         const midGain = ctx.createGain();
-        midGain.gain.value = centerLift;
+        midGain.gain.value = 1.0;
         atmosMidGainRef.current = midGain;
 
         splitter.connect(midLIn, 0);
@@ -766,9 +765,9 @@ export function PlayerModal({
         sideHpf.Q.value = 0.7071;
         const sideClarityShelf = ctx.createBiquadFilter();
         sideClarityShelf.type = 'highshelf';
-        sideClarityShelf.frequency.value = 2600;
-        sideClarityShelf.Q.value = 0.70;
-        sideClarityShelf.gain.value = initInstClarity * 3.4;
+        sideClarityShelf.frequency.value = 3000;
+        sideClarityShelf.Q.value = 0.68;
+        sideClarityShelf.gain.value = initInstClarity * 2.8;
         sideClarityShelfRef.current = sideClarityShelf;
         const sideGain = ctx.createGain();
         sideGain.gain.value = effSideWidth * sideNorm;
@@ -786,7 +785,7 @@ export function PlayerModal({
         sideGain.connect(sideInvertR);
         sideInvertR.connect(merger, 0, 1);
 
-        // Binaural HRTF ITD Crossfeed (Headphones)
+        // Binaural HRTF ITD Crossfeed (Headphones — realistic 1850Hz head-shadow relieves ear fatigue!)
         const hrtfDelayL = ctx.createDelay(0.01);
         hrtfDelayL.delayTime.value = atmosDsp.crossfeedDelaySec;
         const hrtfShadowL = ctx.createBiquadFilter();
@@ -822,9 +821,9 @@ export function PlayerModal({
         const xtalkDelaySide = ctx.createDelay(0.01);
         xtalkDelaySide.delayTime.value = atmosDsp.crosstalkDelaySec;
         const xtalkGainL = ctx.createGain();
-        xtalkGainL.gain.value = atmosDsp.crosstalkCancelGain * 0.85;
+        xtalkGainL.gain.value = atmosDsp.crosstalkCancelGain * 0.72;
         const xtalkGainR = ctx.createGain();
-        xtalkGainR.gain.value = -atmosDsp.crosstalkCancelGain * 0.85;
+        xtalkGainR.gain.value = -atmosDsp.crosstalkCancelGain * 0.72;
 
         sideHpf.connect(xtalkDelaySide);
         xtalkDelaySide.connect(xtalkGainL);
@@ -835,24 +834,24 @@ export function PlayerModal({
         atmosXtalkGainLRef.current = xtalkGainL;
         atmosXtalkGainRRef.current = xtalkGainR;
 
-        // Atmos Height/Pinna Elevation & Open Vocal Clarity Filters
+        // Silky 10.5kHz Audiophile Air (above sibilance) & Relaxed Wide Vocal Presence (zero fatigue!)
         const heightShelf = ctx.createBiquadFilter();
         heightShelf.type = 'highshelf';
-        heightShelf.frequency.value = 7800;
-        heightShelf.gain.value = atmosDsp.heightAirDb + initInstClarity * 1.3;
+        heightShelf.frequency.value = 9800;
+        heightShelf.gain.value = atmosDsp.heightAirDb;
         atmosHeightShelfRef.current = heightShelf;
 
         const airShelf = ctx.createBiquadFilter();
         airShelf.type = 'highshelf';
-        airShelf.frequency.value = 12000;
+        airShelf.frequency.value = 13500;
         airShelf.gain.value = atmosDsp.heightUpperAirDb;
         atmosAirShelfRef.current = airShelf;
 
         const dialogPeak = ctx.createBiquadFilter();
         dialogPeak.type = 'peaking';
-        dialogPeak.frequency.value = 2300;
-        dialogPeak.Q.value = 0.95;
-        dialogPeak.gain.value = atmosDsp.dialogBoostDb + initInstClarity * 1.5;
+        dialogPeak.frequency.value = 2200;
+        dialogPeak.Q.value = 0.80;
+        dialogPeak.gain.value = atmosDsp.dialogBoostDb;
         atmosDialogPeakRef.current = dialogPeak;
 
         const atmosStageOut = ctx.createGain();
@@ -1153,22 +1152,21 @@ export function PlayerModal({
         hallConvolverRef.current.buffer = buf;
       }
     }
-    // Theater Sub Isolation + Open Mid Vocal Clarity + Mid-Preserving Speaker Expansion sync
-    const subSepNorm = bypassed ? 0 : (dspState?.theaterSubSeparation ?? 78) / 100;
-    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 76) / 100;
-    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth * (1 + instClarityNorm * 0.18);
-    const centerLift = bypassed ? 1 : 1 + instClarityNorm * 0.06;
+    // Effortless Theater Sub Isolation + Unity Center Vocals + Fatigue-Free Air sync
+    const subSepNorm = bypassed ? 0 : (dspState?.theaterSubSeparation ?? 72) / 100;
+    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 62) / 100;
+    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth * (1 + instClarityNorm * 0.16);
     const sideNorm = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1.25) * 0.25);
     if (ctx) {
-      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 2.8, now, 0.03);
+      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 2.65, now, 0.03);
       sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 1.75, now, 0.03);
-      sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 3.4, now, 0.03);
-      atmosMidGainRef.current?.gain.setTargetAtTime(centerLift, now, 0.03);
+      sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 2.8, now, 0.03);
+      atmosMidGainRef.current?.gain.setTargetAtTime(1.0, now, 0.03);
       atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * sideNorm, now, 0.03);
       atmosHrtfGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
       atmosHrtfGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
-      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crosstalkCancelGain * 0.85, now, 0.03);
-      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain * 0.85, now, 0.03);
+      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crosstalkCancelGain * 0.72, now, 0.03);
+      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain * 0.72, now, 0.03);
       atmosVbGainRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.virtualBassMix, now, 0.03);
       atmosLevelerMakeupRef.current?.gain.setTargetAtTime(
         bypassed ? 1 : atmosDsp.levelerMakeupGain,
@@ -1183,13 +1181,13 @@ export function PlayerModal({
       atmosHrtfShadowRRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
     }
     if (atmosHeightShelfRef.current) {
-      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb + instClarityNorm * 1.3;
+      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb;
     }
     if (atmosAirShelfRef.current) {
       atmosAirShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightUpperAirDb;
     }
     if (atmosDialogPeakRef.current) {
-      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb + instClarityNorm * 1.5;
+      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb;
     }
     if (atmosVbShaperRef.current) {
       atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(

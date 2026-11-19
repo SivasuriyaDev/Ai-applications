@@ -477,7 +477,7 @@ int main() {
                   << " dB vs Side 4kHz=" << side4kDb << " dB)\n";
     }
 
-    // 12. Test Open Speaker Vocal Preservation (Zero Comb-Filter Cancellation) & Bass-Vocal-Music Balance
+    // 12. Test Effortless Free-Working Clarity & Zero Ear-Fatigue Balance (Speakers & Headphones)
     {
         DspPipeline pipe;
         pipe.prepare(kSr, 2);
@@ -502,19 +502,27 @@ int main() {
             return 20.0f * std::log10(std::max(1e-7f, rmsOf(buf, 0, 2)) / inRms);
         };
 
-        const float body500Db = measureMonoGainDb(500.0f);
-        const float vocal1kDb = measureMonoGainDb(1000.0f);
-        const float vocal2k3Db = measureMonoGainDb(2300.0f);
-        const float air8kDb = measureMonoGainDb(8000.0f);
         const float sub55Db = measureMonoGainDb(55.0f);
+        const float box205Db = measureMonoGainDb(205.0f);
+        const float vocal1kDb = measureMonoGainDb(1000.0f);
+        const float earZone2k3Db = measureMonoGainDb(2300.0f);
+        const float air12kDb = measureMonoGainDb(12000.0f);
 
-        assert(body500Db > 0.0f);  // Vocal & instrument body stays full (never boxed-in or hollowed!)
-        assert(vocal1kDb > 1.5f);  // Center vocal projects cleanly on Speakers (zero crosstalk comb-filter drop!)
-        assert(vocal2k3Db > 3.5f); // Clear, open vocal & lead instrument presence
-        assert(air8kDb > 3.5f);    // Free, airy top-end outside the speaker
-        assert(sub55Db > 3.0f && sub55Db < 9.5f); // Rich detached bass without overwhelming vocals!
-        std::cout << "[PASS] Speaker Vocal Openness & Balance (55Hz=" << sub55Db << " dB, 500Hz=" << body500Db
-                  << " dB, 1kHz=" << vocal1kDb << " dB, 2.3kHz=" << vocal2k3Db << " dB, 8kHz=" << air8kDb << " dB)\n";
+        // Subtractive boxiness trim uncovers clarity naturally without pushing overall loudness!
+        assert(box205Db < -1.2f && box205Db > -4.2f);
+        // Honest, relaxed, unpushed 1 kHz midrange (zero speaker shouting, zero comb-filter drop!)
+        assert(vocal1kDb > -0.5f && vocal1kDb < 2.0f);
+        // 2.3 kHz human ear-fatigue zone stays silky & gentle (NEVER > +3.5 dB!)
+        assert(earZone2k3Db > 0.3f && earZone2k3Db < 3.5f);
+        // Silky, effortless ultra-high air at 12 kHz (open without sibilance or ear fatigue)
+        assert(air12kDb > 1.0f && air12kDb < 4.5f);
+        // Deep, detached theater sub without straining speakers or burying vocals
+        assert(sub55Db > 2.2f && sub55Db < 6.5f);
+        // Zero dynamic compression squeezing on default music playback
+        assert(pipe.getAnalysisSnapshot().compressorGainReductionDb < 0.05f);
+        std::cout << "[PASS] Effortless Free Clarity & Zero-Fatigue Balance (55Hz=" << sub55Db
+                  << " dB, 205Hz=" << box205Db << " dB, 1kHz=" << vocal1kDb
+                  << " dB, 2.3kHz=" << earZone2k3Db << " dB, 12kHz=" << air12kDb << " dB)\n";
     }
 
     std::cout << "ALL C++17 DSP ENGINE TESTS PASSED!\n";

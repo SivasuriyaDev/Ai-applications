@@ -307,27 +307,27 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
   {
     id: 'soundalive',
     name: 'SoundAlive+',
-    subtitle: 'Open vocals, crisp instrument clarity & balanced theater sub',
-    eqGains: [2.8, 2.2, 0.0, -0.4, 0.8, 1.8, 2.8, 3.2, 3.4, 3.0],
+    subtitle: 'Effortless free clarity, zero ear-fatigue & uncompressed headroom',
+    eqGains: [1.4, 1.0, -0.4, -1.4, -0.2, 0.2, 0.6, 0.4, 1.2, 2.0],
     bassEnabled: true,
     bassMode: 'deep',
-    bassIntensity: 36,
-    bassHarmonics: 20,
-    bassSubLevel: 36,
+    bassIntensity: 24,
+    bassHarmonics: 8,
+    bassSubLevel: 28,
     tubeEnabled: false,
     tubeMode: 'clean',
     tubeDrive: 0,
     spatialEnabled: true,
     spatialMode: 'headphones',
-    spatialWidth: 48,
-    spatialHeight: 56,
-    spatialDialog: 52,
-    theaterSubSeparation: 78,
-    instrumentClarity: 76,
+    spatialWidth: 34,
+    spatialHeight: 42,
+    spatialDialog: 32,
+    theaterSubSeparation: 72,
+    instrumentClarity: 62,
     reverbEnabled: false,
     reverbPreset: 'room',
     reverbMix: 0,
-    compressorEnabled: true,
+    compressorEnabled: false,
     compressorMode: 'gentle',
   },
   {
@@ -429,27 +429,27 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
   {
     id: 'bass_boost',
     name: 'Bass Boost',
-    subtitle: 'Detached theater sub-bass with clear upfront vocals',
-    eqGains: [4.8, 3.8, 0.4, -0.6, 0.6, 1.6, 2.4, 2.8, 3.0, 2.6],
+    subtitle: 'Deep detached theater sub with effortless fatigue-free vocals',
+    eqGains: [3.2, 2.4, -0.2, -1.4, -0.2, 0.4, 0.8, 0.6, 1.2, 1.8],
     bassEnabled: true,
     bassMode: 'deep',
-    bassIntensity: 62,
-    bassHarmonics: 32,
-    bassSubLevel: 64,
+    bassIntensity: 52,
+    bassHarmonics: 16,
+    bassSubLevel: 54,
     tubeEnabled: false,
     tubeMode: 'warm',
     tubeDrive: 0,
     spatialEnabled: true,
     spatialMode: 'headphones',
-    spatialWidth: 40,
-    spatialHeight: 46,
-    spatialDialog: 44,
-    theaterSubSeparation: 90,
-    instrumentClarity: 74,
+    spatialWidth: 32,
+    spatialHeight: 38,
+    spatialDialog: 32,
+    theaterSubSeparation: 85,
+    instrumentClarity: 64,
     reverbEnabled: false,
     reverbPreset: 'room',
     reverbMix: 0,
-    compressorEnabled: true,
+    compressorEnabled: false,
     compressorMode: 'gentle',
   },
   {
@@ -632,10 +632,10 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
   outputTarget: 'auto',
 
   adaptiveSoundEnabled: true,
-  adaptiveSoundStrength: 72,
+  adaptiveSoundStrength: 62,
 
   eqEnabled: true,
-  eqGains: [2.8, 2.2, 0.0, -0.4, 0.8, 1.8, 2.8, 3.2, 3.4, 3.0],
+  eqGains: [1.4, 1.0, -0.4, -1.4, -0.2, 0.2, 0.6, 0.4, 1.2, 2.0],
   eqQ: [0.85, 1.1, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 0.85],
   eqShapes: [
     'lowshelf',
@@ -656,12 +656,12 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
 
   bassEnabled: true,
   bassMode: 'deep',
-  bassIntensity: 36,
-  bassFreqHz: 62,
-  bassHarmonics: 20,
-  bassSaturation: 14,
-  bassSubLevel: 36,
-  bassBlend: 78,
+  bassIntensity: 24,
+  bassFreqHz: 60,
+  bassHarmonics: 8,
+  bassSaturation: 5,
+  bassSubLevel: 32,
+  bassBlend: 92,
 
   tubeEnabled: false,
   tubeMode: 'clean',
@@ -674,14 +674,14 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
 
   spatialEnabled: true,
   spatialMode: 'headphones',
-  spatialWidth: 48,
-  spatialDepth: 34,
-  spatialCrossfeed: 12,
-  spatialHeight: 56,
-  spatialDialog: 52,
-  spatialBlend: 90,
-  theaterSubSeparation: 78,
-  instrumentClarity: 76,
+  spatialWidth: 34,
+  spatialDepth: 28,
+  spatialCrossfeed: 16,
+  spatialHeight: 42,
+  spatialDialog: 32,
+  spatialBlend: 86,
+  theaterSubSeparation: 72,
+  instrumentClarity: 62,
 
   reverbEnabled: false,
   reverbPreset: 'room',
@@ -696,16 +696,16 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
   hearingLeftDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   hearingRightDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
 
-  compressorEnabled: true,
+  compressorEnabled: false,
   compressorMode: 'gentle',
-  compThresholdDb: -10.5,
-  compRatio: 1.65,
-  compAttackMs: 24,
+  compThresholdDb: -8.0,
+  compRatio: 1.4,
+  compAttackMs: 28,
   compReleaseMs: 180,
   compKneeDb: 10,
-  compMakeupDb: 1.4,
+  compMakeupDb: 0.0,
   limiterEnabled: true,
-  limiterCeilingDb: -0.5,
+  limiterCeilingDb: -0.6,
   limiterReleaseMs: 80,
 
   moduleOrder: [...DEFAULT_MODULE_ORDER],
@@ -1439,16 +1439,16 @@ export function computeAdaptiveSpectralAdjustments(
   const vocalRel = bands.vocalDb - bands.totalDb;
   const airRel = bands.airDb - bands.totalDb;
 
-  const targetBassRel = -6.0;
-  const targetMudRel = -10.5;
-  const targetVocalRel = -6.2;
-  const targetAirRel = -11.8;
+  const targetBassRel = -6.2;
+  const targetMudRel = -10.8;
+  const targetVocalRel = -7.6;
+  const targetAirRel = -12.6;
 
-  const bassDb = clamp((targetBassRel - bassRel) * 0.36 * s, -3.2, 3.2);
-  const mudDelta = (targetMudRel - mudRel) * 0.32 * s;
-  const mudDb = clamp(mudDelta > 0 ? mudDelta * 0.4 : mudDelta, -2.2, 1.2);
-  const vocalDb = clamp((targetVocalRel - vocalRel) * 0.42 * s, -1.0, 3.8);
-  const airDb = clamp((targetAirRel - airRel) * 0.36 * s, -1.5, 3.8);
+  const bassDb = clamp((targetBassRel - bassRel) * 0.26 * s, -2.2, 2.0);
+  const mudDelta = (targetMudRel - mudRel) * 0.24 * s;
+  const mudDb = clamp(mudDelta > 0 ? mudDelta * 0.3 : mudDelta, -1.8, 0.4);
+  const vocalDb = clamp((targetVocalRel - vocalRel) * 0.22 * s, -1.2, 1.6);
+  const airDb = clamp((targetAirRel - airRel) * 0.22 * s, -1.4, 1.8);
 
   let signature = 'Balanced Mix · Subtle Polish';
   if (bassDb >= 1.6) {
@@ -1734,10 +1734,10 @@ export function processStereoBlockOffline(
     const adj = computeAdaptiveSpectralAdjustments(bands, state.adaptiveSoundStrength);
 
     const adaptSpecs: { type: EqBandShape; freq: number; q: number; gain: number }[] = [
-      { type: 'lowshelf', freq: 68, q: 0.62, gain: adj.bassDb },
-      { type: 'peaking', freq: 250, q: 1.15, gain: adj.mudDb },
-      { type: 'peaking', freq: 2500, q: 1.1, gain: adj.vocalDb },
-      { type: 'highshelf', freq: 9200, q: 0.72, gain: adj.airDb },
+      { type: 'lowshelf', freq: 64, q: 0.62, gain: adj.bassDb },
+      { type: 'peaking', freq: 240, q: 1.2, gain: adj.mudDb },
+      { type: 'peaking', freq: 2200, q: 0.85, gain: adj.vocalDb },
+      { type: 'highshelf', freq: 10500, q: 0.68, gain: adj.airDb },
     ];
     const adaptL: { c: RbjBiquadCoeffs; st: BiquadState }[] = [];
     const adaptR: { c: RbjBiquadCoeffs; st: BiquadState }[] = [];
@@ -1800,10 +1800,10 @@ export function processStereoBlockOffline(
         outR[i] = r;
       }
     } else if (stage === 'bass' && state.bassEnabled) {
-      // Open, balanced sub bloom + focused kick punch + gentle surgical 195Hz tidy dip
-      const subC = computeRbjBiquadCoeffs('lowshelf', 56, 0.60, (state.bassSubLevel / 100) * 4.4, sr);
-      const punchC = computeRbjBiquadCoeffs('peaking', state.bassFreqHz, 0.90, (state.bassIntensity / 100) * 3.0, sr);
-      const mudCutDb = -Math.min(1.3, ((state.bassIntensity + state.bassSubLevel) / 200) * 1.15);
+      // Effortless, clean sub bloom + natural kick weight + gentle surgical 195Hz tidy dip
+      const subC = computeRbjBiquadCoeffs('lowshelf', 54, 0.60, (state.bassSubLevel / 100) * 3.4, sr);
+      const punchC = computeRbjBiquadCoeffs('peaking', state.bassFreqHz, 0.90, (state.bassIntensity / 100) * 2.0, sr);
+      const mudCutDb = -Math.min(1.1, ((state.bassIntensity + state.bassSubLevel) / 200) * 0.95);
       const mudC = computeRbjBiquadCoeffs('peaking', 195, 1.45, mudCutDb, sr);
       const subStL = new BiquadState();
       const subStR = new BiquadState();
@@ -1811,8 +1811,8 @@ export function processStereoBlockOffline(
       const punchStR = new BiquadState();
       const mudStL = new BiquadState();
       const mudStR = new BiquadState();
-      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.14;
-      const satDrive = 1.0 + (clamp(state.bassSaturation, 0, 100) / 100) * 1.8;
+      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.08;
+      const satDrive = 1.0 + (clamp(state.bassSaturation, 0, 100) / 100) * 1.2;
       const wet = clamp(state.bassBlend, 0, 100) / 100;
       const lpC = computeRbjBiquadCoeffs('lowpass', Math.min(105, Math.max(75, state.bassFreqHz * 1.3)), 0.72, 0, sr);
       const lpL = new BiquadState();
@@ -1893,17 +1893,17 @@ export function processStereoBlockOffline(
       const baseWidth = state.spatialEnabled
         ? 1 + (clamp(state.spatialWidth, 0, 100) / 100) * 0.72
         : 1.0;
-      const width = baseWidth * (1 + instClarity * 0.18);
+      const width = baseWidth * (1 + instClarity * 0.16);
       const wet = state.spatialEnabled ? clamp(state.spatialBlend, 0, 100) / 100 : 1.0;
-      // Subtle crossfeed (max 0.09 instead of muddy 0.28) keeps L/R instruments razor-separated
-      const cross = state.spatialEnabled ? (clamp(state.spatialCrossfeed, 0, 100) / 100) * 0.09 : 0;
+      // Natural fatigue-relieving crossfeed (max 0.11) keeps long earphone sessions relaxed & open
+      const cross = state.spatialEnabled ? (clamp(state.spatialCrossfeed, 0, 100) / 100) * 0.11 : 0;
 
       const xoverLpC = computeRbjBiquadCoeffs('lowpass', 100, 0.7071, 0, sr);
       const xoverHpC = computeRbjBiquadCoeffs('highpass', 100, 0.7071, 0, sr);
-      const lfeShelfC = computeRbjBiquadCoeffs('lowshelf', 78, 0.65, subSep * 2.8, sr);
-      const sepPocketC = computeRbjBiquadCoeffs('peaking', 205, 1.55, -subSep * 1.75, sr);
+      const lfeShelfC = computeRbjBiquadCoeffs('lowshelf', 78, 0.65, subSep * 2.65, sr);
+      const sepPocketC = computeRbjBiquadCoeffs('peaking', 205, 1.45, -subSep * 1.75, sr);
       const sideHpfC = computeRbjBiquadCoeffs('highpass', 145, 0.7071, 0, sr);
-      const sideClarityC = computeRbjBiquadCoeffs('highshelf', 2600, 0.70, instClarity * 3.4, sr);
+      const sideClarityC = computeRbjBiquadCoeffs('highshelf', 3000, 0.68, instClarity * 2.8, sr);
       const transHpC = computeRbjBiquadCoeffs('highpass', 550, 0.7071, 0, sr);
 
       const lpL1 = new BiquadState();
@@ -1924,16 +1924,16 @@ export function processStereoBlockOffline(
 
       const heightC = computeRbjBiquadCoeffs(
         'highshelf',
-        7800,
-        0.70,
-        (state.spatialEnabled ? (state.spatialHeight / 100) * 3.8 : 0) + instClarity * 1.3,
+        9800,
+        0.68,
+        state.spatialEnabled ? (state.spatialHeight / 100) * 2.6 : 0,
         sr
       );
       const dialogC = computeRbjBiquadCoeffs(
         'peaking',
-        2300,
-        0.95,
-        (state.spatialEnabled ? (state.spatialDialog / 100) * 4.2 : 0) + instClarity * 1.5,
+        2200,
+        0.80,
+        state.spatialEnabled ? (state.spatialDialog / 100) * 1.9 : 0,
         sr
       );
       const hStL = new BiquadState();
@@ -1946,13 +1946,13 @@ export function processStereoBlockOffline(
       const tSlowAtt = 1 - Math.exp(-1 / (0.026 * sr));
       const tSlowRel = 1 - Math.exp(-1 / (0.140 * sr));
       let tFastL = 0, tSlowL = 0, tFastR = 0, tSlowR = 0;
-      const transAmt = instClarity * 0.34;
+      const transAmt = instClarity * 0.10;
 
-      const delaySamples = Math.max(1, Math.round(0.00045 * sr));
+      const delaySamples = Math.max(1, Math.round(0.00042 * sr));
       const delayBufL = new Float32Array(delaySamples);
       const delayBufR = new Float32Array(delaySamples);
       let dp = 0;
-      const centerLift = 1 + instClarity * 0.06;
+      const centerLift = 1.0;
       const sideNorm = 1 / Math.max(1, 1 + Math.max(0, width - 1.25) * 0.25);
 
       for (let i = 0; i < n; i++) {

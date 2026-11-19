@@ -799,8 +799,8 @@ test('perceptual volume gain scaling matches human loudness and Headphone Deep B
   assert.equal(computePerceptualMediaVolume(100, false), 1);
   assert.equal(computePerceptualMediaVolume(180, false), 1);
 
-  // Headphone Deep Bass defaults to balanced 36% so sub stays rich without overpowering vocals
-  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 36);
+  // Headphone Deep Bass defaults to effortless 26% so sub stays liquid without pushing speakers
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 26);
   assert.deepEqual(computeHeadphoneDeepBassCurve(0), {
     subShelfDb: 0,
     subBodyDb: 0,
@@ -857,7 +857,8 @@ test('resolves audio track display title and exact file name cleanly across edge
 test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & missing-fundamental virtual bass', () => {
   assert.equal(ATMOS_MODE_PRESETS.length, 5);
   assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosEnabled, true);
-  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosMode, 'movie');
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosMode, 'music');
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.atmosLeveler, false);
 
   // Target resolution
   assert.equal(resolveAtmosTarget('auto', 'speakers'), 'speakers');
@@ -880,7 +881,7 @@ test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & mis
   assert.equal(offDsp.crossfeedGain, 0);
   assert.equal(offDsp.crosstalkCancelGain, 0);
 
-  // Headphones DSP: binaural HRTF crossfeed active, dipole crosstalk off, 18Hz HPF, 56Hz sub warmth
+  // Headphones DSP: binaural HRTF crossfeed active (1850Hz realistic head shadow), dipole crosstalk off
   const hpDsp = computeAtmosDspParameters(
     { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'headphones' },
     'speakers'
@@ -889,14 +890,16 @@ test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & mis
   assert.equal(hpDsp.resolvedTarget, 'headphones');
   assert.equal(hpDsp.highPassHz, 18);
   assert.equal(hpDsp.subWarmthHz, 56);
-  assert.ok(hpDsp.crossfeedGain > 0.02 && hpDsp.crossfeedGain <= 0.12);
+  assert.ok(hpDsp.crossfeedGain >= 0.05 && hpDsp.crossfeedGain <= 0.12);
+  assert.equal(hpDsp.headShadowCutoffHz, 1850);
   assert.equal(hpDsp.crosstalkCancelGain, 0);
-  assert.ok(hpDsp.heightAirDb > 0);
-  assert.ok(hpDsp.dialogBoostDb > 0);
+  assert.ok(hpDsp.heightAirDb > 0 && hpDsp.heightAirDb < 2.5);
+  assert.ok(hpDsp.dialogBoostDb > 0 && hpDsp.dialogBoostDb < 2.5);
 
-  // Speakers DSP: open 38Hz HPF, dipole crosstalk cancellation, warm missing-fundamental virtual bass
+  // Speakers DSP (Movie preset): open 38Hz HPF, Side-only expansion, warm virtual bass, optional movie leveler
+  const movieProfile = applyAtmosModePreset(DEFAULT_SOUND_ALIVE_PROFILE, 'movie');
   const spkDsp = computeAtmosDspParameters(
-    { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'speakers' },
+    { ...movieProfile, atmosOutput: 'speakers' },
     'headphones'
   );
   assert.equal(spkDsp.active, true);
@@ -904,7 +907,7 @@ test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & mis
   assert.equal(spkDsp.highPassHz, 38);
   assert.equal(spkDsp.subWarmthHz, 82);
   assert.equal(spkDsp.crossfeedGain, 0);
-  assert.ok(spkDsp.crosstalkCancelGain > 0.15);
+  assert.ok(spkDsp.crosstalkCancelGain > 0.12);
   assert.ok(spkDsp.virtualBassMix > hpDsp.virtualBassMix * 2);
   assert.equal(spkDsp.levelerActive, true);
   assert.ok(spkDsp.levelerRatio > 2.5);

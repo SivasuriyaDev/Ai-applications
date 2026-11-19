@@ -115,59 +115,60 @@ void SpatialSurroundModule::update(const DspConfig& cfg) noexcept {
     const float effWidth = clampFloat(cfg.stereoWidth * widthMul, 0.0f, 2.0f);
     const float effSideGain = clampFloat(cfg.sideGain, 0.0f, 2.0f) * effWidth;
 
-    // Never attenuate center vocals relative to bass: gentle upfront anchor when Instrument Clarity is active
+    // Keep center vocal honest at unity (never shouted or pushed!)
     const float baseCenter = cfg.spatialEnabled ? clampFloat(cfg.centerImage, 0.5f, 1.5f) : 1.0f;
-    centerGain_.setTarget(baseCenter * (1.0f + instClarity * 0.06f));
-    // Slight clean Side lift when Instrument Clarity is active so stereo instruments open out freely
-    const float claritySideLift = 1.0f + instClarity * 0.18f;
+    centerGain_.setTarget(baseCenter);
+    // Gentle open Side width so stereo instruments breathe effortlessly outside the speaker/earphone
+    const float claritySideLift = 1.0f + instClarity * 0.16f;
     sideGain_.setTarget((1.0f + (effSideGain - 1.0f) * intensity) * claritySideLift);
     decorrMix_.setTarget(clampFloat(cfg.phaseDecorrelation, 0.0f, 1.0f) * decorrScale * intensity);
-    transAmount_.setTarget(instClarity * 0.34f);
+    // Whisper-light micro-transient articulation (0.10 max) — crisp detail with zero harsh clickiness!
+    transAmount_.setTarget(instClarity * 0.10f);
 
     if (isSpeakers_) {
         delaySamples_ = clampFloat(0.00018f * sampleRate_, 1.0f, static_cast<float>(kRingSize - 2));
         crossfeedGain_.setTarget(0.0f);
-        // Applied to stereo Side difference ONLY so center vocals have 0.00 dB comb-filter cancellation!
-        xtalkCancelGain_.setTarget(0.24f * intensity);
+        // Subtle Side-only expansion: 0.00 dB center vocal comb-filtering & effortless open speaker feel
+        xtalkCancelGain_.setTarget(0.16f * intensity);
     } else {
-        delaySamples_ = clampFloat(0.00048f * sampleRate_, 1.0f, static_cast<float>(kRingSize - 2));
-        const float alpha = static_cast<float>(2.0 * kPi * 4600.0 / sampleRate_);
+        delaySamples_ = clampFloat(0.00042f * sampleRate_, 1.0f, static_cast<float>(kRingSize - 2));
+        // Realistic 1850 Hz human head-shadow LPF for fatigue-free long-session earphone listening
+        const float alpha = static_cast<float>(2.0 * kPi * 1850.0 / sampleRate_);
         shadowCoeff_ = clampFloat(alpha / (1.0f + alpha), 0.05f, 0.95f);
-        // Subtle natural crossfeed (0.025..0.08) keeps L/R instruments sharply separated
-        crossfeedGain_.setTarget(intensity > 0.01f ? (0.025f + 0.055f * intensity) : 0.0f);
+        // Natural Meier/Bauer-inspired gentle crossfeed (0.05..0.11) relieves inside-head earphone pressure
+        crossfeedGain_.setTarget(intensity > 0.01f ? (0.05f + 0.06f * intensity) : 0.0f);
         xtalkCancelGain_.setTarget(0.0f);
     }
 
     if (std::fabs(subSep - lastSubSep_) > 0.01f) {
-        // Dedicated Theater LFE Sub-Bus depth (<100 Hz ONLY) + tight surgical 205 Hz separation dip
-        // Higher Q (1.55) keeps 300-500 Hz vocal/instrument warmth full instead of hollowing out the speaker!
-        const float lfeDb = subSep * 2.8f;
+        // Clean detached Theater LFE (<100 Hz) + surgical 205 Hz boxiness dip for effortless free clarity
+        const float lfeDb = subSep * 2.65f;
         const float sepCutDb = -subSep * 1.75f;
         subLfeShelf_.configure(FilterShape::LowShelf, sampleRate_, 78.0, 0.65, lfeDb);
-        sepCutL_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.55, sepCutDb);
-        sepCutR_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.55, sepCutDb);
+        sepCutL_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.45, sepCutDb);
+        sepCutR_.configure(FilterShape::Peaking, sampleRate_, 205.0, 1.45, sepCutDb);
         lastSubSep_ = subSep;
     }
 
     if (std::fabs(instClarity - lastClarity_) > 0.01f) {
-        // Side-channel instrument clarity shelf (>2.6 kHz on Side ONLY): makes guitars/strings/percussion pop!
-        const float sideClarityDb = instClarity * 3.4f;
-        sideClarityShelf_.configure(FilterShape::HighShelf, sampleRate_, 2600.0, 0.70, sideClarityDb);
+        // Silky Side-channel instrument clarity (>3.0 kHz on Side ONLY): crisp strings/cymbals without ear fatigue
+        const float sideClarityDb = instClarity * 2.8f;
+        sideClarityShelf_.configure(FilterShape::HighShelf, sampleRate_, 3000.0, 0.68, sideClarityDb);
         lastClarity_ = instClarity;
     }
 
-    // Open-speaker vocal presence & silky top-end air so voices and instruments project freely outside the speaker
-    const float heightDb = clampFloat(cfg.heightAir, 0.0f, 1.0f) * 3.8f * heightMul * intensity + instClarity * 1.3f;
-    const float dialogDb = clampFloat(cfg.dialogClarity, 0.0f, 1.0f) * 4.2f * dialogMul * intensity + instClarity * 1.5f;
+    // Effortless audiophile air at 9.8 kHz (above sibilance) + silky wide vocal presence (never harsh or pushed!)
+    const float heightDb = clampFloat(cfg.heightAir, 0.0f, 1.0f) * 2.6f * heightMul * intensity;
+    const float dialogDb = clampFloat(cfg.dialogClarity, 0.0f, 1.0f) * 1.9f * dialogMul * intensity;
 
     if (std::fabs(heightDb - lastHeightDb_) > 0.05f) {
-        heightL_.configure(FilterShape::HighShelf, sampleRate_, 7800.0, 0.70, heightDb);
-        heightR_.configure(FilterShape::HighShelf, sampleRate_, 7800.0, 0.70, heightDb);
+        heightL_.configure(FilterShape::HighShelf, sampleRate_, 9800.0, 0.68, heightDb);
+        heightR_.configure(FilterShape::HighShelf, sampleRate_, 9800.0, 0.68, heightDb);
         lastHeightDb_ = heightDb;
     }
     if (std::fabs(dialogDb - lastDialogDb_) > 0.05f) {
-        dialogL_.configure(FilterShape::Peaking, sampleRate_, 2300.0, 0.95, dialogDb);
-        dialogR_.configure(FilterShape::Peaking, sampleRate_, 2300.0, 0.95, dialogDb);
+        dialogL_.configure(FilterShape::Peaking, sampleRate_, 2200.0, 0.80, dialogDb);
+        dialogR_.configure(FilterShape::Peaking, sampleRate_, 2200.0, 0.80, dialogDb);
         lastDialogDb_ = dialogDb;
     }
 }

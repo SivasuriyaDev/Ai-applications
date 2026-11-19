@@ -84,47 +84,55 @@ DspConfig buildSoundProfileConfig(int profileIndex, const DspConfig* baseConfig)
             cfg.compMakeupDb = 0.5f;
             break;
 
-        case 1: // 2. Dynamic / SoundAlive+ (Open Vocal/Instrument Balance + Detached Theater Sub)
-            cfg.eqGainsDb = {2.8f, 2.2f, 0.0f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 3.4f, 3.0f};
+        case 1: // 2. Dynamic / SoundAlive+ (Effortless Free Clarity, Zero Ear-Fatigue, Uncompressed Headroom)
+            cfg.eqGainsDb = {1.4f, 1.0f, -0.4f, -1.4f, -0.2f, 0.2f, 0.6f, 0.4f, 1.2f, 2.0f};
             cfg.bassMode = static_cast<int>(BassMode::Deep);
-            cfg.bassIntensity = 0.36f;
-            cfg.subBassLevel = 0.36f;
-            cfg.bassHarmonics = 0.22f;
-            cfg.spatialMode = static_cast<int>(SpatialMode::Surround);
-            cfg.stereoWidth = 1.32f;
-            cfg.centerImage = 1.08f;
-            cfg.sideGain = 1.24f;
-            cfg.spatialIntensity = 0.68f;
-            cfg.heightAir = 0.64f;
-            cfg.dialogClarity = 0.62f;
-            cfg.theaterSubSeparation = 0.78f;
-            cfg.instrumentClarity = 0.76f;
+            cfg.bassIntensity = 0.24f;
+            cfg.subBassLevel = 0.28f;
+            cfg.bassHarmonics = 0.08f;
+            cfg.bassSaturation = 0.05f;
+            cfg.bassBlend = 0.45f;
+            cfg.spatialMode = static_cast<int>(SpatialMode::Natural);
+            cfg.stereoWidth = 1.18f;
+            cfg.centerImage = 1.00f;
+            cfg.sideGain = 1.12f;
+            cfg.phaseDecorrelation = 0.14f;
+            cfg.spatialIntensity = 0.52f;
+            cfg.heightAir = 0.48f;
+            cfg.dialogClarity = 0.40f;
+            cfg.theaterSubSeparation = 0.72f;
+            cfg.instrumentClarity = 0.62f;
+            // Pure untouched micro-dynamics: no compressor squeezing or makeup push!
+            cfg.compressorEnabled = false;
             cfg.compressorMode = static_cast<int>(CompressorMode::Gentle);
-            cfg.compThresholdDb = -10.5f;
-            cfg.compRatio = 1.65f;
-            cfg.compAttackMs = 24.0f;
-            cfg.compMakeupDb = 1.4f;
+            cfg.compThresholdDb = -8.0f;
+            cfg.compRatio = 1.4f;
+            cfg.compAttackMs = 28.0f;
+            cfg.compMakeupDb = 0.0f;
+            cfg.limiterCeilingDb = -0.6f;
             break;
 
-        case 2: // 3. Bass (Deep Isolated Subwoofer + Clear Upfront Vocals & Instruments)
-            cfg.eqGainsDb = {4.8f, 3.8f, 0.4f, -0.6f, 0.6f, 1.6f, 2.4f, 2.8f, 3.0f, 2.6f};
+        case 2: // 3. Bass (Deep Isolated Subwoofer + Effortless Fatigue-Free Vocals & Instruments)
+            cfg.eqGainsDb = {3.2f, 2.4f, -0.2f, -1.4f, -0.2f, 0.4f, 0.8f, 0.6f, 1.2f, 1.8f};
             cfg.bassMode = static_cast<int>(BassMode::Deep);
-            cfg.bassIntensity = 0.66f;
-            cfg.subBassLevel = 0.64f;
-            cfg.bassFrequencyHz = 62.0f;
-            cfg.bassHarmonics = 0.38f;
-            cfg.bassSaturation = 0.26f;
-            cfg.bassBlend = 0.58f;
-            cfg.centerImage = 1.06f;
-            cfg.spatialIntensity = 0.56f;
-            cfg.heightAir = 0.54f;
-            cfg.dialogClarity = 0.54f;
-            cfg.theaterSubSeparation = 0.90f;
-            cfg.instrumentClarity = 0.74f;
+            cfg.bassIntensity = 0.54f;
+            cfg.subBassLevel = 0.54f;
+            cfg.bassFrequencyHz = 60.0f;
+            cfg.bassHarmonics = 0.18f;
+            cfg.bassSaturation = 0.12f;
+            cfg.bassBlend = 0.52f;
+            cfg.centerImage = 1.00f;
+            cfg.spatialIntensity = 0.48f;
+            cfg.heightAir = 0.44f;
+            cfg.dialogClarity = 0.40f;
+            cfg.theaterSubSeparation = 0.85f;
+            cfg.instrumentClarity = 0.64f;
+            cfg.compressorEnabled = false;
             cfg.compressorMode = static_cast<int>(CompressorMode::Gentle);
-            cfg.compThresholdDb = -11.0f;
-            cfg.compRatio = 1.75f;
-            cfg.compMakeupDb = 1.2f;
+            cfg.compThresholdDb = -8.0f;
+            cfg.compRatio = 1.5f;
+            cfg.compMakeupDb = 0.0f;
+            cfg.limiterCeilingDb = -0.6f;
             break;
 
         case 3: // 4. Warm (Tube Amp Pro inspired warmth + smooth highs)
@@ -255,31 +263,36 @@ DspConfig buildSoundProfileConfig(int profileIndex, const DspConfig* baseConfig)
             cfg.compressorMode = static_cast<int>(CompressorMode::Loudness);
             break;
 
-        case 11: // 12. Headphone (Ultra-Clean Instrument Separation + Detached Theater Sub)
-            cfg.eqGainsDb = {3.0f, 2.4f, -0.4f, -1.2f, -0.2f, 1.0f, 2.0f, 2.8f, 3.2f, 2.6f};
+        case 11: // 12. Headphone (Long-Session Zero-Fatigue Separation + Liquid Theater Sub)
+            cfg.eqGainsDb = {1.6f, 1.2f, -0.4f, -1.4f, -0.2f, 0.2f, 0.5f, 0.2f, 1.0f, 1.8f};
             cfg.outputTarget = static_cast<int>(OutputTarget::Headphones);
             cfg.bassMode = static_cast<int>(BassMode::Studio);
-            cfg.bassIntensity = 0.44f;
-            cfg.subBassLevel = 0.48f;
-            cfg.spatialMode = static_cast<int>(SpatialMode::Immersive);
-            cfg.stereoWidth = 1.32f;
-            cfg.phaseDecorrelation = 0.24f;
-            cfg.spatialIntensity = 0.74f;
-            cfg.heightAir = 0.58f;
-            cfg.dialogClarity = 0.48f;
-            cfg.theaterSubSeparation = 0.82f;
-            cfg.instrumentClarity = 0.84f;
+            cfg.bassIntensity = 0.26f;
+            cfg.subBassLevel = 0.32f;
+            cfg.bassHarmonics = 0.06f;
+            cfg.spatialMode = static_cast<int>(SpatialMode::Natural);
+            cfg.stereoWidth = 1.18f;
+            cfg.centerImage = 1.00f;
+            cfg.phaseDecorrelation = 0.14f;
+            cfg.spatialIntensity = 0.56f;
+            cfg.heightAir = 0.46f;
+            cfg.dialogClarity = 0.36f;
+            cfg.theaterSubSeparation = 0.76f;
+            cfg.instrumentClarity = 0.66f;
+            cfg.compressorEnabled = false;
+            cfg.compMakeupDb = 0.0f;
             break;
 
         case 12: // 13. Balanced
-            cfg.eqGainsDb = {1.2f, 0.9f, 0.4f, 0.0f, 0.2f, 0.6f, 1.0f, 1.2f, 1.5f, 1.0f};
+            cfg.eqGainsDb = {0.8f, 0.5f, 0.0f, -0.6f, 0.0f, 0.2f, 0.4f, 0.4f, 0.8f, 1.2f};
             cfg.bassMode = static_cast<int>(BassMode::Studio);
-            cfg.bassIntensity = 0.30f;
-            cfg.subBassLevel = 0.26f;
+            cfg.bassIntensity = 0.18f;
+            cfg.subBassLevel = 0.18f;
             cfg.spatialMode = static_cast<int>(SpatialMode::Natural);
-            cfg.stereoWidth = 1.15f;
-            cfg.spatialIntensity = 0.48f;
-            cfg.compressorMode = static_cast<int>(CompressorMode::Balanced);
+            cfg.stereoWidth = 1.10f;
+            cfg.spatialIntensity = 0.42f;
+            cfg.compressorEnabled = false;
+            cfg.compMakeupDb = 0.0f;
             break;
 
         case 13: // 14. Night (Low-volume loudness leveling + bass trim + dialogue focus)

@@ -405,10 +405,10 @@ test('Bone-Dry Sub Reverb (185Hz HPF) keeps 55Hz sub-bass tight while blooming 1
   );
 });
 
-test('SoundAlive+ default preset keeps vocals and instruments open and forward while balancing theater sub-bass', () => {
+test('SoundAlive+ default preset delivers effortless free-headroom clarity with zero ear-fatigue pushing', () => {
   const sr = 48000;
   const state = createDefaultDspState();
-  state.limiterEnabled = false;
+  state.adaptiveSoundEnabled = false;
 
   const measureGainDb = (freqHz: number) => {
     const tone = generateTestSignalBuffer('sine', sr, 0.4, freqHz, -16);
@@ -420,27 +420,25 @@ test('SoundAlive+ default preset keeps vocals and instruments open and forward w
       inE += tone.left[i] * tone.left[i];
       outE += proc.left[i] * proc.left[i];
     }
-    return 10 * Math.log10((outE + 1e-12) / (inE + 1e-12));
+    return {
+      db: 10 * Math.log10((outE + 1e-12) / (inE + 1e-12)),
+      grDb: proc.gainReductionDb,
+    };
   };
 
   const g55 = measureGainDb(55);
-  const g500 = measureGainDb(500);
+  const g205 = measureGainDb(205);
   const g1000 = measureGainDb(1000);
   const g2300 = measureGainDb(2300);
-  const g8000 = measureGainDb(8000);
+  const g12000 = measureGainDb(12000);
 
-  assert.ok(g500 > 0.0, `Expected 500Hz vocal body > 0 dB (not hollow), got ${g500.toFixed(2)} dB`);
-  assert.ok(g1000 > 1.5, `Expected 1kHz lead vocal > +1.5 dB, got ${g1000.toFixed(2)} dB`);
-  assert.ok(g2300 > 3.0, `Expected 2.3kHz vocal/instrument presence > +3.0 dB, got ${g2300.toFixed(2)} dB`);
-  assert.ok(g8000 > 3.0, `Expected 8kHz open air/sparkle > +3.0 dB, got ${g8000.toFixed(2)} dB`);
-  assert.ok(
-    g55 > 2.5 && g55 < 10.0,
-    `Expected 55Hz theater sub rich yet balanced (2.5..10.0 dB), got ${g55.toFixed(2)} dB`
-  );
-  assert.ok(
-    g55 - g2300 < 5.0,
-    `Expected sub-bass (${g55.toFixed(2)} dB) not to bury 2.3kHz vocals (${g2300.toFixed(2)} dB)`
-  );
+  assert.equal(state.compressorEnabled, false);
+  assert.ok(g205.db < -1.0 && g205.db > -4.2, `Expected subtractive 205Hz boxiness clearing (-4.2..-1.0 dB), got ${g205.db.toFixed(2)} dB`);
+  assert.ok(g1000.db > -0.5 && g1000.db < 2.0, `Expected honest unpushed 1kHz vocal (-0.5..2.0 dB), got ${g1000.db.toFixed(2)} dB`);
+  assert.ok(g2300.db > 0.3 && g2300.db < 3.5, `Expected silky zero-fatigue 2.3kHz presence (0.3..3.5 dB), got ${g2300.db.toFixed(2)} dB`);
+  assert.ok(g12000.db > 1.0 && g12000.db < 4.5, `Expected silky zero-fatigue 12kHz air (1.0..4.5 dB), got ${g12000.db.toFixed(2)} dB`);
+  assert.ok(g55.db > 1.4 && g55.db < 6.0, `Expected clean detached 55Hz sub (1.4..6.0 dB), got ${g55.db.toFixed(2)} dB`);
+  assert.ok(g1000.grDb < 0.05 && g2300.grDb < 0.05, `Expected 0 dB dynamic squashing on effortless music playback`);
 });
 
 
