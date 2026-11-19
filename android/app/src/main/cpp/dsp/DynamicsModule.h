@@ -24,16 +24,18 @@ private:
 
     float sampleRate_ = 48000.0f;
 
-    // Compressor state
+    // Compressor state (with 125Hz sidechain HPF so deep bass breathes freely without pumping)
     bool compEnabled_ = true;
     bool rmsMode_ = true;
-    float compThresholdDb_ = -16.0f;
-    float compRatio_ = 2.6f;
-    float compKneeDb_ = 6.0f;
+    float compThresholdDb_ = -14.0f;
+    float compRatio_ = 2.1f;
+    float compKneeDb_ = 8.0f;
     float compAttCoeff_ = 0.01f;
     float compRelCoeff_ = 0.001f;
     float compEnvSq_ = 0.0f;
     float compGainEnvDb_ = 0.0f;
+    BiquadFilter scHpfL_{};
+    BiquadFilter scHpfR_{};
     SmoothedParam compMakeupGain_{};
     float lastGainReductionDb_ = 0.0f;
 

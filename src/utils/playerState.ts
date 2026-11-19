@@ -368,7 +368,7 @@ export function computeAtmosDspParameters(
     return {
       active: true,
       resolvedTarget: 'speakers',
-      highPassHz: 58,
+      highPassHz: 38,
       sideWidth: Number((1.0 + surroundNorm * 0.85 + stereoExtra).toFixed(3)),
       crossfeedGain: 0,
       crossfeedDelaySec: 0.00048,
@@ -378,21 +378,21 @@ export function computeAtmosDspParameters(
       heightAirDb: Number((heightNorm * 4.8).toFixed(2)),
       heightUpperAirDb: Number((heightNorm * 3.4).toFixed(2)),
       dialogBoostDb: Number((dialogNorm * 5.6).toFixed(2)),
-      subWarmthHz: 96,
-      subWarmthDb: Number((vBassNorm * 2.8).toFixed(2)),
-      virtualBassMix: Number((vBassNorm * 0.56).toFixed(3)),
-      virtualBassDrive: Number((vBassNorm * 100).toFixed(1)),
+      subWarmthHz: 82,
+      subWarmthDb: Number((vBassNorm * 3.4).toFixed(2)),
+      virtualBassMix: Number((vBassNorm * 0.48).toFixed(3)),
+      virtualBassDrive: Number((vBassNorm * 85).toFixed(1)),
       levelerActive: Boolean(profile.atmosLeveler),
-      levelerThresholdDb: -22,
-      levelerRatio: profile.atmosLeveler ? 3.4 : 1,
-      levelerMakeupGain: profile.atmosLeveler ? 1.18 : 1,
+      levelerThresholdDb: -15,
+      levelerRatio: profile.atmosLeveler ? 2.6 : 1,
+      levelerMakeupGain: profile.atmosLeveler ? 1.12 : 1,
     };
   }
 
   return {
     active: true,
     resolvedTarget: 'headphones',
-    highPassHz: 22,
+    highPassHz: 18,
     sideWidth: Number((1.0 + surroundNorm * 0.62 + stereoExtra).toFixed(3)),
     crossfeedGain: Number((0.08 + surroundNorm * 0.2).toFixed(3)),
     crossfeedDelaySec: 0.00048,
@@ -402,20 +402,20 @@ export function computeAtmosDspParameters(
     heightAirDb: Number((heightNorm * 4.2).toFixed(2)),
     heightUpperAirDb: Number((heightNorm * 3.0).toFixed(2)),
     dialogBoostDb: Number((dialogNorm * 4.8).toFixed(2)),
-    subWarmthHz: 58,
-    subWarmthDb: Number((vBassNorm * 4.0).toFixed(2)),
-    virtualBassMix: Number((vBassNorm * 0.14).toFixed(3)),
-    virtualBassDrive: Number((vBassNorm * 50).toFixed(1)),
+    subWarmthHz: 56,
+    subWarmthDb: Number((vBassNorm * 4.5).toFixed(2)),
+    virtualBassMix: Number((vBassNorm * 0.12).toFixed(3)),
+    virtualBassDrive: Number((vBassNorm * 42).toFixed(1)),
     levelerActive: Boolean(profile.atmosLeveler),
-    levelerThresholdDb: -20,
-    levelerRatio: profile.atmosLeveler ? 2.6 : 1,
-    levelerMakeupGain: profile.atmosLeveler ? 1.1 : 1,
+    levelerThresholdDb: -14,
+    levelerRatio: profile.atmosLeveler ? 1.9 : 1,
+    levelerMakeupGain: profile.atmosLeveler ? 1.08 : 1,
   };
 }
 
 /**
- * Generates an asymmetric nonlinear harmonic exciter curve for Speaker Psychoacoustic Virtual Bass
- * so small drivers reproduce perceived sub-bass fundamentals via 2nd & 3rd upper harmonics (95-220Hz).
+ * Generates a warm DC-balanced 2nd-harmonic exciter curve for Speaker Psychoacoustic Virtual Bass
+ * so small drivers reproduce rich perceived sub-bass without harsh odd-harmonic clipping.
  */
 export function createSpeakerVirtualBassCurve(drivePercent: number, samples = 512): Float32Array {
   const safeSamples = Math.max(64, samples);
@@ -425,20 +425,20 @@ export function createSpeakerVirtualBassCurve(drivePercent: number, samples = 51
     curve.fill(0);
     return curve;
   }
-  const drive = 1.4 + norm * 4.2;
+  const drive = 1.15 + norm * 2.4;
   for (let i = 0; i < safeSamples; i++) {
     const x = (i * 2) / (safeSamples - 1) - 1;
-    // Even (2nd harmonic via x^2) + odd (3rd harmonic via soft tanh compression)
-    const even = 0.28 * (x * x);
-    const odd = Math.tanh(x * drive);
-    curve[i] = clamp(odd + even - 0.14, -1, 1);
+    // Warm DC-centered 2nd harmonic (x^2 - 1/3) + smooth soft-knee fundamental
+    const even = 0.24 * (x * x - 0.3333) * (0.65 + norm * 0.65);
+    const fundamental = Math.tanh(x * drive) / Math.tanh(drive);
+    curve[i] = clamp(fundamental * 0.85 + even, -1, 1);
   }
   return curve;
 }
 
 /**
- * Computes calibrated sub-bass warmth filter gains for headphone listening
- * (58Hz sub-shelf + 46Hz body resonance + 220Hz mud-reduction dip).
+ * Computes calibrated sub-bass warmth filter gains for open, rich headphone bass
+ * (56Hz low-Q sub-shelf + 46Hz body bloom + 220Hz mud-clearing dip).
  */
 export function computeHeadphoneDeepBassCurve(deepBassPercent: number): {
   subShelfDb: number;
@@ -450,9 +450,9 @@ export function computeHeadphoneDeepBassCurve(deepBassPercent: number): {
     return { subShelfDb: 0, subBodyDb: 0, mudCutDb: 0 };
   }
   return {
-    subShelfDb: Number((norm * 6.0).toFixed(2)),
-    subBodyDb: Number((norm * 2.8).toFixed(2)),
-    mudCutDb: Number((-norm * 1.4).toFixed(2)),
+    subShelfDb: Number((norm * 6.5).toFixed(2)),
+    subBodyDb: Number((norm * 3.0).toFixed(2)),
+    mudCutDb: Number((-norm * 1.8).toFixed(2)),
   };
 }
 
@@ -1240,4 +1240,123 @@ export function resolveTrackDisplayMeta(
     hasDistinctFileName,
   };
 }
+
+export type VideoLoadStage = 'direct-cors' | 'proxy' | 'direct-nocors';
+
+export interface VideoPlaybackDiagnostic {
+  title: string;
+  reason: string;
+  suggestion: string;
+  canRetryDirect: boolean;
+}
+
+function isExternalHttpUrl(url?: string): boolean {
+  return Boolean(url && /^https?:\/\//i.test(url.trim()));
+}
+
+/**
+ * Picks the safest initial <video> load strategy:
+ * - Local blob:, data:, or same-origin /api/* streams need NO crossOrigin attribute
+ * - External http(s):// URLs start with direct-cors (for Web Audio DSP), then auto-fallback to /api/proxy-stream -> direct-nocors
+ */
+export function resolveInitialVideoLoadStage(sourceUrl?: string): VideoLoadStage {
+  if (!sourceUrl) return 'direct-nocors';
+  const trimmed = sourceUrl.trim();
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:') || trimmed.startsWith('/')) {
+    return 'direct-nocors';
+  }
+  if (isExternalHttpUrl(trimmed)) {
+    return 'direct-cors';
+  }
+  return 'direct-nocors';
+}
+
+/**
+ * Computes the next automatic recovery stage when a <video> fails to load.
+ */
+export function resolveNextVideoFallbackStage(
+  current: VideoLoadStage,
+  sourceUrl?: string
+): VideoLoadStage | null {
+  if (!isExternalHttpUrl(sourceUrl)) {
+    return null;
+  }
+  if (current === 'direct-cors') return 'proxy';
+  if (current === 'proxy') return 'direct-nocors';
+  return null;
+}
+
+/**
+ * Diagnoses why a video failed to play (or rendered audio-only black screen) and returns actionable advice.
+ */
+export function diagnoseVideoPlaybackError(params: {
+  mediaErrorCode?: number;
+  filename?: string;
+  sourceUrl?: string;
+  videoWidth?: number;
+  hasLoadedData?: boolean;
+}): VideoPlaybackDiagnostic {
+  const combined = `${params.filename ?? ''} ${params.sourceUrl ?? ''}`.toLowerCase();
+  const isHevcOrMkv =
+    /\.(mkv|avi|flv|wmv|ts|m2ts|vob|rmvb)(?:[\s?&#]|$)/i.test(combined) ||
+    /(hevc|h\.?265|x265|10bit|hi10p|ac3|eac3|dts)/i.test(combined);
+  const isExternal = isExternalHttpUrl(params.sourceUrl);
+
+  if (params.hasLoadedData && (params.videoWidth ?? 0) === 0) {
+    return {
+      title: 'Video Track Unsupported in Browser (Audio-Only)',
+      reason: isHevcOrMkv
+        ? 'This file uses a video codec (such as HEVC/H.265 10-bit or MKV/AVI stream) that this browser cannot decode visually.'
+        : 'The audio track decoded, but the browser could not render the embedded video codec.',
+      suggestion:
+        'Open this file in the MX Studio Android APK (which uses Hardware + FFmpeg Software decoding for HEVC/MKV/5.1), or convert to MP4 (H.264/AAC).',
+      canRetryDirect: isExternal,
+    };
+  }
+
+  if (params.mediaErrorCode === 4) {
+    return {
+      title: isHevcOrMkv ? 'Unsupported Codec / Container in Browser' : 'Media Format Not Supported',
+      reason: isHevcOrMkv
+        ? 'Browsers cannot natively play MKV, AVI, HEVC/H.265 10-bit, or AC3/DTS surround tracks.'
+        : isExternal
+        ? 'The remote server blocked cross-origin access or returned a non-playable stream.'
+        : 'This file container or codec is not natively supported by the browser video engine.',
+      suggestion: isExternal
+        ? 'Try Direct Playback mode or verify the link points directly to an MP4/WebM stream.'
+        : 'Use the MX Studio Android APK with FFmpeg SW Decoder for full MKV/HEVC/AC3/DTS support.',
+      canRetryDirect: isExternal,
+    };
+  }
+
+  if (params.mediaErrorCode === 3) {
+    return {
+      title: 'Video Decode Error',
+      reason: 'The browser decoder encountered an unsupported profile (e.g., 10-bit H.264/HEVC) or corrupted video frames.',
+      suggestion: 'Play this video in the Android APK with SW (FFmpeg) decoder enabled, or re-encode to 8-bit H.264 MP4.',
+      canRetryDirect: isExternal,
+    };
+  }
+
+  if (params.mediaErrorCode === 2) {
+    return {
+      title: 'Network Stream Interrupted',
+      reason: 'The video stream timed out, expired, or lost connection while buffering.',
+      suggestion: 'Check your connection and tap Retry or Direct Mode to reconnect.',
+      canRetryDirect: isExternal,
+    };
+  }
+
+  return {
+    title: 'Unable to Play Video',
+    reason: isExternal
+      ? 'The remote video stream could not be loaded or is missing CORS/range headers.'
+      : 'The selected video file could not be decoded by the browser.',
+    suggestion: isExternal
+      ? 'Try Direct Mode or re-import the video link.'
+      : 'Use MP4/WebM in the browser, or play any MKV/HEVC/AVI file in the MX Studio Android APK.',
+    canRetryDirect: isExternal,
+  };
+}
+
 

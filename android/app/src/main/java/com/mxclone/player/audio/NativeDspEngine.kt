@@ -51,7 +51,7 @@ class NativeDspEngine {
         val h = nativeHandle
         if (h == 0L) return
 
-        val scalars = FloatArray(61)
+        val scalars = FloatArray(64)
         scalars[0] = if (state.globalBypass) 1f else 0f
         scalars[1] = state.profileId.toFloat()
         scalars[2] = state.masterInputGainDb
@@ -120,7 +120,8 @@ class NativeDspEngine {
         scalars[57] = state.limiterCeilingDb
         scalars[58] = state.limiterReleaseMs
         scalars[59] = if (state.limiterSoftClip) 1f else 0f
-        scalars[60] = 0f
+        scalars[60] = if (state.adaptiveEnabled) 1f else 0f
+        scalars[61] = state.adaptiveStrength.coerceIn(0f, 1f)
 
         val freqs = FloatArray(DspConstants.NUM_EQ_BANDS) { i ->
             state.eqFreqsHz.getOrElse(i) { DspConstants.DEFAULT_EQ_FREQS[i] }

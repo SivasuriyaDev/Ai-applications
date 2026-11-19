@@ -66,6 +66,10 @@ data class DspEngineState(
     val volumeBoostPercent: Int = 100, // 0..200%
     val moduleOrder: List<Int> = DspConstants.MODULE_IDS,
 
+    // Per-Song Adaptive Frequency-Aware Sound Enhancement
+    val adaptiveEnabled: Boolean = true,
+    val adaptiveStrength: Float = 0.72f,
+
     // Module 1: 10-band Graphic/Parametric EQ
     val eqEnabled: Boolean = true,
     val eqFreqsHz: List<Float> = DspConstants.DEFAULT_EQ_FREQS.toList(),
@@ -130,12 +134,12 @@ data class DspEngineState(
     val compressorEnabled: Boolean = true,
     val compressorMode: Int = 1, // Balanced
     val compressorRmsDetection: Boolean = true,
-    val compThresholdDb: Float = -16f,
-    val compRatio: Float = 2.6f,
-    val compAttackMs: Float = 12f,
-    val compReleaseMs: Float = 180f,
-    val compKneeDb: Float = 6f,
-    val compMakeupDb: Float = 1.2f,
+    val compThresholdDb: Float = -14f,
+    val compRatio: Float = 2.1f,
+    val compAttackMs: Float = 18f,
+    val compReleaseMs: Float = 190f,
+    val compKneeDb: Float = 8f,
+    val compMakeupDb: Float = 1.0f,
 
     // Module 8: Limiter & Protection
     val limiterEnabled: Boolean = true,
@@ -169,7 +173,7 @@ data class DspEngineState(
                 spatialEnabled = true, spatialMode = 2, stereoWidth = 1.26f, spatialIntensity = 0.58f,
                 heightAir = 0.42f, dialogClarity = 0.30f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 1, compThresholdDb = -16f, compRatio = 2.4f, compMakeupDb = 1.2f
+                compressorEnabled = true, compressorMode = 1, compThresholdDb = -14f, compRatio = 2.1f, compAttackMs = 18f, compMakeupDb = 1.0f
             )
             2 -> base.copy( // Pop
                 eqEnabled = true,
@@ -233,7 +237,7 @@ data class DspEngineState(
                 tubeEnabled = false,
                 spatialEnabled = true, spatialMode = 0, stereoWidth = 1.10f,
                 reverbEnabled = false,
-                compressorEnabled = true, compressorMode = 2, compThresholdDb = -18f, compRatio = 3.0f, compMakeupDb = 1.4f
+                compressorEnabled = true, compressorMode = 2, compThresholdDb = -14.5f, compRatio = 2.2f, compAttackMs = 20f, compMakeupDb = 1.0f
             )
             10 -> base.copy( // Clear Vocal
                 eqEnabled = true,

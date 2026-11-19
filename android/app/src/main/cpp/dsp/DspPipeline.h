@@ -1,5 +1,6 @@
 #pragma once
 
+#include "AdaptiveSpectralModule.h"
 #include "AudioAnalyzerModule.h"
 #include "BassEnhancerModule.h"
 #include "BiquadEqModule.h"
@@ -49,6 +50,7 @@ public:
 
     float sampleRate() const noexcept { return sampleRate_; }
     int numChannels() const noexcept { return numChannels_; }
+    std::array<float, 4> adaptiveDeltasDb() const noexcept { return adaptive_.currentDeltasDb(); }
 
 private:
     void applyLatestConfigIfChanged() noexcept;
@@ -71,6 +73,7 @@ private:
     SmoothedParam inputGain_{};
     SmoothedParam outputGain_{};
 
+    AdaptiveSpectralModule adaptive_;
     BiquadEqModule eq_;
     BassEnhancerModule bass_;
     TubeAmpModule tube_;

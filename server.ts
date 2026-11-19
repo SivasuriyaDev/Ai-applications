@@ -958,9 +958,31 @@ async function startServer() {
 
       const upstream = await fetchWithRefererFallback(rawUrl, rawReferer, extraHeaders);
       res.status(upstream.status);
-      for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges']) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+      let upstreamType = upstream.headers.get('content-type') || '';
+      if (!upstreamType || /application\/octet-stream/i.test(upstreamType)) {
+        const lowerPath = rawUrl.split('?')[0].toLowerCase();
+        if (lowerPath.endsWith('.mp4') || lowerPath.endsWith('.m4v')) upstreamType = 'video/mp4';
+        else if (lowerPath.endsWith('.webm')) upstreamType = 'video/webm';
+        else if (lowerPath.endsWith('.mov')) upstreamType = 'video/quicktime';
+        else if (lowerPath.endsWith('.mkv')) upstreamType = 'video/x-matroska';
+        else if (lowerPath.endsWith('.m3u8')) upstreamType = 'application/vnd.apple.mpegurl';
+        else if (lowerPath.endsWith('.mp3')) upstreamType = 'audio/mpeg';
+        else if (lowerPath.endsWith('.flac')) upstreamType = 'audio/flac';
+        else if (lowerPath.endsWith('.m4a')) upstreamType = 'audio/mp4';
+        else if (lowerPath.endsWith('.ogg') || lowerPath.endsWith('.opus')) upstreamType = 'audio/ogg';
+        else if (lowerPath.endsWith('.wav')) upstreamType = 'audio/wav';
+      }
+      if (upstreamType) res.setHeader('content-type', upstreamType);
+
+      for (const h of ['content-length', 'content-range', 'accept-ranges']) {
         const v = upstream.headers.get(h);
         if (v) res.setHeader(h, v);
+      }
+      if (!upstream.headers.get('accept-ranges')) {
+        res.setHeader('accept-ranges', 'bytes');
       }
 
       if (!upstream.body) {

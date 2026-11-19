@@ -7,6 +7,8 @@ void DynamicsModule::prepare(float sampleRate) noexcept {
     sampleRate_ = std::max(8000.0f, sampleRate);
     compMakeupGain_.configure(sampleRate_, 12.0f);
     lookaheadSamples_ = clampFloat(0.002f * sampleRate_, 8.0f, static_cast<float>(kMaxLookaheadSamples - 2));
+    scHpfL_.configure(FilterShape::HighPass, sampleRate_, 125.0, 0.7071, 0.0);
+    scHpfR_.configure(FilterShape::HighPass, sampleRate_, 125.0, 0.7071, 0.0);
     reset();
 }
 
@@ -14,6 +16,8 @@ void DynamicsModule::reset() noexcept {
     compEnvSq_ = 0.0f;
     compGainEnvDb_ = 0.0f;
     lastGainReductionDb_ = 0.0f;
+    scHpfL_.reset();
+    scHpfR_.reset();
     limGain_ = 1.0f;
     lookL_.fill(0.0f);
     lookR_.fill(0.0f);
@@ -36,18 +40,19 @@ void DynamicsModule::update(const DspConfig& cfg) noexcept {
 
         switch (static_cast<CompressorMode>(cfg.compressorMode)) {
             case CompressorMode::Gentle:
-                ratio = std::min(ratio, 2.2f);
+                ratio = std::min(ratio, 2.0f);
                 kneeDb = std::max(kneeDb, 8.0f);
                 break;
             case CompressorMode::Balanced:
+                attackMs = std::max(16.0f, attackMs);
                 break;
             case CompressorMode::Punchy:
-                attackMs = std::max(14.0f, attackMs);
+                attackMs = std::max(22.0f, attackMs);
                 releaseMs = std::min(140.0f, releaseMs);
                 break;
             case CompressorMode::Loudness:
-                thresh = std::min(thresh, -20.0f);
-                ratio = std::max(ratio, 3.2f);
+                thresh = std::min(thresh, -19.0f);
+                ratio = std::max(ratio, 3.0f);
                 break;
             case CompressorMode::NightListening:
                 thresh = std::min(thresh, -24.0f);
@@ -88,14 +93,18 @@ void DynamicsModule::processCompressor(float* left, float* right, int numFrames,
         const float r = (numChannels == 2 && right != nullptr) ? right[i] : l;
         const float makeup = compMakeupGain_.next();
 
+        // 125 Hz high-pass sidechain detector lets deep sub-bass breathe freely without choking the mix
+        const float scL = scHpfL_.process(l);
+        const float scR = (numChannels == 2 && right != nullptr) ? scHpfR_.process(r) : scL;
+
         float levelDb = -120.0f;
         if (rmsMode_) {
-            const float instSq = 0.5f * (l * l + r * r);
+            const float instSq = 0.5f * (scL * scL + scR * scR);
             const float rmsCoeff = (instSq > compEnvSq_) ? compAttCoeff_ : compRelCoeff_;
             compEnvSq_ = flushDenormal(compEnvSq_ + rmsCoeff * (instSq - compEnvSq_));
             levelDb = 10.0f * std::log10(std::max(1.0e-12f, compEnvSq_));
         } else {
-            const float peak = std::max(std::fabs(l), std::fabs(r));
+            const float peak = std::max(std::fabs(scL), std::fabs(scR));
             levelDb = linearToDb(peak);
         }
 
@@ -137,7 +146,8 @@ void DynamicsModule::processLimiter(float* left, float* right, int numFrames, in
         return;
     }
 
-    const float softThresh = limCeilingLin_ * 0.85f;
+    // Keep soft-clip onset high (0.91) so dynamic bass transients stay open and un-squashed
+    const float softThresh = limCeilingLin_ * 0.91f;
     const float softRange = std::max(0.01f, limCeilingLin_ - softThresh);
 
     for (int i = 0; i < numFrames; ++i) {

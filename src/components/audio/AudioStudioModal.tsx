@@ -426,6 +426,68 @@ export function AudioStudioModal({
             </div>
           </div>
 
+          {/* Per-Song Adaptive Frequency Contour Control */}
+          <div className="flex flex-col gap-2.5 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-white">
+                  Per-Song Adaptive Frequency EQ
+                </span>
+                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                  {dspState.adaptiveSoundEnabled ? 'Auto-Adapting' : 'Static'}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Analyzes each song&apos;s real-time Sub, 250Hz Mud, Vocal &amp; Air balance so bass stays free and vocals stay clear per track.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
+              <div className="w-36">
+                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                  <label htmlFor="dsp-adaptive-strength">Strength</label>
+                  <span className="font-mono text-emerald-300 tabular-nums">
+                    {Math.round(dspState.adaptiveSoundStrength)}%
+                  </span>
+                </div>
+                <input
+                  id="dsp-adaptive-strength"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={2}
+                  disabled={!dspState.adaptiveSoundEnabled}
+                  value={dspState.adaptiveSoundStrength}
+                  onChange={(e) =>
+                    onChangeDspState((prev) => ({
+                      ...prev,
+                      adaptiveSoundStrength: Number(e.target.value),
+                    }))
+                  }
+                  className="mt-1 w-full accent-emerald-400 disabled:opacity-40"
+                />
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dspState.adaptiveSoundEnabled}
+                aria-label="Toggle Per-Song Adaptive Frequency EQ"
+                onClick={() =>
+                  onChangeDspState((prev) => ({
+                    ...prev,
+                    adaptiveSoundEnabled: !prev.adaptiveSoundEnabled,
+                  }))
+                }
+                className={`inline-flex h-8 items-center rounded-lg border px-3 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  dspState.adaptiveSoundEnabled
+                    ? 'border-emerald-400/50 bg-emerald-400 text-slate-950'
+                    : 'border-white/15 bg-white/[0.06] text-slate-300 hover:text-white'
+                }`}
+              >
+                {dspState.adaptiveSoundEnabled ? 'ADAPTIVE ON' : 'OFF'}
+              </button>
+            </div>
+          </div>
+
           {/* 10-Module Horizontal Tab Navigation */}
           <div
             role="tablist"

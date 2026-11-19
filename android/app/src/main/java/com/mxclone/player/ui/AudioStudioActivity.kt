@@ -244,6 +244,14 @@ class AudioStudioActivity : AppCompatActivity() {
         }
         binding.llPanelContent.addView(grid)
 
+        addSectionTitle("Per-Song Adaptive Frequency Engine")
+        addModuleToggle("Adaptive Song-Frequency EQ (Auto Bass / Mud / Vocal / Air)", state.adaptiveEnabled) { on ->
+            commitState(state.copy(adaptiveEnabled = on))
+        }
+        addPercentSlider("Adaptive Strength", state.adaptiveStrength) { v ->
+            commitState(state.copy(adaptiveStrength = v))
+        }
+
         addSectionTitle("Output Target & Master Gain")
         addChipRow(
             labels = listOf("Auto Route", "Headphones", "Speakers"),

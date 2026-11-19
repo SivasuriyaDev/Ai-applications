@@ -42,6 +42,7 @@ import {
   deleteFolderGroup,
   deleteMediaItems,
   deletePlaylist,
+  diagnoseVideoPlaybackError,
   enqueueNextItem,
   evaluateAbRepeat,
   filterMusicLibraryItems,
@@ -56,6 +57,8 @@ import {
   resolveAdjacentQueueItemId,
   resolveAtmosTarget,
   resolveInitialResumeSec,
+  resolveInitialVideoLoadStage,
+  resolveNextVideoFallbackStage,
   resolveTrackDisplayMeta,
   selectLastResumeItem,
   setVaultStateForItems,
@@ -877,45 +880,87 @@ test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & mis
   assert.equal(offDsp.crossfeedGain, 0);
   assert.equal(offDsp.crosstalkCancelGain, 0);
 
-  // Headphones DSP: binaural HRTF crossfeed active, dipole crosstalk off, 22Hz HPF, 58Hz sub warmth
+  // Headphones DSP: binaural HRTF crossfeed active, dipole crosstalk off, 18Hz HPF, 56Hz sub warmth
   const hpDsp = computeAtmosDspParameters(
     { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'headphones' },
     'speakers'
   );
   assert.equal(hpDsp.active, true);
   assert.equal(hpDsp.resolvedTarget, 'headphones');
-  assert.equal(hpDsp.highPassHz, 22);
-  assert.equal(hpDsp.subWarmthHz, 58);
+  assert.equal(hpDsp.highPassHz, 18);
+  assert.equal(hpDsp.subWarmthHz, 56);
   assert.ok(hpDsp.crossfeedGain > 0.15);
   assert.equal(hpDsp.crosstalkCancelGain, 0);
   assert.ok(hpDsp.heightAirDb > 0);
   assert.ok(hpDsp.dialogBoostDb > 0);
 
-  // Speakers DSP: excursion protection 58Hz HPF, dipole crosstalk cancellation, strong missing-fundamental virtual bass
+  // Speakers DSP: open 38Hz HPF, dipole crosstalk cancellation, warm missing-fundamental virtual bass
   const spkDsp = computeAtmosDspParameters(
     { ...DEFAULT_SOUND_ALIVE_PROFILE, atmosOutput: 'speakers' },
     'headphones'
   );
   assert.equal(spkDsp.active, true);
   assert.equal(spkDsp.resolvedTarget, 'speakers');
-  assert.equal(spkDsp.highPassHz, 58);
-  assert.equal(spkDsp.subWarmthHz, 96);
+  assert.equal(spkDsp.highPassHz, 38);
+  assert.equal(spkDsp.subWarmthHz, 82);
   assert.equal(spkDsp.crossfeedGain, 0);
   assert.ok(spkDsp.crosstalkCancelGain > 0.15);
   assert.ok(spkDsp.virtualBassMix > hpDsp.virtualBassMix * 2);
   assert.equal(spkDsp.levelerActive, true);
   assert.ok(spkDsp.levelerRatio > 2.5);
 
-  // Virtual bass nonlinear harmonic curve generates asymmetric overtones within [-1, 1]
+  // Virtual bass nonlinear harmonic curve generates warm 2nd harmonics within [-1, 1]
   const zeroVb = createSpeakerVirtualBassCurve(0, 129);
   assert.ok(zeroVb.every((v) => v === 0));
   const activeVb = createSpeakerVirtualBassCurve(75, 129);
   assert.ok(activeVb.every((v) => v >= -1 && v <= 1));
-  // Even-harmonic bias shifts midpoint slightly away from 0 so 2nd harmonic is synthesized
   assert.ok(Math.abs(activeVb[96]) > Math.abs(activeVb[32]) * 0.5);
 });
 
+test('Video playback stage recovery omits crossOrigin for local blobs and cascades external URLs through proxy -> direct', () => {
+  assert.equal(resolveInitialVideoLoadStage('blob:https://app.local/1234'), 'direct-nocors');
+  assert.equal(resolveInitialVideoLoadStage('/api/proxy-stream?url=abc'), 'direct-nocors');
+  assert.equal(resolveInitialVideoLoadStage('https://cdn.example.com/movie.mp4'), 'direct-cors');
 
+  assert.equal(
+    resolveNextVideoFallbackStage('direct-cors', 'https://cdn.example.com/movie.mp4'),
+    'proxy'
+  );
+  assert.equal(
+    resolveNextVideoFallbackStage('proxy', 'https://cdn.example.com/movie.mp4'),
+    'direct-nocors'
+  );
+  assert.equal(
+    resolveNextVideoFallbackStage('direct-nocors', 'https://cdn.example.com/movie.mp4'),
+    null
+  );
+  assert.equal(resolveNextVideoFallbackStage('direct-nocors', 'blob:https://app.local/1234'), null);
+});
 
+test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only black screens, and network errors clearly', () => {
+  const audioOnly = diagnoseVideoPlaybackError({
+    filename: 'movie_4k_HEVC_10bit.mkv',
+    sourceUrl: 'blob:https://app.local/vid',
+    videoWidth: 0,
+    hasLoadedData: true,
+  });
+  assert.match(audioOnly.title, /Audio-Only/i);
+  assert.match(audioOnly.reason, /HEVC|H\.265|MKV/i);
+  assert.match(audioOnly.suggestion, /Android APK/i);
 
+  const unsupported = diagnoseVideoPlaybackError({
+    mediaErrorCode: 4,
+    filename: 'cinema_clip.mkv',
+    sourceUrl: 'blob:https://app.local/clip',
+  });
+  assert.match(unsupported.title, /Unsupported Codec/i);
+  assert.equal(unsupported.canRetryDirect, false);
 
+  const networkErr = diagnoseVideoPlaybackError({
+    mediaErrorCode: 2,
+    filename: 'stream.mp4',
+    sourceUrl: 'https://cdn.example.com/stream.mp4',
+  });
+  assert.match(networkErr.title, /Network/i);
+  assert.equal(networkErr.canRetryDirect, true);
+});

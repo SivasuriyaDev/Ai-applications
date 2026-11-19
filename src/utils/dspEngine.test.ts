@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  analyzeByteFftToFourBands,
+  analyzeLinearSpectrumToFourBands,
   analyzeStereoBuffers,
   applyBassModePreset,
   applyCompressorModePreset,
@@ -11,6 +13,7 @@ import {
   BASS_MODE_DEFAULTS,
   compareReferenceVsDsp,
   COMPRESSOR_MODE_DEFAULTS,
+  computeAdaptiveSpectralAdjustments,
   computeDspFrequencyResponseCurve,
   computeRbjBiquadCoeffs,
   createBassHarmonicCurve,
@@ -181,3 +184,91 @@ test('Pipeline reorder and SoundAlive bi-directional sync preserve state invaria
   assert.deepEqual(roundTrip.eqGains, DEFAULT_SOUND_ALIVE_PROFILE.eqGains);
   assert.equal(roundTrip.smartLimiter, true);
 });
+
+test('Per-song adaptive spectral analyzer adapts bass, mud, vocal, and air uniquely per track', () => {
+  const sr = 48000;
+  // Thin / bright song (strong 2.5kHz & 8kHz, weak 65Hz bass)
+  const thinLen = 4096;
+  const thinMono = new Float32Array(thinLen);
+  const heavyMono = new Float32Array(thinLen);
+  for (let i = 0; i < thinLen; i++) {
+    const t = i / sr;
+    thinMono[i] =
+      0.04 * Math.sin(2 * Math.PI * 65 * t) +
+      0.32 * Math.sin(2 * Math.PI * 2400 * t) +
+      0.24 * Math.sin(2 * Math.PI * 9000 * t);
+    heavyMono[i] =
+      0.48 * Math.sin(2 * Math.PI * 65 * t) +
+      0.08 * Math.sin(2 * Math.PI * 2400 * t) +
+      0.05 * Math.sin(2 * Math.PI * 9000 * t);
+  }
+  const thinBands = analyzeLinearSpectrumToFourBands(radix2FftMagnitude(thinMono, 4096), sr);
+  const heavyBands = analyzeLinearSpectrumToFourBands(radix2FftMagnitude(heavyMono, 4096), sr);
+
+  const thinAdj = computeAdaptiveSpectralAdjustments(thinBands, 80);
+  const heavyAdj = computeAdaptiveSpectralAdjustments(heavyBands, 80);
+
+  assert.ok(thinAdj.bassDb > 1.5, `Expected thin song to boost bass, got ${thinAdj.bassDb}`);
+  assert.ok(heavyAdj.bassDb < 0, `Expected bass-heavy song to tame bass, got ${heavyAdj.bassDb}`);
+  assert.ok(heavyAdj.vocalDb > thinAdj.vocalDb, 'Expected bass-heavy song to lift vocals more than thin song');
+
+  // Byte FFT silence guard stays neutral at 0 dB
+  const silentBytes = new Uint8Array(512);
+  const silentBands = analyzeByteFftToFourBands(silentBytes, sr);
+  const silentAdj = computeAdaptiveSpectralAdjustments(silentBands, 100);
+  assert.equal(silentAdj.bassDb, 0);
+  assert.equal(silentAdj.mudDb, 0);
+});
+
+test('Free Bass Dynamics (125Hz sidechain HPF) lets 55Hz sub-bass breathe while compressing 1kHz', () => {
+  const sr = 48000;
+  let state = applyDspProfile(createDefaultDspState(), 'normal');
+  state.compressorEnabled = true;
+  state.compThresholdDb = -16;
+  state.compRatio = 4.0;
+  state.compAttackMs = 5;
+  state.compReleaseMs = 80;
+  state.compMakeupDb = 0;
+  state.limiterEnabled = false;
+
+  const subTone = generateTestSignalBuffer('sine', sr, 0.35, 55, -6);
+  const midTone = generateTestSignalBuffer('sine', sr, 0.35, 1000, -6);
+
+  const subProc = processStereoBlockOffline(subTone.left, subTone.right, sr, state);
+  const midProc = processStereoBlockOffline(midTone.left, midTone.right, sr, state);
+
+  assert.ok(subProc.gainReductionDb < 0.8, `Expected 55Hz sub-bass GR near 0dB, got ${subProc.gainReductionDb}dB`);
+  assert.ok(midProc.gainReductionDb > 3.5, `Expected 1kHz GR > 3.5dB, got ${midProc.gainReductionDb}dB`);
+});
+
+test('Spatial surround 110Hz elliptical mono-sub crossover keeps 60Hz sub-bass 100% phase-coherent', () => {
+  const sr = 48000;
+  let state = applyDspProfile(createDefaultDspState(), 'normal');
+  state.spatialEnabled = true;
+  state.spatialWidth = 100;
+  state.spatialCrossfeed = 0;
+  state.spatialBlend = 100;
+  state.limiterEnabled = false;
+
+  const len = Math.round(sr * 0.4);
+  const left = new Float32Array(len);
+  const right = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    // Deliberately panned 60Hz sub-bass (stronger in L than R)
+    left[i] = 0.5 * Math.sin(2 * Math.PI * 60 * t);
+    right[i] = 0.2 * Math.sin(2 * Math.PI * 60 * t);
+  }
+  const proc = processStereoBlockOffline(left, right, sr, state);
+  const steadyStart = Math.round(sr * 0.12);
+  const analysis = analyzeStereoBuffers(
+    proc.left.subarray(steadyStart),
+    proc.right.subarray(steadyStart),
+    sr
+  );
+  assert.ok(
+    analysis.stereoCorrelation > 0.98,
+    `Expected 60Hz sub-bass to remain mono-coherent (>0.98), got ${analysis.stereoCorrelation}`
+  );
+});
+

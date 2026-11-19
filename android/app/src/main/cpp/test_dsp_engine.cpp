@@ -36,6 +36,7 @@ int main() {
         DspPipeline pipe;
         pipe.prepare(kSr, 2);
         DspConfig cfg = buildSoundProfileConfig(0); // Natural
+        cfg.adaptiveEnabled = false;
         cfg.bassEnabled = false;
         cfg.spatialEnabled = false;
         cfg.compressorEnabled = false;
@@ -200,6 +201,134 @@ int main() {
         const auto snap = pipe.getAnalysisSnapshot();
         assert(snap.lufsMomentary > -65.0f && snap.lufsMomentary <= 0.0f);
         std::cout << "[PASS] Module 9 & Pipeline: 14 Samsung-inspired profiles, PCM16, Sweep/Pink, LUFS=" << snap.lufsMomentary << "\n";
+    }
+
+    // 7. Test Per-Song Adaptive Spectral Engine: thin bright track vs heavy sub-bass track get DIFFERENT curves
+    {
+        DspPipeline pipeThin;
+        pipeThin.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(0);
+        cfg.adaptiveEnabled = true;
+        cfg.adaptiveStrength = 1.0f;
+        cfg.eqEnabled = false;
+        cfg.bassEnabled = false;
+        cfg.spatialEnabled = false;
+        cfg.compressorEnabled = false;
+        pipeThin.setConfig(cfg);
+
+        // Feed a thin vocal/treble track (2.4 kHz + 8 kHz, zero bass) for ~2.5s
+        std::vector<float> buf(kFrames * 2, 0.0f);
+        for (int blk = 0; blk < 30; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                const float s = 0.22f * std::sin(2.0f * static_cast<float>(kPi) * 2400.0f * t)
+                              + 0.14f * std::sin(2.0f * static_cast<float>(kPi) * 8000.0f * t);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            pipeThin.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        const auto thinDeltas = pipeThin.adaptiveDeltasDb();
+
+        // Feed a heavy sub-bass track (65 Hz dominant) into a fresh pipeline
+        DspPipeline pipeBass;
+        pipeBass.prepare(kSr, 2);
+        pipeBass.setConfig(cfg);
+        for (int blk = 0; blk < 30; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                const float s = 0.35f * std::sin(2.0f * static_cast<float>(kPi) * 65.0f * t)
+                              + 0.04f * std::sin(2.0f * static_cast<float>(kPi) * 2400.0f * t);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            pipeBass.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        const auto bassDeltas = pipeBass.adaptiveDeltasDb();
+
+        assert(thinDeltas[0] > 1.5f);      // Thin track gets strong bass lift
+        assert(bassDeltas[0] < -0.5f);     // Already bass-heavy track eases bass instead of muddying
+        assert(bassDeltas[2] > thinDeltas[2]); // Bass-heavy track lifts vocal clarity more than bright track
+        std::cout << "[PASS] Module 10: Adaptive Per-Song Frequency EQ (thin bass=" << thinDeltas[0]
+                  << " dB vs heavy bass=" << bassDeltas[0] << " dB)\n";
+    }
+
+    // 8. Test Free Rich Bass: 125 Hz sidechain HPF lets 55 Hz bass breathe while still compressing 1 kHz mid
+    {
+        DspPipeline pipeSub;
+        pipeSub.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(0);
+        cfg.adaptiveEnabled = false;
+        cfg.eqEnabled = false;
+        cfg.bassEnabled = false;
+        cfg.spatialEnabled = false;
+        cfg.compressorEnabled = true;
+        cfg.compThresholdDb = -18.0f;
+        cfg.compRatio = 4.0f;
+        cfg.compAttackMs = 5.0f;
+        cfg.compMakeupDb = 0.0f;
+        cfg.limiterEnabled = false;
+        pipeSub.setConfig(cfg);
+
+        std::vector<float> buf(kFrames * 2, 0.0f);
+        for (int blk = 0; blk < 6; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                const float s = 0.40f * std::sin(2.0f * static_cast<float>(kPi) * 55.0f * t);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            pipeSub.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        const float subGr = pipeSub.getAnalysisSnapshot().compressorGainReductionDb;
+
+        DspPipeline pipeMid;
+        pipeMid.prepare(kSr, 2);
+        pipeMid.setConfig(cfg);
+        for (int blk = 0; blk < 6; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                const float s = 0.40f * std::sin(2.0f * static_cast<float>(kPi) * 1000.0f * t);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            pipeMid.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        const float midGr = pipeMid.getAnalysisSnapshot().compressorGainReductionDb;
+
+        assert(midGr > subGr + 3.0f); // Compressor clamps 1kHz much more than 55Hz sub-bass!
+        std::cout << "[PASS] Free Bass Dynamics: 55Hz GR=" << subGr << " dB vs 1kHz GR=" << midGr << " dB\n";
+    }
+
+    // 9. Test 110 Hz Mono-Bass Crossover in Spatial Surround: 60 Hz stays mono-coherent (zero bass cancellation)
+    {
+        DspPipeline pipe;
+        pipe.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(4); // Wide Surround
+        cfg.adaptiveEnabled = false;
+        cfg.eqEnabled = false;
+        cfg.bassEnabled = false;
+        cfg.reverbEnabled = false;
+        cfg.compressorEnabled = false;
+        cfg.spatialEnabled = true;
+        cfg.stereoWidth = 1.85f;
+        cfg.phaseDecorrelation = 0.70f;
+        cfg.spatialIntensity = 1.0f;
+        pipe.setConfig(cfg);
+
+        std::vector<float> buf(kFrames * 2, 0.0f);
+        for (int blk = 0; blk < 4; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                const float s = 0.30f * std::sin(2.0f * static_cast<float>(kPi) * 60.0f * t);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            pipe.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        const auto snap = pipe.getAnalysisSnapshot();
+        assert(snap.stereoCorrelation > 0.96f); // Sub-bass stays tightly mono-coherent!
+        std::cout << "[PASS] Elliptical Mono-Sub Spatial Crossover: 60Hz stereo correlation=" << snap.stereoCorrelation << "\n";
     }
 
     std::cout << "ALL C++17 DSP ENGINE TESTS PASSED!\n";

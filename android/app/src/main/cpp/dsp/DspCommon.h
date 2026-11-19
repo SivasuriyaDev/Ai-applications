@@ -371,18 +371,22 @@ struct DspConfig {
     bool compressorEnabled = true;
     int compressorMode = static_cast<int>(CompressorMode::Balanced);
     bool compressorRmsDetection = true;
-    float compThresholdDb = -16.0f; // -48..0
-    float compRatio = 2.6f;         // 1..12
-    float compAttackMs = 12.0f;     // 0.5..100
+    float compThresholdDb = -14.0f; // -48..0
+    float compRatio = 2.1f;         // 1..12
+    float compAttackMs = 18.0f;     // 0.5..100 (preserves kick & bass transients)
     float compReleaseMs = 180.0f;   // 20..1000
-    float compKneeDb = 6.0f;        // 0..18
-    float compMakeupDb = 1.5f;      // 0..18
+    float compKneeDb = 8.0f;        // 0..18
+    float compMakeupDb = 1.0f;      // 0..18
 
     // Module 8: Limiter & Protection
     bool limiterEnabled = true;
     float limiterCeilingDb = -0.3f; // -6..0
     float limiterReleaseMs = 95.0f; // 10..500
     bool limiterSoftClip = true;
+
+    // Module 0: Per-Song Adaptive Frequency Enhancement
+    bool adaptiveEnabled = true;
+    float adaptiveStrength = 0.72f; // 0..1
 };
 
 struct AnalysisSnapshot {

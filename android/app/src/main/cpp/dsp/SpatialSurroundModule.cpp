@@ -13,6 +13,8 @@ void SpatialSurroundModule::prepare(float sampleRate) noexcept {
 
     decorrAp1_.configure(FilterShape::AllPass, sampleRate_, 420.0, 0.7071, 0.0);
     decorrAp2_.configure(FilterShape::AllPass, sampleRate_, 1850.0, 0.7071, 0.0);
+    bassLpL_.configure(FilterShape::LowPass, sampleRate_, 110.0, 0.7071, 0.0);
+    bassLpR_.configure(FilterShape::LowPass, sampleRate_, 110.0, 0.7071, 0.0);
     lastHeightDb_ = -99.0f;
     lastDialogDb_ = -99.0f;
     reset();
@@ -26,6 +28,8 @@ void SpatialSurroundModule::reset() noexcept {
     shadowR_ = 0.0f;
     decorrAp1_.reset();
     decorrAp2_.reset();
+    bassLpL_.reset();
+    bassLpR_.reset();
     heightL_.reset();
     heightR_.reset();
     dialogL_.reset();
@@ -120,19 +124,26 @@ void SpatialSurroundModule::process(float* left, float* right, int numFrames, in
         const float inL = left[i];
         const float inR = right[i];
 
-        // Mid/Side decomposition with controlled phase decorrelation on Side only (mono sum stays phase-intact!)
-        const float mid = 0.5f * (inL + inR) * cGain;
-        const float rawSide = 0.5f * (inL - inR);
+        // Elliptical crossover: keep sub-bass (<110Hz) solid & mono-coherent so stereo widening NEVER cancels bass!
+        const float lowL = bassLpL_.process(inL);
+        const float lowR = bassLpR_.process(inR);
+        const float lowMono = 0.5f * (lowL + lowR);
+        const float hiL = inL - lowL;
+        const float hiR = inR - lowR;
+
+        // Mid/Side decomposition with controlled phase decorrelation on highs/mids only (>110Hz)
+        const float mid = 0.5f * (hiL + hiR) * cGain;
+        const float rawSide = 0.5f * (hiL - hiR);
         const float apSide = decorrAp2_.process(decorrAp1_.process(rawSide));
         const float side = ((1.0f - dMix) * rawSide + dMix * apSide) * sGain;
 
         const float norm = 1.0f / std::max(1.0f, 1.0f + std::max(0.0f, sGain - 1.0f) * 0.25f);
-        float outL = (mid + side) * norm;
-        float outR = (mid - side) * norm;
+        float outHiL = (mid + side) * norm;
+        float outHiR = (mid - side) * norm;
 
-        // Ring buffer for acoustic ITD crossfeed (headphones) / crosstalk cancellation (speakers)
-        delayL_[ringIdx_] = inL;
-        delayR_[ringIdx_] = inR;
+        // Ring buffer for acoustic ITD crossfeed (headphones) / crosstalk cancellation (speakers) on >110Hz
+        delayL_[ringIdx_] = hiL;
+        delayR_[ringIdx_] = hiR;
         const int readIdx = (ringIdx_ - delaySamples_) & kRingMask;
         const float delL = delayL_[readIdx];
         const float delR = delayR_[readIdx];
@@ -141,12 +152,16 @@ void SpatialSurroundModule::process(float* left, float* right, int numFrames, in
         if (cFeed > 0.0001f) {
             shadowL_ = flushDenormal(shadowL_ + shadowCoeff_ * (delL - shadowL_));
             shadowR_ = flushDenormal(shadowR_ + shadowCoeff_ * (delR - shadowR_));
-            outL += shadowR_ * cFeed;
-            outR += shadowL_ * cFeed;
+            outHiL += shadowR_ * cFeed;
+            outHiR += shadowL_ * cFeed;
         } else if (xTalk > 0.0001f) {
-            outL -= delR * xTalk;
-            outR -= delL * xTalk;
+            outHiL -= delR * xTalk;
+            outHiR -= delL * xTalk;
         }
+
+        // Recombine phase-coherent mono sub-bass + wide spatial upper stage
+        const float outL = lowMono + outHiL;
+        const float outR = lowMono + outHiR;
 
         left[i] = flushDenormal(dialogL_.process(heightL_.process(outL)));
         right[i] = flushDenormal(dialogR_.process(heightR_.process(outR)));

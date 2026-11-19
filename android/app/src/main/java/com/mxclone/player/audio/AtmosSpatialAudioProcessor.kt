@@ -174,7 +174,9 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
     private var pendingConfig = AtmosConfig()
     private var appliedConfig: AtmosConfig? = null
     private var configuredRate = 48000f
-    private var configuredChannels = 2
+    private var configuredInputChannels = 2
+    private var configuredOutputChannels = 2
+    private var configuredInputEncoding = C.ENCODING_PCM_16BIT
 
     // Per-channel biquads
     private val hpfL = Biquad()
@@ -231,18 +233,29 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
     override fun onConfigure(
         inputAudioFormat: AudioProcessor.AudioFormat
     ): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT ||
-            (inputAudioFormat.channelCount != 1 && inputAudioFormat.channelCount != 2)
-        ) {
-            throw AudioProcessor.UnhandledAudioFormatException(inputAudioFormat)
+        val encoding = inputAudioFormat.encoding
+        val inChannels = inputAudioFormat.channelCount
+        val supportedEncoding = encoding == C.ENCODING_PCM_16BIT ||
+            encoding == C.ENCODING_PCM_FLOAT ||
+            encoding == C.ENCODING_PCM_24BIT ||
+            encoding == C.ENCODING_PCM_32BIT
+        if (!supportedEncoding || inChannels < 1 || inChannels > 8) {
+            // Gracefully bypass instead of crashing ExoPlayer on exotic bitstreams
+            return AudioProcessor.AudioFormat.NOT_SET
         }
         configuredRate = max(8000f, inputAudioFormat.sampleRate.toFloat())
-        configuredChannels = inputAudioFormat.channelCount
+        configuredInputChannels = inChannels
+        configuredOutputChannels = if (inChannels == 1) 1 else 2
+        configuredInputEncoding = encoding
         if (nativeEngine.isAvailable()) {
-            nativeEngine.prepare(configuredRate, configuredChannels)
+            nativeEngine.prepare(configuredRate, configuredOutputChannels)
         }
         recomputeCoefficients(pendingConfig, configuredRate)
-        return inputAudioFormat
+        return AudioProcessor.AudioFormat(
+            inputAudioFormat.sampleRate,
+            configuredOutputChannels,
+            C.ENCODING_PCM_16BIT
+        )
     }
 
     override fun onFlush() {
@@ -307,11 +320,11 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         levelerEnabled = cfg.levelerEnabled
 
         if (isSpeakers) {
-            hpfL.setHighPass(sr, 58f)
-            hpfR.setHighPass(sr, 58f)
-            val subDb = vBassNorm * 2.8f
-            subShelfL.setLowShelf(sr, 96f, subDb)
-            subShelfR.setLowShelf(sr, 96f, subDb)
+            hpfL.setHighPass(sr, 38f)
+            hpfR.setHighPass(sr, 38f)
+            val subDb = vBassNorm * 3.4f
+            subShelfL.setLowShelf(sr, 82f, subDb)
+            subShelfR.setLowShelf(sr, 82f, subDb)
             sideWidth = 1f + surroundNorm * 0.85f
             normScale = 1f / max(1f, 1f + (sideWidth - 1f) * 0.25f)
             crossfeedGain = 0f
@@ -353,6 +366,100 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         }
     }
 
+    private fun bytesPerSample(encoding: Int): Int = when (encoding) {
+        C.ENCODING_PCM_16BIT -> 2
+        C.ENCODING_PCM_24BIT -> 3
+        C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4
+        else -> 2
+    }
+
+    private fun readSampleFloat(buf: ByteBuffer, encoding: Int): Float = when (encoding) {
+        C.ENCODING_PCM_16BIT -> buf.getShort() / 32768f
+        C.ENCODING_PCM_FLOAT -> buf.getFloat().coerceIn(-1.5f, 1.5f)
+        C.ENCODING_PCM_24BIT -> {
+            val b0 = buf.get().toInt() and 0xFF
+            val b1 = buf.get().toInt() and 0xFF
+            val b2 = buf.get().toInt() // signed MSB in little-endian PCM24
+            val v = (b2 shl 16) or (b1 shl 8) or b0
+            v / 8388608f
+        }
+        C.ENCODING_PCM_32BIT -> buf.getInt() / 2147483648f
+        else -> buf.getShort() / 32768f
+    }
+
+    private fun downmixFrameToStereo(buf: ByteBuffer, inChannels: Int, encoding: Int, outPair: FloatArray) {
+        when (inChannels) {
+            1 -> {
+                val m = readSampleFloat(buf, encoding)
+                outPair[0] = m
+                outPair[1] = m
+            }
+            2 -> {
+                outPair[0] = readSampleFloat(buf, encoding)
+                outPair[1] = readSampleFloat(buf, encoding)
+            }
+            3 -> { // FL, FR, FC
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val fc = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * fc) * 0.72f
+                outPair[1] = (fr + 0.7071f * fc) * 0.72f
+            }
+            4 -> { // FL, FR, BL, BR
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val bl = readSampleFloat(buf, encoding)
+                val br = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * bl) * 0.72f
+                outPair[1] = (fr + 0.7071f * br) * 0.72f
+            }
+            5 -> { // FL, FR, FC, BL, BR
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val fc = readSampleFloat(buf, encoding)
+                val bl = readSampleFloat(buf, encoding)
+                val br = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * fc + 0.7071f * bl) * 0.58f
+                outPair[1] = (fr + 0.7071f * fc + 0.7071f * br) * 0.58f
+            }
+            6 -> { // 5.1: FL, FR, FC, LFE, BL/SL, BR/SR (ITU-R BS.775)
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val fc = readSampleFloat(buf, encoding)
+                val lfe = readSampleFloat(buf, encoding)
+                val sl = readSampleFloat(buf, encoding)
+                val sr = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * fc + 0.7071f * sl + 0.50f * lfe) * 0.54f
+                outPair[1] = (fr + 0.7071f * fc + 0.7071f * sr + 0.50f * lfe) * 0.54f
+            }
+            7 -> { // 6.1: FL, FR, FC, LFE, BC, SL, SR
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val fc = readSampleFloat(buf, encoding)
+                val lfe = readSampleFloat(buf, encoding)
+                val bc = readSampleFloat(buf, encoding)
+                val sl = readSampleFloat(buf, encoding)
+                val sr = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * fc + 0.60f * sl + 0.45f * bc + 0.45f * lfe) * 0.50f
+                outPair[1] = (fr + 0.7071f * fc + 0.60f * sr + 0.45f * bc + 0.45f * lfe) * 0.50f
+            }
+            else -> { // 7.1: FL, FR, FC, LFE, BL, BR, SL, SR
+                val fl = readSampleFloat(buf, encoding)
+                val fr = readSampleFloat(buf, encoding)
+                val fc = readSampleFloat(buf, encoding)
+                val lfe = readSampleFloat(buf, encoding)
+                val bl = readSampleFloat(buf, encoding)
+                val br = readSampleFloat(buf, encoding)
+                val sl = readSampleFloat(buf, encoding)
+                val sr = readSampleFloat(buf, encoding)
+                outPair[0] = (fl + 0.7071f * fc + 0.60f * sl + 0.50f * bl + 0.45f * lfe) * 0.48f
+                outPair[1] = (fr + 0.7071f * fc + 0.60f * sr + 0.50f * br + 0.45f * lfe) * 0.48f
+            }
+        }
+    }
+
+    private val frameScratch = FloatArray(2)
+
     override fun queueInput(inputBuffer: ByteBuffer) {
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
@@ -362,27 +469,61 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
             recomputeCoefficients(latest, configuredRate)
         }
 
-        val outBuffer = replaceOutputBuffer(remaining)
-        val channels = configuredChannels
+        val inChannels = configuredInputChannels
+        val outChannels = configuredOutputChannels
+        val encoding = configuredInputEncoding
+        val inFrameBytes = inChannels * bytesPerSample(encoding)
+        val numFrames = remaining / inFrameBytes
+        if (numFrames <= 0) return
+
+        val outBytes = numFrames * outChannels * 2
+        val outBuffer = replaceOutputBuffer(outBytes)
+
+        val directPcm16Passthrough = (encoding == C.ENCODING_PCM_16BIT && inChannels == outChannels)
 
         // Fast zero-copy direct-buffer path into C++17 NDK real-time DSP pipeline
         if (nativeEngine.isAvailable()) {
-            outBuffer.put(inputBuffer)
+            if (directPcm16Passthrough) {
+                outBuffer.put(inputBuffer)
+            } else {
+                for (f in 0 until numFrames) {
+                    downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)
+                    if (outChannels == 1) {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    } else {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                        outBuffer.putShort((frameScratch[1].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    }
+                }
+            }
             outBuffer.flip()
-            nativeEngine.processPcm16Direct(outBuffer, 0, remaining, channels)
+            nativeEngine.processPcm16Direct(outBuffer, 0, outBytes, outChannels)
             return
         }
 
         if (!latest.isActive() && !smartLimiterEnabled) {
-            outBuffer.put(inputBuffer)
+            if (directPcm16Passthrough) {
+                outBuffer.put(inputBuffer)
+            } else {
+                for (f in 0 until numFrames) {
+                    downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)
+                    if (outChannels == 1) {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    } else {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                        outBuffer.putShort((frameScratch[1].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    }
+                }
+            }
             outBuffer.flip()
             return
         }
 
-        if (channels == 2) {
-            while (inputBuffer.remaining() >= 4) {
-                val rawL = inputBuffer.getShort() / 32768f
-                val rawR = inputBuffer.getShort() / 32768f
+        if (outChannels == 2) {
+            for (f in 0 until numFrames) {
+                downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)
+                val rawL = frameScratch[0]
+                val rawR = frameScratch[1]
 
                 val cleanL = hpfL.process(rawL)
                 val cleanR = hpfR.process(rawR)
@@ -449,8 +590,8 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
             }
         } else {
             // Mono stream processing
-            while (inputBuffer.remaining() >= 2) {
-                val raw = inputBuffer.getShort() / 32768f
+            for (f in 0 until numFrames) {
+                val raw = readSampleFloat(inputBuffer, encoding)
                 val clean = hpfL.process(raw)
                 val vbSignal = if (vbMix > 0.001f) {
                     val subMono = vbLp.process(clean)
@@ -486,9 +627,9 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
 
     private fun softLimit(sample: Float): Float {
         val absVal = abs(sample)
-        if (absVal <= 0.78f) return sample
+        if (absVal <= 0.88f) return sample
         val sign = if (sample >= 0f) 1f else -1f
-        val excess = absVal - 0.78f
-        return sign * (0.78f + 0.20f * fastTanh(excess * 4.5f))
+        val excess = absVal - 0.88f
+        return sign * (0.88f + 0.11f * fastTanh(excess * 5.0f))
     }
 }

@@ -420,6 +420,8 @@ object AppPreferences {
                 masterOutputGainDb = o.optDouble("masterOutputGainDb", defaults.masterOutputGainDb.toDouble()).toFloat(),
                 volumeBoostPercent = o.optInt("volumeBoostPercent", defaults.volumeBoostPercent).coerceIn(0, 200),
                 moduleOrder = intList("moduleOrder", defaults.moduleOrder),
+                adaptiveEnabled = o.optBoolean("adaptiveEnabled", defaults.adaptiveEnabled),
+                adaptiveStrength = o.optDouble("adaptiveStrength", defaults.adaptiveStrength.toDouble()).toFloat().coerceIn(0f, 1f),
                 eqEnabled = o.optBoolean("eqEnabled", defaults.eqEnabled),
                 eqFreqsHz = floatList("eqFreqsHz", defaults.eqFreqsHz),
                 eqGainsDb = floatList("eqGainsDb", defaults.eqGainsDb),
@@ -494,6 +496,8 @@ object AppPreferences {
         o.put("masterOutputGainDb", s.masterOutputGainDb.toDouble())
         o.put("volumeBoostPercent", s.volumeBoostPercent)
         o.put("moduleOrder", JSONArray(s.moduleOrder))
+        o.put("adaptiveEnabled", s.adaptiveEnabled)
+        o.put("adaptiveStrength", s.adaptiveStrength.toDouble())
         o.put("eqEnabled", s.eqEnabled)
         o.put("eqFreqsHz", JSONArray(s.eqFreqsHz.map { it.toDouble() }))
         o.put("eqGainsDb", JSONArray(s.eqGainsDb.map { it.toDouble() }))

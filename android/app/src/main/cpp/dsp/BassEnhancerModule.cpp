@@ -10,14 +10,15 @@ void BassEnhancerModule::prepare(float sampleRate) noexcept {
     outGain_.configure(sampleRate_, 15.0f);
 
     fastAtt_ = 1.0f - std::exp(-1.0f / (0.002f * sampleRate_));
-    fastRel_ = 1.0f - std::exp(-1.0f / (0.025f * sampleRate_));
-    slowAtt_ = 1.0f - std::exp(-1.0f / (0.030f * sampleRate_));
-    slowRel_ = 1.0f - std::exp(-1.0f / (0.140f * sampleRate_));
+    fastRel_ = 1.0f - std::exp(-1.0f / (0.030f * sampleRate_));
+    slowAtt_ = 1.0f - std::exp(-1.0f / (0.035f * sampleRate_));
+    slowRel_ = 1.0f - std::exp(-1.0f / (0.160f * sampleRate_));
 
     lastIntensity_ = -1.0f;
     lastSubBass_ = -1.0f;
     lastFreq_ = -1.0f;
     lastMode_ = -1;
+    lastIsSpeakers_ = -1;
     reset();
 }
 
@@ -32,6 +33,7 @@ void BassEnhancerModule::reset() noexcept {
     mudTrimR_.reset();
     harmLp_.reset();
     harmBp_.reset();
+    harmDcState_ = 0.0f;
     envFast_ = 0.0f;
     envSlow_ = 0.0f;
 }
@@ -45,69 +47,79 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
     const float freq = clampFloat(cfg.bassFrequencyHz, 35.0f, 145.0f);
     const int mode = cfg.bassMode;
 
+    // Free, open, rich bass voicing: wide low-Q sub bloom + clean mud dip + gentle rumble HPF
     float shelfScale = 1.0f;
-    float punchScale = 0.7f;
-    float hpfHz = 24.0f;
-    float mudCutScale = 0.28f;
-    float qPunch = 1.1f;
+    float punchScale = 0.58f;
+    float hpfHz = 18.0f;
+    float mudCutScale = 0.55f;
+    float qPunch = 0.82f;
 
     switch (static_cast<BassMode>(mode)) {
         case BassMode::Natural:
-            shelfScale = 0.90f; punchScale = 0.65f; hpfHz = 24.0f; mudCutScale = 0.25f; qPunch = 1.0f;
+            shelfScale = 1.00f; punchScale = 0.55f; hpfHz = 18.0f; mudCutScale = 0.50f; qPunch = 0.78f;
             break;
         case BassMode::Deep:
-            shelfScale = 1.25f; punchScale = 0.55f; hpfHz = 20.0f; mudCutScale = 0.35f; qPunch = 0.9f;
+            shelfScale = 1.32f; punchScale = 0.45f; hpfHz = 18.0f; mudCutScale = 0.65f; qPunch = 0.72f;
             break;
         case BassMode::Punch:
-            shelfScale = 0.85f; punchScale = 1.35f; hpfHz = 32.0f; mudCutScale = 0.40f; qPunch = 1.4f;
+            shelfScale = 0.92f; punchScale = 1.15f; hpfHz = 24.0f; mudCutScale = 0.72f; qPunch = 1.05f;
             break;
         case BassMode::Warm:
-            shelfScale = 1.05f; punchScale = 0.95f; hpfHz = 26.0f; mudCutScale = 0.15f; qPunch = 0.85f;
+            shelfScale = 1.12f; punchScale = 0.78f; hpfHz = 20.0f; mudCutScale = 0.35f; qPunch = 0.72f;
             break;
         case BassMode::Studio:
-            shelfScale = 0.75f; punchScale = 0.70f; hpfHz = 28.0f; mudCutScale = 0.32f; qPunch = 1.15f;
+            shelfScale = 0.85f; punchScale = 0.58f; hpfHz = 20.0f; mudCutScale = 0.55f; qPunch = 0.88f;
             break;
     }
 
-    if (cfg.outputTarget == static_cast<int>(OutputTarget::Speakers) ||
-        (cfg.outputTarget == static_cast<int>(OutputTarget::Auto) &&
-         cfg.detectedOutput == static_cast<int>(OutputTarget::Speakers))) {
-        hpfHz = std::max(hpfHz, 45.0f);
+    const int isSpeakers =
+        (cfg.outputTarget == static_cast<int>(OutputTarget::Speakers) ||
+         (cfg.outputTarget == static_cast<int>(OutputTarget::Auto) &&
+          cfg.detectedOutput == static_cast<int>(OutputTarget::Speakers))) ? 1 : 0;
+
+    if (isSpeakers) {
+        // Gentle 38 Hz excursion guard (instead of choking 58 Hz cut) so speakers still feel full
+        hpfHz = std::max(hpfHz, 38.0f);
     }
 
     if (std::fabs(intensity - lastIntensity_) > 0.004f ||
         std::fabs(subLevel - lastSubBass_) > 0.004f ||
         std::fabs(freq - lastFreq_) > 0.4f ||
-        mode != lastMode_) {
+        mode != lastMode_ ||
+        isSpeakers != lastIsSpeakers_) {
 
-        const float subDb = std::min(7.5f, (subLevel * 5.2f + intensity * 2.2f) * shelfScale);
-        const float punchDb = std::min(6.5f, intensity * 4.2f * punchScale);
-        const float mudDb = -std::min(3.5f, (intensity + subLevel) * 1.4f * mudCutScale);
+        // Deep, smooth sub-bloom shelf + controlled body warmth + proactive 240 Hz mud clearing
+        const float subDb = std::min(7.8f, (subLevel * 5.6f + intensity * 2.4f) * shelfScale);
+        const float punchDb = std::min(4.8f, intensity * 3.4f * punchScale);
+        const float mudDb = -std::min(3.4f, (intensity * 1.1f + subLevel * 1.25f) * mudCutScale);
 
         protectHpfL_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
         protectHpfR_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
 
-        subShelfL_.configure(FilterShape::LowShelf, sampleRate_, std::max(32.0f, freq * 0.78f), 0.72, subDb);
-        subShelfR_.configure(FilterShape::LowShelf, sampleRate_, std::max(32.0f, freq * 0.78f), 0.72, subDb);
+        // Wide Q=0.60 low shelf sounds liquid, spacious, and un-boomy
+        subShelfL_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.82f), 0.60, subDb);
+        subShelfR_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.82f), 0.60, subDb);
 
-        punchPeakL_.configure(FilterShape::Peaking, sampleRate_, freq * 1.35f, qPunch, punchDb);
-        punchPeakR_.configure(FilterShape::Peaking, sampleRate_, freq * 1.35f, qPunch, punchDb);
+        punchPeakL_.configure(FilterShape::Peaking, sampleRate_, freq * 1.22f, qPunch, punchDb);
+        punchPeakR_.configure(FilterShape::Peaking, sampleRate_, freq * 1.22f, qPunch, punchDb);
 
-        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 230.0, 1.35, mudDb);
-        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 230.0, 1.35, mudDb);
+        // Clear 240 Hz boxiness/mud so sub-bass blooms freely without congestion
+        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 240.0, 1.15, mudDb);
+        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 240.0, 1.15, mudDb);
 
-        harmLp_.configure(FilterShape::LowPass, sampleRate_, std::min(140.0f, freq * 1.5f), 0.78, 0.0);
-        harmBp_.configure(FilterShape::BandPass, sampleRate_, std::min(280.0f, freq * 2.2f), 0.90, 0.0);
+        harmLp_.configure(FilterShape::LowPass, sampleRate_, std::min(125.0f, freq * 1.45f), 0.75, 0.0);
+        harmBp_.configure(FilterShape::BandPass, sampleRate_, std::min(220.0f, freq * 2.0f), 0.82, 0.0);
 
         lastIntensity_ = intensity;
         lastSubBass_ = subLevel;
         lastFreq_ = freq;
         lastMode_ = mode;
+        lastIsSpeakers_ = isSpeakers;
     }
 
     const float harmAmount = clampFloat(cfg.bassHarmonics, 0.0f, 1.0f) * clampFloat(cfg.bassBlend, 0.0f, 1.0f);
-    harmBlend_.setTarget(harmAmount * 0.42f);
-    satDrive_.setTarget(1.0f + clampFloat(cfg.bassSaturation, 0.0f, 1.0f) * 3.8f);
+    harmBlend_.setTarget(harmAmount * (isSpeakers ? 0.44f : 0.28f));
+    satDrive_.setTarget(1.0f + clampFloat(cfg.bassSaturation, 0.0f, 1.0f) * 2.4f);
     outGain_.setTarget(dbToLinear(clampFloat(cfg.bassOutputGainDb, -6.0f, 6.0f)));
 }
 
@@ -122,23 +134,25 @@ void BassEnhancerModule::process(float* left, float* right, int numFrames, int n
         const float inL = left[i];
         const float inR = (numChannels == 2 && right != nullptr) ? right[i] : inL;
 
-        // Excursion & DC protection
+        // Gentle sub-sonic DC & excursion guard
         const float cleanL = protectHpfL_.process(inL);
         const float cleanR = (numChannels == 2 && right != nullptr) ? protectHpfR_.process(inR) : cleanL;
 
-        // Psychoacoustic missing-fundamental harmonic bass path (low-frequency asymmetric saturation)
+        // Warm 2nd-harmonic (octave-above) psychoacoustic enrichment — NO harsh odd fuzz!
         const float monoLow = harmLp_.process(0.5f * (cleanL + cleanR));
         const float absLow = std::fabs(monoLow);
         envFast_ += (absLow > envFast_ ? fastAtt_ : fastRel_) * (absLow - envFast_);
         envSlow_ += (absLow > envSlow_ ? slowAtt_ : slowRel_) * (absLow - envSlow_);
-        const float transientBoost = 1.0f + clampFloat((envFast_ - envSlow_) * 2.5f, 0.0f, 0.75f);
+        const float transientBoost = 1.0f + clampFloat((envFast_ - envSlow_) * 1.8f, 0.0f, 0.55f);
 
-        // Even + odd harmonics clamped for controlled low-frequency saturation
-        const float driven = monoLow * drive * transientBoost;
-        const float satHarm = fastTanh(driven) + 0.22f * driven * std::fabs(driven);
-        const float harmonicLayer = harmBp_.process(clampFloat(satHarm, -1.0f, 1.0f)) * hBlend;
+        const float driven = clampFloat(monoLow * drive * transientBoost, -1.25f, 1.25f);
+        // True even-order (2nd harmonic) via x^2 with slow DC subtraction + soft warmth
+        const float rawEven = driven * driven;
+        harmDcState_ = flushDenormal(harmDcState_ + 0.0025f * (rawEven - harmDcState_));
+        const float warm2nd = (rawEven - harmDcState_) * 0.95f + 0.35f * fastTanh(driven);
+        const float harmonicLayer = harmBp_.process(clampFloat(warm2nd, -0.95f, 0.95f)) * hBlend;
 
-        // Contour shaping
+        // Open low-Q sub bloom + punch + 240Hz mud clearing + warm harmonic body
         float outL = mudTrimL_.process(punchPeakL_.process(subShelfL_.process(cleanL))) + harmonicLayer;
         outL = flushDenormal(outL * gain);
         left[i] = outL;

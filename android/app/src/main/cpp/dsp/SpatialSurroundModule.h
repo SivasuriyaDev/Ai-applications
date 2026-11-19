@@ -33,6 +33,10 @@ private:
     BiquadFilter decorrAp1_{};
     BiquadFilter decorrAp2_{};
 
+    // Elliptical 110Hz sub-bass crossover: preserves solid, phase-aligned mono sub-bass
+    BiquadFilter bassLpL_{};
+    BiquadFilter bassLpR_{};
+
     // Pinna height air & dialogue clarity filters
     BiquadFilter heightL_{};
     BiquadFilter heightR_{};

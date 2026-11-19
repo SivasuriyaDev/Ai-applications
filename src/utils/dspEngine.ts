@@ -67,6 +67,10 @@ export interface DspEngineState {
   profileId: string;
   outputTarget: 'auto' | 'headphones' | 'speakers';
 
+  // Module 0: Real-Time Per-Song Adaptive Frequency Enhancement
+  adaptiveSoundEnabled: boolean;
+  adaptiveSoundStrength: number; // 0..100
+
   // Module 1: 10-Band Parametric/Graphic EQ
   eqEnabled: boolean;
   eqGains: TenBandTuple;
@@ -262,11 +266,11 @@ export const COMPRESSOR_MODE_DEFAULTS: Record<
   CompressorMode,
   { label: string; thresholdDb: number; ratio: number; attackMs: number; releaseMs: number; kneeDb: number; makeupDb: number }
 > = {
-  gentle: { label: 'Gentle Glue', thresholdDb: -16, ratio: 2.0, attackMs: 18, releaseMs: 180, kneeDb: 10, makeupDb: 1.0 },
-  vocal: { label: 'Vocal Leveler', thresholdDb: -22, ratio: 3.5, attackMs: 8, releaseMs: 140, kneeDb: 8, makeupDb: 2.5 },
-  master: { label: 'Master Punch', thresholdDb: -14, ratio: 2.8, attackMs: 24, releaseMs: 120, kneeDb: 6, makeupDb: 2.0 },
-  broadcast: { label: 'Broadcast LUFS', thresholdDb: -24, ratio: 4.5, attackMs: 5, releaseMs: 160, kneeDb: 8, makeupDb: 3.5 },
-  night: { label: 'Night Quiet', thresholdDb: -28, ratio: 5.5, attackMs: 4, releaseMs: 220, kneeDb: 12, makeupDb: 4.0 },
+  gentle: { label: 'Gentle Glue', thresholdDb: -14, ratio: 1.9, attackMs: 22, releaseMs: 180, kneeDb: 10, makeupDb: 1.0 },
+  vocal: { label: 'Vocal Leveler', thresholdDb: -20, ratio: 3.0, attackMs: 12, releaseMs: 145, kneeDb: 8, makeupDb: 2.0 },
+  master: { label: 'Master Punch', thresholdDb: -13, ratio: 2.3, attackMs: 26, releaseMs: 130, kneeDb: 7, makeupDb: 1.6 },
+  broadcast: { label: 'Broadcast LUFS', thresholdDb: -22, ratio: 4.0, attackMs: 8, releaseMs: 165, kneeDb: 8, makeupDb: 3.0 },
+  night: { label: 'Night Quiet', thresholdDb: -26, ratio: 5.0, attackMs: 6, releaseMs: 220, kneeDb: 12, makeupDb: 3.5 },
 };
 
 export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
@@ -615,6 +619,9 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
   profileId: 'soundalive',
   outputTarget: 'auto',
 
+  adaptiveSoundEnabled: true,
+  adaptiveSoundStrength: 72,
+
   eqEnabled: true,
   eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
   eqQ: [0.85, 1.1, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 0.85],
@@ -677,9 +684,9 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
 
   compressorEnabled: true,
   compressorMode: 'gentle',
-  compThresholdDb: -16,
-  compRatio: 2.0,
-  compAttackMs: 18,
+  compThresholdDb: -14,
+  compRatio: 1.9,
+  compAttackMs: 22,
   compReleaseMs: 180,
   compKneeDb: 10,
   compMakeupDb: 1.0,
@@ -787,6 +794,7 @@ export function applyDspProfile(state: DspEngineState, profileId: string): DspEn
   let next: DspEngineState = {
     ...state,
     profileId: preset.id,
+    adaptiveSoundEnabled: preset.id === 'normal' ? false : state.adaptiveSoundEnabled,
     eqEnabled: true,
     eqGains: [...preset.eqGains] as TenBandTuple,
   };
@@ -1317,6 +1325,135 @@ export function radix2FftMagnitude(input: Float32Array, fftSize = 1024): Float32
   return mag;
 }
 
+export interface AdaptiveSpectralBands {
+  bassDb: number;
+  mudDb: number;
+  vocalDb: number;
+  airDb: number;
+  totalDb: number;
+}
+
+export interface AdaptiveSpectralAdjustment {
+  bassDb: number;
+  mudDb: number;
+  vocalDb: number;
+  airDb: number;
+  signature: string;
+}
+
+/**
+ * Extracts 4 perceptual frequency-band RMS levels (Sub/Bass 24-155Hz, Low-Mid Mud 160-380Hz,
+ * Vocal Presence 1100-4200Hz, Air/Sparkle 6500-16500Hz) from a linear FFT magnitude spectrum.
+ */
+export function analyzeLinearSpectrumToFourBands(
+  linearMag: Float32Array,
+  sampleRate: number
+): AdaptiveSpectralBands {
+  const sr = Math.max(8000, sampleRate);
+  const totalBins = linearMag.length;
+  const nyquist = sr * 0.5;
+
+  const bandRmsDb = (fLow: number, fHigh: number): number => {
+    const b0 = clamp(Math.floor((fLow / nyquist) * totalBins), 1, totalBins - 1);
+    const b1 = clamp(Math.ceil((fHigh / nyquist) * totalBins), b0, totalBins - 1);
+    let sumSq = 0;
+    for (let b = b0; b <= b1; b++) {
+      const m = linearMag[b];
+      sumSq += m * m;
+    }
+    // Parseval's theorem: total RMS energy inside the band (matches time-domain 4-band RMS filters)
+    const rms = Math.sqrt(sumSq);
+    return 20 * Math.log10(Math.max(1e-6, rms));
+  };
+
+  const bassDb = bandRmsDb(28, 155);
+  const mudDb = bandRmsDb(165, 380);
+  const vocalDb = bandRmsDb(1100, 4200);
+  const airDb = bandRmsDb(6500, Math.min(16500, nyquist * 0.94));
+  const totalDb = bandRmsDb(28, Math.min(16500, nyquist * 0.94));
+
+  return {
+    bassDb: Number(bassDb.toFixed(2)),
+    mudDb: Number(mudDb.toFixed(2)),
+    vocalDb: Number(vocalDb.toFixed(2)),
+    airDb: Number(airDb.toFixed(2)),
+    totalDb: Number(totalDb.toFixed(2)),
+  };
+}
+
+/**
+ * Converts Web Audio AnalyserNode getByteFrequencyData() bins (0..255) into 4 perceptual spectral bands.
+ */
+export function analyzeByteFftToFourBands(
+  byteBins: Uint8Array,
+  sampleRate: number,
+  minDecibels = -100,
+  maxDecibels = -30
+): AdaptiveSpectralBands {
+  const linear = new Float32Array(byteBins.length);
+  const span = Math.max(1, maxDecibels - minDecibels);
+  for (let i = 0; i < byteBins.length; i++) {
+    const db = minDecibels + (byteBins[i] / 255) * span;
+    linear[i] = byteBins[i] === 0 ? 0 : Math.pow(10, db / 20);
+  }
+  return analyzeLinearSpectrumToFourBands(linear, sampleRate);
+}
+
+/**
+ * Computes per-song adaptive EQ contour adjustments (parity with C++17 AdaptiveSpectralModule).
+ * - Thin / bass-light songs get open +sub bloom (up to +4.5 dB @ 68 Hz)
+ * - Bass-heavy / EDM songs get gentle sub control & vocal lift so bass never overwhelms
+ * - Boxy / muddy mixes get proactive 250 Hz clearing cut (up to -3.6 dB)
+ * - Dark mixes get silky 9.2 kHz air lift; bright/harsh mixes get gentle top-end taming
+ */
+export function computeAdaptiveSpectralAdjustments(
+  bands: AdaptiveSpectralBands,
+  strengthPercent: number
+): AdaptiveSpectralAdjustment {
+  const s = clamp(Number.isFinite(strengthPercent) ? strengthPercent : 0, 0, 100) / 100;
+  if (s <= 0.005 || bands.totalDb < -54) {
+    return { bassDb: 0, mudDb: 0, vocalDb: 0, airDb: 0, signature: 'Idle · Waiting for Signal' };
+  }
+
+  // Perceptual reference tilt relative to overall program RMS (Parseval band-energy balance)
+  const bassRel = bands.bassDb - bands.totalDb;
+  const mudRel = bands.mudDb - bands.totalDb;
+  const vocalRel = bands.vocalDb - bands.totalDb;
+  const airRel = bands.airDb - bands.totalDb;
+
+  const targetBassRel = -5.5;
+  const targetMudRel = -10.5;
+  const targetVocalRel = -7.0;
+  const targetAirRel = -12.5;
+
+  const bassDb = clamp((targetBassRel - bassRel) * 0.42 * s, -2.8, 4.5);
+  const mudDelta = (targetMudRel - mudRel) * 0.45 * s;
+  const mudDb = clamp(mudDelta > 0 ? mudDelta * 0.35 : mudDelta, -3.6, 1.0);
+  const vocalDb = clamp((targetVocalRel - vocalRel) * 0.36 * s, -2.2, 2.8);
+  const airDb = clamp((targetAirRel - airRel) * 0.32 * s, -2.2, 3.5);
+
+  let signature = 'Balanced Mix · Subtle Polish';
+  if (bassDb >= 1.6) {
+    signature = mudDb <= -1.0 ? 'Thin & Boxy · Lifting Sub + Clearing Mud' : 'Bass-Light Track · Lifting Deep Sub';
+  } else if (bassDb <= -0.9) {
+    signature = vocalDb >= 0.8 ? 'Bass-Heavy Track · Tightening Sub + Lifting Vocals' : 'Bass-Heavy Track · Keeping Low-End Clean';
+  } else if (mudDb <= -1.2) {
+    signature = 'Warm/Muddy Mix · Clearing 250Hz for Open Bass';
+  } else if (airDb >= 1.4) {
+    signature = 'Dark Recording · Opening Air & Sparkle';
+  } else if (vocalDb >= 1.1) {
+    signature = 'Recessed Vocals · Bringing Clarity Forward';
+  }
+
+  return {
+    bassDb: Number(bassDb.toFixed(2)),
+    mudDb: Number(mudDb.toFixed(2)),
+    vocalDb: Number(vocalDb.toFixed(2)),
+    airDb: Number(airDb.toFixed(2)),
+    signature,
+  };
+}
+
 export function mapSpectrumTo64LogBins(
   linearMag: Float32Array,
   sampleRate: number
@@ -1566,6 +1703,47 @@ export function processStereoBlockOffline(
 
   let peakGrDb = 0;
 
+  // Stage 0: Per-Song Adaptive Frequency Contour (measures incoming song before shaping)
+  if (state.adaptiveSoundEnabled && state.adaptiveSoundStrength > 0.5) {
+    const fftSize = Math.min(4096, Math.max(256, 1 << Math.floor(Math.log2(Math.max(256, n)))));
+    const monoProbe = new Float32Array(fftSize);
+    const startOff = Math.max(0, Math.floor((n - fftSize) * 0.5));
+    for (let i = 0; i < fftSize && startOff + i < n; i++) {
+      monoProbe[i] = 0.5 * (outL[startOff + i] + outR[startOff + i]);
+    }
+    const spec = radix2FftMagnitude(monoProbe, fftSize);
+    const bands = analyzeLinearSpectrumToFourBands(spec, sr);
+    const adj = computeAdaptiveSpectralAdjustments(bands, state.adaptiveSoundStrength);
+
+    const adaptSpecs: { type: EqBandShape; freq: number; q: number; gain: number }[] = [
+      { type: 'lowshelf', freq: 68, q: 0.62, gain: adj.bassDb },
+      { type: 'peaking', freq: 250, q: 1.15, gain: adj.mudDb },
+      { type: 'peaking', freq: 2500, q: 1.1, gain: adj.vocalDb },
+      { type: 'highshelf', freq: 9200, q: 0.72, gain: adj.airDb },
+    ];
+    const adaptL: { c: RbjBiquadCoeffs; st: BiquadState }[] = [];
+    const adaptR: { c: RbjBiquadCoeffs; st: BiquadState }[] = [];
+    for (const sp of adaptSpecs) {
+      if (Math.abs(sp.gain) > 0.04) {
+        const c = computeRbjBiquadCoeffs(sp.type, sp.freq, sp.q, sp.gain, sr);
+        adaptL.push({ c, st: new BiquadState() });
+        adaptR.push({ c, st: new BiquadState() });
+      }
+    }
+    if (adaptL.length > 0) {
+      for (let i = 0; i < n; i++) {
+        let l = outL[i];
+        let r = outR[i];
+        for (let s = 0; s < adaptL.length; s++) {
+          l = adaptL[s].st.process(l, adaptL[s].c);
+          r = adaptR[s].st.process(r, adaptR[s].c);
+        }
+        outL[i] = l;
+        outR[i] = r;
+      }
+    }
+  }
+
   for (const stage of state.moduleOrder) {
     if (stage === 'eq' && state.eqEnabled) {
       const stagesL: { c: RbjBiquadCoeffs; st: BiquadState }[] = [];
@@ -1604,27 +1782,43 @@ export function processStereoBlockOffline(
         outR[i] = r;
       }
     } else if (stage === 'bass' && state.bassEnabled) {
-      const subC = computeRbjBiquadCoeffs('lowshelf', 52, 0.72, (state.bassSubLevel / 100) * 5.0, sr);
-      const punchC = computeRbjBiquadCoeffs('peaking', state.bassFreqHz, 1.05, (state.bassIntensity / 100) * 4.5, sr);
+      // Open, low-Q sub bloom + musical punch + proactive 240Hz mud-clearing dip + warm 2nd harmonics
+      const subC = computeRbjBiquadCoeffs('lowshelf', 56, 0.60, (state.bassSubLevel / 100) * 5.6, sr);
+      const punchC = computeRbjBiquadCoeffs('peaking', state.bassFreqHz, 0.90, (state.bassIntensity / 100) * 4.2, sr);
+      const mudCutDb = -Math.min(2.2, ((state.bassIntensity + state.bassSubLevel) / 200) * 1.9);
+      const mudC = computeRbjBiquadCoeffs('peaking', 240, 1.15, mudCutDb, sr);
       const subStL = new BiquadState();
       const subStR = new BiquadState();
       const punchStL = new BiquadState();
       const punchStR = new BiquadState();
-      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.25;
+      const mudStL = new BiquadState();
+      const mudStR = new BiquadState();
+      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.24;
+      const satDrive = 1.0 + (clamp(state.bassSaturation, 0, 100) / 100) * 1.8;
       const wet = clamp(state.bassBlend, 0, 100) / 100;
-      const lpC = computeRbjBiquadCoeffs('lowpass', Math.max(80, state.bassFreqHz * 1.4), 0.75, 0, sr);
+      const lpC = computeRbjBiquadCoeffs('lowpass', Math.max(85, state.bassFreqHz * 1.35), 0.72, 0, sr);
       const lpL = new BiquadState();
       const lpR = new BiquadState();
+      let dcL = 0;
+      let dcR = 0;
 
       for (let i = 0; i < n; i++) {
         const dryL = outL[i];
         const dryR = outR[i];
         const lowL = lpL.process(dryL, lpC);
         const lowR = lpR.process(dryR, lpC);
-        const satL = Math.tanh(lowL * (1 + (state.bassSaturation / 100) * 2.5)) * harmScale;
-        const satR = Math.tanh(lowR * (1 + (state.bassSaturation / 100) * 2.5)) * harmScale;
-        const eqL = punchStL.process(subStL.process(dryL, subC), punchC) + satL;
-        const eqR = punchStR.process(subStR.process(dryR, subC), punchC) + satR;
+        // DC-blocked warm 2nd harmonic (rich octave overtone without square-wave crunch)
+        const dL = lowL * satDrive;
+        const dR = lowR * satDrive;
+        const raw2L = dL * dL;
+        const raw2R = dR * dR;
+        dcL = dcL * 0.995 + raw2L * 0.005;
+        dcR = dcR * 0.995 + raw2R * 0.005;
+        const h2L = Math.tanh((raw2L - dcL) * 1.45) * harmScale;
+        const h2R = Math.tanh((raw2R - dcR) * 1.45) * harmScale;
+
+        const eqL = mudStL.process(punchStL.process(subStL.process(dryL, subC), punchC), mudC) + h2L;
+        const eqR = mudStR.process(punchStR.process(subStR.process(dryR, subC), punchC), mudC) + h2R;
         outL[i] = dryL * (1 - wet) + eqL * wet;
         outR[i] = dryR * (1 - wet) + eqR * wet;
       }
@@ -1663,9 +1857,21 @@ export function processStereoBlockOffline(
         outR[i] = dryR * (1 - wet) + wetR * wet;
       }
     } else if (stage === 'spatial' && state.spatialEnabled) {
+      // 4th-Order Linkwitz-Riley (LR4) 110Hz Elliptical Mono-Sub Crossover:
+      // Zero phase offset between LP & HP, flat unity sum, keeps <110Hz sub-bass 100% phase-coherent
       const width = 1 + (clamp(state.spatialWidth, 0, 100) / 100) * 0.72;
       const wet = clamp(state.spatialBlend, 0, 100) / 100;
       const cross = (clamp(state.spatialCrossfeed, 0, 100) / 100) * 0.28;
+      const xoverLpC = computeRbjBiquadCoeffs('lowpass', 110, 0.7071, 0, sr);
+      const xoverHpC = computeRbjBiquadCoeffs('highpass', 110, 0.7071, 0, sr);
+      const lpL1 = new BiquadState();
+      const lpL2 = new BiquadState();
+      const lpR1 = new BiquadState();
+      const lpR2 = new BiquadState();
+      const hpL1 = new BiquadState();
+      const hpL2 = new BiquadState();
+      const hpR1 = new BiquadState();
+      const hpR2 = new BiquadState();
       const heightC = computeRbjBiquadCoeffs('highshelf', 8000, 0.75, (state.spatialHeight / 100) * 4.0, sr);
       const dialogC = computeRbjBiquadCoeffs('peaking', 2600, 1.15, (state.spatialDialog / 100) * 4.2, sr);
       const hStL = new BiquadState();
@@ -1681,8 +1887,14 @@ export function processStereoBlockOffline(
       for (let i = 0; i < n; i++) {
         const dryL = outL[i];
         const dryR = outR[i];
-        const mid = 0.5 * (dryL + dryR);
-        const side = 0.5 * (dryL - dryR) * width;
+        const lowL = lpL2.process(lpL1.process(dryL, xoverLpC), xoverLpC);
+        const lowR = lpR2.process(lpR1.process(dryR, xoverLpC), xoverLpC);
+        const subMono = 0.5 * (lowL + lowR);
+
+        const hiL = hpL2.process(hpL1.process(dryL, xoverHpC), xoverHpC);
+        const hiR = hpR2.process(hpR1.process(dryR, xoverHpC), xoverHpC);
+        const mid = 0.5 * (hiL + hiR);
+        const side = 0.5 * (hiL - hiR) * width;
         let sL = mid + side;
         let sR = mid - side;
 
@@ -1694,8 +1906,8 @@ export function processStereoBlockOffline(
 
         sL = sL + delR * cross;
         sR = sR + delL * cross;
-        sL = dStL.process(hStL.process(sL, heightC), dialogC);
-        sR = dStR.process(hStR.process(sR, heightC), dialogC);
+        sL = dStL.process(hStL.process(sL, heightC), dialogC) + subMono;
+        sR = dStR.process(hStR.process(sR, heightC), dialogC) + subMono;
         outL[i] = dryL * (1 - wet) + sL * wet;
         outR[i] = dryR * (1 - wet) + sR * wet;
       }
@@ -1763,16 +1975,22 @@ export function processStereoBlockOffline(
         outR[i] = r;
       }
     } else if (stage === 'compressor' && state.compressorEnabled) {
+      // 125Hz High-Pass Sidechain Detector so deep sub-bass breathes freely without choking or pumping
       const thresh = clamp(state.compThresholdDb, -40, 0);
       const ratio = clamp(state.compRatio, 1, 20);
       const knee = Math.max(0, state.compKneeDb);
       const makeup = Math.pow(10, clamp(state.compMakeupDb, -6, 18) / 20);
       const att = Math.exp(-1 / Math.max(1, (state.compAttackMs / 1000) * sr));
       const rel = Math.exp(-1 / Math.max(1, (state.compReleaseMs / 1000) * sr));
+      const scHpfC = computeRbjBiquadCoeffs('highpass', 125, 0.707, 0, sr);
+      const scHpfL = new BiquadState();
+      const scHpfR = new BiquadState();
       let env = 0;
 
       for (let i = 0; i < n; i++) {
-        const det = Math.max(Math.abs(outL[i]), Math.abs(outR[i]));
+        const scL = scHpfL.process(outL[i], scHpfC);
+        const scR = scHpfR.process(outR[i], scHpfC);
+        const det = Math.max(Math.abs(scL), Math.abs(scR));
         const coeff = det > env ? att : rel;
         env = env * coeff + det * (1 - coeff);
         const envDb = 20 * Math.log10(Math.max(1e-6, env));

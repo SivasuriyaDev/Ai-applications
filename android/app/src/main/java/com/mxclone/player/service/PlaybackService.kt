@@ -89,6 +89,8 @@ class PlaybackService : MediaSessionService() {
         const val RES_ATMOS_DETECTED_OUTPUT = "atmos_detected_output"
 
         const val ACTION_STOP_PLAYBACK = "mx.action.STOP_PLAYBACK"
+        const val ACTION_SWITCH_DECODER = "mx.action.SWITCH_DECODER"
+        const val ARG_DECODER_MODE = "decoder_mode"
 
         private val SOUND_ALIVE_NAMES = arrayOf(
             "Normal",
@@ -160,6 +162,27 @@ class PlaybackService : MediaSessionService() {
         )
 
         val decoderMode = AppPreferences.getDecoderMode(this)
+        val exo = buildExoPlayer(decoderMode)
+        player = exo
+
+        val launchIntent = Intent(this, PlayerActivity::class.java).apply {
+            putExtra(PlayerActivity.EXTRA_RESUME_ACTIVE_SESSION, true)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val sessionActivityPendingIntent = PendingIntent.getActivity(
+            this,
+            0,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        mediaSession = MediaSession.Builder(this, exo)
+            .setSessionActivity(sessionActivityPendingIntent)
+            .setCallback(ServiceSessionCallback())
+            .build()
+    }
+
+    private fun buildExoPlayer(decoderMode: String): ExoPlayer {
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -293,6 +316,10 @@ class PlaybackService : MediaSessionService() {
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
                     saveCurrentMediaProgress(overrideMediaId = lastTrackedMediaId)
                 }
+                // Reset adaptive spectral memory so each song gets its own fresh frequency curve
+                if (DspEngineHolder.engine.isAvailable()) {
+                    DspEngineHolder.engine.reset()
+                }
                 lastTrackedMediaId = mediaItem?.mediaId
                 mediaItem?.mediaId?.let { id ->
                     AppPreferences.saveLastPlayedUri(this@PlaybackService, id)
@@ -301,23 +328,38 @@ class PlaybackService : MediaSessionService() {
             }
         })
 
-        player = exo
+        return exo
+    }
 
-        val launchIntent = Intent(this, PlayerActivity::class.java).apply {
-            putExtra(PlayerActivity.EXTRA_RESUME_ACTIVE_SESSION, true)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    private fun switchDecoderModeLive(newDecoderMode: String) {
+        val oldExo = player ?: return
+        val itemCount = oldExo.mediaItemCount
+        val items = ArrayList<MediaItem>(itemCount)
+        for (i in 0 until itemCount) {
+            items.add(oldExo.getMediaItemAt(i))
         }
-        val sessionActivityPendingIntent = PendingIntent.getActivity(
-            this,
-            0,
-            launchIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val currentIdx = oldExo.currentMediaItemIndex.coerceIn(0, (itemCount - 1).coerceAtLeast(0))
+        val currentPos = oldExo.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = oldExo.playWhenReady || oldExo.isPlaying
+        val speedParams = oldExo.playbackParameters
+        val shuffle = oldExo.shuffleModeEnabled
+        val repeat = oldExo.repeatMode
 
-        mediaSession = MediaSession.Builder(this, exo)
-            .setSessionActivity(sessionActivityPendingIntent)
-            .setCallback(ServiceSessionCallback())
-            .build()
+        val newExo = buildExoPlayer(newDecoderMode)
+        newExo.playbackParameters = speedParams
+        newExo.shuffleModeEnabled = shuffle
+        newExo.repeatMode = repeat
+
+        if (items.isNotEmpty()) {
+            newExo.setMediaItems(items, currentIdx, currentPos)
+            newExo.prepare()
+            newExo.playWhenReady = shouldPlay
+        }
+
+        player = newExo
+        mediaSession?.player = newExo
+        oldExo.stop()
+        oldExo.release()
     }
 
     private fun syncAudioContentType(item: MediaItem?) {
@@ -552,6 +594,7 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(ACTION_SET_BOOST, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_GET_EQ_PRESETS, Bundle.EMPTY))
                 .add(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
+                .add(SessionCommand(ACTION_SWITCH_DECODER, Bundle.EMPTY))
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(sessionCommands)
@@ -746,6 +789,12 @@ class PlaybackService : MediaSessionService() {
                     player?.clearMediaItems()
                     ServiceCompat.stopForeground(this@PlaybackService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                     stopSelf()
+                    Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                }
+                ACTION_SWITCH_DECODER -> {
+                    val requestedMode = args.getString(ARG_DECODER_MODE) ?: AppPreferences.getDecoderMode(this@PlaybackService)
+                    AppPreferences.setDecoderMode(this@PlaybackService, requestedMode)
+                    switchDecoderModeLive(requestedMode)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 else -> super.onCustomCommand(session, controller, customCommand, args)

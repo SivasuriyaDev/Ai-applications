@@ -10,6 +10,7 @@ find_package(oboe REQUIRED CONFIG)
 add_library(
     mx_dsp_engine
     SHARED
+    dsp/AdaptiveSpectralModule.cpp
     dsp/BiquadEqModule.cpp
     dsp/BassEnhancerModule.cpp
     dsp/TubeAmpModule.cpp

@@ -41,6 +41,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -105,6 +106,7 @@ class PlayerActivity : AppCompatActivity() {
     private var userOverrodeOrientation: Boolean = false
 
     private var decoderMode: String = "HW+"
+    private var autoFallbackAttemptsForTrack: Int = 0
     private var seekStepMs: Long = 10_000L
     private var currentSpeed: Float = 1.0f
     private var currentAspectIndex: Int = 0
@@ -215,9 +217,63 @@ class PlayerActivity : AppCompatActivity() {
             lastDurationSec = -1L
             pointAMs = null
             pointBMs = null
+            autoFallbackAttemptsForTrack = 0
             hasAutoRotatedForVideo = false
             applyZoomScale(1.0f, showFeedback = false)
             updateQueueAndModeButtonsUi()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val nextMode = when {
+                autoFallbackAttemptsForTrack == 0 && decoderMode == "HW" -> "HW+"
+                autoFallbackAttemptsForTrack < 2 && decoderMode != "SW" -> "SW"
+                else -> null
+            }
+            if (nextMode != null) {
+                autoFallbackAttemptsForTrack++
+                decoderMode = nextMode
+                binding.btnDecoder.text = decoderMode
+                AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
+                sendDecoderSwitchCommand(decoderMode)
+                showHud("Auto-switched to $decoderMode decoder")
+                Toast.makeText(
+                    this@PlayerActivity,
+                    "Hardware decoder error — switching to $decoderMode (FFmpeg fallback)",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+
+            val reason = when (error.errorCode) {
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
+                    "Video/Audio codec not supported by this device even in SW mode (${error.errorCodeName})."
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
+                    "Audio output track could not initialize for this file format."
+                PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND,
+                PlaybackException.ERROR_CODE_IO_NO_PERMISSION ->
+                    "File cannot be read or storage permission was revoked."
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
+                    "Video container is unsupported or partially corrupted/incomplete."
+                else ->
+                    "Playback failed: ${error.localizedMessage ?: error.errorCodeName}"
+            }
+            if (!isFinishing && !isDestroyed) {
+                AlertDialog.Builder(this@PlayerActivity)
+                    .setTitle("Cannot Play This Video")
+                    .setMessage("$reason\n\nActive decoder: $decoderMode")
+                    .setPositiveButton("Retry SW (FFmpeg)") { _, _ ->
+                        decoderMode = "SW"
+                        binding.btnDecoder.text = decoderMode
+                        AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
+                        sendDecoderSwitchCommand("SW")
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -234,6 +290,17 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun sendDecoderSwitchCommand(mode: String) {
+        val ctrl = player ?: return
+        val args = Bundle().apply {
+            putString(PlaybackService.ARG_DECODER_MODE, mode)
+        }
+        ctrl.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_SWITCH_DECODER, Bundle.EMPTY),
+            args
+        )
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -607,6 +674,9 @@ class PlayerActivity : AppCompatActivity() {
             }
             binding.btnDecoder.text = decoderMode
             AppPreferences.setDecoderMode(this, decoderMode)
+            autoFallbackAttemptsForTrack = 0
+            sendDecoderSwitchCommand(decoderMode)
+            showHud("Decoder: $decoderMode")
             Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
         }
 

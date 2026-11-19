@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Baby,
   Bookmark,
@@ -22,6 +23,7 @@ import {
   PictureInPicture2,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   Repeat1,
   Rewind,
@@ -81,11 +83,16 @@ import {
   cycleAspectMode,
   cycleDecoderMode,
   cycleVideoZoomPreset,
+  diagnoseVideoPlaybackError,
   evaluateAbRepeat,
   resolveInitialResumeSec,
+  resolveInitialVideoLoadStage,
+  resolveNextVideoFallbackStage,
   resolveTrackDisplayMeta,
   shouldKeepPlayingInBackground,
   shouldMinimizeOnBackExit,
+  type VideoLoadStage,
+  type VideoPlaybackDiagnostic,
 } from '../utils/playerState';
 import {
   findActiveCue,
@@ -94,6 +101,8 @@ import {
   parseSubtitles,
 } from '../utils/subtitles';
 import {
+  analyzeByteFftToFourBands,
+  computeAdaptiveSpectralAdjustments,
   createReverbImpulseResponse,
   createTubeModeCurve,
   dspStateFromSoundAlive,
@@ -184,6 +193,12 @@ export function PlayerModal({
   // Web Audio API refs for Dolby Atmos + Samsung Music SoundAlive Mastering Chain + Analyser
   const audioCtxRef = useRef<AudioContext | null>(null);
   const preMixBusRef = useRef<GainNode | null>(null);
+  const inputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const inputAnalyserBinsRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const adaptiveBassRef = useRef<BiquadFilterNode | null>(null);
+  const adaptiveMudRef = useRef<BiquadFilterNode | null>(null);
+  const adaptiveVocalRef = useRef<BiquadFilterNode | null>(null);
+  const adaptiveAirRef = useRef<BiquadFilterNode | null>(null);
   const subRumbleFilterRef = useRef<BiquadFilterNode | null>(null);
   const subShelfFilterRef = useRef<BiquadFilterNode | null>(null);
   const subBodyFilterRef = useRef<BiquadFilterNode | null>(null);
@@ -228,6 +243,34 @@ export function PlayerModal({
 
   const isRealMediaElement = Boolean(item.sourceUrl);
   const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
+  const [videoLoadStage, setVideoLoadStage] = useState<VideoLoadStage>(() =>
+    resolveInitialVideoLoadStage(item.sourceUrl)
+  );
+  const [videoRetryNonce, setVideoRetryNonce] = useState(0);
+  const [videoPlaybackError, setVideoPlaybackError] = useState<VideoPlaybackDiagnostic | null>(null);
+
+  useEffect(() => {
+    setVideoLoadStage(resolveInitialVideoLoadStage(item.sourceUrl));
+    setVideoPlaybackError(null);
+    // Reset per-song adaptive spectral gains cleanly on every track change
+    const ctx = audioCtxRef.current;
+    const now = ctx?.currentTime ?? 0;
+    adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.08);
+    adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.08);
+    adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
+    adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
+  }, [item.id, item.sourceUrl]);
+
+  const effectiveVideoSrc = useMemo(() => {
+    if (!item.sourceUrl) return undefined;
+    if (videoLoadStage === 'proxy' && /^https?:\/\//i.test(item.sourceUrl)) {
+      return `/api/proxy-stream?url=${encodeURIComponent(item.sourceUrl)}`;
+    }
+    return item.sourceUrl;
+  }, [item.sourceUrl, videoLoadStage]);
+
+  const effectiveCrossOrigin: 'anonymous' | undefined =
+    videoLoadStage === 'direct-cors' || videoLoadStage === 'proxy' ? 'anonymous' : undefined;
 
   const initialResume = resolveInitialResumeSec(
     item.resumeSec,
@@ -499,7 +542,7 @@ export function PlayerModal({
         preMix.gain.value = 1;
         preMixBusRef.current = preMix;
 
-        // 1. Sub-rumble / Speaker excursion protection high-pass filter (22Hz Headphones / 58Hz Speakers)
+        // 1. Sub-rumble / Speaker excursion protection high-pass filter (18Hz Headphones / 38Hz Speakers)
         const subFilter = ctx.createBiquadFilter();
         subFilter.type = 'highpass';
         subFilter.frequency.value = atmosDsp.highPassHz;
@@ -507,32 +550,73 @@ export function PlayerModal({
         subRumbleFilterRef.current = subFilter;
         preMix.connect(subFilter);
 
-        // 1b. Deep Bass / Atmos Sub Warmth contour
+        // 1a. Real-Time Per-Song Adaptive Spectral Analyzer + 4-Band Dynamic Contour (Pre-EQ)
+        const inputAnalyser = ctx.createAnalyser();
+        inputAnalyser.fftSize = 1024;
+        inputAnalyser.smoothingTimeConstant = 0.86;
+        inputAnalyserRef.current = inputAnalyser;
+        inputAnalyserBinsRef.current = new Uint8Array(inputAnalyser.frequencyBinCount);
+        subFilter.connect(inputAnalyser);
+
+        const adaptiveBass = ctx.createBiquadFilter();
+        adaptiveBass.type = 'lowshelf';
+        adaptiveBass.frequency.value = 68;
+        adaptiveBass.Q.value = 0.62;
+        adaptiveBass.gain.value = 0;
+        adaptiveBassRef.current = adaptiveBass;
+
+        const adaptiveMud = ctx.createBiquadFilter();
+        adaptiveMud.type = 'peaking';
+        adaptiveMud.frequency.value = 250;
+        adaptiveMud.Q.value = 1.15;
+        adaptiveMud.gain.value = 0;
+        adaptiveMudRef.current = adaptiveMud;
+
+        const adaptiveVocal = ctx.createBiquadFilter();
+        adaptiveVocal.type = 'peaking';
+        adaptiveVocal.frequency.value = 2500;
+        adaptiveVocal.Q.value = 1.1;
+        adaptiveVocal.gain.value = 0;
+        adaptiveVocalRef.current = adaptiveVocal;
+
+        const adaptiveAir = ctx.createBiquadFilter();
+        adaptiveAir.type = 'highshelf';
+        adaptiveAir.frequency.value = 9200;
+        adaptiveAir.Q.value = 0.72;
+        adaptiveAir.gain.value = 0;
+        adaptiveAirRef.current = adaptiveAir;
+
+        inputAnalyser.connect(adaptiveBass);
+        adaptiveBass.connect(adaptiveMud);
+        adaptiveMud.connect(adaptiveVocal);
+        adaptiveVocal.connect(adaptiveAir);
+
+        // 1b. Open, Rich Deep Bass / Atmos Sub Warmth contour (low-Q sub bloom + proactive 240Hz mud cut)
         const deepCurve = computeHeadphoneDeepBassCurve(soundAlive.deepBass);
         const subShelf = ctx.createBiquadFilter();
         subShelf.type = 'lowshelf';
-        subShelf.frequency.value = 58;
-        subShelf.Q.value = 0.707;
+        subShelf.frequency.value = 56;
+        subShelf.Q.value = 0.60;
         subShelf.gain.value =
           deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
         subShelfFilterRef.current = subShelf;
 
         const subBody = ctx.createBiquadFilter();
         subBody.type = 'peaking';
-        subBody.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 96 : 46;
-        subBody.Q.value = 1.05;
+        subBody.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 82 : 46;
+        subBody.Q.value = 0.90;
         subBody.gain.value =
           deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
         subBodyFilterRef.current = subBody;
 
         const mudTrim = ctx.createBiquadFilter();
         mudTrim.type = 'peaking';
-        mudTrim.frequency.value = 220;
-        mudTrim.Q.value = 1.25;
+        mudTrim.frequency.value = 240;
+        mudTrim.Q.value = 1.15;
         mudTrim.gain.value = deepCurve.mudCutDb;
         mudTrimFilterRef.current = mudTrim;
 
-        subFilter.connect(subShelf);
+        adaptiveAir.connect(subShelf);
         subShelf.connect(subBody);
         subBody.connect(mudTrim);
 
@@ -580,10 +664,28 @@ export function PlayerModal({
         lpfFilter.connect(shaper);
         tubeShaperRef.current = shaper;
 
-        // 3b. Dolby Atmos Object Spatializer (M/S Matrix + Headphone HRTF ITD Crossfeed + Speaker Dipole Crosstalk)
+        // 3b. Dolby Atmos Object Spatializer with 110Hz Elliptical Mono-Sub Crossover
+        // Keeps <110Hz sub-bass 100% phase-coherent & rich while widening/spatializing >110Hz
+        const spatialLowLp = ctx.createBiquadFilter();
+        spatialLowLp.type = 'lowpass';
+        spatialLowLp.frequency.value = 110;
+        spatialLowLp.Q.value = 0.707;
+        const spatialLowMono = ctx.createGain();
+        spatialLowMono.gain.value = 1.0;
+        spatialLowMono.channelCount = 1;
+        spatialLowMono.channelCountMode = 'explicit';
+        shaper.connect(spatialLowLp);
+        spatialLowLp.connect(spatialLowMono);
+
+        const spatialHighHp = ctx.createBiquadFilter();
+        spatialHighHp.type = 'highpass';
+        spatialHighHp.frequency.value = 110;
+        spatialHighHp.Q.value = 0.707;
+        shaper.connect(spatialHighHp);
+
         const splitter = ctx.createChannelSplitter(2);
         const merger = ctx.createChannelMerger(2);
-        shaper.connect(splitter);
+        spatialHighHp.connect(splitter);
 
         const normScale = 1 / Math.max(1, 1 + (atmosDsp.sideWidth - 1) * 0.25);
         const sameGainVal = ((1 + atmosDsp.sideWidth) * 0.5) * normScale;
@@ -690,6 +792,7 @@ export function PlayerModal({
         const atmosStageOut = ctx.createGain();
         atmosStageOut.gain.value = 1.0;
 
+        spatialLowMono.connect(atmosStageOut);
         merger.connect(heightShelf);
         heightShelf.connect(airShelf);
         airShelf.connect(dialogPeak);
@@ -805,13 +908,13 @@ export function PlayerModal({
         });
         rNode.connect(hearingMerger, 0, 1);
 
-        // 4b. Dolby Atmos Intelligent Volume Leveler
+        // 4b. Dolby Atmos Intelligent Volume Leveler (relaxed attack so kick & sub-bass hit free and open)
         const leveler = ctx.createDynamicsCompressor();
         leveler.threshold.value = atmosDsp.levelerThresholdDb;
         leveler.knee.value = 10;
         leveler.ratio.value = atmosDsp.levelerRatio;
-        leveler.attack.value = 0.008;
-        leveler.release.value = 0.22;
+        leveler.attack.value = 0.026;
+        leveler.release.value = 0.24;
         atmosLevelerRef.current = leveler;
 
         const levelerMakeup = ctx.createGain();
@@ -833,12 +936,12 @@ export function PlayerModal({
         leveler.connect(levelerMakeup);
         levelerMakeup.connect(gain);
 
-        // 6. Samsung Smart Volume / Anti-Clipping Limiter AFTER Master Gain so boost never clips
+        // 6. Protective Anti-Clipping Ceiling Limiter (tight 3dB knee so bass headroom stays wide open)
         const compressor = ctx.createDynamicsCompressor();
-        compressor.threshold.value = soundAlive.smartLimiter ? -2 : 0;
-        compressor.knee.value = soundAlive.smartLimiter ? 12 : 0;
-        compressor.ratio.value = soundAlive.smartLimiter ? 6 : 1;
-        compressor.attack.value = 0.002;
+        compressor.threshold.value = soundAlive.smartLimiter ? -1.0 : 0;
+        compressor.knee.value = soundAlive.smartLimiter ? 3 : 0;
+        compressor.ratio.value = soundAlive.smartLimiter ? 10 : 1;
+        compressor.attack.value = 0.004;
         compressor.release.value = 0.14;
         compressorRef.current = compressor;
 
@@ -921,7 +1024,7 @@ export function PlayerModal({
         : deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
     }
     if (subBodyFilterRef.current) {
-      subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 96 : 46;
+      subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 82 : 46;
       subBodyFilterRef.current.gain.value = bypassed
         ? 0
         : deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
@@ -1046,9 +1149,9 @@ export function PlayerModal({
     }
     if (compressorRef.current) {
       const limOn = !bypassed && soundAlive.smartLimiter;
-      compressorRef.current.threshold.value = limOn ? (dspState?.limiterCeilingDb ?? -2) : 0;
-      compressorRef.current.knee.value = limOn ? 12 : 0;
-      compressorRef.current.ratio.value = limOn ? 8 : 1;
+      compressorRef.current.threshold.value = limOn ? (dspState?.limiterCeilingDb ?? -1.0) : 0;
+      compressorRef.current.knee.value = limOn ? 3 : 0;
+      compressorRef.current.ratio.value = limOn ? 10 : 1;
     }
   }, [
     atmosDsp,
@@ -1060,6 +1163,48 @@ export function PlayerModal({
     soundAlive.smartLimiter,
     dspState,
   ]);
+
+  // Real-time per-song adaptive frequency contour loop (smooth musical 450ms glide, zero pumping)
+  useEffect(() => {
+    const adaptiveActive =
+      Boolean(dspState?.adaptiveSoundEnabled ?? true) &&
+      !dspState?.masterBypass &&
+      (dspState?.adaptiveSoundStrength ?? 72) > 0;
+    const strength = dspState?.adaptiveSoundStrength ?? 72;
+
+    if (!adaptiveActive) {
+      const ctx = audioCtxRef.current;
+      const now = ctx?.currentTime ?? 0;
+      adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      const ctx = audioCtxRef.current;
+      const analyser = inputAnalyserRef.current;
+      const bins = inputAnalyserBinsRef.current;
+      if (!ctx || !analyser || !bins || !isPlayingRef.current || ctx.state !== 'running') return;
+      analyser.getByteFrequencyData(bins);
+      const bands = analyzeByteFftToFourBands(
+        bins,
+        ctx.sampleRate,
+        analyser.minDecibels,
+        analyser.maxDecibels
+      );
+      if (bands.totalDb < -54) return;
+      const adj = computeAdaptiveSpectralAdjustments(bands, strength);
+      const now = ctx.currentTime;
+      adaptiveBassRef.current?.gain.setTargetAtTime(adj.bassDb, now, 0.45);
+      adaptiveMudRef.current?.gain.setTargetAtTime(adj.mudDb, now, 0.45);
+      adaptiveVocalRef.current?.gain.setTargetAtTime(adj.vocalDb, now, 0.45);
+      adaptiveAirRef.current?.gain.setTargetAtTime(adj.airDb, now, 0.45);
+    }, 250);
+
+    return () => window.clearInterval(timer);
+  }, [dspState?.adaptiveSoundEnabled, dspState?.adaptiveSoundStrength, dspState?.masterBypass]);
 
   // Sync playback rate
   useEffect(() => {
@@ -1165,6 +1310,24 @@ export function PlayerModal({
     };
 
     const handleLoadedMetadata = () => {
+      setVideoPlaybackError(null);
+      applyPendingResumeSeek();
+      startPlayback();
+    };
+
+    const handleLoadedData = () => {
+      if (item.kind === 'video' && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
+        setVideoPlaybackError(
+          diagnoseVideoPlaybackError({
+            filename: item.filename || item.title,
+            sourceUrl: item.sourceUrl,
+            videoWidth: videoEl.videoWidth,
+            hasLoadedData: true,
+          })
+        );
+      } else {
+        setVideoPlaybackError(null);
+      }
       applyPendingResumeSeek();
       startPlayback();
     };
@@ -1172,6 +1335,23 @@ export function PlayerModal({
     const handleCanPlay = () => {
       applyPendingResumeSeek();
       startPlayback();
+    };
+
+    const handleVideoError = () => {
+      const nextStage = resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+      if (nextStage) {
+        setVideoLoadStage(nextStage);
+        return;
+      }
+      setVideoPlaybackError(
+        diagnoseVideoPlaybackError({
+          mediaErrorCode: videoEl.error?.code,
+          filename: item.filename || item.title,
+          sourceUrl: item.sourceUrl,
+          videoWidth: videoEl.videoWidth,
+          hasLoadedData: videoEl.readyState >= 2,
+        })
+      );
     };
 
     const handleTimeUpdate = () => {
@@ -1215,8 +1395,9 @@ export function PlayerModal({
     };
 
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
-    videoEl.addEventListener('loadeddata', handleCanPlay);
+    videoEl.addEventListener('loadeddata', handleLoadedData);
     videoEl.addEventListener('canplay', handleCanPlay);
+    videoEl.addEventListener('error', handleVideoError);
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
     videoEl.addEventListener('pause', handlePause);
     videoEl.addEventListener('ended', handleEnded);
@@ -1230,13 +1411,14 @@ export function PlayerModal({
     return () => {
       onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
-      videoEl.removeEventListener('loadeddata', handleCanPlay);
+      videoEl.removeEventListener('loadeddata', handleLoadedData);
       videoEl.removeEventListener('canplay', handleCanPlay);
+      videoEl.removeEventListener('error', handleVideoError);
       videoEl.removeEventListener('timeupdate', handleTimeUpdate);
       videoEl.removeEventListener('pause', handlePause);
       videoEl.removeEventListener('ended', handleEnded);
     };
-  }, [isRealMediaElement, item.id, item.sourceUrl]);
+  }, [isRealMediaElement, item.id, item.kind, item.filename, item.title, item.sourceUrl, videoLoadStage, videoRetryNonce]);
 
   // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
   useEffect(() => {
@@ -2030,10 +2212,10 @@ export function PlayerModal({
                 {isRealMediaElement && (
                   <video
                     ref={videoRef}
-                    src={item.sourceUrl}
+                    src={effectiveVideoSrc}
                     playsInline
                     preload="auto"
-                    crossOrigin="anonymous"
+                    crossOrigin={effectiveCrossOrigin}
                     className="pointer-events-none absolute h-1 w-1 opacity-0"
                   />
                 )}
@@ -2041,10 +2223,10 @@ export function PlayerModal({
             ) : isRealMediaElement ? (
               <video
                 ref={videoRef}
-                src={item.sourceUrl}
+                src={effectiveVideoSrc}
                 playsInline
                 preload="auto"
-                crossOrigin="anonymous"
+                crossOrigin={effectiveCrossOrigin}
                 className={`h-full w-full transform-gpu will-change-transform ${videoObjectClass}`}
               />
             ) : (
@@ -2056,6 +2238,66 @@ export function PlayerModal({
               />
             )}
           </div>
+
+          {/* Actionable Video Codec / Stream Recovery Card */}
+          {!minimized && videoPlaybackError && (
+            <div
+              role="alert"
+              onClick={(e) => e.stopPropagation()}
+              className="absolute inset-x-4 top-20 z-30 mx-auto max-w-md rounded-2xl border border-amber-400/35 bg-[#0D111A]/92 p-4 text-left shadow-2xl backdrop-blur-xl"
+            >
+              <div className="flex items-start gap-3">
+                <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
+                  <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1.5">
+                  <h3 className="font-display text-sm font-bold text-white">
+                    {videoPlaybackError.title}
+                  </h3>
+                  <p className="text-xs leading-relaxed text-slate-300">
+                    {videoPlaybackError.reason}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-amber-200/90">
+                    {videoPlaybackError.suggestion}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVideoPlaybackError(null);
+                        setVideoRetryNonce((n) => n + 1);
+                        videoRef.current?.load();
+                        videoRef.current?.play().catch(() => {});
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 cursor-pointer"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                      Retry
+                    </button>
+                    {videoPlaybackError.canRetryDirect && videoLoadStage !== 'direct-nocors' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoPlaybackError(null);
+                          setVideoLoadStage('direct-nocors');
+                        }}
+                        className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
+                      >
+                        Direct Mode
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setVideoPlaybackError(null)}
+                      className="rounded-lg px-2.5 py-1.5 text-xs text-slate-400 hover:text-white cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* Centered Now Playing Music Card (always shows full title + file name during audio playback) */}
           {!minimized && item.kind === 'audio' && (

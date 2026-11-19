@@ -24,11 +24,12 @@ private:
     BiquadFilter mudTrimL_{};
     BiquadFilter mudTrimR_{};
 
-    // Harmonic generator branch
+    // Harmonic generator branch (DC-blocked warm even-order 2nd harmonics)
     BiquadFilter harmLp_{};
     BiquadFilter harmBp_{};
+    float harmDcState_ = 0.0f;
 
-    // Transient envelope follower for punch preservation
+    // Transient envelope follower for open, free punch preservation
     float envFast_ = 0.0f;
     float envSlow_ = 0.0f;
     float fastAtt_ = 0.01f;
@@ -44,6 +45,7 @@ private:
     float lastSubBass_ = -1.0f;
     float lastFreq_ = -1.0f;
     int lastMode_ = -1;
+    int lastIsSpeakers_ = -1;
 };
 
 } // namespace mx_dsp

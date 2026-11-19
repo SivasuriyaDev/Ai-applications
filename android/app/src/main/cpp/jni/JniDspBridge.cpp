@@ -154,6 +154,13 @@ Java_com_mxclone_player_audio_NativeDspEngine_nativeApplyConfig(
         cfg.limiterSoftClip = s2[11] > 0.5f;
     }
 
+    if (scalars48 && env->GetArrayLength(scalars48) >= 62) {
+        jfloat s3[2]{};
+        env->GetFloatArrayRegion(scalars48, 60, 2, s3);
+        cfg.adaptiveEnabled = s3[0] > 0.5f;
+        cfg.adaptiveStrength = mx_dsp::clampFloat(s3[1], 0.0f, 1.0f);
+    }
+
     if (eqFreqs10 && env->GetArrayLength(eqFreqs10) >= mx_dsp::kNumEqBands) {
         env->GetFloatArrayRegion(eqFreqs10, 0, mx_dsp::kNumEqBands, cfg.eqFreqsHz.data());
     }

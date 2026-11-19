@@ -57,11 +57,11 @@ DspConfig buildSoundProfileConfig(int profileIndex, const DspConfig* baseConfig)
 
     cfg.compressorEnabled = true;
     cfg.compressorMode = static_cast<int>(CompressorMode::Balanced);
-    cfg.compThresholdDb = -16.0f;
-    cfg.compRatio = 2.4f;
-    cfg.compAttackMs = 12.0f;
-    cfg.compReleaseMs = 180.0f;
-    cfg.compKneeDb = 6.0f;
+    cfg.compThresholdDb = -14.0f;
+    cfg.compRatio = 2.1f;
+    cfg.compAttackMs = 18.0f;
+    cfg.compReleaseMs = 190.0f;
+    cfg.compKneeDb = 8.0f;
     cfg.compMakeupDb = 1.0f;
     cfg.limiterEnabled = true;
 
@@ -93,9 +93,10 @@ DspConfig buildSoundProfileConfig(int profileIndex, const DspConfig* baseConfig)
             cfg.heightAir = 0.55f;
             cfg.dialogClarity = 0.48f;
             cfg.compressorMode = static_cast<int>(CompressorMode::Punchy);
-            cfg.compThresholdDb = -18.0f;
-            cfg.compRatio = 3.0f;
-            cfg.compMakeupDb = 2.0f;
+            cfg.compThresholdDb = -15.5f;
+            cfg.compRatio = 2.5f;
+            cfg.compAttackMs = 20.0f;
+            cfg.compMakeupDb = 1.5f;
             break;
 
         case 2: // 3. Bass
@@ -293,6 +294,7 @@ void DspPipeline::prepare(float sampleRate, int numChannels) noexcept {
     inputGain_.reset(1.0f);
     outputGain_.reset(1.0f);
 
+    adaptive_.prepare(sampleRate_);
     eq_.prepare(sampleRate_);
     bass_.prepare(sampleRate_);
     tube_.prepare(sampleRate_);
@@ -308,6 +310,7 @@ void DspPipeline::prepare(float sampleRate, int numChannels) noexcept {
 }
 
 void DspPipeline::reset() noexcept {
+    adaptive_.reset();
     eq_.reset();
     bass_.reset();
     tube_.reset();
@@ -348,6 +351,7 @@ void DspPipeline::applyLatestConfigIfChanged() noexcept {
         : 0.0f;
     outputGain_.setTarget(dbToLinear(clampFloat(audioConfig_.masterOutputGainDb + boostDb, -24.0f, 18.0f)));
 
+    adaptive_.update(audioConfig_);
     eq_.update(audioConfig_);
     bass_.update(audioConfig_);
     tube_.update(audioConfig_);
@@ -374,6 +378,9 @@ void DspPipeline::processChunkPlanar(
     }
 
     if (!cfg.globalBypass) {
+        // Measure raw song spectral balance and apply smooth per-song adaptive contour first
+        adaptive_.process(left, right, frames, channels);
+
         std::array<bool, kNumModules> executed{};
         for (int idx = 0; idx < kNumModules; ++idx) {
             const int modId = cfg.moduleOrder[idx];
