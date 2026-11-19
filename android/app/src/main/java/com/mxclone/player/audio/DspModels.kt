@@ -73,7 +73,7 @@ data class DspEngineState(
     // Module 1: 10-band Graphic/Parametric EQ
     val eqEnabled: Boolean = true,
     val eqFreqsHz: List<Float> = DspConstants.DEFAULT_EQ_FREQS.toList(),
-    val eqGainsDb: List<Float> = listOf(2.4f, 1.8f, 1.0f, 0.2f, 0.0f, 0.6f, 1.4f, 2.2f, 2.6f, 2.2f),
+    val eqGainsDb: List<Float> = listOf(3.6f, 2.8f, -0.6f, -1.6f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 2.6f),
     val eqQ: List<Float> = DspConstants.DEFAULT_EQ_Q.toList(),
     val eqShapes: List<Int> = DspConstants.DEFAULT_EQ_SHAPES.toList(),
     val eqHpfEnabled: Boolean = false,
@@ -113,6 +113,8 @@ data class DspEngineState(
     val spatialIntensity: Float = 0.62f,
     val heightAir: Float = 0.46f,
     val dialogClarity: Float = 0.38f,
+    val theaterSubSeparation: Float = 0.78f,
+    val instrumentClarity: Float = 0.72f,
 
     // Module 5: Concert Hall Reverb
     val reverbEnabled: Boolean = false,
@@ -162,16 +164,19 @@ data class DspEngineState(
                 bassEnabled = false,
                 tubeEnabled = false,
                 spatialEnabled = false,
+                theaterSubSeparation = 0f,
+                instrumentClarity = 0f,
                 reverbEnabled = false,
                 compressorEnabled = false
             )
-            1 -> base.copy( // SoundAlive+
+            1 -> base.copy( // SoundAlive+ (Detached Theater Sub + Crisp Instrument Separation)
                 eqEnabled = true,
-                eqGainsDb = listOf(2.4f, 1.8f, 1.0f, 0.2f, 0.0f, 0.6f, 1.4f, 2.2f, 2.6f, 2.2f),
-                bassEnabled = true, bassMode = 0, bassIntensity = 0.38f, subBassLevel = 0.34f,
+                eqGainsDb = listOf(3.6f, 2.8f, -0.6f, -1.6f, -0.4f, 0.8f, 1.8f, 2.8f, 3.2f, 2.6f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.48f, subBassLevel = 0.46f, bassHarmonics = 0.24f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 2, stereoWidth = 1.26f, spatialIntensity = 0.58f,
-                heightAir = 0.42f, dialogClarity = 0.30f,
+                spatialEnabled = true, spatialMode = 2, stereoWidth = 1.28f, spatialIntensity = 0.62f,
+                heightAir = 0.46f, dialogClarity = 0.38f,
+                theaterSubSeparation = 0.78f, instrumentClarity = 0.72f,
                 reverbEnabled = false,
                 compressorEnabled = true, compressorMode = 1, compThresholdDb = -14f, compRatio = 2.1f, compAttackMs = 18f, compMakeupDb = 1.0f
             )
@@ -230,12 +235,13 @@ data class DspEngineState(
                 reverbEnabled = true, reverbPreset = 2, reverbRoomSize = 0.72f, reverbDecaySec = 2.25f, reverbWetLevel = 0.28f,
                 compressorEnabled = true, compressorMode = 1
             )
-            9 -> base.copy( // Bass Boost
+            9 -> base.copy( // Bass Boost (Deep Detached Theater Sub)
                 eqEnabled = true,
-                eqGainsDb = listOf(6.2f, 5.2f, 3.4f, 1.2f, -0.5f, 0.0f, 0.4f, 0.8f, 1.2f, 1.0f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.76f, subBassLevel = 0.72f, bassHarmonics = 0.44f,
+                eqGainsDb = listOf(5.8f, 4.8f, 1.0f, -1.6f, -0.8f, 0.2f, 1.0f, 2.0f, 2.4f, 2.0f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.76f, subBassLevel = 0.74f, bassHarmonics = 0.38f,
                 tubeEnabled = false,
-                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.10f,
+                spatialEnabled = true, spatialMode = 0, stereoWidth = 1.14f,
+                theaterSubSeparation = 0.92f, instrumentClarity = 0.68f,
                 reverbEnabled = false,
                 compressorEnabled = true, compressorMode = 2, compThresholdDb = -14.5f, compRatio = 2.2f, compAttackMs = 20f, compMakeupDb = 1.0f
             )
@@ -269,11 +275,12 @@ data class DspEngineState(
             )
             else -> base.copy( // 13: Cinema
                 eqEnabled = true,
-                eqGainsDb = listOf(4.6f, 3.6f, 1.6f, 0.4f, 0.2f, 1.4f, 2.4f, 2.0f, 2.2f, 2.6f),
-                bassEnabled = true, bassMode = 1, bassIntensity = 0.56f, subBassLevel = 0.54f,
+                eqGainsDb = listOf(4.8f, 3.8f, 0.2f, -1.4f, 0.4f, 2.0f, 3.0f, 2.8f, 2.6f, 2.2f),
+                bassEnabled = true, bassMode = 1, bassIntensity = 0.58f, subBassLevel = 0.58f,
                 tubeEnabled = false,
                 spatialEnabled = true, spatialMode = 3, stereoWidth = 1.56f, spatialIntensity = 0.84f,
                 heightAir = 0.64f, dialogClarity = 0.64f,
+                theaterSubSeparation = 0.90f, instrumentClarity = 0.78f,
                 reverbEnabled = true, reverbPreset = 6, reverbRoomSize = 0.64f, reverbDecaySec = 1.55f, reverbWetLevel = 0.14f,
                 compressorEnabled = true, compressorMode = 3, compThresholdDb = -20f, compRatio = 3.4f, compMakeupDb = 2.4f
             )

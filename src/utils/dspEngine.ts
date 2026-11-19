@@ -110,6 +110,8 @@ export interface DspEngineState {
   spatialHeight: number; // 0..100
   spatialDialog: number; // 0..100
   spatialBlend: number; // 0..100
+  theaterSubSeparation: number; // 0..100 (LR4 100Hz detached LFE sub + 205Hz air-gap)
+  instrumentClarity: number; // 0..100 (Side >2.6kHz clarity shelf + >550Hz micro-transients)
 
   // Module 5: Concert Hall Reverb (7 presets)
   reverbEnabled: boolean;
@@ -161,6 +163,8 @@ export interface DspProfilePreset {
   spatialWidth: number;
   spatialHeight: number;
   spatialDialog: number;
+  theaterSubSeparation?: number;
+  instrumentClarity?: number;
   reverbEnabled: boolean;
   reverbPreset: ReverbPresetId;
   reverbMix: number;
@@ -292,6 +296,8 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
     spatialWidth: 0,
     spatialHeight: 0,
     spatialDialog: 0,
+    theaterSubSeparation: 0,
+    instrumentClarity: 0,
     reverbEnabled: false,
     reverbPreset: 'room',
     reverbMix: 0,
@@ -301,24 +307,26 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
   {
     id: 'soundalive',
     name: 'SoundAlive+',
-    subtitle: 'Signature balanced V-contour & stage',
-    eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
+    subtitle: 'Detached theater subwoofer & crisp instrument stage',
+    eqGains: [3.6, 2.8, -0.6, -1.6, -0.4, 0.8, 1.8, 2.8, 3.2, 2.6],
     bassEnabled: true,
-    bassMode: 'natural',
-    bassIntensity: 32,
-    bassHarmonics: 24,
-    bassSubLevel: 34,
-    tubeEnabled: true,
+    bassMode: 'deep',
+    bassIntensity: 48,
+    bassHarmonics: 22,
+    bassSubLevel: 48,
+    tubeEnabled: false,
     tubeMode: 'clean',
-    tubeDrive: 18,
+    tubeDrive: 0,
     spatialEnabled: true,
     spatialMode: 'headphones',
-    spatialWidth: 42,
-    spatialHeight: 40,
-    spatialDialog: 24,
-    reverbEnabled: true,
+    spatialWidth: 46,
+    spatialHeight: 42,
+    spatialDialog: 28,
+    theaterSubSeparation: 78,
+    instrumentClarity: 72,
+    reverbEnabled: false,
     reverbPreset: 'room',
-    reverbMix: 10,
+    reverbMix: 0,
     compressorEnabled: true,
     compressorMode: 'gentle',
   },
@@ -421,21 +429,23 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
   {
     id: 'bass_boost',
     name: 'Bass Boost',
-    subtitle: 'Sub-bass contour with overload guard',
-    eqGains: [8, 7, 5, 3, 1, 0, 0, 1, 2, 2],
+    subtitle: 'Detached theater sub-bass with clean instrument gap',
+    eqGains: [5.8, 4.8, 1.0, -1.6, -0.8, 0.2, 1.0, 2.0, 2.4, 2.0],
     bassEnabled: true,
     bassMode: 'deep',
     bassIntensity: 74,
-    bassHarmonics: 48,
+    bassHarmonics: 38,
     bassSubLevel: 76,
-    tubeEnabled: true,
+    tubeEnabled: false,
     tubeMode: 'warm',
-    tubeDrive: 22,
+    tubeDrive: 0,
     spatialEnabled: true,
     spatialMode: 'headphones',
-    spatialWidth: 28,
-    spatialHeight: 20,
-    spatialDialog: 12,
+    spatialWidth: 34,
+    spatialHeight: 24,
+    spatialDialog: 16,
+    theaterSubSeparation: 92,
+    instrumentClarity: 68,
     reverbEnabled: false,
     reverbPreset: 'room',
     reverbMix: 0,
@@ -517,24 +527,26 @@ export const DSP_SOUND_PROFILES: DspProfilePreset[] = [
   {
     id: 'cinema',
     name: 'Cinema',
-    subtitle: 'Atmos-inspired depth, dialogue & sub rumble',
-    eqGains: [6, 5, 3, 1, 0, 1, 3, 4, 5, 4],
+    subtitle: 'Atmos theater subwoofer, dialogue & dry-sub hall',
+    eqGains: [4.8, 3.8, 0.2, -1.4, 0.4, 2.0, 3.0, 2.8, 2.6, 2.2],
     bassEnabled: true,
     bassMode: 'deep',
-    bassIntensity: 56,
-    bassHarmonics: 38,
-    bassSubLevel: 60,
-    tubeEnabled: true,
+    bassIntensity: 58,
+    bassHarmonics: 32,
+    bassSubLevel: 62,
+    tubeEnabled: false,
     tubeMode: 'clean',
-    tubeDrive: 16,
+    tubeDrive: 0,
     spatialEnabled: true,
     spatialMode: 'cinema',
     spatialWidth: 78,
     spatialHeight: 66,
     spatialDialog: 56,
+    theaterSubSeparation: 90,
+    instrumentClarity: 78,
     reverbEnabled: true,
     reverbPreset: 'hall',
-    reverbMix: 22,
+    reverbMix: 20,
     compressorEnabled: true,
     compressorMode: 'broadcast',
   },
@@ -623,7 +635,7 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
   adaptiveSoundStrength: 72,
 
   eqEnabled: true,
-  eqGains: [3, 4, 2, 0, -1, 1, 3, 4, 5, 4],
+  eqGains: [3.6, 2.8, -0.6, -1.6, -0.4, 0.8, 1.8, 2.8, 3.2, 2.6],
   eqQ: [0.85, 1.1, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 1.15, 0.85],
   eqShapes: [
     'lowshelf',
@@ -638,22 +650,22 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
     'highshelf',
   ],
   eqHpfEnabled: true,
-  eqHpfHz: 24,
+  eqHpfHz: 20,
   eqLpfEnabled: false,
   eqLpfHz: 18500,
 
   bassEnabled: true,
-  bassMode: 'natural',
-  bassIntensity: 32,
-  bassFreqHz: 65,
-  bassHarmonics: 24,
+  bassMode: 'deep',
+  bassIntensity: 48,
+  bassFreqHz: 62,
+  bassHarmonics: 22,
   bassSaturation: 14,
-  bassSubLevel: 34,
-  bassBlend: 78,
+  bassSubLevel: 48,
+  bassBlend: 80,
 
-  tubeEnabled: true,
+  tubeEnabled: false,
   tubeMode: 'clean',
-  tubeDrive: 18,
+  tubeDrive: 0,
   tubeBias: 0.08,
   tubeOddEvenMix: 20,
   tubeHarmonics: 24,
@@ -662,21 +674,23 @@ export const DEFAULT_DSP_ENGINE_STATE: DspEngineState = {
 
   spatialEnabled: true,
   spatialMode: 'headphones',
-  spatialWidth: 42,
+  spatialWidth: 46,
   spatialDepth: 34,
-  spatialCrossfeed: 24,
-  spatialHeight: 40,
-  spatialDialog: 24,
-  spatialBlend: 88,
+  spatialCrossfeed: 14,
+  spatialHeight: 42,
+  spatialDialog: 28,
+  spatialBlend: 90,
+  theaterSubSeparation: 78,
+  instrumentClarity: 72,
 
-  reverbEnabled: true,
+  reverbEnabled: false,
   reverbPreset: 'room',
   reverbRoomSize: 32,
   reverbDecaySec: 0.65,
   reverbDamping: 48,
   reverbPreDelayMs: 8,
   reverbDiffusion: 68,
-  reverbMix: 10,
+  reverbMix: 0,
 
   hearingEnabled: false,
   hearingLeftDb: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -814,6 +828,10 @@ export function applyDspProfile(state: DspEngineState, profileId: string): DspEn
   next.spatialWidth = preset.spatialWidth;
   next.spatialHeight = preset.spatialHeight;
   next.spatialDialog = preset.spatialDialog;
+  next.theaterSubSeparation =
+    preset.theaterSubSeparation ?? (preset.id === 'normal' ? 0 : 72);
+  next.instrumentClarity =
+    preset.instrumentClarity ?? (preset.id === 'normal' ? 0 : 68);
 
   next = applyReverbPreset(next, preset.reverbPreset);
   next.reverbEnabled = preset.reverbEnabled;
@@ -1782,21 +1800,21 @@ export function processStereoBlockOffline(
         outR[i] = r;
       }
     } else if (stage === 'bass' && state.bassEnabled) {
-      // Open, low-Q sub bloom + musical punch + proactive 240Hz mud-clearing dip + warm 2nd harmonics
+      // Open, low-Q sub bloom + deep kick punch + clean 215Hz separation dip + subtle 2nd harmonics
       const subC = computeRbjBiquadCoeffs('lowshelf', 56, 0.60, (state.bassSubLevel / 100) * 5.6, sr);
       const punchC = computeRbjBiquadCoeffs('peaking', state.bassFreqHz, 0.90, (state.bassIntensity / 100) * 4.2, sr);
-      const mudCutDb = -Math.min(2.2, ((state.bassIntensity + state.bassSubLevel) / 200) * 1.9);
-      const mudC = computeRbjBiquadCoeffs('peaking', 240, 1.15, mudCutDb, sr);
+      const mudCutDb = -Math.min(2.4, ((state.bassIntensity + state.bassSubLevel) / 200) * 2.1);
+      const mudC = computeRbjBiquadCoeffs('peaking', 215, 1.10, mudCutDb, sr);
       const subStL = new BiquadState();
       const subStR = new BiquadState();
       const punchStL = new BiquadState();
       const punchStR = new BiquadState();
       const mudStL = new BiquadState();
       const mudStR = new BiquadState();
-      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.24;
+      const harmScale = (clamp(state.bassHarmonics, 0, 100) / 100) * 0.14;
       const satDrive = 1.0 + (clamp(state.bassSaturation, 0, 100) / 100) * 1.8;
       const wet = clamp(state.bassBlend, 0, 100) / 100;
-      const lpC = computeRbjBiquadCoeffs('lowpass', Math.max(85, state.bassFreqHz * 1.35), 0.72, 0, sr);
+      const lpC = computeRbjBiquadCoeffs('lowpass', Math.min(105, Math.max(75, state.bassFreqHz * 1.3)), 0.72, 0, sr);
       const lpL = new BiquadState();
       const lpR = new BiquadState();
       let dcL = 0;
@@ -1807,7 +1825,6 @@ export function processStereoBlockOffline(
         const dryR = outR[i];
         const lowL = lpL.process(dryL, lpC);
         const lowR = lpR.process(dryR, lpC);
-        // DC-blocked warm 2nd harmonic (rich octave overtone without square-wave crunch)
         const dL = lowL * satDrive;
         const dR = lowR * satDrive;
         const raw2L = dL * dL;
@@ -1832,6 +1849,10 @@ export function processStereoBlockOffline(
       );
       const wet = clamp(state.tubeBlend, 0, 100) / 100;
       const tubeOut = Math.pow(10, clamp(state.tubeOutputDb, -12, 6) / 20);
+      // Sub-bypass at 105Hz prevents deep bass from causing intermodulation distortion (IMD) fog on upper instruments
+      const subLpC = computeRbjBiquadCoeffs('lowpass', 105, 0.7071, 0, sr);
+      const subLpL = new BiquadState();
+      const subLpR = new BiquadState();
       const sampleCurve = (v: number) => {
         const clamped = clamp(v, -1, 1);
         const pos = ((clamped + 1) * 0.5) * (curve.length - 1);
@@ -1841,79 +1862,153 @@ export function processStereoBlockOffline(
         const b = curve[Math.min(curve.length - 1, idx + 1)];
         return a + (b - a) * frac;
       };
-      let prevL = 0;
-      let prevR = 0;
+      let prevHiL = 0;
+      let prevHiR = 0;
       for (let i = 0; i < n; i++) {
         const dryL = outL[i];
         const dryR = outR[i];
-        // 2x oversampled midpoint evaluation for anti-aliasing
-        const midL = 0.5 * (prevL + dryL);
-        const midR = 0.5 * (prevR + dryR);
-        const wetL = 0.5 * (sampleCurve(midL) + sampleCurve(dryL)) * tubeOut;
-        const wetR = 0.5 * (sampleCurve(midR) + sampleCurve(dryR)) * tubeOut;
-        prevL = dryL;
-        prevR = dryR;
+        const subL = subLpL.process(dryL, subLpC);
+        const subR = subLpR.process(dryR, subLpC);
+        const hiL = dryL - subL;
+        const hiR = dryR - subR;
+        // 2x oversampled midpoint evaluation on upper frequencies only
+        const midL = 0.5 * (prevHiL + hiL);
+        const midR = 0.5 * (prevHiR + hiR);
+        const wetL = (subL + 0.5 * (sampleCurve(midL) + sampleCurve(hiL))) * tubeOut;
+        const wetR = (subR + 0.5 * (sampleCurve(midR) + sampleCurve(hiR))) * tubeOut;
+        prevHiL = hiL;
+        prevHiR = hiR;
         outL[i] = dryL * (1 - wet) + wetL * wet;
         outR[i] = dryR * (1 - wet) + wetR * wet;
       }
-    } else if (stage === 'spatial' && state.spatialEnabled) {
-      // 4th-Order Linkwitz-Riley (LR4) 110Hz Elliptical Mono-Sub Crossover:
-      // Zero phase offset between LP & HP, flat unity sum, keeps <110Hz sub-bass 100% phase-coherent
-      const width = 1 + (clamp(state.spatialWidth, 0, 100) / 100) * 0.72;
-      const wet = clamp(state.spatialBlend, 0, 100) / 100;
-      const cross = (clamp(state.spatialCrossfeed, 0, 100) / 100) * 0.28;
-      const xoverLpC = computeRbjBiquadCoeffs('lowpass', 110, 0.7071, 0, sr);
-      const xoverHpC = computeRbjBiquadCoeffs('highpass', 110, 0.7071, 0, sr);
+    } else if (
+      stage === 'spatial' &&
+      (state.spatialEnabled ||
+        (state.theaterSubSeparation ?? 0) > 0.5 ||
+        (state.instrumentClarity ?? 0) > 0.5)
+    ) {
+      // True 4th-Order Linkwitz-Riley (LR4) 100Hz Theater Sub-LFE Crossover + Side Instrument Clarity + Micro-Transients
+      const subSep = clamp(state.theaterSubSeparation ?? 0, 0, 100) / 100;
+      const instClarity = clamp(state.instrumentClarity ?? 0, 0, 100) / 100;
+      const baseWidth = state.spatialEnabled
+        ? 1 + (clamp(state.spatialWidth, 0, 100) / 100) * 0.72
+        : 1.0;
+      const width = baseWidth * (1 + instClarity * 0.18);
+      const wet = state.spatialEnabled ? clamp(state.spatialBlend, 0, 100) / 100 : 1.0;
+      // Subtle crossfeed (max 0.09 instead of muddy 0.28) keeps L/R instruments razor-separated
+      const cross = state.spatialEnabled ? (clamp(state.spatialCrossfeed, 0, 100) / 100) * 0.09 : 0;
+
+      const xoverLpC = computeRbjBiquadCoeffs('lowpass', 100, 0.7071, 0, sr);
+      const xoverHpC = computeRbjBiquadCoeffs('highpass', 100, 0.7071, 0, sr);
+      const lfeShelfC = computeRbjBiquadCoeffs('lowshelf', 78, 0.65, subSep * 3.4, sr);
+      const sepPocketC = computeRbjBiquadCoeffs('peaking', 205, 1.05, -subSep * 2.5, sr);
+      const sideHpfC = computeRbjBiquadCoeffs('highpass', 145, 0.7071, 0, sr);
+      const sideClarityC = computeRbjBiquadCoeffs('highshelf', 2600, 0.70, instClarity * 3.4, sr);
+      const transHpC = computeRbjBiquadCoeffs('highpass', 550, 0.7071, 0, sr);
+
       const lpL1 = new BiquadState();
       const lpL2 = new BiquadState();
       const lpR1 = new BiquadState();
       const lpR2 = new BiquadState();
+      const lfeSt = new BiquadState();
       const hpL1 = new BiquadState();
       const hpL2 = new BiquadState();
       const hpR1 = new BiquadState();
       const hpR2 = new BiquadState();
-      const heightC = computeRbjBiquadCoeffs('highshelf', 8000, 0.75, (state.spatialHeight / 100) * 4.0, sr);
-      const dialogC = computeRbjBiquadCoeffs('peaking', 2600, 1.15, (state.spatialDialog / 100) * 4.2, sr);
+      const sepStL = new BiquadState();
+      const sepStR = new BiquadState();
+      const sideHpSt = new BiquadState();
+      const sideClarSt = new BiquadState();
+      const transHpL = new BiquadState();
+      const transHpR = new BiquadState();
+
+      const heightC = computeRbjBiquadCoeffs(
+        'highshelf',
+        8000,
+        0.75,
+        state.spatialEnabled ? (state.spatialHeight / 100) * 4.0 : 0,
+        sr
+      );
+      const dialogC = computeRbjBiquadCoeffs(
+        'peaking',
+        2600,
+        1.15,
+        state.spatialEnabled ? (state.spatialDialog / 100) * 4.2 : 0,
+        sr
+      );
       const hStL = new BiquadState();
       const hStR = new BiquadState();
       const dStL = new BiquadState();
       const dStR = new BiquadState();
 
+      const tFastAtt = 1 - Math.exp(-1 / (0.0018 * sr));
+      const tFastRel = 1 - Math.exp(-1 / (0.022 * sr));
+      const tSlowAtt = 1 - Math.exp(-1 / (0.026 * sr));
+      const tSlowRel = 1 - Math.exp(-1 / (0.140 * sr));
+      let tFastL = 0, tSlowL = 0, tFastR = 0, tSlowR = 0;
+      const transAmt = instClarity * 0.34;
+
       const delaySamples = Math.max(1, Math.round(0.00045 * sr));
       const delayBufL = new Float32Array(delaySamples);
       const delayBufR = new Float32Array(delaySamples);
       let dp = 0;
+      const normScale = 1 / Math.max(1, 1 + Math.max(0, width - 1) * 0.22);
 
       for (let i = 0; i < n; i++) {
         const dryL = outL[i];
         const dryR = outR[i];
+        // 1. Dedicated Theater Subwoofer LFE Bus (<100Hz, 100% mono-coherent)
         const lowL = lpL2.process(lpL1.process(dryL, xoverLpC), xoverLpC);
         const lowR = lpR2.process(lpR1.process(dryR, xoverLpC), xoverLpC);
-        const subMono = 0.5 * (lowL + lowR);
+        const lfeSub = lfeSt.process(0.5 * (lowL + lowR), lfeShelfC);
 
-        const hiL = hpL2.process(hpL1.process(dryL, xoverHpC), xoverHpC);
-        const hiR = hpR2.process(hpR1.process(dryR, xoverHpC), xoverHpC);
+        // 2. Upper Instrument Stage (>100Hz + 205Hz clean air-gap pocket)
+        const hiL = sepStL.process(hpL2.process(hpL1.process(dryL, xoverHpC), xoverHpC), sepPocketC);
+        const hiR = sepStR.process(hpR2.process(hpR1.process(dryR, xoverHpC), xoverHpC), sepPocketC);
+
+        // 3. Mid/Side Instrument Separation (Side HPF 145Hz + Side Instrument Clarity Shelf >2.6kHz)
         const mid = 0.5 * (hiL + hiR);
-        const side = 0.5 * (hiL - hiR) * width;
-        let sL = mid + side;
-        let sR = mid - side;
+        const cleanSide = sideClarSt.process(sideHpSt.process(0.5 * (hiL - hiR), sideHpfC), sideClarityC);
+        const side = cleanSide * width;
+        let sL = (mid + side) * normScale;
+        let sR = (mid - side) * normScale;
+
+        // 4. Harmonic-Free Micro-Transient Articulation (>550Hz pluck & percussion attack)
+        if (transAmt > 0.001) {
+          const detL = transHpL.process(sL, transHpC);
+          const detR = transHpR.process(sR, transHpC);
+          const aL = Math.abs(detL);
+          const aR = Math.abs(detR);
+          tFastL += (aL > tFastL ? tFastAtt : tFastRel) * (aL - tFastL);
+          tSlowL += (aL > tSlowL ? tSlowAtt : tSlowRel) * (aL - tSlowL);
+          tFastR += (aR > tFastR ? tFastAtt : tFastRel) * (aR - tFastR);
+          tSlowR += (aR > tSlowR ? tSlowAtt : tSlowRel) * (aR - tSlowR);
+          const edgeL = clamp((tFastL - tSlowL) / (tSlowL + 0.015), 0, 1);
+          const edgeR = clamp((tFastR - tSlowR) / (tSlowR + 0.015), 0, 1);
+          sL += detL * edgeL * transAmt;
+          sR += detR * edgeR * transAmt;
+        }
 
         const delL = delayBufL[dp];
         const delR = delayBufR[dp];
-        delayBufL[dp] = sL;
-        delayBufR[dp] = sR;
+        delayBufL[dp] = hiL;
+        delayBufR[dp] = hiR;
         dp = (dp + 1) % delaySamples;
 
         sL = sL + delR * cross;
         sR = sR + delL * cross;
-        sL = dStL.process(hStL.process(sL, heightC), dialogC) + subMono;
-        sR = dStR.process(hStR.process(sR, heightC), dialogC) + subMono;
+        sL = dStL.process(hStL.process(sL, heightC), dialogC) + lfeSub;
+        sR = dStR.process(hStR.process(sR, heightC), dialogC) + lfeSub;
         outL[i] = dryL * (1 - wet) + sL * wet;
         outR[i] = dryR * (1 - wet) + sR * wet;
       }
     } else if (stage === 'reverb' && state.reverbEnabled && state.reverbMix > 0) {
       const mix = (clamp(state.reverbMix, 0, 100) / 100) * 0.42;
       const roomScale = 0.65 + (clamp(state.reverbRoomSize, 5, 100) / 100) * 0.7;
+      // 185Hz High-Pass on reverb send keeps <100Hz theater sub-bass bone-dry & punchy!
+      const revHpC = computeRbjBiquadCoeffs('highpass', 185, 0.7071, 0, sr);
+      const revHpL = new BiquadState();
+      const revHpR = new BiquadState();
       const combs = [1557, 1617, 1491, 1422].map((len) => {
         const scaled = Math.max(64, Math.round((len * sr * roomScale) / 44100));
         return {
@@ -1931,18 +2026,20 @@ export function processStereoBlockOffline(
       for (let i = 0; i < n; i++) {
         const inL = outL[i];
         const inR = outR[i];
+        const sendL = revHpL.process(inL, revHpC);
+        const sendR = revHpR.process(inR, revHpC);
         let revL = 0;
         let revR = 0;
         for (const c of combs) {
           const yL = c.bufL[c.idxL];
           c.lpL = yL * (1 - damp) + c.lpL * damp;
-          c.bufL[c.idxL] = inL * 0.25 + c.lpL * feedback;
+          c.bufL[c.idxL] = sendL * 0.25 + c.lpL * feedback;
           c.idxL = (c.idxL + 1) % c.bufL.length;
           revL += yL;
 
           const yR = c.bufR[c.idxR];
           c.lpR = yR * (1 - damp) + c.lpR * damp;
-          c.bufR[c.idxR] = inR * 0.25 + c.lpR * feedback;
+          c.bufR[c.idxR] = sendR * 0.25 + c.lpR * feedback;
           c.idxR = (c.idxR + 1) % c.bufR.length;
           revR += yR;
         }

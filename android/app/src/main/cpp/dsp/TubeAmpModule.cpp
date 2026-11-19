@@ -27,6 +27,8 @@ void TubeAmpModule::prepare(float sampleRate) noexcept {
     downsampleLpR_.configure(FilterShape::LowPass, osRate, aaCutoff, 0.7071, 0.0);
     dcBlockL_.configure(FilterShape::HighPass, sampleRate_, 14.0, 0.7071, 0.0);
     dcBlockR_.configure(FilterShape::HighPass, sampleRate_, 14.0, 0.7071, 0.0);
+    subBypassLpL_.configure(FilterShape::LowPass, sampleRate_, 105.0, 0.7071, 0.0);
+    subBypassLpR_.configure(FilterShape::LowPass, sampleRate_, 105.0, 0.7071, 0.0);
 
     inGain_.configure(sampleRate_, 12.0f);
     driveParam_.configure(sampleRate_, 12.0f);
@@ -46,6 +48,8 @@ void TubeAmpModule::reset() noexcept {
     dcBlockR_.reset();
     toneTiltL_.reset();
     toneTiltR_.reset();
+    subBypassLpL_.reset();
+    subBypassLpR_.reset();
     prevL_ = 0.0f;
     prevR_ = 0.0f;
 }
@@ -101,27 +105,29 @@ void TubeAmpModule::process(float* left, float* right, int numFrames, int numCha
         const float gOut = outGain_.next();
 
         const float dryL = left[i];
-        const float xL = dryL * gIn;
+        const float subCleanL = subBypassLpL_.process(dryL);
+        const float xL = (dryL - subCleanL) * gIn;
         const float midL = 0.5f * (prevL_ + xL);
         prevL_ = xL;
 
-        // 2x oversampled interpolation + anti-aliased nonlinear waveshaping + decimation
+        // 2x oversampled interpolation + anti-aliased nonlinear waveshaping on >105Hz ONLY (zero bass IMD fog!)
         const float osL0 = downsampleLpL_.process(shapeTriode(upsampleLpL_.process(midL), drive, bias));
         const float osL1 = downsampleLpL_.process(shapeTriode(upsampleLpL_.process(xL), drive, bias));
         (void)osL0;
-        const float wetL = toneTiltL_.process(dcBlockL_.process(osL1));
+        const float wetL = subCleanL * gIn + toneTiltL_.process(dcBlockL_.process(osL1));
         left[i] = flushDenormal(((1.0f - blend) * dryL + blend * wetL) * gOut);
 
         if (numChannels == 2 && right != nullptr) {
             const float dryR = right[i];
-            const float xR = dryR * gIn;
+            const float subCleanR = subBypassLpR_.process(dryR);
+            const float xR = (dryR - subCleanR) * gIn;
             const float midR = 0.5f * (prevR_ + xR);
             prevR_ = xR;
 
             const float osR0 = downsampleLpR_.process(shapeTriode(upsampleLpR_.process(midR), drive, bias));
             const float osR1 = downsampleLpR_.process(shapeTriode(upsampleLpR_.process(xR), drive, bias));
             (void)osR0;
-            const float wetR = toneTiltR_.process(dcBlockR_.process(osR1));
+            const float wetR = subCleanR * gIn + toneTiltR_.process(dcBlockR_.process(osR1));
             right[i] = flushDenormal(((1.0f - blend) * dryR + blend * wetR) * gOut);
         }
     }

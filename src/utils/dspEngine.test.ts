@@ -272,3 +272,137 @@ test('Spatial surround 110Hz elliptical mono-sub crossover keeps 60Hz sub-bass 1
   );
 });
 
+test('Theater Sub-LFE separation lifts 55Hz sub-bass while carving 205Hz air-gap and keeping sub mono-coherent', () => {
+  const sr = 48000;
+  let state = applyDspProfile(createDefaultDspState(), 'normal');
+  state.spatialEnabled = true;
+  state.spatialWidth = 50;
+  state.spatialCrossfeed = 0;
+  state.spatialBlend = 100;
+  state.theaterSubSeparation = 100;
+  state.instrumentClarity = 0;
+  state.limiterEnabled = false;
+
+  const measureGainDb = (freqHz: number) => {
+    const tone = generateTestSignalBuffer('sine', sr, 0.4, freqHz, -14);
+    const proc = processStereoBlockOffline(tone.left, tone.right, sr, state);
+    const start = Math.round(sr * 0.14);
+    let inE = 0;
+    let outE = 0;
+    for (let i = start; i < tone.left.length; i++) {
+      inE += tone.left[i] * tone.left[i];
+      outE += proc.left[i] * proc.left[i];
+    }
+    return 10 * Math.log10((outE + 1e-12) / (inE + 1e-12));
+  };
+
+  const sub55Db = measureGainDb(55);
+  const gap205Db = measureGainDb(205);
+  assert.ok(sub55Db > 1.8, `Expected 55Hz Theater LFE lift > +1.8 dB, got ${sub55Db.toFixed(2)} dB`);
+  assert.ok(gap205Db < -1.5, `Expected 205Hz separation dip < -1.5 dB, got ${gap205Db.toFixed(2)} dB`);
+
+  // Panned 60Hz must remain mono-coherent (> 0.98)
+  const len = Math.round(sr * 0.4);
+  const left = new Float32Array(len);
+  const right = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const t = i / sr;
+    left[i] = 0.45 * Math.sin(2 * Math.PI * 60 * t);
+    right[i] = 0.15 * Math.sin(2 * Math.PI * 60 * t);
+  }
+  const proc = processStereoBlockOffline(left, right, sr, state);
+  const analysis = analyzeStereoBuffers(
+    proc.left.subarray(Math.round(sr * 0.14)),
+    proc.right.subarray(Math.round(sr * 0.14)),
+    sr
+  );
+  assert.ok(
+    analysis.stereoCorrelation > 0.98,
+    `Expected 60Hz Theater Sub mono-coherent (>0.98), got ${analysis.stereoCorrelation}`
+  );
+});
+
+test('Instrument Clarity boosts stereo Side instruments at 4kHz over center Mid without clouding vocals', () => {
+  const sr = 48000;
+  let state = applyDspProfile(createDefaultDspState(), 'normal');
+  state.spatialEnabled = true;
+  state.spatialWidth = 50;
+  state.spatialCrossfeed = 0;
+  state.spatialBlend = 100;
+  state.theaterSubSeparation = 0;
+  state.instrumentClarity = 100;
+  state.limiterEnabled = false;
+
+  const len = Math.round(sr * 0.35);
+  const start = Math.round(sr * 0.12);
+  const midL = new Float32Array(len);
+  const midR = new Float32Array(len);
+  const sideL = new Float32Array(len);
+  const sideR = new Float32Array(len);
+  for (let i = 0; i < len; i++) {
+    const s = 0.22 * Math.sin((2 * Math.PI * 4000 * i) / sr);
+    midL[i] = s;
+    midR[i] = s;
+    sideL[i] = s;
+    sideR[i] = -s;
+  }
+
+  const procMid = processStereoBlockOffline(midL, midR, sr, state);
+  const procSide = processStereoBlockOffline(sideL, sideR, sr, state);
+
+  const calcDb = (inBuf: Float32Array, outBuf: Float32Array) => {
+    let inE = 0;
+    let outE = 0;
+    for (let i = start; i < len; i++) {
+      inE += inBuf[i] * inBuf[i];
+      outE += outBuf[i] * outBuf[i];
+    }
+    return 10 * Math.log10((outE + 1e-12) / (inE + 1e-12));
+  };
+
+  const midDb = calcDb(midL, procMid.left);
+  const sideDb = calcDb(sideL, procSide.left);
+  assert.ok(
+    sideDb > midDb + 2.5,
+    `Expected Side 4kHz lift (${sideDb.toFixed(2)} dB) > Mid 4kHz (${midDb.toFixed(2)} dB) + 2.5 dB`
+  );
+});
+
+test('Bone-Dry Sub Reverb (185Hz HPF) keeps 55Hz sub-bass tight while blooming 1kHz room tail', () => {
+  const sr = 48000;
+  let state = applyDspProfile(createDefaultDspState(), 'normal');
+  state.reverbEnabled = true;
+  state.reverbMix = 90;
+  state.reverbRoomSize = 75;
+  state.reverbDamping = 30;
+  state.limiterEnabled = false;
+
+  const measureTailRms = (freqHz: number) => {
+    const total = Math.round(sr * 0.65);
+    const burstEnd = Math.round(sr * 0.14);
+    const left = new Float32Array(total);
+    const right = new Float32Array(total);
+    for (let i = 0; i < burstEnd; i++) {
+      const env = i < 400 ? i / 400 : i > burstEnd - 400 ? (burstEnd - i) / 400 : 1;
+      const s = 0.45 * env * Math.sin((2 * Math.PI * freqHz * i) / sr);
+      left[i] = s;
+      right[i] = s;
+    }
+    const proc = processStereoBlockOffline(left, right, sr, state);
+    const tailStart = Math.round(sr * 0.24);
+    let e = 0;
+    for (let i = tailStart; i < total; i++) {
+      e += proc.left[i] * proc.left[i] + proc.right[i] * proc.right[i];
+    }
+    return Math.sqrt(e / (2 * (total - tailStart)));
+  };
+
+  const subTail = measureTailRms(55);
+  const midTail = measureTailRms(1000);
+  assert.ok(
+    midTail > subTail * 4.0,
+    `Expected 1kHz reverb tail (${midTail.toFixed(5)}) > 4x 55Hz sub tail (${subTail.toFixed(5)})`
+  );
+});
+
+

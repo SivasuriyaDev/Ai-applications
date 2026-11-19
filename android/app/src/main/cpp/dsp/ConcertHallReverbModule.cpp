@@ -14,6 +14,8 @@ void ConcertHallReverbModule::prepare(float sampleRate) noexcept {
     apLenL2_ = std::max(16, std::min(kMaxAllPassDelay - 2, static_cast<int>(341 * scale)));
     apLenR1_ = std::max(16, std::min(kMaxAllPassDelay - 2, static_cast<int>(247 * scale)));
     apLenR2_ = std::max(16, std::min(kMaxAllPassDelay - 2, static_cast<int>(373 * scale)));
+    wetHpL_.configure(FilterShape::HighPass, sampleRate_, 185.0, 0.7071, 0.0);
+    wetHpR_.configure(FilterShape::HighPass, sampleRate_, 185.0, 0.7071, 0.0);
 
     reset();
 }
@@ -32,6 +34,8 @@ void ConcertHallReverbModule::reset() noexcept {
     apR1_.fill(0.0f);
     apR2_.fill(0.0f);
     apIdxL1_ = apIdxL2_ = apIdxR1_ = apIdxR2_ = 0;
+    wetHpL_.reset();
+    wetHpR_.reset();
 }
 
 void ConcertHallReverbModule::update(const DspConfig& cfg) noexcept {
@@ -106,9 +110,13 @@ void ConcertHallReverbModule::process(float* left, float* right, int numFrames, 
         const float inL = left[i];
         const float inR = (numChannels == 2 && right != nullptr) ? right[i] : inL;
 
+        // Only send >185 Hz instruments/vocals into reverb so sub-bass stays pure, dry & theater-isolated
+        const float sendL = wetHpL_.process(inL);
+        const float sendR = wetHpR_.process(inR);
+
         // Write into pre-delay ring
-        preDelayL_[preDelayIdx_] = inL;
-        preDelayR_[preDelayIdx_] = inR;
+        preDelayL_[preDelayIdx_] = sendL;
+        preDelayR_[preDelayIdx_] = sendR;
 
         const int pdRead = (preDelayIdx_ - preDelaySamples_ + kMaxPreDelaySamples) % kMaxPreDelaySamples;
         const float pdL = preDelayL_[pdRead];

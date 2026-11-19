@@ -122,6 +122,8 @@ class NativeDspEngine {
         scalars[59] = if (state.limiterSoftClip) 1f else 0f
         scalars[60] = if (state.adaptiveEnabled) 1f else 0f
         scalars[61] = state.adaptiveStrength.coerceIn(0f, 1f)
+        scalars[62] = state.theaterSubSeparation.coerceIn(0f, 1f)
+        scalars[63] = state.instrumentClarity.coerceIn(0f, 1f)
 
         val freqs = FloatArray(DspConstants.NUM_EQ_BANDS) { i ->
             state.eqFreqsHz.getOrElse(i) { DspConstants.DEFAULT_EQ_FREQS[i] }

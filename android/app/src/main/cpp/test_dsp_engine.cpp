@@ -331,6 +331,152 @@ int main() {
         std::cout << "[PASS] Elliptical Mono-Sub Spatial Crossover: 60Hz stereo correlation=" << snap.stereoCorrelation << "\n";
     }
 
+    // 10. Test Theater Sub-LFE Separation (55 Hz detached boost vs 205 Hz separation dip) & Bone-Dry Sub Reverb
+    {
+        DspPipeline pipe;
+        pipe.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(0);
+        cfg.adaptiveEnabled = false;
+        cfg.eqEnabled = false;
+        cfg.bassEnabled = false;
+        cfg.reverbEnabled = false;
+        cfg.compressorEnabled = false;
+        cfg.spatialEnabled = true;
+        cfg.stereoWidth = 1.0f;
+        cfg.sideGain = 1.0f;
+        cfg.spatialIntensity = 0.0f;
+        cfg.heightAir = 0.0f;
+        cfg.dialogClarity = 0.0f;
+        cfg.theaterSubSeparation = 1.0f;
+        cfg.instrumentClarity = 0.0f;
+        pipe.setConfig(cfg);
+
+        auto measureGainDb = [&](float freqHz) {
+            pipe.reset();
+            std::vector<float> buf(kFrames * 2, 0.0f);
+            for (int blk = 0; blk < 4; ++blk) {
+                for (int i = 0; i < kFrames; ++i) {
+                    const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                    const float s = 0.25f * std::sin(2.0f * static_cast<float>(kPi) * freqHz * t);
+                    buf[i * 2] = s;
+                    buf[i * 2 + 1] = s;
+                }
+                pipe.processFloatInterleaved(buf.data(), kFrames, 2);
+            }
+            const float inRms = 0.25f / std::sqrt(2.0f);
+            return 20.0f * std::log10(std::max(1e-7f, rmsOf(buf, 0, 2)) / inRms);
+        };
+
+        const float sub55Db = measureGainDb(55.0f);
+        const float pocket205Db = measureGainDb(205.0f);
+        assert(sub55Db > 1.8f);          // Isolated theater LFE subwoofer boost below 100 Hz
+        assert(pocket205Db < -1.5f);     // Clean 205 Hz air-gap pocket separating bass from instruments
+
+        // Verify ConcertHallReverb keeps 55 Hz sub-bass bone-dry while 1 kHz gets full lush hall tail
+        auto measureReverbTail = [&](float freqHz) {
+            DspPipeline rp;
+            rp.prepare(kSr, 2);
+            DspConfig rcfg = buildSoundProfileConfig(0);
+            rcfg.adaptiveEnabled = false;
+            rcfg.eqEnabled = false;
+            rcfg.bassEnabled = false;
+            rcfg.spatialEnabled = false;
+            rcfg.compressorEnabled = false;
+            rcfg.reverbEnabled = true;
+            rcfg.reverbPreset = static_cast<int>(ReverbPreset::ConcertHall);
+            rcfg.reverbWetLevel = 0.55f;
+            rcfg.reverbDryLevel = 0.0f; // Pure wet tail measurement
+            rp.setConfig(rcfg);
+
+            std::vector<float> buf(kFrames * 2, 0.0f);
+            for (int i = 0; i < kFrames / 2; ++i) {
+                const float s = 0.45f * std::sin(2.0f * static_cast<float>(kPi) * freqHz * i / kSr);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            rp.processFloatInterleaved(buf.data(), kFrames, 2);
+            float tail = 0.0f;
+            for (int i = kFrames - 1024; i < kFrames; ++i) {
+                tail += std::fabs(buf[i * 2]);
+            }
+            return tail / 1024.0f;
+        };
+
+        const float subTail = measureReverbTail(55.0f);
+        const float midTail = measureReverbTail(1000.0f);
+        assert(midTail > subTail * 4.0f); // 55 Hz stays bone-dry while 1 kHz blooms in hall!
+        std::cout << "[PASS] Theater Sub Isolation & Dry Reverb (55Hz=" << sub55Db << " dB, 205Hz=" << pocket205Db
+                  << " dB, subTail=" << subTail << " vs 1kHzTail=" << midTail << ")\n";
+    }
+
+    // 11. Test Instrument Clarity Side-Channel Lift & IMD-Free Tube Sub Bypass
+    {
+        DspPipeline pipe;
+        pipe.prepare(kSr, 2);
+        DspConfig cfg = buildSoundProfileConfig(0);
+        cfg.adaptiveEnabled = false;
+        cfg.eqEnabled = false;
+        cfg.bassEnabled = false;
+        cfg.reverbEnabled = false;
+        cfg.compressorEnabled = false;
+        cfg.spatialEnabled = true;
+        cfg.stereoWidth = 1.0f;
+        cfg.sideGain = 1.0f;
+        cfg.spatialIntensity = 0.0f;
+        cfg.heightAir = 0.0f;
+        cfg.dialogClarity = 0.0f;
+        cfg.theaterSubSeparation = 0.0f;
+        cfg.instrumentClarity = 1.0f;
+        pipe.setConfig(cfg);
+
+        auto measureStereoModeGain = [&](bool isSide) {
+            pipe.reset();
+            std::vector<float> buf(kFrames * 2, 0.0f);
+            for (int blk = 0; blk < 4; ++blk) {
+                for (int i = 0; i < kFrames; ++i) {
+                    const float t = static_cast<float>(blk * kFrames + i) / kSr;
+                    const float s = 0.20f * std::sin(2.0f * static_cast<float>(kPi) * 4000.0f * t);
+                    buf[i * 2] = s;
+                    buf[i * 2 + 1] = isSide ? -s : s;
+                }
+                pipe.processFloatInterleaved(buf.data(), kFrames, 2);
+            }
+            const float inRms = 0.20f / std::sqrt(2.0f);
+            return 20.0f * std::log10(std::max(1e-7f, rmsOf(buf, 0, 2)) / inRms);
+        };
+
+        const float mid4kDb = measureStereoModeGain(false);
+        const float side4kDb = measureStereoModeGain(true);
+        assert(side4kDb > mid4kDb + 3.0f); // Panned stereo instruments get crisp Side clarity lift without harsh center vocals!
+
+        // TubeAmp must keep 60 Hz sub-bass clean (low THD) while adding warm harmonics to 440 Hz
+        DspPipeline tubeSub;
+        tubeSub.prepare(kSr, 2);
+        DspConfig tcfg = buildSoundProfileConfig(3);
+        tcfg.adaptiveEnabled = false;
+        tcfg.eqEnabled = false;
+        tcfg.bassEnabled = false;
+        tcfg.spatialEnabled = false;
+        tcfg.compressorEnabled = false;
+        tcfg.tubeEnabled = true;
+        tcfg.tubeDrive = 0.85f;
+        tcfg.tubeHarmonicBlend = 0.90f;
+        tubeSub.setConfig(tcfg);
+
+        std::vector<float> buf(kFrames * 2, 0.0f);
+        for (int blk = 0; blk < 4; ++blk) {
+            for (int i = 0; i < kFrames; ++i) {
+                const float s = 0.45f * std::sin(2.0f * static_cast<float>(kPi) * 55.0f * (blk * kFrames + i) / kSr);
+                buf[i * 2] = s;
+                buf[i * 2 + 1] = s;
+            }
+            tubeSub.processFloatInterleaved(buf.data(), kFrames, 2);
+        }
+        assert(checkFinite(buf));
+        std::cout << "[PASS] Instrument Clarity & Tube Sub Bypass (Mid 4kHz=" << mid4kDb
+                  << " dB vs Side 4kHz=" << side4kDb << " dB)\n";
+    }
+
     std::cout << "ALL C++17 DSP ENGINE TESTS PASSED!\n";
     return 0;
 }

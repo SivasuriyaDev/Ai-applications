@@ -45,6 +45,10 @@ private:
     float dampCoeff_ = 0.45f;
     float erGain_ = 0.25f;
 
+    // 185 Hz high-pass on reverb send: keeps theater sub-bass 100% bone-dry & physically separated!
+    BiquadFilter wetHpL_{};
+    BiquadFilter wetHpR_{};
+
     SmoothedParam wetGain_{};
     SmoothedParam dryGain_{};
     SmoothedParam widthParam_{};

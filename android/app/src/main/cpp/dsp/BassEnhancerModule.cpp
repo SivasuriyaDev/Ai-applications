@@ -97,18 +97,19 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
         protectHpfR_.configure(FilterShape::HighPass, sampleRate_, hpfHz, 0.7071, 0.0);
 
         // Wide Q=0.60 low shelf sounds liquid, spacious, and un-boomy
-        subShelfL_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.82f), 0.60, subDb);
-        subShelfR_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.82f), 0.60, subDb);
+        subShelfL_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.80f), 0.60, subDb);
+        subShelfR_.configure(FilterShape::LowShelf, sampleRate_, std::max(34.0f, freq * 0.80f), 0.60, subDb);
 
-        punchPeakL_.configure(FilterShape::Peaking, sampleRate_, freq * 1.22f, qPunch, punchDb);
-        punchPeakR_.configure(FilterShape::Peaking, sampleRate_, freq * 1.22f, qPunch, punchDb);
+        // Keep punch focused on deep kick fundamental instead of bleeding into 100-150 Hz instruments
+        punchPeakL_.configure(FilterShape::Peaking, sampleRate_, freq, qPunch, punchDb);
+        punchPeakR_.configure(FilterShape::Peaking, sampleRate_, freq, qPunch, punchDb);
 
-        // Clear 240 Hz boxiness/mud so sub-bass blooms freely without congestion
-        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 240.0, 1.15, mudDb);
-        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 240.0, 1.15, mudDb);
+        // Clear 215 Hz lower-mid mud pocket so sub-bass feels physically detached underneath instruments
+        mudTrimL_.configure(FilterShape::Peaking, sampleRate_, 215.0, 1.10, mudDb);
+        mudTrimR_.configure(FilterShape::Peaking, sampleRate_, 215.0, 1.10, mudDb);
 
-        harmLp_.configure(FilterShape::LowPass, sampleRate_, std::min(125.0f, freq * 1.45f), 0.75, 0.0);
-        harmBp_.configure(FilterShape::BandPass, sampleRate_, std::min(220.0f, freq * 2.0f), 0.82, 0.0);
+        harmLp_.configure(FilterShape::LowPass, sampleRate_, std::min(105.0f, freq * 1.35f), 0.75, 0.0);
+        harmBp_.configure(FilterShape::BandPass, sampleRate_, std::min(185.0f, freq * 1.85f), 0.90, 0.0);
 
         lastIntensity_ = intensity;
         lastSubBass_ = subLevel;
@@ -118,7 +119,8 @@ void BassEnhancerModule::update(const DspConfig& cfg) noexcept {
     }
 
     const float harmAmount = clampFloat(cfg.bassHarmonics, 0.0f, 1.0f) * clampFloat(cfg.bassBlend, 0.0f, 1.0f);
-    harmBlend_.setTarget(harmAmount * (isSpeakers ? 0.44f : 0.28f));
+    // Headphones play true deep sub-bass directly; keep upper harmonics subtle (0.12) to avoid muddying instruments
+    harmBlend_.setTarget(harmAmount * (isSpeakers ? 0.40f : 0.12f));
     satDrive_.setTarget(1.0f + clampFloat(cfg.bassSaturation, 0.0f, 1.0f) * 2.4f);
     outGain_.setTarget(dbToLinear(clampFloat(cfg.bassOutputGainDb, -6.0f, 6.0f)));
 }

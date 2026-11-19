@@ -799,8 +799,8 @@ test('perceptual volume gain scaling matches human loudness and Headphone Deep B
   assert.equal(computePerceptualMediaVolume(100, false), 1);
   assert.equal(computePerceptualMediaVolume(180, false), 1);
 
-  // Headphone Deep Bass defaults to subtle 32% and shapes sub-bass cleanly with slight 220Hz mud cut
-  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 32);
+  // Headphone Deep Bass defaults to rich, clean 44% and shapes sub-bass cleanly with slight 220Hz mud cut
+  assert.equal(DEFAULT_SOUND_ALIVE_PROFILE.deepBass, 44);
   assert.deepEqual(computeHeadphoneDeepBassCurve(0), {
     subShelfDb: 0,
     subBodyDb: 0,
@@ -889,7 +889,7 @@ test('Dolby Atmos presets, Headphones HRTF crossfeed vs Speakers crosstalk & mis
   assert.equal(hpDsp.resolvedTarget, 'headphones');
   assert.equal(hpDsp.highPassHz, 18);
   assert.equal(hpDsp.subWarmthHz, 56);
-  assert.ok(hpDsp.crossfeedGain > 0.15);
+  assert.ok(hpDsp.crossfeedGain > 0.02 && hpDsp.crossfeedGain <= 0.12);
   assert.equal(hpDsp.crosstalkCancelGain, 0);
   assert.ok(hpDsp.heightAirDb > 0);
   assert.ok(hpDsp.dialogBoostDb > 0);

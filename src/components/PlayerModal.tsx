@@ -205,11 +205,12 @@ export function PlayerModal({
   const mudTrimFilterRef = useRef<BiquadFilterNode | null>(null);
   const filtersRef = useRef<BiquadFilterNode[]>([]);
   const tubeShaperRef = useRef<WaveShaperNode | null>(null);
-  // Dolby Atmos Spatial Matrix (Mid/Side + Headphone HRTF ITD Crossfeed + Speaker Dipole Crosstalk)
-  const atmosDirectLRef = useRef<GainNode | null>(null);
-  const atmosDirectRRef = useRef<GainNode | null>(null);
-  const atmosCrossLtoRRef = useRef<GainNode | null>(null);
-  const atmosCrossRtoLRef = useRef<GainNode | null>(null);
+  // Dolby Atmos Spatial Matrix (LR4 100Hz Theater Sub + Mid/Side Instrument Clarity + HRTF Crossfeed + Dipole)
+  const lfeSubShelfRef = useRef<BiquadFilterNode | null>(null);
+  const sepPocketFilterRef = useRef<BiquadFilterNode | null>(null);
+  const atmosMidGainRef = useRef<GainNode | null>(null);
+  const atmosSideGainRef = useRef<GainNode | null>(null);
+  const sideClarityShelfRef = useRef<BiquadFilterNode | null>(null);
   const atmosHrtfShadowLRef = useRef<BiquadFilterNode | null>(null);
   const atmosHrtfShadowRRef = useRef<BiquadFilterNode | null>(null);
   const atmosHrtfGainLRef = useRef<GainNode | null>(null);
@@ -650,7 +651,16 @@ export function PlayerModal({
         chainNode.connect(lpfFilter);
         lpfFilterRef.current = lpfFilter;
 
-        // 3. Tube Amp Pro warm harmonic saturation (5 modes, 2x oversampled)
+        // 3. Tube Amp Pro warm harmonic saturation with 105Hz Sub-Bypass (zero IMD fog on upper instruments)
+        const tubeSubLp = ctx.createBiquadFilter();
+        tubeSubLp.type = 'lowpass';
+        tubeSubLp.frequency.value = 105;
+        tubeSubLp.Q.value = 0.7071;
+        const tubeHighHp = ctx.createBiquadFilter();
+        tubeHighHp.type = 'highpass';
+        tubeHighHp.frequency.value = 105;
+        tubeHighHp.Q.value = 0.7071;
+
         const shaper = ctx.createWaveShaper();
         shaper.oversample = '2x';
         shaper.curve = (dspState
@@ -661,59 +671,117 @@ export function PlayerModal({
               dspState.tubeOddEvenMix
             )
           : createTubeWarmthCurve(soundAlive.tubeWarmth)) as Float32Array<ArrayBuffer>;
-        lpfFilter.connect(shaper);
         tubeShaperRef.current = shaper;
 
-        // 3b. Dolby Atmos Object Spatializer with 110Hz Elliptical Mono-Sub Crossover
-        // Keeps <110Hz sub-bass 100% phase-coherent & rich while widening/spatializing >110Hz
-        const spatialLowLp = ctx.createBiquadFilter();
-        spatialLowLp.type = 'lowpass';
-        spatialLowLp.frequency.value = 110;
-        spatialLowLp.Q.value = 0.707;
+        const tubeOutBus = ctx.createGain();
+        tubeOutBus.gain.value = 1.0;
+        lpfFilter.connect(tubeSubLp);
+        lpfFilter.connect(tubeHighHp);
+        tubeSubLp.connect(tubeOutBus);
+        tubeHighHp.connect(shaper);
+        shaper.connect(tubeOutBus);
+
+        // 3b. True 4th-Order Linkwitz-Riley (LR4) 100Hz Theater Sub-LFE Crossover + Mid/Side Instrument Clarity
+        const initSubSep = (dspState?.theaterSubSeparation ?? 78) / 100;
+        const initInstClarity = (dspState?.instrumentClarity ?? 72) / 100;
+
+        // Dedicated <100Hz Theater Subwoofer LFE Bus (2x cascaded 100Hz LP -> 100% mono -> 78Hz LFE depth shelf)
+        const spatialLowLp1 = ctx.createBiquadFilter();
+        spatialLowLp1.type = 'lowpass';
+        spatialLowLp1.frequency.value = 100;
+        spatialLowLp1.Q.value = 0.7071;
+        const spatialLowLp2 = ctx.createBiquadFilter();
+        spatialLowLp2.type = 'lowpass';
+        spatialLowLp2.frequency.value = 100;
+        spatialLowLp2.Q.value = 0.7071;
         const spatialLowMono = ctx.createGain();
         spatialLowMono.gain.value = 1.0;
         spatialLowMono.channelCount = 1;
         spatialLowMono.channelCountMode = 'explicit';
-        shaper.connect(spatialLowLp);
-        spatialLowLp.connect(spatialLowMono);
+        const lfeSubShelf = ctx.createBiquadFilter();
+        lfeSubShelf.type = 'lowshelf';
+        lfeSubShelf.frequency.value = 78;
+        lfeSubShelf.Q.value = 0.65;
+        lfeSubShelf.gain.value = initSubSep * 3.4;
+        lfeSubShelfRef.current = lfeSubShelf;
 
-        const spatialHighHp = ctx.createBiquadFilter();
-        spatialHighHp.type = 'highpass';
-        spatialHighHp.frequency.value = 110;
-        spatialHighHp.Q.value = 0.707;
-        shaper.connect(spatialHighHp);
+        tubeOutBus.connect(spatialLowLp1);
+        spatialLowLp1.connect(spatialLowLp2);
+        spatialLowLp2.connect(spatialLowMono);
+        spatialLowMono.connect(lfeSubShelf);
 
+        // Upper Instrument Stage (>100Hz LR4 HP + 205Hz clean bass-instrument separation valley)
+        const spatialHighHp1 = ctx.createBiquadFilter();
+        spatialHighHp1.type = 'highpass';
+        spatialHighHp1.frequency.value = 100;
+        spatialHighHp1.Q.value = 0.7071;
+        const spatialHighHp2 = ctx.createBiquadFilter();
+        spatialHighHp2.type = 'highpass';
+        spatialHighHp2.frequency.value = 100;
+        spatialHighHp2.Q.value = 0.7071;
+        const sepPocket = ctx.createBiquadFilter();
+        sepPocket.type = 'peaking';
+        sepPocket.frequency.value = 205;
+        sepPocket.Q.value = 1.05;
+        sepPocket.gain.value = -initSubSep * 2.5;
+        sepPocketFilterRef.current = sepPocket;
+
+        tubeOutBus.connect(spatialHighHp1);
+        spatialHighHp1.connect(spatialHighHp2);
+        spatialHighHp2.connect(sepPocket);
+
+        // True Mid/Side Matrix on Upper Stage so Side-channel instruments get >2.6kHz clarity sparkle cleanly
         const splitter = ctx.createChannelSplitter(2);
         const merger = ctx.createChannelMerger(2);
-        spatialHighHp.connect(splitter);
+        sepPocket.connect(splitter);
 
-        const normScale = 1 / Math.max(1, 1 + (atmosDsp.sideWidth - 1) * 0.25);
-        const sameGainVal = ((1 + atmosDsp.sideWidth) * 0.5) * normScale;
-        const oppGainVal = ((1 - atmosDsp.sideWidth) * 0.5) * normScale;
+        const effSideWidth = atmosDsp.sideWidth * (1 + initInstClarity * 0.18);
+        const normScale = 1 / Math.max(1, 1 + Math.max(0, effSideWidth - 1) * 0.22);
 
-        const directL = ctx.createGain();
-        directL.gain.value = sameGainVal;
-        const directR = ctx.createGain();
-        directR.gain.value = sameGainVal;
-        const crossLtoR = ctx.createGain();
-        crossLtoR.gain.value = oppGainVal;
-        const crossRtoL = ctx.createGain();
-        crossRtoL.gain.value = oppGainVal;
+        const midLIn = ctx.createGain();
+        midLIn.gain.value = 0.5;
+        const midRIn = ctx.createGain();
+        midRIn.gain.value = 0.5;
+        const midGain = ctx.createGain();
+        midGain.gain.value = normScale;
+        atmosMidGainRef.current = midGain;
 
-        splitter.connect(directL, 0);
-        splitter.connect(crossLtoR, 0);
-        splitter.connect(directR, 1);
-        splitter.connect(crossRtoL, 1);
+        splitter.connect(midLIn, 0);
+        splitter.connect(midRIn, 1);
+        midLIn.connect(midGain);
+        midRIn.connect(midGain);
+        midGain.connect(merger, 0, 0);
+        midGain.connect(merger, 0, 1);
 
-        directL.connect(merger, 0, 0);
-        crossRtoL.connect(merger, 0, 0);
-        directR.connect(merger, 0, 1);
-        crossLtoR.connect(merger, 0, 1);
+        const sideLIn = ctx.createGain();
+        sideLIn.gain.value = 0.5;
+        const sideRIn = ctx.createGain();
+        sideRIn.gain.value = -0.5;
+        const sideHpf = ctx.createBiquadFilter();
+        sideHpf.type = 'highpass';
+        sideHpf.frequency.value = 145;
+        sideHpf.Q.value = 0.7071;
+        const sideClarityShelf = ctx.createBiquadFilter();
+        sideClarityShelf.type = 'highshelf';
+        sideClarityShelf.frequency.value = 2600;
+        sideClarityShelf.Q.value = 0.70;
+        sideClarityShelf.gain.value = initInstClarity * 3.4;
+        sideClarityShelfRef.current = sideClarityShelf;
+        const sideGain = ctx.createGain();
+        sideGain.gain.value = effSideWidth * normScale;
+        atmosSideGainRef.current = sideGain;
+        const sideInvertR = ctx.createGain();
+        sideInvertR.gain.value = -1.0;
 
-        atmosDirectLRef.current = directL;
-        atmosDirectRRef.current = directR;
-        atmosCrossLtoRRef.current = crossLtoR;
-        atmosCrossRtoLRef.current = crossRtoL;
+        splitter.connect(sideLIn, 0);
+        splitter.connect(sideRIn, 1);
+        sideLIn.connect(sideHpf);
+        sideRIn.connect(sideHpf);
+        sideHpf.connect(sideClarityShelf);
+        sideClarityShelf.connect(sideGain);
+        sideGain.connect(merger, 0, 0);
+        sideGain.connect(sideInvertR);
+        sideInvertR.connect(merger, 0, 1);
 
         // Binaural HRTF ITD Crossfeed (Headphones)
         const hrtfDelayL = ctx.createDelay(0.01);
@@ -792,7 +860,7 @@ export function PlayerModal({
         const atmosStageOut = ctx.createGain();
         atmosStageOut.gain.value = 1.0;
 
-        spatialLowMono.connect(atmosStageOut);
+        lfeSubShelf.connect(atmosStageOut);
         merger.connect(heightShelf);
         heightShelf.connect(airShelf);
         airShelf.connect(dialogPeak);
@@ -847,17 +915,24 @@ export function PlayerModal({
         convolver.buffer = impulseBuf;
         hallConvolverRef.current = convolver;
 
+        // 185Hz High-Pass on Reverb & Haas sends so Theater Sub-LFE (<100Hz) stays bone-dry and detached!
+        const reverbSendHp = ctx.createBiquadFilter();
+        reverbSendHp.type = 'highpass';
+        reverbSendHp.frequency.value = 185;
+        reverbSendHp.Q.value = 0.7071;
+
         const hallWet = ctx.createGain();
         hallWet.gain.value = (soundAlive.concertHall / 100) * 0.28;
-        atmosStageOut.connect(convolver);
+        atmosStageOut.connect(reverbSendHp);
+        reverbSendHp.connect(convolver);
         convolver.connect(hallWet);
         hallWetGainRef.current = hallWet;
 
         const wideDelay = ctx.createDelay(0.05);
         wideDelay.delayTime.value = 0.011;
         const wideWet = ctx.createGain();
-        wideWet.gain.value = (soundAlive.stereoWidth / 100) * 0.24;
-        atmosStageOut.connect(wideDelay);
+        wideWet.gain.value = (soundAlive.stereoWidth / 100) * 0.14;
+        reverbSendHp.connect(wideDelay);
         wideDelay.connect(wideWet);
         wideDelayRef.current = wideDelay;
         wideWetGainRef.current = wideWet;
@@ -1080,16 +1155,17 @@ export function PlayerModal({
         hallConvolverRef.current.buffer = buf;
       }
     }
-    // Atmos Spatial Matrix & Crossfeed / Crosstalk sync
-    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth;
-    const normScale = 1 / Math.max(1, 1 + (sideWidth - 1) * 0.25);
-    const sameGainVal = ((1 + sideWidth) * 0.5) * normScale;
-    const oppGainVal = ((1 - sideWidth) * 0.5) * normScale;
+    // Theater Sub Isolation + Side-Channel Instrument Clarity + Atmos Spatial Matrix sync
+    const subSepNorm = bypassed ? 0 : (dspState?.theaterSubSeparation ?? 78) / 100;
+    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 72) / 100;
+    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth * (1 + instClarityNorm * 0.18);
+    const normScale = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1) * 0.22);
     if (ctx) {
-      atmosDirectLRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
-      atmosDirectRRef.current?.gain.setTargetAtTime(sameGainVal, now, 0.03);
-      atmosCrossLtoRRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
-      atmosCrossRtoLRef.current?.gain.setTargetAtTime(oppGainVal, now, 0.03);
+      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 3.4, now, 0.03);
+      sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 2.5, now, 0.03);
+      sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 3.4, now, 0.03);
+      atmosMidGainRef.current?.gain.setTargetAtTime(normScale, now, 0.03);
+      atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * normScale, now, 0.03);
       atmosHrtfGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
       atmosHrtfGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
       atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain, now, 0.03);
@@ -1142,7 +1218,7 @@ export function PlayerModal({
     }
     if (wideWetGainRef.current && ctx) {
       wideWetGainRef.current.gain.setTargetAtTime(
-        bypassed ? 0 : (soundAlive.stereoWidth / 100) * 0.24,
+        bypassed ? 0 : (soundAlive.stereoWidth / 100) * 0.14,
         now,
         0.04
       );

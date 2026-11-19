@@ -387,6 +387,10 @@ struct DspConfig {
     // Module 0: Per-Song Adaptive Frequency Enhancement
     bool adaptiveEnabled = true;
     float adaptiveStrength = 0.72f; // 0..1
+
+    // Theater Subwoofer Separation & Instrument Micro-Clarity (Samsung SoundAlive+ / Atmos style)
+    float theaterSubSeparation = 0.78f; // 0..1: LR4 <100Hz dedicated LFE sub isolation + 205Hz air-gap
+    float instrumentClarity = 0.72f;    // 0..1: Side-channel instrument air lift + >550Hz micro-transient detail
 };
 
 struct AnalysisSnapshot {

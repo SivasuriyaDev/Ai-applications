@@ -24,6 +24,9 @@ private:
     BiquadFilter dcBlockR_{};
     BiquadFilter toneTiltL_{};
     BiquadFilter toneTiltR_{};
+    // Keep <105 Hz sub-bass linear around nonlinear waveshaper to eliminate intermodulation fog on instruments
+    BiquadFilter subBypassLpL_{};
+    BiquadFilter subBypassLpR_{};
 
     float prevL_ = 0.0f;
     float prevR_ = 0.0f;

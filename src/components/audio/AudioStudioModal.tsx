@@ -426,25 +426,47 @@ export function AudioStudioModal({
             </div>
           </div>
 
-          {/* Per-Song Adaptive Frequency Contour Control */}
-          <div className="flex flex-col gap-2.5 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-white">
-                  Per-Song Adaptive Frequency EQ
-                </span>
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
-                  {dspState.adaptiveSoundEnabled ? 'Auto-Adapting' : 'Static'}
-                </span>
+          {/* Per-Song Adaptive + Theater Sub & Instrument Separation Strip */}
+          <div className="space-y-3 rounded-xl border border-emerald-400/25 bg-emerald-500/[0.06] px-3.5 py-3">
+            <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-white">
+                    Per-Song Adaptive &amp; Theater Separation
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-emerald-300">
+                    {dspState.adaptiveSoundEnabled ? 'Auto-Adapting' : 'Static'}
+                  </span>
+                </div>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Detaches &lt;100Hz LFE subwoofer underneath instruments, carves 205Hz air-gap, and lifts stereo Side instrument sparkle per track.
+                </p>
               </div>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                Analyzes each song&apos;s real-time Sub, 250Hz Mud, Vocal &amp; Air balance so bass stays free and vocals stay clear per track.
-              </p>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={dspState.adaptiveSoundEnabled}
+                aria-label="Toggle Per-Song Adaptive Frequency EQ"
+                onClick={() =>
+                  onChangeDspState((prev) => ({
+                    ...prev,
+                    adaptiveSoundEnabled: !prev.adaptiveSoundEnabled,
+                  }))
+                }
+                className={`inline-flex h-8 items-center self-start rounded-lg border px-3 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors sm:self-center ${
+                  dspState.adaptiveSoundEnabled
+                    ? 'border-emerald-400/50 bg-emerald-400 text-slate-950'
+                    : 'border-white/15 bg-white/[0.06] text-slate-300 hover:text-white'
+                }`}
+              >
+                {dspState.adaptiveSoundEnabled ? 'ADAPTIVE ON' : 'ADAPTIVE OFF'}
+              </button>
             </div>
-            <div className="flex flex-wrap items-center gap-3 sm:shrink-0">
-              <div className="w-36">
+
+            <div className="grid gap-3 border-t border-white/10 pt-2.5 sm:grid-cols-3">
+              <div>
                 <div className="flex items-center justify-between text-[11px] text-slate-300">
-                  <label htmlFor="dsp-adaptive-strength">Strength</label>
+                  <label htmlFor="dsp-adaptive-strength">Adaptive Strength</label>
                   <span className="font-mono text-emerald-300 tabular-nums">
                     {Math.round(dspState.adaptiveSoundStrength)}%
                   </span>
@@ -466,25 +488,54 @@ export function AudioStudioModal({
                   className="mt-1 w-full accent-emerald-400 disabled:opacity-40"
                 />
               </div>
-              <button
-                type="button"
-                role="switch"
-                aria-checked={dspState.adaptiveSoundEnabled}
-                aria-label="Toggle Per-Song Adaptive Frequency EQ"
-                onClick={() =>
-                  onChangeDspState((prev) => ({
-                    ...prev,
-                    adaptiveSoundEnabled: !prev.adaptiveSoundEnabled,
-                  }))
-                }
-                className={`inline-flex h-8 items-center rounded-lg border px-3 font-mono text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  dspState.adaptiveSoundEnabled
-                    ? 'border-emerald-400/50 bg-emerald-400 text-slate-950'
-                    : 'border-white/15 bg-white/[0.06] text-slate-300 hover:text-white'
-                }`}
-              >
-                {dspState.adaptiveSoundEnabled ? 'ADAPTIVE ON' : 'OFF'}
-              </button>
+
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                  <label htmlFor="dsp-theater-sub">Theater Sub Isolation</label>
+                  <span className="font-mono text-amber-300 tabular-nums">
+                    {Math.round(dspState.theaterSubSeparation ?? 78)}%
+                  </span>
+                </div>
+                <input
+                  id="dsp-theater-sub"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={2}
+                  value={dspState.theaterSubSeparation ?? 78}
+                  onChange={(e) =>
+                    onChangeDspState((prev) => ({
+                      ...prev,
+                      theaterSubSeparation: Number(e.target.value),
+                    }))
+                  }
+                  className="mt-1 w-full accent-amber-400"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between text-[11px] text-slate-300">
+                  <label htmlFor="dsp-instrument-clarity">Instrument Clarity</label>
+                  <span className="font-mono text-cyan-300 tabular-nums">
+                    {Math.round(dspState.instrumentClarity ?? 72)}%
+                  </span>
+                </div>
+                <input
+                  id="dsp-instrument-clarity"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={2}
+                  value={dspState.instrumentClarity ?? 72}
+                  onChange={(e) =>
+                    onChangeDspState((prev) => ({
+                      ...prev,
+                      instrumentClarity: Number(e.target.value),
+                    }))
+                  }
+                  className="mt-1 w-full accent-cyan-400"
+                />
+              </div>
             </div>
           </div>
 
@@ -927,8 +978,10 @@ export function AudioStudioModal({
                 ))}
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {[
+                  { label: 'Theater Sub Isolation', val: `${Math.round(dspState.theaterSubSeparation ?? 78)}%`, key: 'theaterSubSeparation' as const },
+                  { label: 'Instrument Clarity', val: `${Math.round(dspState.instrumentClarity ?? 72)}%`, key: 'instrumentClarity' as const },
                   { label: 'Stereo Width (M/S)', val: `${dspState.spatialWidth}%`, key: 'spatialWidth' as const },
                   { label: 'Stage Depth', val: `${dspState.spatialDepth}%`, key: 'spatialDepth' as const },
                   { label: 'Binaural Crossfeed', val: `${dspState.spatialCrossfeed}%`, key: 'spatialCrossfeed' as const },

@@ -244,12 +244,18 @@ class AudioStudioActivity : AppCompatActivity() {
         }
         binding.llPanelContent.addView(grid)
 
-        addSectionTitle("Per-Song Adaptive Frequency Engine")
+        addSectionTitle("Per-Song Adaptive & Theater Separation")
         addModuleToggle("Adaptive Song-Frequency EQ (Auto Bass / Mud / Vocal / Air)", state.adaptiveEnabled) { on ->
             commitState(state.copy(adaptiveEnabled = on))
         }
         addPercentSlider("Adaptive Strength", state.adaptiveStrength) { v ->
             commitState(state.copy(adaptiveStrength = v))
+        }
+        addPercentSlider("Theater Sub Isolation (<100 Hz LFE)", state.theaterSubSeparation) { v ->
+            commitState(state.copy(theaterSubSeparation = v))
+        }
+        addPercentSlider("Instrument Clarity (Side & Micro-Attack)", state.instrumentClarity) { v ->
+            commitState(state.copy(instrumentClarity = v))
         }
 
         addSectionTitle("Output Target & Master Gain")
@@ -417,6 +423,12 @@ class AudioStudioActivity : AppCompatActivity() {
         }
         addPercentSlider("Crossfeed / Crosstalk Intensity", state.spatialIntensity) { v ->
             commitState(state.copy(spatialIntensity = v))
+        }
+        addPercentSlider("Theater Sub Isolation (<100 Hz LFE)", state.theaterSubSeparation) { v ->
+            commitState(state.copy(theaterSubSeparation = v))
+        }
+        addPercentSlider("Instrument Clarity (Side & Micro-Attack)", state.instrumentClarity) { v ->
+            commitState(state.copy(instrumentClarity = v))
         }
         addPercentSlider("Height & Pinna Air (7.5/12 kHz)", state.heightAir) { v ->
             commitState(state.copy(heightAir = v))

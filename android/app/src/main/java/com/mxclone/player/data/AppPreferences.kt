@@ -457,6 +457,8 @@ object AppPreferences {
                 spatialIntensity = o.optDouble("spatialIntensity", defaults.spatialIntensity.toDouble()).toFloat(),
                 heightAir = o.optDouble("heightAir", defaults.heightAir.toDouble()).toFloat(),
                 dialogClarity = o.optDouble("dialogClarity", defaults.dialogClarity.toDouble()).toFloat(),
+                theaterSubSeparation = o.optDouble("theaterSubSeparation", defaults.theaterSubSeparation.toDouble()).toFloat().coerceIn(0f, 1f),
+                instrumentClarity = o.optDouble("instrumentClarity", defaults.instrumentClarity.toDouble()).toFloat().coerceIn(0f, 1f),
                 reverbEnabled = o.optBoolean("reverbEnabled", defaults.reverbEnabled),
                 reverbPreset = o.optInt("reverbPreset", defaults.reverbPreset),
                 reverbRoomSize = o.optDouble("reverbRoomSize", defaults.reverbRoomSize.toDouble()).toFloat(),
@@ -533,6 +535,8 @@ object AppPreferences {
         o.put("spatialIntensity", s.spatialIntensity.toDouble())
         o.put("heightAir", s.heightAir.toDouble())
         o.put("dialogClarity", s.dialogClarity.toDouble())
+        o.put("theaterSubSeparation", s.theaterSubSeparation.toDouble())
+        o.put("instrumentClarity", s.instrumentClarity.toDouble())
         o.put("reverbEnabled", s.reverbEnabled)
         o.put("reverbPreset", s.reverbPreset)
         o.put("reverbRoomSize", s.reverbRoomSize.toDouble())
