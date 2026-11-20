@@ -1718,8 +1718,21 @@ class MainActivity : AppCompatActivity() {
                 AppPreferences.saveLastPlayedVideoUri(this, selected.uri.toString())
             }
         }
-        val safeQueue = if (queue.any { it.uri == selected.uri }) queue else listOf(selected)
-        val index = safeQueue.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
+        val fullQueue = if (queue.any { it.uri == selected.uri }) queue else listOf(selected)
+        val fullIndex = fullQueue.indexOfFirst { it.uri == selected.uri }.coerceAtLeast(0)
+        // Window huge folders (e.g. 500+ camera videos) to 60 surrounding tracks for instant Binder IPC & start
+        val maxWindow = 60
+        val safeQueue: List<MediaItemModel>
+        val index: Int
+        if (fullQueue.size > maxWindow) {
+            val half = maxWindow / 2
+            val start = (fullIndex - half).coerceIn(0, fullQueue.size - maxWindow)
+            safeQueue = fullQueue.subList(start, start + maxWindow)
+            index = fullIndex - start
+        } else {
+            safeQueue = fullQueue
+            index = fullIndex
+        }
         val intent = Intent(this, PlayerActivity::class.java).apply {
             if (selected.uri.scheme != "file") {
                 data = selected.uri

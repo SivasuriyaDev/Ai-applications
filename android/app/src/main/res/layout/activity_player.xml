@@ -225,9 +225,9 @@
             android:id="@+id/topControlsCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_player_floating_card"
+            android:background="@drawable/bg_player_video_transparent"
             android:clickable="true"
-            android:elevation="8dp"
+            android:elevation="0dp"
             android:focusable="true"
             android:gravity="center_vertical"
             android:orientation="horizontal"
@@ -238,12 +238,12 @@
                 android:id="@+id/btnBack"
                 android:layout_width="38dp"
                 android:layout_height="38dp"
-                android:background="@drawable/bg_icon_btn"
+                android:background="@drawable/bg_player_video_btn"
                 android:contentDescription="Back"
                 android:padding="9dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_back"
-                app:tint="@color/mx_text_primary" />
+                app:tint="@color/mx_white_fixed" />
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -258,7 +258,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:textColor="@color/mx_text_primary"
+                    android:textColor="@color/mx_white_fixed"
                     android:textSize="14.5sp"
                     android:textStyle="bold" />
 
@@ -271,7 +271,7 @@
                     android:fontFamily="monospace"
                     android:maxLines="1"
                     android:text="HW+ · 1.0x · Dolby Atmos"
-                    android:textColor="@color/mx_text_muted"
+                    android:textColor="#CBD5E1"
                     android:textSize="10.5sp" />
             </LinearLayout>
 
@@ -279,7 +279,7 @@
                 android:id="@+id/btnPlayerTheme"
                 android:layout_width="36dp"
                 android:layout_height="36dp"
-                android:background="@drawable/bg_icon_btn"
+                android:background="@drawable/bg_player_video_btn"
                 android:contentDescription="Switch Dark or Light Theme"
                 android:padding="8dp"
                 android:scaleType="centerInside"
@@ -291,7 +291,7 @@
                 android:layout_width="36dp"
                 android:layout_height="36dp"
                 android:layout_marginStart="6dp"
-                android:background="@drawable/bg_icon_btn"
+                android:background="@drawable/bg_player_video_btn"
                 android:contentDescription="Dolby Atmos and Equalizer"
                 android:padding="8dp"
                 android:scaleType="centerInside"
@@ -303,16 +303,16 @@
                 android:layout_width="36dp"
                 android:layout_height="36dp"
                 android:layout_marginStart="6dp"
-                android:background="@drawable/bg_icon_btn"
+                android:background="@drawable/bg_player_video_btn"
                 android:contentDescription="Lock Screen Controls"
                 android:padding="8dp"
                 android:scaleType="centerInside"
                 android:src="@drawable/ic_lock"
-                app:tint="@color/mx_text_primary" />
+                app:tint="@color/mx_white_fixed" />
         </LinearLayout>
     </FrameLayout>
 
-    <!-- Floating Frosted Glass Bottom Transport Console (Matches Web Preview Dock) -->
+    <!-- Sheer Transparent Cinema Bottom Console (Auto-adapts to Porcelain Card for Music) -->
     <LinearLayout
         android:id="@+id/bottomControls"
         android:layout_width="match_parent"
@@ -322,22 +322,22 @@
         android:clickable="false"
         android:focusable="false"
         android:orientation="vertical"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="12dp">
+        android:paddingHorizontal="10dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="10dp">
 
         <LinearLayout
             android:id="@+id/bottomControlsCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_player_floating_card"
+            android:background="@drawable/bg_player_video_transparent"
             android:clickable="true"
-            android:elevation="10dp"
+            android:elevation="0dp"
             android:focusable="true"
             android:orientation="vertical"
-            android:paddingHorizontal="14dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="12dp">
+            android:paddingHorizontal="12dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp">
 
             <!-- 1. Timeline Scrubber Bar -->
             <LinearLayout
@@ -352,7 +352,7 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
                     android:text="00:00"
-                    android:textColor="@color/mx_text_primary"
+                    android:textColor="@color/mx_white_fixed"
                     android:textSize="11.5sp"
                     android:textStyle="bold" />
 
@@ -371,107 +371,15 @@
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
                     android:text="00:00"
-                    android:textColor="@color/mx_text_muted"
+                    android:textColor="#CBD5E1"
                     android:textSize="11.5sp" />
             </LinearLayout>
 
-            <!-- 2. Primary Transport Controls Directly Below Timeline -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:gravity="center"
-                android:orientation="horizontal">
-
-                <ImageButton
-                    android:id="@+id/btnShuffle"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
-                    android:background="@drawable/bg_icon_btn"
-                    android:contentDescription="Shuffle Tracks"
-                    android:padding="9dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_shuffle"
-                    app:tint="@color/mx_text_muted" />
-
-                <ImageButton
-                    android:id="@+id/btnPrevTrack"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:layout_marginStart="12dp"
-                    android:background="@drawable/bg_icon_btn"
-                    android:contentDescription="Previous Track"
-                    android:padding="10dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_skip_previous"
-                    app:tint="@color/mx_text_primary" />
-
-                <ImageButton
-                    android:id="@+id/btnPlayPause"
-                    android:layout_width="52dp"
-                    android:layout_height="52dp"
-                    android:layout_marginHorizontal="14dp"
-                    android:background="@drawable/bg_play_circle"
-                    android:contentDescription="Play or Pause"
-                    android:elevation="4dp"
-                    android:padding="14dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_pause"
-                    app:tint="@color/mx_ink_dark" />
-
-                <ImageButton
-                    android:id="@+id/btnNextTrack"
-                    android:layout_width="42dp"
-                    android:layout_height="42dp"
-                    android:layout_marginEnd="12dp"
-                    android:background="@drawable/bg_icon_btn"
-                    android:contentDescription="Next Track"
-                    android:padding="10dp"
-                    android:scaleType="centerInside"
-                    android:src="@drawable/ic_skip_next"
-                    app:tint="@color/mx_text_primary" />
-
-                <FrameLayout
-                    android:layout_width="38dp"
-                    android:layout_height="38dp">
-
-                    <ImageButton
-                        android:id="@+id/btnRepeatTrack"
-                        android:layout_width="match_parent"
-                        android:layout_height="match_parent"
-                        android:background="@drawable/bg_icon_btn"
-                        android:contentDescription="Repeat Mode"
-                        android:padding="9dp"
-                        android:scaleType="centerInside"
-                        android:src="@drawable/ic_repeat"
-                        app:tint="@color/mx_text_muted" />
-
-                    <TextView
-                        android:id="@+id/tvRepeatOneBadge"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_gravity="top|end"
-                        android:layout_margin="2dp"
-                        android:fontFamily="monospace"
-                        android:text="1"
-                        android:textColor="@color/mx_amber"
-                        android:textSize="9sp"
-                        android:textStyle="bold"
-                        android:visibility="gone" />
-                </FrameLayout>
-            </LinearLayout>
-
-            <!-- Divider -->
-            <View
-                android:layout_width="match_parent"
-                android:layout_height="1dp"
-                android:layout_marginVertical="9dp"
-                android:background="@color/mx_divider" />
-
-            <!-- 2b. Labeled Quick Controls Strip (Matches Web Preview: Audio, FIT, CC On/Off, Speed, More) -->
+            <!-- 2. Single-Line Unified Controls Strip Directly Below Timeline -->
             <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:fillViewport="true"
                 android:scrollbars="none">
 
@@ -479,107 +387,155 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_gravity="center_horizontal"
-                    android:gravity="center"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
+
+                    <ImageButton
+                        android:id="@+id/btnShuffle"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_player_video_btn"
+                        android:contentDescription="Shuffle Tracks"
+                        android:padding="8dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_shuffle"
+                        app:tint="#CBD5E1" />
+
+                    <ImageButton
+                        android:id="@+id/btnPrevTrack"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_player_video_btn"
+                        android:contentDescription="Previous Track"
+                        android:padding="8dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_skip_previous"
+                        app:tint="@color/mx_white_fixed" />
+
+                    <ImageButton
+                        android:id="@+id/btnPlayPause"
+                        android:layout_width="42dp"
+                        android:layout_height="42dp"
+                        android:layout_marginHorizontal="6dp"
+                        android:background="@drawable/bg_play_circle"
+                        android:contentDescription="Play or Pause"
+                        android:elevation="2dp"
+                        android:padding="11dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_pause"
+                        app:tint="@color/mx_ink_dark" />
+
+                    <ImageButton
+                        android:id="@+id/btnNextTrack"
+                        android:layout_width="34dp"
+                        android:layout_height="34dp"
+                        android:background="@drawable/bg_player_video_btn"
+                        android:contentDescription="Next Track"
+                        android:padding="8dp"
+                        android:scaleType="centerInside"
+                        android:src="@drawable/ic_skip_next"
+                        app:tint="@color/mx_white_fixed" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnAudioTrack"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:background="@drawable/bg_icon_btn"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_player_video_btn"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:minWidth="0dp"
-                        android:paddingHorizontal="10dp"
+                        android:paddingHorizontal="8dp"
                         android:text="Audio"
                         android:textAllCaps="false"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="11.5sp"
+                        android:textColor="@color/mx_white_fixed"
+                        android:textSize="11sp"
                         app:backgroundTint="@null"
                         app:icon="@drawable/ic_audiotrack"
-                        app:iconPadding="5dp"
-                        app:iconSize="15dp"
+                        app:iconPadding="4dp"
+                        app:iconSize="14dp"
                         app:iconTint="@color/mx_cyan" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnAspect"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:layout_marginStart="6dp"
-                        android:background="@drawable/bg_icon_btn"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_player_video_btn"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:minWidth="0dp"
-                        android:paddingHorizontal="10dp"
+                        android:paddingHorizontal="8dp"
                         android:text="FIT"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="11.5sp"
+                        android:textColor="@color/mx_white_fixed"
+                        android:textSize="11sp"
                         app:backgroundTint="@null"
                         app:icon="@drawable/ic_aspect"
-                        app:iconPadding="5dp"
-                        app:iconSize="15dp"
-                        app:iconTint="@color/mx_text_primary" />
+                        app:iconPadding="4dp"
+                        app:iconSize="14dp"
+                        app:iconTint="@color/mx_white_fixed" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnSubtitle"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:layout_marginStart="6dp"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="5dp"
                         android:background="@drawable/bg_btn_gradient_amber"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:minWidth="0dp"
-                        android:paddingHorizontal="10dp"
+                        android:paddingHorizontal="8dp"
                         android:text="CC On"
                         android:textAllCaps="false"
                         android:textColor="@color/mx_ink_dark"
-                        android:textSize="11.5sp"
+                        android:textSize="11sp"
                         app:backgroundTint="@null"
                         app:icon="@drawable/ic_subtitles"
-                        app:iconPadding="5dp"
-                        app:iconSize="15dp"
+                        app:iconPadding="4dp"
+                        app:iconSize="14dp"
                         app:iconTint="@color/mx_ink_dark" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnSpeed"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:layout_marginStart="6dp"
-                        android:background="@drawable/bg_icon_btn"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_player_video_btn"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
-                        android:minWidth="46dp"
-                        android:paddingHorizontal="10dp"
+                        android:minWidth="40dp"
+                        android:paddingHorizontal="8dp"
                         android:text="1.0x"
                         android:textAllCaps="false"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="11.5sp"
+                        android:textColor="@color/mx_white_fixed"
+                        android:textSize="11sp"
                         app:backgroundTint="@null" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnMoreControls"
                         style="@style/Widget.Material3.Button.TextButton"
                         android:layout_width="wrap_content"
-                        android:layout_height="34dp"
-                        android:layout_marginStart="6dp"
-                        android:background="@drawable/bg_icon_btn"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="5dp"
+                        android:background="@drawable/bg_player_video_btn"
                         android:insetTop="0dp"
                         android:insetBottom="0dp"
                         android:minWidth="0dp"
-                        android:paddingHorizontal="10dp"
+                        android:paddingHorizontal="8dp"
                         android:text="More"
                         android:textAllCaps="false"
-                        android:textColor="@color/mx_text_primary"
-                        android:textSize="11.5sp"
+                        android:textColor="@color/mx_white_fixed"
+                        android:textSize="11sp"
                         app:backgroundTint="@null"
                         app:icon="@drawable/ic_more_horiz"
-                        app:iconPadding="4dp"
-                        app:iconSize="15dp"
-                        app:iconTint="@color/mx_text_primary" />
+                        app:iconPadding="3dp"
+                        app:iconSize="14dp"
+                        app:iconTint="@color/mx_white_fixed" />
                 </LinearLayout>
             </HorizontalScrollView>
 
@@ -588,8 +544,8 @@
                 android:id="@+id/expandableControlsTray"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:background="@drawable/bg_glass_sheet"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_player_video_transparent"
                 android:orientation="vertical"
                 android:paddingHorizontal="10dp"
                 android:paddingVertical="10dp"
@@ -608,16 +564,46 @@
                     android:gravity="center"
                     android:orientation="horizontal">
 
+                    <FrameLayout
+                        android:layout_width="38dp"
+                        android:layout_height="38dp"
+                        android:layout_marginEnd="6dp">
+
+                        <ImageButton
+                            android:id="@+id/btnRepeatTrack"
+                            android:layout_width="match_parent"
+                            android:layout_height="match_parent"
+                            android:background="@drawable/bg_player_video_btn"
+                            android:contentDescription="Repeat Mode"
+                            android:padding="9dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_repeat"
+                            app:tint="#CBD5E1" />
+
+                        <TextView
+                            android:id="@+id/tvRepeatOneBadge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_gravity="top|end"
+                            android:layout_margin="2dp"
+                            android:fontFamily="monospace"
+                            android:text="1"
+                            android:textColor="@color/mx_amber"
+                            android:textSize="9sp"
+                            android:textStyle="bold"
+                            android:visibility="gone" />
+                    </FrameLayout>
+
                     <ImageButton
                         android:id="@+id/btnRewind"
                         android:layout_width="38dp"
                         android:layout_height="38dp"
-                        android:background="@drawable/bg_icon_btn"
+                        android:background="@drawable/bg_player_video_btn"
                         android:contentDescription="Rewind"
                         android:padding="9dp"
                         android:scaleType="centerInside"
                         android:src="@drawable/ic_replay_10"
-                        app:tint="@color/mx_text_primary" />
+                        app:tint="@color/mx_white_fixed" />
 
                     <ImageButton
                         android:id="@+id/btnForward"

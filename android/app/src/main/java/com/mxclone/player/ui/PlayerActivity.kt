@@ -337,55 +337,104 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvAudioNowPlayingTitle.setTextColor(ContextCompat.getColor(this, R.color.mx_text_primary))
         binding.tvAudioNowPlayingMeta.setTextColor(ContextCompat.getColor(this, R.color.mx_text_muted))
 
-        // Refresh floating glass cards & text colors live (works seamlessly on configChanges="uiMode")
-        binding.topControlsCard.setBackgroundResource(R.drawable.bg_player_floating_card)
-        binding.bottomControlsCard.setBackgroundResource(R.drawable.bg_player_floating_card)
-        binding.expandableControlsTray.setBackgroundResource(R.drawable.bg_glass_sheet)
+        val isVideo = !currentIsAudio
+        val density = resources.displayMetrics.density
+        val cardBgRes = if (isVideo) {
+            R.drawable.bg_player_video_transparent
+        } else {
+            R.drawable.bg_player_floating_card
+        }
+        val trayBgRes = if (isVideo) {
+            R.drawable.bg_player_video_transparent
+        } else {
+            R.drawable.bg_glass_sheet
+        }
+        val btnBgRes = if (isVideo) {
+            R.drawable.bg_player_video_btn
+        } else {
+            R.drawable.bg_icon_btn
+        }
+        val hudBgRes = if (isVideo) {
+            R.drawable.bg_player_video_transparent
+        } else {
+            R.drawable.bg_hud_pill
+        }
 
-        val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
-        val mutedText = ContextCompat.getColor(this, R.color.mx_text_muted)
+        // Video always uses sheer transparent cinema glass (never solid white!); Audio adapts to Porcelain/Obsidian
+        binding.topControlsCard.setBackgroundResource(cardBgRes)
+        binding.topControlsCard.elevation = if (isVideo) 0f else 8f * density
+        binding.bottomControlsCard.setBackgroundResource(cardBgRes)
+        binding.bottomControlsCard.elevation = if (isVideo) 0f else 10f * density
+        binding.expandableControlsTray.setBackgroundResource(trayBgRes)
+
+        val primaryText = if (isVideo) {
+            ContextCompat.getColor(this, R.color.mx_white_fixed)
+        } else {
+            ContextCompat.getColor(this, R.color.mx_text_primary)
+        }
+        val mutedText = if (isVideo) {
+            Color.parseColor("#CBD5E1")
+        } else {
+            ContextCompat.getColor(this, R.color.mx_text_muted)
+        }
         binding.tvVideoTitle.setTextColor(primaryText)
         binding.tvVideoMeta.setTextColor(mutedText)
         binding.tvPosition.setTextColor(primaryText)
         binding.tvDuration.setTextColor(mutedText)
 
-        // Refresh icon buttons and pills for live theme changes
-        binding.btnBack.setBackgroundResource(R.drawable.bg_icon_btn)
+        // Refresh icon buttons and pills for live theme changes & sheer video transparency
+        binding.btnBack.setBackgroundResource(btnBgRes)
         ImageViewCompat.setImageTintList(binding.btnBack, ColorStateList.valueOf(primaryText))
-        binding.btnPlayerTheme.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnPlayerTheme.setBackgroundResource(btnBgRes)
         binding.btnPlayerTheme.setImageResource(if (isNight) R.drawable.ic_sun else R.drawable.ic_moon)
         ImageViewCompat.setImageTintList(
             binding.btnPlayerTheme,
             ColorStateList.valueOf(ContextCompat.getColor(this, R.color.mx_amber))
         )
-        binding.btnEqualizer.setBackgroundResource(R.drawable.bg_icon_btn)
-        binding.btnLock.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnEqualizer.setBackgroundResource(btnBgRes)
+        binding.btnLock.setBackgroundResource(btnBgRes)
         ImageViewCompat.setImageTintList(binding.btnLock, ColorStateList.valueOf(primaryText))
 
-        binding.btnPrevTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnPrevTrack.setBackgroundResource(btnBgRes)
         ImageViewCompat.setImageTintList(binding.btnPrevTrack, ColorStateList.valueOf(primaryText))
-        binding.btnNextTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnNextTrack.setBackgroundResource(btnBgRes)
         ImageViewCompat.setImageTintList(binding.btnNextTrack, ColorStateList.valueOf(primaryText))
-        binding.btnShuffle.setBackgroundResource(R.drawable.bg_icon_btn)
-        binding.btnRepeatTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnShuffle.setBackgroundResource(btnBgRes)
+        binding.btnRepeatTrack.setBackgroundResource(btnBgRes)
+
+        binding.btnRewind.setBackgroundResource(btnBgRes)
+        ImageViewCompat.setImageTintList(binding.btnRewind, ColorStateList.valueOf(primaryText))
+        binding.btnForward.setBackgroundResource(btnBgRes)
+        ImageViewCompat.setImageTintList(binding.btnForward, ColorStateList.valueOf(primaryText))
+        binding.btnAbLoop.setBackgroundResource(btnBgRes)
+        if (pointAMs == null) {
+            ImageViewCompat.setImageTintList(binding.btnAbLoop, ColorStateList.valueOf(primaryText))
+        }
+        binding.btnZoom.setBackgroundResource(btnBgRes)
+        binding.btnRotate.setBackgroundResource(btnBgRes)
+        binding.btnPip.setBackgroundResource(btnBgRes)
+        ImageViewCompat.setImageTintList(binding.btnPip, ColorStateList.valueOf(primaryText))
+        binding.btnBgPlay.setBackgroundResource(btnBgRes)
+        binding.btnColorGrade.setBackgroundResource(btnBgRes)
+        binding.btnBookmark.setBackgroundResource(btnBgRes)
 
         // Dynamic Emerald Play/Pause for Music, Amber for Video (matches Web Preview)
         binding.btnPlayPause.setBackgroundResource(
             if (currentIsAudio) R.drawable.bg_play_circle_emerald else R.drawable.bg_play_circle
         )
 
-        binding.btnAudioTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnAudioTrack.setBackgroundResource(btnBgRes)
         binding.btnAudioTrack.setTextColor(primaryText)
         binding.btnAspect.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
-        binding.btnAspect.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnAspect.setBackgroundResource(btnBgRes)
         binding.btnAspect.setTextColor(primaryText)
         binding.btnAspect.iconTint = ColorStateList.valueOf(primaryText)
-        binding.btnSpeed.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnSpeed.setBackgroundResource(btnBgRes)
         binding.btnSpeed.setTextColor(primaryText)
-        binding.tvGestureHud.setBackgroundResource(R.drawable.bg_hud_pill)
+        binding.tvGestureHud.setBackgroundResource(hudBgRes)
         binding.tvGestureHud.setTextColor(primaryText)
-        binding.llBrightnessHud.setBackgroundResource(R.drawable.bg_hud_pill)
-        binding.llVolumeHud.setBackgroundResource(R.drawable.bg_hud_pill)
+        binding.llBrightnessHud.setBackgroundResource(hudBgRes)
+        binding.llVolumeHud.setBackgroundResource(hudBgRes)
 
         binding.tvVideoMeta.text = "$decoderMode · ${currentSpeed}x · ${
             if (currentIsAudio) "Dolby Atmos Audio" else "Cinema Engine"
@@ -400,6 +449,9 @@ class PlayerActivity : AppCompatActivity() {
                 "Paused · SoundAlive Studio Engine"
             }
         }
+        updateQueueAndModeButtonsUi()
+        updateSubtitleButtonUi()
+        updateMoreControlsUi()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -614,7 +666,8 @@ class PlayerActivity : AppCompatActivity() {
         title: String,
         isAudio: Boolean,
         subUri: Uri? = null,
-        extAudio: Uri? = null
+        extAudio: Uri? = null,
+        probeSidecar: Boolean = false
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(PlaybackService.EXTRA_IS_AUDIO, isAudio)
@@ -638,7 +691,7 @@ class PlayerActivity : AppCompatActivity() {
             .setUri(uri)
             .setMediaMetadata(metadata)
 
-        val effectiveSubUri = subUri ?: if (!isAudio) findSidecarSubtitleUri(uri) else null
+        val effectiveSubUri = subUri ?: if (probeSidecar && !isAudio) findSidecarSubtitleUri(uri) else null
         effectiveSubUri?.let { sub ->
             val subMime = when {
                 sub.toString().endsWith(".vtt", true) -> MimeTypes.TEXT_VTT
@@ -670,12 +723,7 @@ class PlayerActivity : AppCompatActivity() {
                     return Uri.fromFile(direct)
                 }
             }
-            val match = parent.listFiles()?.firstOrNull { f ->
-                f.isFile &&
-                    exts.contains(f.extension.lowercase()) &&
-                    f.nameWithoutExtension.startsWith(baseName, ignoreCase = true)
-            }
-            match?.let { Uri.fromFile(it) }
+            null
         } catch (_: Exception) {
             null
         }
@@ -694,7 +742,8 @@ class PlayerActivity : AppCompatActivity() {
                 title = title,
                 isAudio = isAudio,
                 subUri = if (idx == safeIndex) subtitleUri else null,
-                extAudio = if (idx == safeIndex) externalAudioUri else null
+                extAudio = if (idx == safeIndex) externalAudioUri else null,
+                probeSidecar = (idx == safeIndex)
             )
         }
 
@@ -732,7 +781,8 @@ class PlayerActivity : AppCompatActivity() {
             title = mediaTitle,
             isAudio = currentIsAudio,
             subUri = subtitleUri,
-            extAudio = externalAudioUri
+            extAudio = externalAudioUri,
+            probeSidecar = true
         )
         val idx = ctrl.currentMediaItemIndex.takeIf { it in 0 until ctrl.mediaItemCount } ?: 0
         ctrl.replaceMediaItem(idx, updatedItem)
@@ -1094,8 +1144,11 @@ class PlayerActivity : AppCompatActivity() {
             binding.btnSubtitle.setTextColor(inkDark)
             binding.btnSubtitle.iconTint = ColorStateList.valueOf(inkDark)
         } else {
-            val muted = ContextCompat.getColor(this, R.color.mx_text_muted)
-            binding.btnSubtitle.setBackgroundResource(R.drawable.bg_icon_btn)
+            val isVideo = !currentIsAudio
+            val muted = if (isVideo) Color.parseColor("#CBD5E1") else ContextCompat.getColor(this, R.color.mx_text_muted)
+            binding.btnSubtitle.setBackgroundResource(
+                if (isVideo) R.drawable.bg_player_video_btn else R.drawable.bg_icon_btn
+            )
             binding.btnSubtitle.text = "CC Off"
             binding.btnSubtitle.setTextColor(muted)
             binding.btnSubtitle.iconTint = ColorStateList.valueOf(muted)
@@ -1736,10 +1789,19 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun updateQueueAndModeButtonsUi() {
+        val isVideo = !currentIsAudio
         val activeColor = ContextCompat.getColor(this, R.color.mx_amber)
         val emeraldColor = ContextCompat.getColor(this, R.color.mx_emerald)
-        val defaultColor = ContextCompat.getColor(this, R.color.mx_text_primary)
-        val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
+        val defaultColor = if (isVideo) {
+            ContextCompat.getColor(this, R.color.mx_white_fixed)
+        } else {
+            ContextCompat.getColor(this, R.color.mx_text_primary)
+        }
+        val mutedColor = if (isVideo) {
+            Color.parseColor("#CBD5E1")
+        } else {
+            ContextCompat.getColor(this, R.color.mx_text_muted)
+        }
 
         ImageViewCompat.setImageTintList(
             binding.btnShuffle,
@@ -1773,14 +1835,22 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun updateMoreControlsUi() {
+        val isVideo = !currentIsAudio
         binding.expandableControlsTray.visibility =
             if (moreControlsExpanded) View.VISIBLE else View.GONE
-        val color = ContextCompat.getColor(
-            this,
-            if (moreControlsExpanded) R.color.mx_ink_dark else R.color.mx_text_primary
-        )
+        val inactiveColor = if (isVideo) {
+            ContextCompat.getColor(this, R.color.mx_white_fixed)
+        } else {
+            ContextCompat.getColor(this, R.color.mx_text_primary)
+        }
+        val color = if (moreControlsExpanded) {
+            ContextCompat.getColor(this, R.color.mx_ink_dark)
+        } else {
+            inactiveColor
+        }
+        val inactiveBg = if (isVideo) R.drawable.bg_player_video_btn else R.drawable.bg_icon_btn
         binding.btnMoreControls.setBackgroundResource(
-            if (moreControlsExpanded) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
+            if (moreControlsExpanded) R.drawable.bg_btn_gradient_amber else inactiveBg
         )
         binding.btnMoreControls.setTextColor(color)
         binding.btnMoreControls.iconTint = ColorStateList.valueOf(color)

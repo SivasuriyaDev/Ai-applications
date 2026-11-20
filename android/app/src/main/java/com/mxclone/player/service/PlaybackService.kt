@@ -190,9 +190,9 @@ class PlaybackService : MediaSessionService() {
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
                 val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(250_000)
-                    .setMaxPcmBufferDurationUs(750_000)
-                    .setPcmBufferMultiplicationFactor(4)
+                    .setMinPcmBufferDurationUs(120_000)
+                    .setMaxPcmBufferDurationUs(500_000)
+                    .setPcmBufferMultiplicationFactor(2)
                     .build()
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
@@ -209,18 +209,18 @@ class PlaybackService : MediaSessionService() {
             }
             setExtensionRendererMode(mode)
             setEnableDecoderFallback(true)
-            setAllowedVideoJoiningTimeMs(5_000L)
+            setAllowedVideoJoiningTimeMs(2_000L)
         }
 
         val bufferProfile = AppPreferences.getBufferProfile(this)
         val loadControl = if (bufferProfile == "fast") {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(6_000, 25_000, 500, 1_200)
+                .setBufferDurationsMs(6_000, 20_000, 120, 300)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(20_000, 60_000, 1_200, 2_500)
+                .setBufferDurationsMs(12_000, 45_000, 250, 500)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }
