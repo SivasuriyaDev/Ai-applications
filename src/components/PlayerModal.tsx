@@ -19,6 +19,7 @@ import {
   LockOpen,
   Maximize2,
   Minimize2,
+  Moon,
   MoreHorizontal,
   Pause,
   PictureInPicture2,
@@ -141,6 +142,7 @@ interface PlayerModalProps {
   onDspStateChange?: (updater: (prev: DspEngineState) => DspEngineState) => void;
   onOpenAudioStudio?: () => void;
   onAnalyserReady?: (analyser: AnalyserNode | null) => void;
+  onToggleTheme?: () => void;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
@@ -182,8 +184,10 @@ export function PlayerModal({
   onDspStateChange,
   onOpenAudioStudio,
   onAnalyserReady,
+  onToggleTheme,
   onClose,
 }: PlayerModalProps) {
+  const isLight = settings.theme === 'light';
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const externalAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -1772,8 +1776,31 @@ export function PlayerModal({
         if (ctx) {
           const w = canvas.width;
           const h = canvas.height;
-          ctx.fillStyle = '#07090D';
-          ctx.fillRect(0, 0, w, h);
+          const isAudioCanvas = item.kind === 'audio' || item.sceneTheme === 'audio';
+
+          if (isAudioCanvas && isLight) {
+            const bgGrad = ctx.createLinearGradient(0, 0, w, h);
+            bgGrad.addColorStop(0, '#F7F9FD');
+            bgGrad.addColorStop(0.5, '#EFF4FB');
+            bgGrad.addColorStop(1, '#E8EEF8');
+            ctx.fillStyle = bgGrad;
+            ctx.fillRect(0, 0, w, h);
+
+            const warmGlow = ctx.createRadialGradient(w * 0.25, h * 0.18, 20, w * 0.25, h * 0.18, w * 0.55);
+            warmGlow.addColorStop(0, 'rgba(245, 158, 11, 0.13)');
+            warmGlow.addColorStop(1, 'rgba(245, 158, 11, 0)');
+            ctx.fillStyle = warmGlow;
+            ctx.fillRect(0, 0, w, h);
+
+            const coolGlow = ctx.createRadialGradient(w * 0.78, h * 0.72, 20, w * 0.78, h * 0.72, w * 0.5);
+            coolGlow.addColorStop(0, 'rgba(16, 185, 129, 0.13)');
+            coolGlow.addColorStop(1, 'rgba(16, 185, 129, 0)');
+            ctx.fillStyle = coolGlow;
+            ctx.fillRect(0, 0, w, h);
+          } else {
+            ctx.fillStyle = '#06080E';
+            ctx.fillRect(0, 0, w, h);
+          }
 
           if (img.complete && img.naturalWidth > 0) {
             const t = isPlaying ? now * 0.00035 : 0;
@@ -1782,12 +1809,22 @@ export function PlayerModal({
             const drawH = h * scale;
             const offsetX = (w - drawW) / 2 + Math.sin(t * 0.8) * 14;
             const offsetY = (h - drawH) / 2 + Math.cos(t * 0.6) * 8;
+            ctx.save();
+            if (isAudioCanvas && isLight) {
+              ctx.globalAlpha = 0.14;
+            }
             ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+            ctx.restore();
           }
 
-          if (item.kind === 'audio' || item.sceneTheme === 'audio') {
-            ctx.fillStyle = 'rgba(8, 10, 16, 0.66)';
-            ctx.fillRect(0, 0, w, h);
+          if (isAudioCanvas) {
+            if (isLight) {
+              ctx.fillStyle = 'rgba(244, 247, 252, 0.42)';
+              ctx.fillRect(0, 0, w, h);
+            } else {
+              ctx.fillStyle = 'rgba(7, 9, 15, 0.68)';
+              ctx.fillRect(0, 0, w, h);
+            }
 
             const analyser = analyserRef.current;
             const bins = analyserBinsRef.current;
@@ -1802,13 +1839,19 @@ export function PlayerModal({
               }
             }
 
-            const barCount = 40;
-            const barWidth = (w * 0.68) / barCount;
-            const startX = w * 0.16;
-            const barGrad = ctx.createLinearGradient(0, h * 0.25, 0, h * 0.78);
-            barGrad.addColorStop(0, 'rgba(245, 158, 11, 0.95)');
-            barGrad.addColorStop(0.55, 'rgba(16, 185, 129, 0.92)');
-            barGrad.addColorStop(1, 'rgba(34, 211, 238, 0.85)');
+            const barCount = 44;
+            const barWidth = (w * 0.72) / barCount;
+            const startX = w * 0.14;
+            const barGrad = ctx.createLinearGradient(0, h * 0.24, 0, h * 0.78);
+            if (isLight) {
+              barGrad.addColorStop(0, 'rgba(217, 119, 6, 0.72)');
+              barGrad.addColorStop(0.5, 'rgba(5, 150, 105, 0.72)');
+              barGrad.addColorStop(1, 'rgba(2, 132, 199, 0.65)');
+            } else {
+              barGrad.addColorStop(0, 'rgba(245, 158, 11, 0.92)');
+              barGrad.addColorStop(0.52, 'rgba(16, 185, 129, 0.90)');
+              barGrad.addColorStop(1, 'rgba(34, 211, 238, 0.85)');
+            }
 
             for (let i = 0; i < barCount; i++) {
               const eqIdx = Math.min(9, Math.floor((i / barCount) * 10));
@@ -1820,16 +1863,20 @@ export function PlayerModal({
               } else {
                 const phase = (isPlaying ? now * 0.004 * playbackSpeed : 0.8) + i * 0.42;
                 amp =
-                  (0.2 + 0.55 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
+                  (0.18 + 0.54 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.5))) * eqBoost;
               }
               const barH = Math.min(h * 0.46, h * 0.36 * amp);
+              const bx = startX + i * barWidth + 2;
+              const bw = Math.max(3, barWidth - 5);
+              const by = h * 0.52 - barH / 2;
               ctx.fillStyle = barGrad;
-              ctx.fillRect(
-                startX + i * barWidth + 2,
-                h * 0.52 - barH / 2,
-                Math.max(3, barWidth - 4),
-                barH
-              );
+              ctx.beginPath();
+              if (typeof ctx.roundRect === 'function') {
+                ctx.roundRect(bx, by, bw, barH, bw / 2);
+                ctx.fill();
+              } else {
+                ctx.fillRect(bx, by, bw, barH);
+              }
             }
           } else {
             const grad = ctx.createLinearGradient(0, h * 0.6, 0, h);
@@ -1877,6 +1924,7 @@ export function PlayerModal({
     aspectMode,
     effectiveEqGains,
     minimized,
+    isLight,
   ]);
 
   // Cleanup URLs and AudioContext
@@ -2322,12 +2370,21 @@ export function PlayerModal({
             ? 'Picture-in-Picture Mini Video Player'
             : undefined
         }
-        data-testid={isFloatingPipVideo ? 'pip-mini-player' : undefined}
+        data-testid={isFloatingPipVideo ? 'pip-mini-player' : 'media-player-modal'}
+        data-theme={settings.theme}
         className={
           !minimized
-            ? 'mx-keep-dark fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden bg-black text-white select-none'
+            ? `${
+                isLight
+                  ? 'mx-player-light bg-[#F3F6FB] text-slate-900'
+                  : 'mx-keep-dark bg-[#05070B] text-white'
+              } fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden select-none transition-colors duration-200`
             : isFloatingPipVideo
-            ? 'mx-keep-dark fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border border-amber-400/45 bg-[#0C0F18]/98 text-white shadow-2xl backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80'
+            ? `${
+                isLight
+                  ? 'border-amber-500/45 bg-white/96 text-slate-900 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.28)]'
+                  : 'mx-keep-dark border-amber-400/45 bg-[#0C0F18]/98 text-white shadow-2xl'
+              } fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-2xl border backdrop-blur-xl sm:bottom-24 sm:right-6 sm:w-80`
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
         }
       >
@@ -2343,9 +2400,15 @@ export function PlayerModal({
           onClick={isFloatingPipVideo ? () => togglePlay() : undefined}
           className={
             !minimized
-              ? 'relative flex-1 overflow-hidden bg-black touch-none'
+              ? `relative flex-1 overflow-hidden touch-none ${
+                  isLight
+                    ? item.kind === 'audio'
+                      ? 'bg-[#F3F6FB]'
+                      : 'bg-[#E9EFF8]'
+                    : 'bg-[#05070B]'
+                }`
               : isFloatingPipVideo
-              ? 'relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
+              ? 'mx-keep-dark relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
               : 'h-px w-px overflow-hidden'
           }
         >
@@ -2368,7 +2431,7 @@ export function PlayerModal({
                   ref={canvasRef}
                   width={1280}
                   height={720}
-                  className={`h-full w-full transform-gpu will-change-transform ${videoObjectClass}`}
+                  className="h-full w-full transform-gpu object-cover will-change-transform"
                 />
                 {isRealMediaElement && (
                   <video
@@ -2460,44 +2523,96 @@ export function PlayerModal({
             </div>
           )}
 
-          {/* Centered Now Playing Music Card (always shows full title + file name during audio playback) */}
+          {/* Centered Now Playing Music Card (Upgraded Light & Dark Acoustic Stage) */}
           {!minimized && item.kind === 'audio' && (
             <div
               data-testid="music-now-playing-card"
-              className="pointer-events-none absolute inset-x-4 top-20 bottom-44 z-10 flex items-center justify-center sm:top-20 sm:bottom-40"
+              className="pointer-events-none absolute inset-x-4 top-20 bottom-48 z-10 flex items-center justify-center sm:top-20 sm:bottom-44"
             >
-              <div className="flex w-full max-w-md flex-col items-center gap-3 rounded-3xl border border-white/15 bg-[#0D111A]/80 px-5 py-5 text-center shadow-2xl backdrop-blur-xl sm:px-7 sm:py-6">
-                {item.thumbnailUrl ? (
-                  <img
-                    src={item.thumbnailUrl}
-                    alt={trackMeta.primaryTitle}
-                    referrerPolicy="no-referrer"
-                    className="h-24 w-24 rounded-2xl border border-white/15 object-cover shadow-lg sm:h-28 sm:w-28"
+              <div
+                className={`flex w-full max-w-md flex-col items-center gap-4 rounded-3xl border px-6 py-6 text-center backdrop-blur-2xl sm:px-8 sm:py-7 ${
+                  isLight
+                    ? 'border-slate-900/10 bg-white/95 ring-1 ring-white shadow-[0_24px_60px_-14px_rgba(15,23,42,0.14)]'
+                    : 'border-white/12 bg-[#0D121E]/85 shadow-[0_28px_68px_-14px_rgba(0,0,0,0.78)]'
+                }`}
+              >
+                <div className="relative">
+                  <div
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute -inset-3 rounded-full blur-2xl transition-opacity duration-500 ${
+                      isPlaying ? 'opacity-80' : 'opacity-30'
+                    } ${
+                      isLight
+                        ? 'bg-gradient-to-tr from-emerald-400/30 via-cyan-300/20 to-amber-300/30'
+                        : 'bg-gradient-to-tr from-emerald-500/30 via-cyan-500/15 to-amber-500/25'
+                    }`}
                   />
-                ) : (
-                  <div className="relative flex h-20 w-20 items-center justify-center rounded-2xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/20 to-cyan-500/10 text-emerald-300 shadow-lg sm:h-24 sm:w-24">
-                    <span className="absolute inset-2 rounded-xl border border-emerald-300/20" />
-                    <Disc3 className="h-10 w-10" aria-hidden="true" />
-                  </div>
-                )}
+                  {item.thumbnailUrl ? (
+                    <img
+                      src={item.thumbnailUrl}
+                      alt={trackMeta.primaryTitle}
+                      referrerPolicy="no-referrer"
+                      className={`relative h-28 w-28 rounded-2xl border object-cover shadow-xl sm:h-36 sm:w-36 ${
+                        isLight ? 'border-slate-900/10' : 'border-white/15'
+                      }`}
+                    />
+                  ) : (
+                    <div
+                      className={`relative flex h-28 w-28 items-center justify-center rounded-full border shadow-xl sm:h-36 sm:w-36 ${
+                        isPlaying ? 'mx-vinyl-spin' : ''
+                      } ${
+                        isLight
+                          ? 'border-emerald-600/25 bg-gradient-to-br from-emerald-50 via-white to-amber-50 text-emerald-700'
+                          : 'border-emerald-400/35 bg-gradient-to-br from-[#132426] via-[#0E1520] to-[#1A1610] text-emerald-300'
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={`absolute inset-3 rounded-full border border-dashed ${
+                          isLight ? 'border-emerald-600/25' : 'border-emerald-300/25'
+                        }`}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`absolute inset-7 rounded-full border ${
+                          isLight ? 'border-amber-500/25' : 'border-amber-400/20'
+                        }`}
+                      />
+                      <Disc3 className="h-11 w-11 sm:h-12 sm:w-12" aria-hidden="true" />
+                    </div>
+                  )}
+                </div>
 
-                <div className="w-full min-w-0 space-y-1">
-                  <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-300">
-                    Now Playing
+                <div className="w-full min-w-0 space-y-1.5">
+                  <p
+                    className={`font-mono text-[10px] font-bold uppercase tracking-[0.22em] ${
+                      isLight ? 'text-emerald-700' : 'text-emerald-300'
+                    }`}
+                  >
+                    {isPlaying ? 'Now Playing' : 'Paused'}
+                    {atmosDsp.active ? ' · Dolby Atmos' : ''}
                   </p>
                   <h2
                     data-testid="playing-music-title"
-                    className="font-display text-base font-bold leading-snug text-white line-clamp-2 break-words sm:text-lg"
+                    className={`font-display text-lg font-bold leading-snug line-clamp-2 break-words sm:text-xl ${
+                      isLight ? 'text-slate-900' : 'text-white'
+                    }`}
                   >
                     {trackMeta.primaryTitle}
                   </h2>
                   <p
                     data-testid="playing-music-filename"
-                    className="mx-auto max-w-full rounded-lg border border-white/10 bg-black/45 px-2.5 py-1 font-mono text-[11px] font-medium text-amber-200 break-all sm:text-xs"
+                    className={`mx-auto max-w-full truncate font-mono text-[11px] font-medium sm:text-xs ${
+                      isLight ? 'text-amber-700' : 'text-amber-200/90'
+                    }`}
                   >
                     {trackMeta.fileNameLabel}
                   </p>
-                  <p className="pt-0.5 font-mono text-[11px] text-slate-300">
+                  <p
+                    className={`pt-0.5 font-mono text-[11px] tabular-nums ${
+                      isLight ? 'text-slate-500' : 'text-slate-400'
+                    }`}
+                  >
                     {item.folder} · {item.codec} · {item.resolution}
                   </p>
                 </div>
@@ -2564,20 +2679,20 @@ export function PlayerModal({
           </button>
         )}
 
-        {/* Subtitle Overlay */}
+        {/* Subtitle Overlay (High-contrast scrim in both Light & Dark themes) */}
         {activeCue && (
           <div
             data-testid="active-subtitle"
-            className={`pointer-events-none absolute inset-x-3 z-20 flex justify-center sm:inset-x-6 ${
+            className={`mx-keep-dark pointer-events-none absolute inset-x-3 z-20 flex justify-center sm:inset-x-6 ${
               controlsVisible
                 ? moreControlsOpen
-                  ? 'bottom-[425px] sm:bottom-[268px]'
-                  : 'bottom-44 sm:bottom-44'
+                  ? 'bottom-[430px] sm:bottom-[284px]'
+                  : 'bottom-48 sm:bottom-48'
                 : 'bottom-8'
             }`}
           >
             <p
-              className={`max-w-3xl whitespace-pre-line rounded-lg bg-black/80 px-4 py-1.5 text-center font-medium leading-snug shadow-lg ${subtitleTextSizeClass} ${subtitleColorClass}`}
+              className={`max-w-3xl whitespace-pre-line rounded-xl bg-black/82 px-4 py-1.5 text-center font-medium leading-snug shadow-lg backdrop-blur-sm ${subtitleTextSizeClass} ${subtitleColorClass}`}
             >
               {activeCue.text}
             </p>
@@ -2588,29 +2703,41 @@ export function PlayerModal({
         {gestureHud && (
           <>
             {gestureHud.side === 'left' && typeof gestureHud.percent === 'number' && (
-              <div className="pointer-events-none absolute left-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-[#0D0F14]/90 px-2.5 py-3 shadow-xl backdrop-blur-md">
-                <Sun className="h-4 w-4 text-amber-400" aria-hidden="true" />
-                <div className="relative h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`pointer-events-none absolute left-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border px-2.5 py-3 shadow-xl backdrop-blur-xl ${
+                  isLight
+                    ? 'border-slate-900/12 bg-white/92 text-slate-900'
+                    : 'border-white/15 bg-[#0D0F14]/90 text-white'
+                }`}
+              >
+                <Sun className={`h-4 w-4 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} aria-hidden="true" />
+                <div className={`relative h-28 w-1.5 overflow-hidden rounded-full ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`}>
                   <div
-                    className="absolute inset-x-0 bottom-0 rounded-full bg-amber-400"
+                    className="absolute inset-x-0 bottom-0 rounded-full bg-amber-500"
                     style={{
                       height: `${Math.max(4, Math.min(100, gestureHud.percent))}%`,
                     }}
                   />
                 </div>
-                <span className="font-mono text-[10px] font-semibold tabular-nums text-amber-300">
+                <span className={`font-mono text-[10px] font-semibold tabular-nums ${isLight ? 'text-amber-700' : 'text-amber-300'}`}>
                   {gestureHud.value}
                 </span>
               </div>
             )}
 
             {gestureHud.side === 'right' && typeof gestureHud.percent === 'number' && (
-              <div className="pointer-events-none absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-xl border border-white/15 bg-[#0D0F14]/90 px-2.5 py-3 shadow-xl backdrop-blur-md">
-                <Volume2 className="h-4 w-4 text-cyan-400" aria-hidden="true" />
-                <div className="relative h-28 w-1.5 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`pointer-events-none absolute right-4 top-1/2 flex -translate-y-1/2 flex-col items-center gap-2 rounded-2xl border px-2.5 py-3 shadow-xl backdrop-blur-xl ${
+                  isLight
+                    ? 'border-slate-900/12 bg-white/92 text-slate-900'
+                    : 'border-white/15 bg-[#0D0F14]/90 text-white'
+                }`}
+              >
+                <Volume2 className={`h-4 w-4 ${isLight ? 'text-cyan-700' : 'text-cyan-400'}`} aria-hidden="true" />
+                <div className={`relative h-28 w-1.5 overflow-hidden rounded-full ${isLight ? 'bg-slate-200' : 'bg-slate-800'}`}>
                   <div
                     className={`absolute inset-x-0 bottom-0 rounded-full ${
-                      volumePercent > 100 ? 'bg-amber-400' : 'bg-cyan-400'
+                      volumePercent > 100 ? 'bg-amber-500' : 'bg-cyan-500'
                     }`}
                     style={{
                       height: `${Math.max(4, Math.min(100, gestureHud.percent))}%`,
@@ -2619,7 +2746,9 @@ export function PlayerModal({
                 </div>
                 <span
                   className={`font-mono text-[10px] font-semibold tabular-nums ${
-                    volumePercent > 100 ? 'text-amber-300' : 'text-cyan-300'
+                    volumePercent > 100
+                      ? isLight ? 'text-amber-700' : 'text-amber-300'
+                      : isLight ? 'text-cyan-700' : 'text-cyan-300'
                   }`}
                 >
                   {gestureHud.value}
@@ -2629,10 +2758,16 @@ export function PlayerModal({
 
             <div
               data-testid="gesture-hud"
-              className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-xl border border-white/15 bg-[#0D0F14]/90 px-5 py-3 text-center backdrop-blur-md"
+              className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl border px-5 py-3 text-center shadow-xl backdrop-blur-xl ${
+                isLight
+                  ? 'border-slate-900/12 bg-white/94 text-slate-900'
+                  : 'border-white/15 bg-[#0D0F14]/90 text-white'
+              }`}
             >
-              <div className="text-[11px] font-medium text-slate-400">{gestureHud.label}</div>
-              <div className="mt-0.5 font-mono text-lg font-bold tabular-nums text-white">
+              <div className={`text-[11px] font-medium ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
+                {gestureHud.label}
+              </div>
+              <div className={`mt-0.5 font-mono text-lg font-bold tabular-nums ${isLight ? 'text-slate-900' : 'text-white'}`}>
                 {gestureHud.value}
               </div>
             </div>
@@ -2651,7 +2786,13 @@ export function PlayerModal({
 
         {/* Transient Notice */}
         {noticeBanner && (
-          <div className="pointer-events-none absolute left-1/2 top-16 z-30 -translate-x-1/2 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-900/95 px-4 py-2 text-xs text-slate-200 shadow-lg">
+          <div
+            className={`pointer-events-none absolute left-1/2 top-20 z-30 -translate-x-1/2 whitespace-nowrap rounded-xl border px-4 py-2 text-xs font-medium shadow-lg backdrop-blur-xl ${
+              isLight
+                ? 'border-slate-900/12 bg-white/95 text-slate-800'
+                : 'border-slate-700 bg-slate-900/95 text-slate-200'
+            }`}
+          >
             {noticeBanner}
           </div>
         )}
@@ -2670,22 +2811,30 @@ export function PlayerModal({
                 setLockMode('none');
                 setControlsVisible(true);
               }}
-              className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-white/20 bg-[#0D0F14]/90 px-4 text-xs font-semibold text-white backdrop-blur-md hover:bg-slate-800 cursor-pointer"
+              className={`inline-flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-xs font-semibold shadow-lg backdrop-blur-xl cursor-pointer ${
+                isLight
+                  ? 'border-slate-900/15 bg-white/94 text-slate-900 hover:bg-white'
+                  : 'border-white/20 bg-[#0D0F14]/90 text-white hover:bg-slate-800'
+              }`}
             >
-              <LockOpen className="h-4 w-4 text-amber-400" aria-hidden="true" />
+              <LockOpen className={`h-4 w-4 ${isLight ? 'text-amber-600' : 'text-amber-400'}`} aria-hidden="true" />
               {lockMode === 'kids' ? 'Unlock Kids Lock' : 'Unlock Screen'}
             </button>
           </div>
         )}
 
-        {/* Top Bar Overlay (Clean & Decluttered so Title + File Name remain clearly readable) */}
+        {/* Top Bar Overlay (Theme-Aware Frosted Glass Header) */}
         {lockMode === 'none' && controlsVisible && (
           <div
             data-testid="player-top-controls"
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 bg-gradient-to-b from-black/85 via-black/55 to-transparent pb-4 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-5 sm:py-3"
+            className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 pb-4 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-5 sm:py-3.5 ${
+              isLight
+                ? 'bg-gradient-to-b from-white/95 via-white/82 to-transparent'
+                : 'bg-gradient-to-b from-[#05070B]/92 via-[#05070B]/62 to-transparent'
+            }`}
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
               <button
@@ -2697,17 +2846,31 @@ export function PlayerModal({
                     : 'Close player'
                 }
                 title={minimizeOnBackExit ? 'Minimize to Background Audio' : 'Close player'}
-                className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 cursor-pointer"
+                className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl transition-colors cursor-pointer ${
+                  isLight
+                    ? 'border border-slate-900/10 bg-white/80 text-slate-800 hover:bg-white shadow-sm'
+                    : 'border border-white/10 bg-white/[0.06] text-slate-100 hover:bg-white/14'
+                }`}
               >
                 <ArrowLeft className="h-5 w-5" aria-hidden="true" />
               </button>
               <div className="min-w-0 flex-1">
-                <h1 className="font-display text-sm font-semibold text-white truncate sm:text-base">
+                <h1
+                  className={`font-display text-sm font-bold truncate sm:text-base ${
+                    isLight ? 'text-slate-900' : 'text-white'
+                  }`}
+                >
                   {trackMeta.primaryTitle}
                 </h1>
-                <p className="truncate font-mono text-[10px] text-slate-300 tabular-nums sm:text-[11px]">
+                <p
+                  className={`truncate font-mono text-[10px] tabular-nums sm:text-[11px] ${
+                    isLight ? 'text-slate-500' : 'text-slate-300'
+                  }`}
+                >
                   {item.kind === 'audio' || trackMeta.hasDistinctFileName ? (
-                    <span className="text-amber-200">{trackMeta.fileNameLabel} · </span>
+                    <span className={isLight ? 'text-amber-700 font-medium' : 'text-amber-200'}>
+                      {trackMeta.fileNameLabel} ·{' '}
+                    </span>
                   ) : null}
                   {decoderMode} · {playbackSpeed}x · {selectedAudioTrack?.label ?? item.codec}
                   {sleepRemainingSec !== null
@@ -2719,14 +2882,37 @@ export function PlayerModal({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {onToggleTheme && (
+                <button
+                  type="button"
+                  data-testid="player-theme-toggle"
+                  onClick={onToggleTheme}
+                  aria-label={`Switch player to ${isLight ? 'Dark' : 'Light'} theme`}
+                  title={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'}
+                  className={`inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    isLight
+                      ? 'border-slate-900/10 bg-white/85 text-amber-700 hover:bg-white shadow-sm'
+                      : 'border-white/12 bg-white/[0.07] text-amber-300 hover:bg-white/14'
+                  }`}
+                >
+                  {isLight ? (
+                    <Moon className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Sun className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
                 aria-label="Audio tracks and SoundAlive Equalizer"
-                className={`inline-flex min-h-[36px] min-w-[36px] sm:min-h-[38px] shrink-0 items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium cursor-pointer sm:px-2.5 ${
+                className={`inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
                   activeDrawer === 'audio'
-                    ? 'bg-emerald-500 text-slate-950 font-semibold'
-                    : 'bg-black/55 text-slate-200 hover:bg-white/10'
+                    ? 'border-emerald-500 bg-emerald-500 text-slate-950 shadow-sm'
+                    : isLight
+                    ? 'border-slate-900/10 bg-white/85 text-slate-800 hover:bg-white shadow-sm'
+                    : 'border-white/12 bg-white/[0.07] text-slate-100 hover:bg-white/14'
                 }`}
               >
                 <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -2747,7 +2933,11 @@ export function PlayerModal({
                       ? 'Minimize to Background Play'
                       : 'Picture-in-Picture Mini Player'
                   }
-                  className="inline-flex min-h-[36px] min-w-[36px] sm:min-h-[38px] sm:min-w-[38px] shrink-0 items-center justify-center rounded-lg bg-black/55 text-slate-200 hover:bg-white/10 cursor-pointer"
+                  className={`inline-flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                    isLight
+                      ? 'border-slate-900/10 bg-white/85 text-slate-800 hover:bg-white shadow-sm'
+                      : 'border-white/12 bg-white/[0.07] text-slate-100 hover:bg-white/14'
+                  }`}
                 >
                   <Minimize2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -2761,7 +2951,11 @@ export function PlayerModal({
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#141923]/95 p-4 shadow-2xl backdrop-blur-xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-11.5rem)] sm:w-96"
+            className={`mx-drawer-surface mx-sheet-enter absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-12rem)] sm:w-96 ${
+              isLight
+                ? 'border-slate-900/12 bg-white/96 text-slate-900'
+                : 'border-white/12 bg-[#121723]/96 text-white'
+            }`}
           >
             {activeDrawer === 'subtitles' && (
               <div className="space-y-4">
@@ -3878,298 +4072,134 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Bottom Transport Bar (Timeline -> Primary Controls below Timeline -> Compact Essential Utility Row + Expandable Drawer) */}
+        {/* Bottom Transport Dock (Theme-Aware Frosted Glass Console) */}
         {lockMode === 'none' && controlsVisible && (
           <div
             data-testid="player-bottom-controls"
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-0 z-20 bg-gradient-to-t from-black/95 via-black/75 to-transparent pb-[max(0.875rem,env(safe-area-inset-bottom))] pl-[max(0.875rem,env(safe-area-inset-left))] pr-[max(0.875rem,env(safe-area-inset-right))] pt-8 sm:px-6 sm:pb-4"
+            className={`absolute inset-x-0 bottom-0 z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-6 sm:px-6 sm:pb-4 ${
+              isLight
+                ? 'bg-gradient-to-t from-[#F3F6FB]/98 via-[#F3F6FB]/85 to-transparent'
+                : 'bg-gradient-to-t from-[#05070B]/96 via-[#05070B]/78 to-transparent'
+            }`}
           >
-            {/* 1. Song Timeline Scrubber */}
-            <div className="mx-auto flex max-w-2xl items-center gap-2 sm:gap-3">
-              <span
-                data-testid="player-current-time"
-                className="font-mono text-xs tabular-nums text-slate-200"
-              >
-                {formatDuration(currentTimeSec)}
-              </span>
-              <input
-                type="range"
-                aria-label="Seek timeline"
-                min={0}
-                max={durationSec}
-                step={0.1}
-                value={currentTimeSec}
-                onChange={(e) => seekTo(Number(e.target.value))}
-                className="h-1.5 flex-1 cursor-pointer accent-amber-400"
-              />
-              <span className="font-mono text-xs tabular-nums text-slate-400">
-                {formatDuration(durationSec)}
-              </span>
-            </div>
-
-            {/* 2. Primary Transport Controls Directly Below Song Timeline (Shuffle always visible!) */}
             <div
-              data-testid="player-primary-controls"
-              className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-2.5 sm:mt-3 sm:gap-4"
+              className={`mx-auto max-w-3xl rounded-3xl border px-3.5 py-3 backdrop-blur-2xl sm:px-5 sm:py-3.5 ${
+                isLight
+                  ? 'border-slate-900/10 bg-white/90 shadow-[0_18px_46px_-14px_rgba(15,23,42,0.16)]'
+                  : 'border-white/10 bg-[#0D121D]/86 shadow-[0_20px_54px_-12px_rgba(0,0,0,0.82)]'
+              }`}
             >
-              {onToggleShuffle && (
-                <button
-                  type="button"
-                  data-testid="player-shuffle-btn"
-                  onClick={() => {
-                    onToggleShuffle();
-                    showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
-                  }}
-                  aria-label="Toggle shuffle"
-                  aria-pressed={shuffleEnabled}
-                  title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
-                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
-                    shuffleEnabled
-                      ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              {/* 1. Song / Video Timeline Scrubber */}
+              <div className="flex items-center gap-2.5 sm:gap-3.5">
+                <span
+                  data-testid="player-current-time"
+                  className={`font-mono text-xs font-medium tabular-nums ${
+                    isLight ? 'text-slate-700' : 'text-slate-200'
                   }`}
                 >
-                  <Shuffle className="h-4 w-4" aria-hidden="true" />
-                </button>
-              )}
-
-              {onPrevTrack && (
-                <button
-                  type="button"
-                  onClick={() => onPrevTrack(currentTimeSec)}
-                  aria-label="Previous track"
-                  title="Previous track"
-                  className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
+                  {formatDuration(currentTimeSec)}
+                </span>
+                <input
+                  type="range"
+                  aria-label="Seek timeline"
+                  min={0}
+                  max={durationSec}
+                  step={0.1}
+                  value={currentTimeSec}
+                  onChange={(e) => seekTo(Number(e.target.value))}
+                  className="mx-player-range flex-1 cursor-pointer accent-amber-500"
+                />
+                <span
+                  className={`font-mono text-xs tabular-nums ${
+                    isLight ? 'text-slate-500' : 'text-slate-400'
+                  }`}
                 >
-                  <SkipBack className="h-5 w-5" aria-hidden="true" />
-                </button>
-              )}
+                  {formatDuration(durationSec)}
+                </span>
+              </div>
 
-              <button
-                type="button"
-                onClick={togglePlay}
-                aria-label={isPlaying ? 'Pause playback' : 'Resume playback'}
-                className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/25 transition-transform hover:bg-amber-300 active:scale-95 cursor-pointer"
+              {/* 2. Primary Transport Controls Directly Below Timeline (Shuffle always visible!) */}
+              <div
+                data-testid="player-primary-controls"
+                className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-2.5 sm:mt-3 sm:gap-4"
               >
-                {isPlaying ? (
-                  <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
-                ) : (
-                  <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
-                )}
-              </button>
-
-              {onNextTrack && (
-                <button
-                  type="button"
-                  onClick={() => onNextTrack(currentTimeSec, false)}
-                  aria-label="Next track"
-                  title="Next track"
-                  className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer"
-                >
-                  <SkipForward className="h-5 w-5" aria-hidden="true" />
-                </button>
-              )}
-
-              {onToggleFavorite && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onToggleFavorite(item.id);
-                    showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
-                  }}
-                  aria-label={item.isFavorite ? 'Remove from favorites' : 'Like track'}
-                  aria-pressed={Boolean(item.isFavorite)}
-                  title={item.isFavorite ? 'Liked' : 'Like'}
-                  className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer sm:inline-flex ${
-                    item.isFavorite
-                      ? 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  <Heart
-                    className={`h-4 w-4 ${item.isFavorite ? 'fill-current' : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-
-              {onCycleRepeat && (
-                <button
-                  type="button"
-                  data-testid="player-repeat-btn"
-                  onClick={() => {
-                    const nextMode =
-                      repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
-                    onCycleRepeat();
-                    showTempHud('Repeat', nextMode);
-                  }}
-                  aria-label={`Repeat mode: ${repeatMode}`}
-                  title={`Repeat: ${repeatMode.toUpperCase()}`}
-                  className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
-                    repeatMode !== 'off'
-                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35'
-                      : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                  }`}
-                >
-                  {repeatMode === 'one' ? (
-                    <Repeat1 className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Repeat className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              )}
-            </div>
-
-            {/* 3. Direct Below-Timeline Quick Strip: Audio Track Select, Aspect Ratio, Volume, Speed & More */}
-            <div
-              data-testid="player-quick-controls"
-              className="mx-auto mt-2 flex max-w-2xl flex-wrap items-center justify-between gap-1.5"
-            >
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  data-testid="player-audio-track-btn"
-                  onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
-                  aria-label="Select audio track"
-                  aria-pressed={activeDrawer === 'audio'}
-                  title={selectedAudioTrack?.label ?? 'Audio Track'}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors cursor-pointer ${
-                    activeDrawer === 'audio'
-                      ? 'bg-emerald-500 text-slate-950 font-semibold'
-                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/15'
-                  }`}
-                >
-                  <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>Audio</span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="player-aspect-btn"
-                  onClick={() => {
-                    const next = cycleAspectMode(aspectMode);
-                    setAspectMode(next);
-                    showTempHud('Aspect', next.toUpperCase());
-                  }}
-                  aria-label="Cycle aspect ratio"
-                  title={`Aspect Ratio: ${aspectMode.toUpperCase()}`}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium uppercase transition-colors cursor-pointer ${
-                    aspectMode !== 'fit'
-                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30'
-                      : 'bg-white/[0.06] text-slate-200 hover:bg-white/15'
-                  }`}
-                >
-                  <Ratio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{aspectMode}</span>
-                </button>
-
-                {item.kind === 'video' && (
+                {onToggleShuffle && (
                   <button
                     type="button"
-                    data-testid="player-subtitle-toggle"
-                    onClick={handleQuickSubtitleToggle}
-                    aria-label={subtitlesEnabled ? 'Turn subtitles off' : 'Turn subtitles on'}
-                    aria-pressed={subtitlesEnabled}
-                    title={
-                      subtitlesEnabled
-                        ? `Subtitles ON (${subtitleLabel}) — tap to turn OFF`
-                        : 'Subtitles OFF — tap to turn ON'
-                    }
-                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                      subtitlesEnabled
-                        ? 'bg-amber-500 text-slate-950 shadow-sm shadow-amber-500/25'
-                        : 'bg-white/[0.06] text-slate-300 hover:bg-white/15 hover:text-white'
+                    data-testid="player-shuffle-btn"
+                    onClick={() => {
+                      onToggleShuffle();
+                      showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
+                    }}
+                    aria-label="Toggle shuffle"
+                    aria-pressed={shuffleEnabled}
+                    title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
+                    className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
+                      shuffleEnabled
+                        ? isLight
+                          ? 'bg-emerald-600/12 text-emerald-700 ring-1 ring-emerald-600/35'
+                          : 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
+                        : isLight
+                        ? 'text-slate-600 hover:bg-slate-900/7 hover:text-slate-900'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <Captions className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    <span>{subtitlesEnabled ? 'CC On' : 'CC Off'}</span>
+                    <Shuffle className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                )}
+
+                {onPrevTrack && (
+                  <button
+                    type="button"
+                    onClick={() => onPrevTrack(currentTimeSec)}
+                    aria-label="Previous track"
+                    title="Previous track"
+                    className={`inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full cursor-pointer transition-colors ${
+                      isLight
+                        ? 'text-slate-800 hover:bg-slate-900/7'
+                        : 'text-slate-100 hover:bg-white/10'
+                    }`}
+                  >
+                    <SkipBack className="h-5 w-5" aria-hidden="true" />
                   </button>
                 )}
 
                 <button
                   type="button"
-                  onClick={() => setIsMuted((prev) => !prev)}
-                  aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                  className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-slate-200 hover:bg-white/15 cursor-pointer"
+                  onClick={togglePlay}
+                  aria-label={isPlaying ? 'Pause playback' : 'Resume playback'}
+                  className={`inline-flex h-12 w-12 items-center justify-center rounded-full shadow-lg transition-transform active:scale-95 cursor-pointer ${
+                    item.kind === 'audio'
+                      ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/30 hover:bg-emerald-400'
+                      : 'bg-amber-400 text-slate-950 shadow-amber-500/30 hover:bg-amber-300'
+                  }`}
                 >
-                  {isMuted ? (
-                    <VolumeX className="h-4 w-4 text-rose-400" aria-hidden="true" />
+                  {isPlaying ? (
+                    <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
                   ) : (
-                    <Volume2
-                      className={`h-4 w-4 ${volumePercent > 100 ? 'text-amber-400' : ''}`}
-                      aria-hidden="true"
-                    />
+                    <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
                   )}
-                  <span
-                    data-testid="player-volume-readout"
-                    className={`font-mono text-[11px] tabular-nums ${
-                      isMuted
-                        ? 'text-rose-400'
-                        : volumePercent > 100
-                          ? 'text-amber-300'
-                          : 'text-slate-200'
+                </button>
+
+                {onNextTrack && (
+                  <button
+                    type="button"
+                    onClick={() => onNextTrack(currentTimeSec, false)}
+                    aria-label="Next track"
+                    title="Next track"
+                    className={`inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full cursor-pointer transition-colors ${
+                      isLight
+                        ? 'text-slate-800 hover:bg-slate-900/7'
+                        : 'text-slate-100 hover:bg-white/10'
                     }`}
                   >
-                    {isMuted ? '0%' : `${volumePercent}%`}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const idx = SPEED_STEPS.indexOf(playbackSpeed as (typeof SPEED_STEPS)[number]);
-                    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
-                    setPlaybackSpeed(next);
-                    showTempHud('Speed', `${next}x`);
-                  }}
-                  aria-label="Cycle playback speed"
-                  className="min-h-[36px] rounded-lg bg-white/[0.06] px-2.5 font-mono text-xs font-semibold text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  {playbackSpeed}x
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleFullscreen}
-                  aria-label="Toggle fullscreen"
-                  className="hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-white/[0.06] text-slate-200 hover:bg-white/15 cursor-pointer sm:inline-flex"
-                >
-                  <Maximize2 className="h-4 w-4" aria-hidden="true" />
-                </button>
-              </div>
-
-              <button
-                type="button"
-                data-testid="toggle-more-controls"
-                aria-expanded={moreControlsOpen}
-                aria-controls="player-extra-controls"
-                onClick={() => setMoreControlsOpen((prev) => !prev)}
-                className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors cursor-pointer ${
-                  moreControlsOpen
-                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                    : 'border-white/15 bg-white/[0.06] text-slate-200 hover:bg-white/15'
-                }`}
-              >
-                <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                <span>{moreControlsOpen ? 'Less' : 'More'}</span>
-                {moreControlsOpen ? (
-                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                ) : (
-                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    <SkipForward className="h-5 w-5" aria-hidden="true" />
+                  </button>
                 )}
-              </button>
-            </div>
 
-            {/* 4. Separate Expandable Tray for Non-Essential / Overflow Controls */}
-            {moreControlsOpen && (
-              <div
-                id="player-extra-controls"
-                data-testid="player-extra-controls"
-                className="mx-auto mt-2.5 flex max-h-[42vh] max-w-2xl flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-2xl border border-white/15 bg-[#0D111A]/95 p-2.5 shadow-xl sm:max-h-none sm:overflow-visible"
-              >
                 {onToggleFavorite && (
                   <button
                     type="button"
@@ -4177,223 +4207,482 @@ export function PlayerModal({
                       onToggleFavorite(item.id);
                       showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
                     }}
-                    aria-label="Favorite track"
+                    aria-label={item.isFavorite ? 'Remove from favorites' : 'Like track'}
                     aria-pressed={Boolean(item.isFavorite)}
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                    title={item.isFavorite ? 'Liked' : 'Like'}
+                    className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors sm:inline-flex ${
                       item.isFavorite
-                        ? 'bg-rose-500/20 text-rose-300'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                        ? isLight
+                          ? 'bg-rose-500/12 text-rose-600 hover:bg-rose-500/20'
+                          : 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
+                        : isLight
+                        ? 'text-slate-600 hover:bg-slate-900/7 hover:text-slate-900'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
                     <Heart
-                      className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-current' : ''}`}
+                      className={`h-4 w-4 ${item.isFavorite ? 'fill-current' : ''}`}
                       aria-hidden="true"
                     />
-                    <span>{item.isFavorite ? 'Liked' : 'Like'}</span>
                   </button>
                 )}
 
-                <button
-                  type="button"
-                  onClick={handleFullscreen}
-                  aria-label="Fullscreen mode"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer sm:hidden"
-                >
-                  <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Full</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    seekTo(currentTimeSec - settings.seekStepSec);
-                    showTempHud('Rewind', `-${settings.seekStepSec}s`);
-                  }}
-                  aria-label={`Rewind ${settings.seekStepSec} seconds`}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <Rewind className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>-{settings.seekStepSec}s</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    seekTo(currentTimeSec + settings.seekStepSec);
-                    showTempHud('Forward', `+${settings.seekStepSec}s`);
-                  }}
-                  aria-label={`Forward ${settings.seekStepSec} seconds`}
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>+{settings.seekStepSec}s</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setActiveDrawer((prev) => (prev === 'subtitles' ? 'none' : 'subtitles'))
-                  }
-                  aria-label="Subtitle settings"
-                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer ${
-                    activeDrawer === 'subtitles'
-                      ? 'bg-amber-500 text-slate-950 font-semibold'
-                      : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
-                  }`}
-                >
-                  <Captions className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Subtitles</span>
-                </button>
-
-                {(onAddBookmark || itemBookmarks.length > 0) && (
+                {onCycleRepeat && (
                   <button
                     type="button"
-                    onClick={() =>
-                      setActiveDrawer((prev) => (prev === 'bookmarks' ? 'none' : 'bookmarks'))
-                    }
-                    aria-label="Bookmarks"
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer ${
-                      activeDrawer === 'bookmarks'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    data-testid="player-repeat-btn"
+                    onClick={() => {
+                      const nextMode =
+                        repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
+                      onCycleRepeat();
+                      showTempHud('Repeat', nextMode);
+                    }}
+                    aria-label={`Repeat mode: ${repeatMode}`}
+                    title={`Repeat: ${repeatMode.toUpperCase()}`}
+                    className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
+                      repeatMode !== 'off'
+                        ? isLight
+                          ? 'bg-amber-500/14 text-amber-700 ring-1 ring-amber-500/40'
+                          : 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35'
+                        : isLight
+                        ? 'text-slate-600 hover:bg-slate-900/7 hover:text-slate-900'
+                        : 'text-slate-300 hover:bg-white/10 hover:text-white'
                     }`}
                   >
-                    <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Bookmarks{itemBookmarks.length > 0 ? ` (${itemBookmarks.length})` : ''}</span>
+                    {repeatMode === 'one' ? (
+                      <Repeat1 className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Repeat className="h-4 w-4" aria-hidden="true" />
+                    )}
                   </button>
                 )}
+              </div>
 
-                {(onPlayItemFromQueue || queueItems.length > 0) && (
+              {/* 3. Direct Below-Timeline Quick Strip: Audio Track Select, Aspect Ratio, CC, Volume, Speed & More */}
+              <div
+                data-testid="player-quick-controls"
+                className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t pt-2.5 border-slate-900/8 dark:border-white/8"
+                style={{
+                  borderColor: isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.08)',
+                }}
+              >
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setActiveDrawer((prev) => (prev === 'queue' ? 'none' : 'queue'))}
-                    aria-label="Playback queue"
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-medium cursor-pointer ${
-                      activeDrawer === 'queue'
-                        ? 'bg-amber-500 text-slate-950 font-semibold'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    data-testid="player-audio-track-btn"
+                    onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
+                    aria-label="Select audio track"
+                    aria-pressed={activeDrawer === 'audio'}
+                    title={selectedAudioTrack?.label ?? 'Audio Track'}
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                      activeDrawer === 'audio'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : isLight
+                        ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                        : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
                     }`}
                   >
-                    <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Queue{queueItems.length > 0 ? ` (${queueItems.length})` : ''}</span>
+                    <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>Audio</span>
                   </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = cycleDecoderMode(decoderMode);
-                    setDecoderMode(next);
-                    if (next === 'HW' && volumePercent > 100) setVolumePercent(100);
-                    showTempHud('Decoder', next);
-                  }}
-                  aria-label="Cycle decoder mode"
-                  className="inline-flex min-h-[36px] items-center rounded-lg border border-white/10 bg-white/[0.05] px-2.5 font-mono text-xs font-semibold text-amber-300 hover:bg-white/15 cursor-pointer"
-                >
-                  {decoderMode}
-                </button>
+                  {item.kind === 'video' && (
+                    <button
+                      type="button"
+                      data-testid="player-aspect-btn"
+                      onClick={() => {
+                        const next = cycleAspectMode(aspectMode);
+                        setAspectMode(next);
+                        showTempHud('Aspect', next.toUpperCase());
+                      }}
+                      aria-label="Cycle aspect ratio"
+                      title={`Aspect Ratio: ${aspectMode.toUpperCase()}`}
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold uppercase transition-colors cursor-pointer ${
+                        aspectMode !== 'fit'
+                          ? isLight
+                            ? 'bg-amber-500/15 text-amber-800 ring-1 ring-amber-500/35'
+                            : 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/30'
+                          : isLight
+                          ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                          : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
+                      }`}
+                    >
+                      <Ratio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{aspectMode}</span>
+                    </button>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLockMode('standard');
-                    setActiveDrawer('none');
-                  }}
-                  aria-label="Screen Lock"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Lock</span>
-                </button>
+                  {item.kind === 'video' && (
+                    <button
+                      type="button"
+                      data-testid="player-subtitle-toggle"
+                      onClick={handleQuickSubtitleToggle}
+                      aria-label={subtitlesEnabled ? 'Turn subtitles off' : 'Turn subtitles on'}
+                      aria-pressed={subtitlesEnabled}
+                      title={
+                        subtitlesEnabled
+                          ? `Subtitles ON (${subtitleLabel}) — tap to turn OFF`
+                          : 'Subtitles OFF — tap to turn ON'
+                      }
+                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        subtitlesEnabled
+                          ? 'bg-amber-400 text-slate-950 shadow-sm shadow-amber-500/25'
+                          : isLight
+                          ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                          : 'bg-white/[0.07] text-slate-300 hover:bg-white/14 hover:text-white'
+                      }`}
+                    >
+                      <Captions className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span>{subtitlesEnabled ? 'CC On' : 'CC Off'}</span>
+                    </button>
+                  )}
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLockMode('kids');
-                    setActiveDrawer('none');
-                  }}
-                  aria-label="Kids Lock"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <Baby className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Kids</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsMuted((prev) => !prev)}
+                    aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+                    className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                        : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    {isMuted ? (
+                      <VolumeX className="h-4 w-4 text-rose-500" aria-hidden="true" />
+                    ) : (
+                      <Volume2
+                        className={`h-4 w-4 ${volumePercent > 100 ? 'text-amber-500' : ''}`}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      data-testid="player-volume-readout"
+                      className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        isMuted
+                          ? 'text-rose-500'
+                          : volumePercent > 100
+                            ? isLight ? 'text-amber-700' : 'text-amber-300'
+                            : isLight ? 'text-slate-700' : 'text-slate-200'
+                      }`}
+                    >
+                      {isMuted ? '0%' : `${volumePercent}%`}
+                    </span>
+                  </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextZoom = cycleVideoZoomPreset(videoZoom);
-                    setVideoZoom(nextZoom);
-                    showTempHud('Zoom', `${Math.round(nextZoom * 100)}%`);
-                  }}
-                  aria-label="Cycle video zoom"
-                  className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 font-mono text-xs font-semibold cursor-pointer ${
-                    videoZoom > 1.01
-                      ? 'bg-amber-500/20 text-amber-300'
-                      : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
-                  }`}
-                >
-                  <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{videoZoom.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}x</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
-                    setRotationDeg(nextDeg);
-                    showTempHud('Rotate', `${nextDeg}°`);
-                  }}
-                  aria-label="Rotate screen"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Rotate</span>
-                </button>
-
-                {item.kind === 'video' && onToggleVideoBgPlay && (
                   <button
                     type="button"
                     onClick={() => {
-                      onToggleVideoBgPlay();
-                      showTempHud(
-                        'BG Play',
-                        !videoBgPlay ? 'Audio Only on Minimize' : 'PiP Window on Minimize'
-                      );
+                      const idx = SPEED_STEPS.indexOf(playbackSpeed as (typeof SPEED_STEPS)[number]);
+                      const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+                      setPlaybackSpeed(next);
+                      showTempHud('Speed', `${next}x`);
                     }}
-                    aria-label="Toggle video background play"
-                    aria-pressed={videoBgPlay}
-                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg px-2.5 text-xs font-semibold cursor-pointer ${
-                      videoBgPlay
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'bg-white/[0.05] text-slate-200 hover:bg-white/15'
+                    aria-label="Cycle playback speed"
+                    className={`min-h-[36px] rounded-xl px-2.5 font-mono text-xs font-semibold transition-colors cursor-pointer ${
+                      isLight
+                        ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                        : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
                     }`}
                   >
-                    <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>BG Play</span>
+                    {playbackSpeed}x
                   </button>
-                )}
+
+                  <button
+                    type="button"
+                    onClick={handleFullscreen}
+                    aria-label="Toggle fullscreen"
+                    className={`hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-xl transition-colors cursor-pointer sm:inline-flex ${
+                      isLight
+                        ? 'bg-slate-900/[0.05] text-slate-700 hover:bg-slate-900/10'
+                        : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
 
                 <button
                   type="button"
-                  onClick={handleFrameScreenshot}
-                  aria-label="Capture frame screenshot"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
+                  data-testid="toggle-more-controls"
+                  aria-expanded={moreControlsOpen}
+                  aria-controls="player-extra-controls"
+                  onClick={() => setMoreControlsOpen((prev) => !prev)}
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                    moreControlsOpen
+                      ? isLight
+                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-800'
+                        : 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                      : isLight
+                      ? 'border-slate-900/12 bg-slate-900/[0.04] text-slate-700 hover:bg-slate-900/10'
+                      : 'border-white/14 bg-white/[0.07] text-slate-200 hover:bg-white/14'
+                  }`}
                 >
-                  <Camera className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Shot</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handlePipToggle}
-                  aria-label="Picture in Picture"
-                  className="inline-flex min-h-[36px] items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/15 cursor-pointer"
-                >
-                  <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>PiP</span>
+                  <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+                  <span>{moreControlsOpen ? 'Less' : 'More'}</span>
+                  {moreControlsOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
                 </button>
               </div>
-            )}
+
+              {/* 4. Separate Expandable Tray for Overflow Controls */}
+              {moreControlsOpen && (
+                <div
+                  id="player-extra-controls"
+                  data-testid="player-extra-controls"
+                  className={`mt-2.5 flex max-h-[38vh] flex-wrap items-center justify-center gap-1.5 overflow-y-auto rounded-2xl border p-2.5 sm:max-h-none sm:overflow-visible ${
+                    isLight
+                      ? 'border-slate-900/10 bg-slate-100/90'
+                      : 'border-white/12 bg-[#080B12]/90'
+                  }`}
+                >
+                  {onToggleFavorite && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleFavorite(item.id);
+                        showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
+                      }}
+                      aria-label="Favorite track"
+                      aria-pressed={Boolean(item.isFavorite)}
+                      className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                        item.isFavorite
+                          ? isLight ? 'bg-rose-500/15 text-rose-700' : 'bg-rose-500/20 text-rose-300'
+                          : isLight ? 'bg-white text-slate-700 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                      }`}
+                    >
+                      <Heart
+                        className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-current' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>{item.isFavorite ? 'Liked' : 'Like'}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleFullscreen}
+                    aria-label="Fullscreen mode"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer sm:hidden ${
+                      isLight ? 'bg-white text-slate-700 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Full</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      seekTo(currentTimeSec - settings.seekStepSec);
+                      showTempHud('Rewind', `-${settings.seekStepSec}s`);
+                    }}
+                    aria-label={`Rewind ${settings.seekStepSec} seconds`}
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Rewind className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>-{settings.seekStepSec}s</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      seekTo(currentTimeSec + settings.seekStepSec);
+                      showTempHud('Forward', `+${settings.seekStepSec}s`);
+                    }}
+                    aria-label={`Forward ${settings.seekStepSec} seconds`}
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <FastForward className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>+{settings.seekStepSec}s</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setActiveDrawer((prev) => (prev === 'subtitles' ? 'none' : 'subtitles'))
+                    }
+                    aria-label="Subtitle settings"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                      activeDrawer === 'subtitles'
+                        ? 'bg-amber-400 text-slate-950'
+                        : isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Captions className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Subtitles</span>
+                  </button>
+
+                  {(onAddBookmark || itemBookmarks.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveDrawer((prev) => (prev === 'bookmarks' ? 'none' : 'bookmarks'))
+                      }
+                      aria-label="Bookmarks"
+                      className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                        activeDrawer === 'bookmarks'
+                          ? 'bg-amber-400 text-slate-950'
+                          : isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                      }`}
+                    >
+                      <Bookmark className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Bookmarks{itemBookmarks.length > 0 ? ` (${itemBookmarks.length})` : ''}</span>
+                    </button>
+                  )}
+
+                  {(onPlayItemFromQueue || queueItems.length > 0) && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer((prev) => (prev === 'queue' ? 'none' : 'queue'))}
+                      aria-label="Playback queue"
+                      className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                        activeDrawer === 'queue'
+                          ? 'bg-amber-400 text-slate-950'
+                          : isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                      }`}
+                    >
+                      <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Queue{queueItems.length > 0 ? ` (${queueItems.length})` : ''}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = cycleDecoderMode(decoderMode);
+                      setDecoderMode(next);
+                      if (next === 'HW' && volumePercent > 100) setVolumePercent(100);
+                      showTempHud('Decoder', next);
+                    }}
+                    aria-label="Cycle decoder mode"
+                    className={`inline-flex min-h-[36px] items-center rounded-xl border px-2.5 font-mono text-xs font-bold cursor-pointer ${
+                      isLight
+                        ? 'border-amber-500/30 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                        : 'border-white/10 bg-white/[0.06] text-amber-300 hover:bg-white/14'
+                    }`}
+                  >
+                    {decoderMode}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLockMode('standard');
+                      setActiveDrawer('none');
+                    }}
+                    aria-label="Screen Lock"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Lock</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLockMode('kids');
+                      setActiveDrawer('none');
+                    }}
+                    aria-label="Kids Lock"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Baby className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Kids</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextZoom = cycleVideoZoomPreset(videoZoom);
+                      setVideoZoom(nextZoom);
+                      showTempHud('Zoom', `${Math.round(nextZoom * 100)}%`);
+                    }}
+                    aria-label="Cycle video zoom"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 font-mono text-xs font-semibold cursor-pointer ${
+                      videoZoom > 1.01
+                        ? isLight ? 'bg-amber-500/15 text-amber-800' : 'bg-amber-500/20 text-amber-300'
+                        : isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{videoZoom.toFixed(2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')}x</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
+                      setRotationDeg(nextDeg);
+                      showTempHud('Rotate', `${nextDeg}°`);
+                    }}
+                    aria-label="Rotate screen"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Rotate</span>
+                  </button>
+
+                  {item.kind === 'video' && onToggleVideoBgPlay && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onToggleVideoBgPlay();
+                        showTempHud(
+                          'BG Play',
+                          !videoBgPlay ? 'Audio Only on Minimize' : 'PiP Window on Minimize'
+                        );
+                      }}
+                      aria-label="Toggle video background play"
+                      aria-pressed={videoBgPlay}
+                      className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                        videoBgPlay
+                          ? 'bg-emerald-500 text-slate-950'
+                          : isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                      }`}
+                    >
+                      <Headphones className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>BG Play</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleFrameScreenshot}
+                    aria-label="Capture frame screenshot"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Shot</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handlePipToggle}
+                    aria-label="Picture in Picture"
+                    className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium cursor-pointer ${
+                      isLight ? 'bg-white text-slate-700 hover:bg-slate-50 shadow-xs' : 'bg-white/[0.06] text-slate-200 hover:bg-white/14'
+                    }`}
+                  >
+                    <PictureInPicture2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>PiP</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         )}
           </>
@@ -4404,10 +4693,10 @@ export function PlayerModal({
         {isFloatingPipVideo && (
           <div className="flex items-center justify-between gap-2 px-3 py-2.5">
             <div className="min-w-0 flex-1">
-              <div className="truncate font-display text-xs font-semibold text-white">
+              <div className={`truncate font-display text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
                 {trackMeta.primaryTitle}
               </div>
-              <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400 tabular-nums">
+              <div className={`mt-0.5 truncate font-mono text-[10px] tabular-nums ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                 {formatDuration(currentTimeSec)} / {formatDuration(durationSec)}
               </div>
             </div>
@@ -4418,7 +4707,9 @@ export function PlayerModal({
                   type="button"
                   onClick={() => onPrevTrack(currentTimeSec)}
                   aria-label="Previous video"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
+                    isLight ? 'text-slate-700 hover:bg-slate-900/7' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
                 >
                   <SkipBack className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -4427,7 +4718,7 @@ export function PlayerModal({
                 type="button"
                 onClick={togglePlay}
                 aria-label={isPlaying ? 'Pause mini video' : 'Play mini video'}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-500 text-slate-950 hover:bg-amber-400 cursor-pointer"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-amber-400 text-slate-950 hover:bg-amber-300 cursor-pointer"
               >
                 {isPlaying ? (
                   <Pause className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
@@ -4440,7 +4731,9 @@ export function PlayerModal({
                   type="button"
                   onClick={() => onNextTrack(currentTimeSec, false)}
                   aria-label="Next video"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer ${
+                    isLight ? 'text-slate-700 hover:bg-slate-900/7' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
                 >
                   <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -4451,7 +4744,11 @@ export function PlayerModal({
                   onClick={onToggleVideoBgPlay}
                   aria-label="Switch video to background audio play"
                   title="Switch to Background Audio"
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/20 cursor-pointer"
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-[10px] font-semibold cursor-pointer ${
+                    isLight
+                      ? 'border-emerald-600/30 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                      : 'border-white/15 bg-white/5 text-emerald-300 hover:bg-emerald-500/20'
+                  }`}
                 >
                   <Headphones className="h-3 w-3" aria-hidden="true" />
                   BG
@@ -4462,16 +4759,20 @@ export function PlayerModal({
         )}
       </div>
 
-      {/* Persistent Minimized Background Audio Control Bar */}
+      {/* Persistent Minimized Background Audio Control Bar (Theme-Aware) */}
       {minimized && !isFloatingPipVideo && (
         <aside
           data-testid="bg-mini-player"
           aria-label="Background Mini Player"
-          className="fixed bottom-24 left-3 right-3 z-50 overflow-hidden rounded-2xl border border-emerald-400/35 bg-[#121622]/98 shadow-2xl backdrop-blur-xl md:bottom-24 md:left-auto md:right-6 md:w-[460px]"
+          className={`fixed bottom-24 left-3 right-3 z-50 overflow-hidden rounded-2xl border backdrop-blur-2xl md:bottom-24 md:left-auto md:right-6 md:w-[460px] ${
+            isLight
+              ? 'border-emerald-600/25 bg-white/95 text-slate-900 shadow-[0_18px_46px_-14px_rgba(15,23,42,0.22)]'
+              : 'border-emerald-400/35 bg-[#121622]/96 text-white shadow-2xl'
+          }`}
         >
-          <div className="h-0.5 w-full bg-white/10" aria-hidden="true">
+          <div className={`h-0.5 w-full ${isLight ? 'bg-slate-900/8' : 'bg-white/10'}`} aria-hidden="true">
             <div
-              className="h-full bg-emerald-400 transition-all duration-200"
+              className="h-full bg-emerald-500 transition-all duration-200"
               style={{ width: `${progressPct}%` }}
             />
           </div>
@@ -4481,7 +4782,13 @@ export function PlayerModal({
               onClick={() => onMinimizeChange?.(false)}
               className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 text-left cursor-pointer"
             >
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-emerald-400/25 bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-300 sm:h-11 sm:w-11">
+              <div
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border sm:h-11 sm:w-11 ${
+                  isLight
+                    ? 'border-emerald-600/25 bg-emerald-50 text-emerald-700'
+                    : 'border-emerald-400/25 bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-300'
+                }`}
+              >
                 {item.kind === 'audio' ? (
                   <Disc3 className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 ) : (
@@ -4489,15 +4796,15 @@ export function PlayerModal({
                 )}
               </div>
               <div className="min-w-0 flex-1">
-                <div className="truncate font-display text-xs font-semibold text-white">
+                <div className={`truncate font-display text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
                   {trackMeta.primaryTitle}
                 </div>
                 {item.kind === 'audio' && trackMeta.hasDistinctFileName && (
-                  <div className="truncate font-mono text-[10px] text-amber-200/90">
+                  <div className={`truncate font-mono text-[10px] ${isLight ? 'text-amber-700' : 'text-amber-200/90'}`}>
                     {trackMeta.fileNameLabel}
                   </div>
                 )}
-                <div className="mt-0.5 truncate font-mono text-[10.5px] text-slate-400 tabular-nums sm:text-[11px]">
+                <div className={`mt-0.5 truncate font-mono text-[10.5px] tabular-nums sm:text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>
                   {isPlaying ? 'Playing' : 'Paused'} · {formatDuration(currentTimeSec)}
                   <span className="hidden sm:inline"> / {formatDuration(durationSec)}</span>
                 </div>
@@ -4510,7 +4817,9 @@ export function PlayerModal({
                   type="button"
                   onClick={() => onPrevTrack(currentTimeSec)}
                   aria-label="Previous background track"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer sm:h-9 sm:w-9 ${
+                    isLight ? 'text-slate-700 hover:bg-slate-900/7' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
                 >
                   <SkipBack className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -4532,7 +4841,9 @@ export function PlayerModal({
                   type="button"
                   onClick={() => onNextTrack(currentTimeSec, false)}
                   aria-label="Next background track"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer sm:h-9 sm:w-9 ${
+                    isLight ? 'text-slate-700 hover:bg-slate-900/7' : 'text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
                 >
                   <SkipForward className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -4543,7 +4854,9 @@ export function PlayerModal({
                   onClick={onToggleVideoBgPlay}
                   aria-label="Switch back to Picture-in-Picture video window"
                   title="Show Video PiP"
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-amber-300 hover:bg-white/10 cursor-pointer sm:h-9 sm:w-9"
+                  className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer sm:h-9 sm:w-9 ${
+                    isLight ? 'text-amber-700 hover:bg-slate-900/7' : 'text-amber-300 hover:bg-white/10'
+                  }`}
                 >
                   <PictureInPicture2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -4552,7 +4865,9 @@ export function PlayerModal({
                 type="button"
                 onClick={() => onMinimizeChange?.(false)}
                 aria-label="Expand player"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer sm:h-9 sm:w-9"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer sm:h-9 sm:w-9 ${
+                  isLight ? 'text-slate-700 hover:bg-slate-900/7' : 'text-slate-300 hover:bg-slate-800'
+                }`}
               >
                 <Maximize2 className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -4560,7 +4875,9 @@ export function PlayerModal({
                 type="button"
                 onClick={() => onClose(currentTimeRef.current, durationRef.current)}
                 aria-label="Close background player"
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer sm:h-9 sm:w-9"
+                className={`inline-flex h-8 w-8 items-center justify-center rounded-lg cursor-pointer sm:h-9 sm:w-9 ${
+                  isLight ? 'text-slate-500 hover:bg-slate-900/7 hover:text-slate-900' : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                }`}
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>

@@ -4,7 +4,7 @@
     android:id="@+id/playerRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/black"
+    android:background="@color/mx_bg"
     android:keepScreenOn="true">
 
     <androidx.media3.ui.PlayerView
@@ -12,9 +12,82 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         app:resize_mode="fit"
-        app:shutter_background_color="@color/black"
+        app:shutter_background_color="@color/mx_bg"
         app:surface_type="surface_view"
         app:use_controller="false" />
+
+    <!-- Theme-aware Audio Now Playing Stage (Visible for Music Playback in Light & Dark Themes) -->
+    <FrameLayout
+        android:id="@+id/audioNowPlayingContainer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/mx_bg"
+        android:clickable="false"
+        android:focusable="false"
+        android:paddingHorizontal="24dp"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/audioNowPlayingCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/bg_glass_sheet"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="24dp"
+            android:paddingVertical="28dp">
+
+            <FrameLayout
+                android:layout_width="112dp"
+                android:layout_height="112dp"
+                android:background="@drawable/bg_play_circle_emerald"
+                android:elevation="6dp">
+
+                <ImageView
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_gravity="center"
+                    android:contentDescription="Audio Cover"
+                    android:src="@drawable/ic_music"
+                    app:tint="@color/mx_white_fixed" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tvAudioNowPlayingEyebrow"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:letterSpacing="0.14"
+                android:text="NOW PLAYING · DOLBY ATMOS"
+                android:textColor="@color/mx_emerald"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAudioNowPlayingTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:ellipsize="end"
+                android:gravity="center"
+                android:maxLines="2"
+                android:text="Studio Audio Track"
+                android:textColor="@color/mx_text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvAudioNowPlayingMeta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:gravity="center"
+                android:text="Playing · SoundAlive Studio Engine"
+                android:textColor="@color/mx_text_muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+    </FrameLayout>
 
     <!-- Non-interactive Cinema Color Grading Tint Overlay -->
     <View

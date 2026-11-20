@@ -6,7 +6,7 @@
     --font-display: 'Outfit', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     --font-body: 'Manrope', 'Noto Sans Tamil', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, monospace;
-    --mx-canvas: #08090D;
+    --mx-canvas: #07090F;
     --mx-amber: #F59E0B;
     --mx-cyan: #22D3EE;
     --mx-emerald: #10B981;
@@ -15,20 +15,22 @@
 
   body {
     font-family: var(--font-body);
-    background-color: #08090D;
+    background-color: #07090F;
     color: #F4F6FA;
     overflow-x: hidden;
-    transition: background-color 180ms ease, color 180ms ease;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 200ms ease, color 200ms ease;
   }
 
   html.light body {
-    background-color: #F1F4F9;
+    background-color: #F3F6FB;
     color: #0F172A;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.022em;
   }
 
   .font-mono {
@@ -36,112 +38,141 @@
   }
 }
 
-/* Obsidian Screening Room · Kinetic Smoked Hardware Glass */
+/* ============================================================================
+   OBSIDIAN SCREENING ROOM (Dark) · Kinetic Smoked Hardware Glass
+   ============================================================================ */
 .glass-panel {
   background: linear-gradient(
-    155deg,
-    rgba(23, 27, 37, 0.88) 0%,
-    rgba(13, 16, 23, 0.94) 100%
+    158deg,
+    rgba(24, 29, 41, 0.90) 0%,
+    rgba(13, 16, 25, 0.95) 100%
   );
-  backdrop-filter: blur(22px) saturate(125%);
-  -webkit-backdrop-filter: blur(22px) saturate(125%);
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
   border: 1px solid rgba(255, 255, 255, 0.085);
   box-shadow:
-    0 18px 42px -12px rgba(0, 0, 0, 0.68),
+    0 20px 44px -14px rgba(0, 0, 0, 0.72),
     inset 0 1px 0 rgba(255, 255, 255, 0.09);
 }
 
 .glass-card {
   background: linear-gradient(
-    160deg,
-    rgba(24, 28, 39, 0.84) 0%,
-    rgba(14, 17, 24, 0.92) 100%
+    162deg,
+    rgba(24, 29, 42, 0.86) 0%,
+    rgba(13, 17, 26, 0.93) 100%
   );
-  backdrop-filter: blur(18px) saturate(120%);
-  -webkit-backdrop-filter: blur(18px) saturate(120%);
-  border: 1px solid rgba(255, 255, 255, 0.085);
+  backdrop-filter: blur(20px) saturate(125%);
+  -webkit-backdrop-filter: blur(20px) saturate(125%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow:
-    0 12px 30px -10px rgba(0, 0, 0, 0.58),
+    0 12px 28px -10px rgba(0, 0, 0, 0.56),
     inset 0 1px 0 rgba(255, 255, 255, 0.075);
+  transition:
+    transform 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease;
+}
+
+.glass-card:hover {
+  box-shadow:
+    0 18px 36px -12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .glass-dock {
   background: linear-gradient(
     180deg,
-    rgba(17, 20, 29, 0.93) 0%,
-    rgba(10, 12, 18, 0.97) 100%
+    rgba(18, 22, 33, 0.92) 0%,
+    rgba(10, 13, 20, 0.97) 100%
   );
-  backdrop-filter: blur(28px) saturate(140%);
-  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  backdrop-filter: blur(30px) saturate(150%);
+  -webkit-backdrop-filter: blur(30px) saturate(150%);
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
-    0 20px 52px -8px rgba(0, 0, 0, 0.8),
+    0 22px 54px -10px rgba(0, 0, 0, 0.82),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
 .glass-input {
-  background: rgba(8, 10, 15, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(8, 10, 16, 0.74);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid rgba(255, 255, 255, 0.11);
+  transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
 }
 
 .glass-input:focus {
-  border-color: rgba(245, 158, 11, 0.65);
-  background: rgba(8, 10, 15, 0.92);
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(8, 10, 16, 0.94);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.14);
 }
 
-/* Crisp Studio Daylight · Light Theme Palette */
+/* ============================================================================
+   PORCELAIN STUDIO DAYLIGHT (Light) · Crisp Elevated Glass
+   ============================================================================ */
 html.light .glass-panel {
   background: linear-gradient(
-    155deg,
-    rgba(255, 255, 255, 0.94) 0%,
-    rgba(246, 248, 252, 0.96) 100%
+    158deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(248, 250, 254, 0.98) 100%
   );
-  border: 1px solid rgba(15, 23, 42, 0.10);
+  border: 1px solid rgba(15, 23, 42, 0.085);
   box-shadow:
-    0 14px 32px -12px rgba(15, 23, 42, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 14px 36px -14px rgba(15, 23, 42, 0.10),
+    0 2px 6px -1px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
 }
 
 html.light .glass-card {
   background: linear-gradient(
-    160deg,
-    rgba(255, 255, 255, 0.96) 0%,
-    rgba(248, 250, 252, 0.96) 100%
+    162deg,
+    rgba(255, 255, 255, 0.98) 0%,
+    rgba(249, 251, 254, 0.98) 100%
   );
-  border: 1px solid rgba(15, 23, 42, 0.10);
+  border: 1px solid rgba(15, 23, 42, 0.085);
   box-shadow:
-    0 10px 24px -10px rgba(15, 23, 42, 0.10),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    0 10px 26px -12px rgba(15, 23, 42, 0.09),
+    0 1px 3px rgba(15, 23, 42, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+html.light .glass-card:hover {
+  border-color: rgba(217, 119, 6, 0.34);
+  box-shadow:
+    0 16px 34px -12px rgba(15, 23, 42, 0.13),
+    0 3px 8px -2px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 1);
 }
 
 html.light .glass-dock {
   background: linear-gradient(
     180deg,
     rgba(255, 255, 255, 0.94) 0%,
-    rgba(244, 247, 252, 0.97) 100%
+    rgba(246, 249, 253, 0.97) 100%
   );
-  border: 1px solid rgba(15, 23, 42, 0.12);
+  border: 1px solid rgba(15, 23, 42, 0.10);
   box-shadow:
-    0 18px 42px -10px rgba(15, 23, 42, 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.95);
+    0 20px 44px -12px rgba(15, 23, 42, 0.16),
+    0 2px 8px -2px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.98);
 }
 
 html.light .glass-input {
   background: rgba(241, 245, 249, 0.92);
-  border: 1px solid rgba(15, 23, 42, 0.14);
+  border: 1px solid rgba(15, 23, 42, 0.12);
   color: #0F172A;
 }
 
 html.light .glass-input:focus {
-  border-color: rgba(217, 119, 6, 0.7);
+  border-color: rgba(217, 119, 6, 0.72);
   background: #FFFFFF;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.14);
 }
 
-/* Adaptive Light Theme Typography & Surface Overrides (excluding dark cinema media thumbnails & player) */
+/* Adaptive Light Theme Typography & Surface Rules (excluding intentional dark media frames) */
 html.light .mx-app-shell {
-  background-color: #F1F4F9;
+  background-color: #F3F6FB;
   color: #0F172A;
 }
 
@@ -184,23 +215,55 @@ html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *).text-rose-200 
 }
 
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="border-white/"] {
-  border-color: rgba(15, 23, 42, 0.12);
+  border-color: rgba(15, 23, 42, 0.11);
 }
 
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"] {
-  background-color: rgba(15, 23, 42, 0.05);
+  background-color: rgba(15, 23, 42, 0.045);
 }
 
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"]:hover {
-  background-color: rgba(15, 23, 42, 0.10);
+  background-color: rgba(15, 23, 42, 0.09);
 }
 
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#111520]"],
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#121622]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#141923]"],
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#0D111A]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#0D0F14]"],
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#0B0D13]"],
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-[#161A22]"],
 html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-black/40"] {
-  background-color: rgba(255, 255, 255, 0.94);
+  background-color: rgba(255, 255, 255, 0.96);
+}
+
+/* Light-Theme Media Playback Drawers & Cards */
+.mx-player-light .mx-drawer-surface {
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.97), rgba(246, 249, 254, 0.98));
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 24px 56px -16px rgba(15, 23, 42, 0.22);
+}
+
+.mx-player-light .mx-drawer-surface [class*="bg-[#0D0F14]"],
+.mx-player-light .mx-drawer-surface [class*="bg-[#141923]"],
+.mx-player-light .mx-drawer-surface [class*="bg-[#161A22]"],
+.mx-player-light .mx-drawer-surface [class*="from-[#0F1624]"] {
+  background: rgba(241, 245, 251, 0.92);
+  border-color: rgba(15, 23, 42, 0.10);
+}
+
+.mx-player-light .mx-drawer-surface [class*="bg-[#07090E]"] {
+  background: #F8FAFC;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+.mx-player-light .mx-drawer-surface [class*="bg-slate-800"] {
+  background-color: rgba(15, 23, 42, 0.07);
+}
+
+.mx-player-light .mx-drawer-surface [class*="border-slate-800"],
+.mx-player-light .mx-drawer-surface [class*="border-slate-700"] {
+  border-color: rgba(15, 23, 42, 0.12);
 }
 
 html.light .mx-app-shell select option {
@@ -213,7 +276,57 @@ html.light .mx-app-shell .bg-rose-500 {
   color: #FFFFFF !important;
 }
 
-/* Smooth GPU-composited micro-transitions */
+/* ============================================================================
+   BESPOKE MEDIA TIMELINE SCRUBBER
+   ============================================================================ */
+.mx-player-range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 5px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  outline: none;
+  transition: height 120ms ease;
+}
+
+.mx-player-range:hover {
+  height: 7px;
+}
+
+.mx-player-light .mx-player-range {
+  background: rgba(15, 23, 42, 0.14);
+}
+
+.mx-player-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: #F59E0B;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+
+.mx-player-range::-webkit-slider-thumb:hover {
+  transform: scale(1.16);
+}
+
+.mx-player-range::-moz-range-thumb {
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  background: #F59E0B;
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 2px 8px rgba(245, 158, 11, 0.45);
+  cursor: pointer;
+}
+
+/* ============================================================================
+   GPU-COMPOSITED MICRO-ANIMATIONS
+   ============================================================================ */
 @keyframes mxPanelEnter {
   from {
     opacity: 0;
@@ -254,8 +367,17 @@ html.light .mx-app-shell .bg-rose-500 {
   }
 }
 
+@keyframes mxVinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .mx-panel-enter {
-  animation: mxPanelEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: mxPanelEnter 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .mx-sheet-enter {
@@ -264,6 +386,10 @@ html.light .mx-app-shell .bg-rose-500 {
 
 .mx-pin-shake {
   animation: mxPinShake 260ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+.mx-vinyl-spin {
+  animation: mxVinylSpin 16s linear infinite;
 }
 
 /* Subtle anodized scrollbars */
@@ -275,11 +401,11 @@ html.light .mx-app-shell .bg-rose-500 {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(156, 163, 175, 0.22);
+  background: rgba(148, 163, 184, 0.28);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 158, 11, 0.42);
+  background: rgba(245, 158, 11, 0.48);
 }
 
 @media (prefers-reduced-motion: reduce) {

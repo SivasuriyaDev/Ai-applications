@@ -7,5 +7,18 @@
         <item name="android:statusBarColor">@color/mx_bg</item>
         <item name="android:navigationBarColor">@color/mx_bg</item>
         <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+    </style>
+
+    <style name="Theme.MXClone.Player" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/mx_primary</item>
+        <item name="colorSurface">@color/mx_surface</item>
+        <item name="android:colorBackground">@color/mx_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar" tools:targetApi="23">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">false</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
     </style>
 </resources>

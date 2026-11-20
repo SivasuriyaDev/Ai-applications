@@ -319,12 +319,12 @@ export function MediaCard({
         onPointerUp={handleCardPointerUpOrCancel}
         onPointerCancel={handleCardPointerUpOrCancel}
         onContextMenu={handleCardContextMenu}
-        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3 transition-all duration-150 ${
+        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3.5 transition-all duration-150 ${
           menuOpen ? 'z-30' : ''
         } ${
           isSelected
-            ? 'border-amber-400/70 bg-amber-500/10'
-            : 'hover:border-white/20 hover:bg-white/[0.04]'
+            ? 'border-amber-400/75 bg-amber-500/10'
+            : 'hover:-translate-y-0.5 hover:border-amber-400/35'
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -446,7 +446,7 @@ export function MediaCard({
       } ${
         isSelected
           ? 'border-amber-400/75 bg-amber-500/10'
-          : 'hover:border-white/20 hover:bg-white/[0.04]'
+          : 'hover:-translate-y-0.5 hover:border-amber-400/35'
       }`}
     >
       <div className="mx-keep-dark relative overflow-hidden rounded-t-2xl">

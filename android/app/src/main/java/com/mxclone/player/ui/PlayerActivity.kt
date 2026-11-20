@@ -197,6 +197,7 @@ class PlayerActivity : AppCompatActivity() {
             binding.btnPlayPause.setImageResource(
                 if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
             )
+            updatePlaybackThemeAndAudioStage()
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -234,6 +235,7 @@ class PlayerActivity : AppCompatActivity() {
             applyZoomScale(1.0f, showFeedback = false)
             updateQueueAndModeButtonsUi()
             updateSubtitleButtonUi()
+            updatePlaybackThemeAndAudioStage()
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -316,9 +318,28 @@ class PlayerActivity : AppCompatActivity() {
         )
     }
 
-    override fun attachBaseContext(newBase: Context) {
-        delegate.localNightMode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES
-        super.attachBaseContext(newBase)
+    private fun updatePlaybackThemeAndAudioStage() {
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val insetsController = WindowInsetsControllerCompat(window, binding.playerRoot)
+        insetsController.isAppearanceLightStatusBars = !isNight
+        insetsController.isAppearanceLightNavigationBars = !isNight
+
+        val surfaceBg = ContextCompat.getColor(this, R.color.mx_bg)
+        val videoBg = ContextCompat.getColor(this, if (isNight) R.color.black else R.color.mx_bg)
+        binding.playerRoot.setBackgroundColor(if (currentIsAudio) surfaceBg else videoBg)
+        binding.playerView.setShutterBackgroundColor(if (currentIsAudio) surfaceBg else videoBg)
+
+        binding.audioNowPlayingContainer.visibility = if (currentIsAudio) View.VISIBLE else View.GONE
+        if (currentIsAudio) {
+            binding.tvAudioNowPlayingTitle.text = mediaTitle
+            val isPlayingNow = player?.isPlaying == true
+            binding.tvAudioNowPlayingMeta.text = if (isPlayingNow) {
+                "Playing · Dolby Atmos & SoundAlive"
+            } else {
+                "Paused · SoundAlive Studio Engine"
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -348,6 +369,7 @@ class PlayerActivity : AppCompatActivity() {
         setupControls()
         updateQueueAndModeButtonsUi()
         updateSubtitleButtonUi()
+        updatePlaybackThemeAndAudioStage()
         applyZoomScale(1.0f, showFeedback = false)
         setupTouchGestures()
         ensureNotificationPermissionIfNeeded()
@@ -516,6 +538,7 @@ class PlayerActivity : AppCompatActivity() {
             else -> "off"
         }
         updateQueueAndModeButtonsUi()
+        updatePlaybackThemeAndAudioStage()
     }
 
     private fun buildMediaItem(

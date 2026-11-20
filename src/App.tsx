@@ -1437,18 +1437,24 @@ export default function App() {
         </div>
       )}
 
-      <main className="relative mx-auto max-w-7xl px-3.5 pt-5 sm:px-6 sm:pt-7">
+      <main className="relative mx-auto max-w-7xl px-3.5 pt-6 sm:px-6 sm:pt-8">
         {/* Strict Read-Only Top Header (ZERO buttons, dropdowns, inputs, or menus) */}
-        <header className="mb-5 flex flex-wrap items-baseline justify-between gap-2 px-1">
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-2 px-1">
           <div className="min-w-0">
-            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
-              MX Studio
-            </p>
-            <h1 className="mt-0.5 font-display text-xl font-bold text-white sm:text-2xl truncate">
+            <div className="flex items-center gap-2">
+              <span
+                aria-hidden="true"
+                className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.75)]"
+              />
+              <p className="font-mono text-[11px] font-bold uppercase tracking-[0.24em] text-amber-400">
+                MX Studio
+              </p>
+            </div>
+            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
               {topTitleInfo.title}
             </h1>
           </div>
-          <span className="font-mono text-xs text-slate-300 tabular-nums">
+          <span className="font-mono text-xs font-medium text-slate-300 tabular-nums">
             {topTitleInfo.count}
             {connectedFolderName ? ` · ${connectedFolderName}` : ''}
           </span>
@@ -1656,9 +1662,9 @@ export default function App() {
                               key={item.id}
                               type="button"
                               onClick={() => handlePlayItem(item)}
-                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-colors hover:border-amber-400/40 cursor-pointer"
+                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 cursor-pointer"
                             >
-                              <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0A0C12] sm:w-24">
+                              <div className="mx-keep-dark relative h-16 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0A0C12] sm:w-24">
                                 {item.thumbnailUrl ? (
                                   <img
                                     src={item.thumbnailUrl}
@@ -1682,7 +1688,7 @@ export default function App() {
                                   {formatDuration(item.resumeSec)} left · {pct}% · {item.codec}
                                 </div>
                               </div>
-                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 group-hover:bg-amber-500 group-hover:text-slate-950">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 transition-colors group-hover:bg-amber-500 group-hover:text-slate-950">
                                 <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                               </span>
                             </button>
@@ -1758,7 +1764,7 @@ export default function App() {
                           clearFolderLongPress();
                           setOpenFolderMenuKey(folderMenuKey);
                         }}
-                        className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-amber-400/40 hover:bg-white/[0.05] sm:p-3.5 ${
+                        className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 sm:p-4 ${
                           isMenuOpen ? 'z-30' : ''
                         }`}
                       >
@@ -1773,12 +1779,12 @@ export default function App() {
                           }}
                           className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                         >
-                          <div className="relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/12 bg-[#0B0D13] text-amber-300">
+                          <div className="mx-keep-dark relative flex h-14 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/12 bg-[#0B0D13] text-amber-300 shadow-sm">
                             {folder.previewThumbnailUrl ? (
                               <img
                                 src={folder.previewThumbnailUrl}
                                 alt=""
-                                className="h-full w-full object-cover opacity-85 transition-transform duration-200 group-hover:scale-105"
+                                className="h-full w-full object-cover opacity-90 transition-transform duration-200 group-hover:scale-105"
                               />
                             ) : (
                               <Folder className="h-6 w-6 text-amber-400" aria-hidden="true" />
@@ -2059,7 +2065,7 @@ export default function App() {
                             clearFolderLongPress();
                             setOpenFolderMenuKey(folderMenuKey);
                           }}
-                          className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3 transition-all duration-150 hover:border-emerald-400/40 hover:bg-white/[0.05] sm:p-3.5 ${
+                          className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-emerald-400/45 sm:p-4 ${
                             isMenuOpen ? 'z-30' : ''
                           }`}
                         >
@@ -2409,9 +2415,17 @@ export default function App() {
           const strokeOffset = circumference - (pct / 100) * circumference;
           const resumeKindLabel = isMusicPage ? 'Resume Song' : 'Resume Video';
 
+          const isLightUi = settings.theme === 'light';
+
           return (
             <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6">
-              <div className="pointer-events-none hidden max-w-[210px] flex-col rounded-xl border border-white/15 bg-[#111520]/95 px-3 py-1.5 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex">
+              <div
+                className={`pointer-events-none hidden max-w-[220px] flex-col rounded-2xl border px-3.5 py-2 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex ${
+                  isLightUi
+                    ? 'border-slate-900/12 bg-white/95 text-slate-900'
+                    : 'border-white/15 bg-[#111520]/95 text-white'
+                }`}
+              >
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {resumeKindLabel}
                 </span>
@@ -2438,13 +2452,19 @@ export default function App() {
                     ? ` (${formatDuration(contextualResumeItem.resumeSec)})`
                     : ''
                 }`}
-                className="mx-keep-dark relative flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/50 backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
+                className={`relative flex h-14 w-14 items-center justify-center rounded-full border backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer ${
+                  isLightUi
+                    ? 'border-slate-900/12 bg-white/95 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.28)]'
+                    : 'mx-keep-dark border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/50'
+                }`}
               >
                 {contextualResumeItem.thumbnailUrl && (
                   <img
                     src={contextualResumeItem.thumbnailUrl}
                     alt=""
-                    className="pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover opacity-35"
+                    className={`pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover ${
+                      isLightUi ? 'opacity-20' : 'opacity-35'
+                    }`}
                   />
                 )}
                 <svg
@@ -2457,7 +2477,7 @@ export default function App() {
                     cy="28"
                     r={radius}
                     fill="none"
-                    stroke="rgba(255,255,255,0.14)"
+                    stroke={isLightUi ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.14)'}
                     strokeWidth="3"
                   />
                   <circle
@@ -2475,7 +2495,7 @@ export default function App() {
                 <span
                   className={`relative z-10 flex h-9 w-9 items-center justify-center rounded-full text-slate-950 shadow-md ${
                     isMusicPage
-                      ? 'bg-emerald-400 group-hover:bg-emerald-300'
+                      ? 'bg-emerald-500 group-hover:bg-emerald-400'
                       : 'bg-amber-400 group-hover:bg-amber-300'
                   }`}
                 >
@@ -2483,7 +2503,9 @@ export default function App() {
                 </span>
                 <span
                   aria-hidden="true"
-                  className={`absolute -bottom-1 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-[#08090D] shadow ${
+                  className={`absolute -bottom-1 right-0 flex h-5 w-5 items-center justify-center rounded-full border shadow ${
+                    isLightUi ? 'border-white' : 'border-[#08090D]'
+                  } ${
                     isMusicPage ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
                   }`}
                 >
@@ -2763,6 +2785,9 @@ export default function App() {
           onDspStateChange={setDspState}
           onOpenAudioStudio={() => setShowAudioStudio(true)}
           onAnalyserReady={setPlaybackAnalyser}
+          onToggleTheme={() =>
+            updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+          }
           onClose={handleClosePlayer}
         />
       )}
