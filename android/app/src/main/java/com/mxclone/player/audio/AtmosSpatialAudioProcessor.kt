@@ -239,7 +239,7 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
             encoding == C.ENCODING_PCM_FLOAT ||
             encoding == C.ENCODING_PCM_24BIT ||
             encoding == C.ENCODING_PCM_32BIT
-        if (!supportedEncoding || inChannels < 1 || inChannels > 8) {
+        if (!supportedEncoding || inChannels < 1 || inChannels > 8 || inputAudioFormat.sampleRate <= 0) {
             // Gracefully bypass instead of crashing ExoPlayer on exotic bitstreams
             return AudioProcessor.AudioFormat.NOT_SET
         }
@@ -480,11 +480,19 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         val outBuffer = replaceOutputBuffer(outBytes)
 
         val directPcm16Passthrough = (encoding == C.ENCODING_PCM_16BIT && inChannels == outChannels)
+        val alignedBytes = numFrames * inFrameBytes
 
         // Fast zero-copy direct-buffer path into C++17 NDK real-time DSP pipeline
         if (nativeEngine.isAvailable()) {
             if (directPcm16Passthrough) {
-                outBuffer.put(inputBuffer)
+                if (alignedBytes == remaining) {
+                    outBuffer.put(inputBuffer)
+                } else {
+                    val savedLimit = inputBuffer.limit()
+                    inputBuffer.limit(inputBuffer.position() + alignedBytes)
+                    outBuffer.put(inputBuffer)
+                    inputBuffer.limit(savedLimit)
+                }
             } else {
                 for (f in 0 until numFrames) {
                     downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)
@@ -503,7 +511,14 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
 
         if (!latest.isActive() && !smartLimiterEnabled) {
             if (directPcm16Passthrough) {
-                outBuffer.put(inputBuffer)
+                if (alignedBytes == remaining) {
+                    outBuffer.put(inputBuffer)
+                } else {
+                    val savedLimit = inputBuffer.limit()
+                    inputBuffer.limit(inputBuffer.position() + alignedBytes)
+                    outBuffer.put(inputBuffer)
+                    inputBuffer.limit(savedLimit)
+                }
             } else {
                 for (f in 0 until numFrames) {
                     downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)

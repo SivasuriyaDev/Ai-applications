@@ -21,6 +21,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
@@ -32,6 +33,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
@@ -91,6 +94,8 @@ class PlaybackService : MediaSessionService() {
         const val ACTION_STOP_PLAYBACK = "mx.action.STOP_PLAYBACK"
         const val ACTION_SWITCH_DECODER = "mx.action.SWITCH_DECODER"
         const val ARG_DECODER_MODE = "decoder_mode"
+        const val ARG_DISABLE_SUBTITLES = "disable_subtitles"
+        const val DECODER_MODE_SW_SAFE = "SW_SAFE"
 
         private val SOUND_ALIVE_NAMES = arrayOf(
             "Normal",
@@ -183,6 +188,46 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun buildExoPlayer(decoderMode: String): ExoPlayer {
+        val isSafeSw = decoderMode == DECODER_MODE_SW_SAFE
+        val isSw = decoderMode == "SW" || isSafeSw
+
+        val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            var all = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                mimeType,
+                requiresSecureDecoder,
+                requiresTunnelingDecoder
+            )
+            // Fallback Dolby Vision streams (common in 4K MKV rips) to HEVC on devices without DV hardware
+            if (all.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
+                all = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    MimeTypes.VIDEO_H265,
+                    requiresSecureDecoder,
+                    requiresTunnelingDecoder
+                )
+            }
+            if (isSw && all.isNotEmpty()) {
+                // True Software decoding: prioritize c2.android.* / OMX.google.* / softwareOnly codecs
+                // so failed hardware decoders (e.g., MTK/Exynos HEVC 10-bit) are bypassed completely.
+                val swCodecs = all.filter { info ->
+                    info.softwareOnly ||
+                        info.name.startsWith("c2.android.", ignoreCase = true) ||
+                        info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                        !info.hardwareAccelerated
+                }
+                if (swCodecs.isNotEmpty()) {
+                    val remaining = all.filterNot { c -> swCodecs.any { it.name == c.name } }
+                    ArrayList<MediaCodecInfo>(swCodecs.size + remaining.size).apply {
+                        addAll(swCodecs)
+                        addAll(remaining)
+                    }
+                } else {
+                    all
+                }
+            } else {
+                all
+            }
+        }
+
         val renderersFactory = object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
@@ -194,20 +239,25 @@ class PlaybackService : MediaSessionService() {
                     .setMaxPcmBufferDurationUs(500_000)
                     .setPcmBufferMultiplicationFactor(2)
                     .build()
-                return DefaultAudioSink.Builder(context)
+                val sinkBuilder = DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                    .setAudioProcessors(arrayOf<AudioProcessor>(atmosProcessor))
-                    .build()
+                if (!isSafeSw) {
+                    sinkBuilder.setAudioProcessors(arrayOf<AudioProcessor>(atmosProcessor))
+                }
+                return sinkBuilder.build()
             }
         }.apply {
+            // HW = Platform codecs only
+            // HW+ = Hardware Video + FFmpeg Audio (AC-3, E-AC-3, DD+, DTS, TrueHD, AAC, FLAC, Opus)
+            // SW / SW_SAFE = Software Video (c2.android/OMX.google) + FFmpeg Audio
             val mode = when (decoderMode) {
-                "SW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
                 "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
-                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
             }
             setExtensionRendererMode(mode)
+            setMediaCodecSelector(codecSelector)
             setEnableDecoderFallback(true)
             setAllowedVideoJoiningTimeMs(2_000L)
         }
@@ -331,7 +381,10 @@ class PlaybackService : MediaSessionService() {
         return exo
     }
 
-    private fun switchDecoderModeLive(newDecoderMode: String) {
+    private fun switchDecoderModeLive(
+        newDecoderMode: String,
+        disableSubtitles: Boolean = false
+    ) {
         val oldExo = player ?: return
         val itemCount = oldExo.mediaItemCount
         val items = ArrayList<MediaItem>(itemCount)
@@ -340,26 +393,39 @@ class PlaybackService : MediaSessionService() {
         }
         val currentIdx = oldExo.currentMediaItemIndex.coerceIn(0, (itemCount - 1).coerceAtLeast(0))
         val currentPos = oldExo.currentPosition.coerceAtLeast(0L)
-        val shouldPlay = oldExo.playWhenReady || oldExo.isPlaying
+        val shouldPlay = true
         val speedParams = oldExo.playbackParameters
         val shuffle = oldExo.shuffleModeEnabled
         val repeat = oldExo.repeatMode
+        val oldTrackParams = oldExo.trackSelectionParameters
+
+        // Release old ExoPlayer & detach video surface FIRST so hardware MediaCodec slots and SurfaceView
+        // ownership are completely freed before the new decoder prepares!
+        oldExo.stop()
+        oldExo.clearVideoSurface()
+        oldExo.release()
 
         val newExo = buildExoPlayer(newDecoderMode)
         newExo.playbackParameters = speedParams
         newExo.shuffleModeEnabled = shuffle
         newExo.repeatMode = repeat
+        newExo.trackSelectionParameters = if (disableSubtitles) {
+            oldTrackParams.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .build()
+        } else {
+            oldTrackParams
+        }
+
+        // Attach new player to MediaSession BEFORE prepare() so PlayerView surface binds immediately
+        player = newExo
+        mediaSession?.player = newExo
 
         if (items.isNotEmpty()) {
             newExo.setMediaItems(items, currentIdx, currentPos)
             newExo.prepare()
             newExo.playWhenReady = shouldPlay
         }
-
-        player = newExo
-        mediaSession?.player = newExo
-        oldExo.stop()
-        oldExo.release()
     }
 
     private fun syncAudioContentType(item: MediaItem?) {
@@ -793,8 +859,11 @@ class PlaybackService : MediaSessionService() {
                 }
                 ACTION_SWITCH_DECODER -> {
                     val requestedMode = args.getString(ARG_DECODER_MODE) ?: AppPreferences.getDecoderMode(this@PlaybackService)
-                    AppPreferences.setDecoderMode(this@PlaybackService, requestedMode)
-                    switchDecoderModeLive(requestedMode)
+                    val disableSubs = args.getBoolean(ARG_DISABLE_SUBTITLES, false)
+                    if (requestedMode != DECODER_MODE_SW_SAFE) {
+                        AppPreferences.setDecoderMode(this@PlaybackService, requestedMode)
+                    }
+                    switchDecoderModeLive(requestedMode, disableSubtitles = disableSubs)
                     Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
                 }
                 else -> super.onCustomCommand(session, controller, customCommand, args)

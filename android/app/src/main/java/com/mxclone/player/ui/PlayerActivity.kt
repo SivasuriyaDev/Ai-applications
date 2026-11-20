@@ -239,23 +239,44 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            val nextMode = when {
-                autoFallbackAttemptsForTrack == 0 && decoderMode == "HW" -> "HW+"
-                autoFallbackAttemptsForTrack < 2 && decoderMode != "SW" -> "SW"
+            val errMsg = error.localizedMessage ?: error.message ?: ""
+            val isTextOrSubtitleError = errMsg.contains("TextRenderer", ignoreCase = true) ||
+                errMsg.contains("Subtitle", ignoreCase = true)
+
+            // If an embedded MKV subtitle track threw a decode error, disable subtitles & resume immediately!
+            if (isTextOrSubtitleError && subtitlesEnabled) {
+                subtitlesEnabled = false
+                applySubtitlePreference(showFeedback = false)
+                showHud("Subtitle unsupported — playing without CC")
+                player?.prepare()
+                player?.playWhenReady = true
+                return
+            }
+
+            val nextStep: Pair<String, Boolean>? = when {
+                autoFallbackAttemptsForTrack == 0 && decoderMode == "HW" -> "HW+" to false
+                autoFallbackAttemptsForTrack < 2 && decoderMode != "SW" -> "SW" to false
+                autoFallbackAttemptsForTrack < 3 -> PlaybackService.DECODER_MODE_SW_SAFE to true
                 else -> null
             }
-            if (nextMode != null) {
+            if (nextStep != null) {
+                val (targetMode, disableSubs) = nextStep
                 autoFallbackAttemptsForTrack++
-                decoderMode = nextMode
-                binding.btnDecoder.text = decoderMode
-                AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
-                sendDecoderSwitchCommand(decoderMode)
-                showHud("Auto-switched to $decoderMode decoder")
-                Toast.makeText(
-                    this@PlayerActivity,
-                    "Hardware decoder error — switching to $decoderMode (FFmpeg fallback)",
-                    Toast.LENGTH_SHORT
-                ).show()
+                if (targetMode == PlaybackService.DECODER_MODE_SW_SAFE) {
+                    decoderMode = "SW"
+                    subtitlesEnabled = false
+                    updateSubtitleButtonUi()
+                    binding.btnDecoder.text = "SW"
+                    sendDecoderSwitchCommand(PlaybackService.DECODER_MODE_SW_SAFE, disableSubtitles = true)
+                    showHud("Safe SW mode (FFmpeg + SW Video)")
+                } else {
+                    decoderMode = targetMode
+                    binding.btnDecoder.text = decoderMode
+                    AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
+                    sendDecoderSwitchCommand(decoderMode, disableSubtitles = disableSubs)
+                    showHud("Auto-switched to $decoderMode decoder")
+                }
+                updatePlaybackThemeAndAudioStage()
                 return
             }
 
@@ -263,7 +284,7 @@ class PlayerActivity : AppCompatActivity() {
                 PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
                 PlaybackException.ERROR_CODE_DECODING_FAILED,
                 PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ->
-                    "Video/Audio codec not supported by this device even in SW mode (${error.errorCodeName})."
+                    "Video/Audio codec failed to decode (${error.errorCodeName}).\n${errMsg.take(140)}"
                 PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED,
                 PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED ->
                     "Audio output track could not initialize for this file format."
@@ -274,17 +295,25 @@ class PlayerActivity : AppCompatActivity() {
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ->
                     "Video container is unsupported or partially corrupted/incomplete."
                 else ->
-                    "Playback failed: ${error.localizedMessage ?: error.errorCodeName}"
+                    "Playback failed: ${errMsg.ifBlank { error.errorCodeName }}"
             }
             if (!isFinishing && !isDestroyed) {
                 AlertDialog.Builder(this@PlayerActivity)
                     .setTitle("Cannot Play This Video")
                     .setMessage("$reason\n\nActive decoder: $decoderMode")
-                    .setPositiveButton("Retry SW (FFmpeg)") { _, _ ->
+                    .setPositiveButton("Retry Safe SW") { _, _ ->
                         decoderMode = "SW"
-                        binding.btnDecoder.text = decoderMode
-                        AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
-                        sendDecoderSwitchCommand("SW")
+                        subtitlesEnabled = false
+                        updateSubtitleButtonUi()
+                        binding.btnDecoder.text = "SW"
+                        autoFallbackAttemptsForTrack = 2
+                        sendDecoderSwitchCommand(
+                            PlaybackService.DECODER_MODE_SW_SAFE,
+                            disableSubtitles = true
+                        )
+                    }
+                    .setNeutralButton("Switch Audio Track") { _, _ ->
+                        showAudioTrackDialog()
                     }
                     .setNegativeButton("Close", null)
                     .show()
@@ -307,15 +336,22 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendDecoderSwitchCommand(mode: String) {
+    private fun sendDecoderSwitchCommand(mode: String, disableSubtitles: Boolean = false) {
         val ctrl = player ?: return
         val args = Bundle().apply {
             putString(PlaybackService.ARG_DECODER_MODE, mode)
+            putBoolean(PlaybackService.ARG_DISABLE_SUBTITLES, disableSubtitles)
         }
-        ctrl.sendCustomCommand(
+        val future = ctrl.sendCustomCommand(
             SessionCommand(PlaybackService.ACTION_SWITCH_DECODER, Bundle.EMPTY),
             args
         )
+        future.addListener({
+            if (!isFinishing && !isDestroyed && player === ctrl) {
+                binding.playerView.player = null
+                binding.playerView.player = ctrl
+            }
+        }, ContextCompat.getMainExecutor(this))
     }
 
     private fun updatePlaybackThemeAndAudioStage() {
