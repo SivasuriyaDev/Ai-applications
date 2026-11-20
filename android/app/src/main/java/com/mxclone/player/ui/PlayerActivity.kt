@@ -268,13 +268,14 @@ class PlayerActivity : AppCompatActivity() {
                     updateSubtitleButtonUi()
                     binding.btnDecoder.text = "SW"
                     sendDecoderSwitchCommand(PlaybackService.DECODER_MODE_SW_SAFE, disableSubtitles = true)
-                    showHud("Safe SW mode (FFmpeg + SW Video)")
+                    showHud("Safe SW mode (FFmpeg Video + Audio)")
                 } else {
                     decoderMode = targetMode
                     binding.btnDecoder.text = decoderMode
                     AppPreferences.setDecoderMode(this@PlayerActivity, decoderMode)
                     sendDecoderSwitchCommand(decoderMode, disableSubtitles = disableSubs)
-                    showHud("Auto-switched to $decoderMode decoder")
+                    val hudLabel = if (decoderMode == "SW") "SW (FFmpeg Video + Audio)" else decoderMode
+                    showHud("Auto-switched to $hudLabel")
                 }
                 updatePlaybackThemeAndAudioStage()
                 return
@@ -922,8 +923,9 @@ class PlayerActivity : AppCompatActivity() {
             AppPreferences.setDecoderMode(this, decoderMode)
             autoFallbackAttemptsForTrack = 0
             sendDecoderSwitchCommand(decoderMode)
-            showHud("Decoder: $decoderMode")
-            Toast.makeText(this, "Decoder switched to $decoderMode", Toast.LENGTH_SHORT).show()
+            val modeLabel = if (decoderMode == "SW") "SW (FFmpeg)" else decoderMode
+            showHud("Decoder: $modeLabel")
+            Toast.makeText(this, "Decoder switched to $modeLabel", Toast.LENGTH_SHORT).show()
         }
 
         binding.btnAudioTrack.setOnClickListener { showAudioTrackDialog() }

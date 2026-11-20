@@ -28,7 +28,9 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
@@ -39,7 +41,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.DefaultExtractorsFactory
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -123,6 +127,7 @@ class PlaybackService : MediaSessionService() {
     private var virtualizer: Virtualizer? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val atmosProcessor = AtmosSpatialAudioProcessor()
+    private val safeDownmixProcessor = AtmosSpatialAudioProcessor(downmixOnly = true)
     private var audioManager: AudioManager? = null
     private var audioDeviceCallback: AudioDeviceCallback? = null
     private var currentBoostPercent: Int = 100
@@ -228,7 +233,66 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
+        val renderersFactory = object : NextRenderersFactory(this) {
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                // HW = Platform audio only
+                // HW+ / SW / SW_SAFE = Prefer FFmpeg Audio (DD5.1 AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, Opus)
+                val audioExtMode = if (decoderMode == "HW") {
+                    EXTENSION_RENDERER_MODE_OFF
+                } else {
+                    EXTENSION_RENDERER_MODE_PREFER
+                }
+                super.buildAudioRenderers(
+                    context,
+                    audioExtMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out
+                )
+            }
+
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: Handler,
+                eventListener: VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: ArrayList<Renderer>
+            ) {
+                // HW = Platform hardware video only
+                // HW+ = Hardware video first, with native FFmpeg Video (HEVC/x265 10-bit) automatic fallback
+                // SW / SW_SAFE = Prefer native FFmpeg Video (libavcodec HEVC/x265 8 & 10-bit, H.264, VP9, MPEG-4)
+                val videoExtMode = when {
+                    decoderMode == "HW" -> EXTENSION_RENDERER_MODE_OFF
+                    isSw -> EXTENSION_RENDERER_MODE_PREFER
+                    else -> EXTENSION_RENDERER_MODE_ON
+                }
+                super.buildVideoRenderers(
+                    context,
+                    videoExtMode,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    eventHandler,
+                    eventListener,
+                    allowedVideoJoiningTimeMs,
+                    out
+                )
+            }
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -239,22 +303,20 @@ class PlaybackService : MediaSessionService() {
                     .setMaxPcmBufferDurationUs(500_000)
                     .setPcmBufferMultiplicationFactor(2)
                     .build()
-                val sinkBuilder = DefaultAudioSink.Builder(context)
+                // In SW_SAFE, bypass C++17 DSP/Atmos effects while preserving ITU-R BS.775 5.1/7.1 -> 2.0 stereo downmix
+                val processor: AudioProcessor = if (isSafeSw) safeDownmixProcessor else atmosProcessor
+                return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
-                if (!isSafeSw) {
-                    sinkBuilder.setAudioProcessors(arrayOf<AudioProcessor>(atmosProcessor))
-                }
-                return sinkBuilder.build()
+                    .setAudioProcessors(arrayOf(processor))
+                    .build()
             }
         }.apply {
-            // HW = Platform codecs only
-            // HW+ = Hardware Video + FFmpeg Audio (AC-3, E-AC-3, DD+, DTS, TrueHD, AAC, FLAC, Opus)
-            // SW / SW_SAFE = Software Video (c2.android/OMX.google) + FFmpeg Audio
-            val mode = when (decoderMode) {
-                "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
-                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            val mode = when {
+                decoderMode == "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+                isSw -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
             }
             setExtensionRendererMode(mode)
             setMediaCodecSelector(codecSelector)

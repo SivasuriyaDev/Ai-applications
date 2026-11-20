@@ -47,7 +47,9 @@ data class AtmosConfig(
  * Followed by an envelope-following Intelligent Volume Leveler and tanh Smart Limiter.
  */
 @UnstableApi
-class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
+class AtmosSpatialAudioProcessor(
+    private val downmixOnly: Boolean = false
+) : BaseAudioProcessor() {
 
     private class Biquad {
         var b0 = 1f
@@ -247,10 +249,12 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
         configuredInputChannels = inChannels
         configuredOutputChannels = if (inChannels == 1) 1 else 2
         configuredInputEncoding = encoding
-        if (nativeEngine.isAvailable()) {
+        if (!downmixOnly && nativeEngine.isAvailable()) {
             nativeEngine.prepare(configuredRate, configuredOutputChannels)
         }
-        recomputeCoefficients(pendingConfig, configuredRate)
+        if (!downmixOnly) {
+            recomputeCoefficients(pendingConfig, configuredRate)
+        }
         return AudioProcessor.AudioFormat(
             inputAudioFormat.sampleRate,
             configuredOutputChannels,
@@ -259,14 +263,14 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
     }
 
     override fun onFlush() {
-        if (nativeEngine.isAvailable()) {
+        if (!downmixOnly && nativeEngine.isAvailable()) {
             nativeEngine.reset()
         }
         resetDspState()
     }
 
     override fun onReset() {
-        if (nativeEngine.isAvailable()) {
+        if (!downmixOnly && nativeEngine.isAvailable()) {
             nativeEngine.reset()
         }
         resetDspState()
@@ -481,6 +485,32 @@ class AtmosSpatialAudioProcessor : BaseAudioProcessor() {
 
         val directPcm16Passthrough = (encoding == C.ENCODING_PCM_16BIT && inChannels == outChannels)
         val alignedBytes = numFrames * inFrameBytes
+
+        // Safe-mode pure ITU-R BS.775 stereo downmix (5.1/7.1 -> 2.0) with zero JNI or DSP overhead
+        if (downmixOnly) {
+            if (directPcm16Passthrough) {
+                if (alignedBytes == remaining) {
+                    outBuffer.put(inputBuffer)
+                } else {
+                    val savedLimit = inputBuffer.limit()
+                    inputBuffer.limit(inputBuffer.position() + alignedBytes)
+                    outBuffer.put(inputBuffer)
+                    inputBuffer.limit(savedLimit)
+                }
+            } else {
+                for (f in 0 until numFrames) {
+                    downmixFrameToStereo(inputBuffer, inChannels, encoding, frameScratch)
+                    if (outChannels == 1) {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    } else {
+                        outBuffer.putShort((frameScratch[0].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                        outBuffer.putShort((frameScratch[1].coerceIn(-1f, 1f) * 32767f).roundToInt().toShort())
+                    }
+                }
+            }
+            outBuffer.flip()
+            return
+        }
 
         // Fast zero-copy direct-buffer path into C++17 NDK real-time DSP pipeline
         if (nativeEngine.isAvailable()) {

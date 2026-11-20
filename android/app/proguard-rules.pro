@@ -2,3 +2,5 @@
 -dontwarn androidx.media3.**
 -keep class com.mxclone.player.audio.NativeDspEngine { *; }
 -keep class com.google.oboe.** { *; }
+-keep class io.github.anilbeesetti.nextlib.media3ext.** { *; }
+-dontwarn io.github.anilbeesetti.nextlib.media3ext.**

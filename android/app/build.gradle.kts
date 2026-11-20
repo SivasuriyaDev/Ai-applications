@@ -124,7 +124,7 @@ kotlin {
 }
 
 dependencies {
-    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.0.21"))
+    implementation(platform("org.jetbrains.kotlin:kotlin-bom:2.1.21"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
@@ -137,13 +137,13 @@ dependencies {
     // Google Oboe low-latency C++ audio engine
     implementation("com.google.oboe:oboe:1.9.3")
 
-    // Jetpack Media3 (ExoPlayer) + FFmpeg Decoder Extension (ARM64-v8a & armeabi-v7a)
-    implementation("androidx.media3:media3-exoplayer:1.5.0")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
-    implementation("androidx.media3:media3-exoplayer-dash:1.5.0")
-    implementation("androidx.media3:media3-extractor:1.5.0")
-    implementation("androidx.media3:media3-ui:1.5.0")
-    implementation("androidx.media3:media3-session:1.5.0")
-    implementation("androidx.media3:media3-transformer:1.5.0")
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    // Jetpack Media3 1.8.0 + NextLib FFmpeg Video & Audio Decoder (HEVC/x265 8/10-bit + DD5.1 AC-3/E-AC-3/DTS, ARM64-v8a & armeabi-v7a)
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-dash:1.8.0")
+    implementation("androidx.media3:media3-extractor:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+    implementation("androidx.media3:media3-session:1.8.0")
+    implementation("androidx.media3:media3-transformer:1.8.0")
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0")
 }
