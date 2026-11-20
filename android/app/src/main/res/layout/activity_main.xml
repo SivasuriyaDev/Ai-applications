@@ -23,26 +23,39 @@
             android:layout_weight="1"
             android:orientation="vertical">
 
-            <TextView
+            <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:letterSpacing="0.14"
-                android:text="MX STUDIO"
-                android:textColor="@color/mx_primary_light"
-                android:textSize="10.5sp"
-                android:textStyle="bold" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <View
+                    android:layout_width="6dp"
+                    android:layout_height="6dp"
+                    android:background="@drawable/bg_play_circle" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="7dp"
+                    android:letterSpacing="0.16"
+                    android:text="MX STUDIO"
+                    android:textColor="@color/mx_amber"
+                    android:textSize="10.5sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <TextView
                 android:id="@+id/tvSectionTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
+                android:layout_marginTop="3dp"
                 android:ellipsize="end"
                 android:letterSpacing="-0.02"
                 android:maxLines="1"
                 android:text="Auto-Detected Folders"
                 android:textColor="@color/mx_text_primary"
-                android:textSize="21sp"
+                android:textSize="22sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -1239,6 +1252,12 @@
                     android:layout_height="wrap_content"
                     android:icon="@drawable/ic_lock"
                     android:text="@string/tab_vault" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:icon="@drawable/ic_settings"
+                    android:text="Settings" />
             </com.google.android.material.tabs.TabLayout>
 
             <View

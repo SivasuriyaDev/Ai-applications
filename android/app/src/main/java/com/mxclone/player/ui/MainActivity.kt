@@ -372,6 +372,15 @@ class MainActivity : AppCompatActivity() {
 
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
+                if (tab.position == 3) {
+                    closeDrawers()
+                    val previousTab = currentTabIndex.coerceIn(0, 2)
+                    binding.tabLayout.post {
+                        binding.tabLayout.getTabAt(previousTab)?.select()
+                    }
+                    startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    return
+                }
                 currentTabIndex = tab.position
                 selectedFolder = null
                 selectedMusicFolder = null
@@ -385,6 +394,11 @@ class MainActivity : AppCompatActivity() {
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
+                if (tab.position == 3) {
+                    closeDrawers()
+                    startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                    return
+                }
                 closeDrawers()
                 if (tab.position == 2 && !vaultUnlocked) {
                     renderTab()
@@ -782,7 +796,8 @@ class MainActivity : AppCompatActivity() {
         val tabColors = intArrayOf(
             ContextCompat.getColor(this, R.color.mx_amber),
             ContextCompat.getColor(this, R.color.mx_emerald),
-            ContextCompat.getColor(this, R.color.mx_rose)
+            ContextCompat.getColor(this, R.color.mx_rose),
+            ContextCompat.getColor(this, R.color.mx_cyan)
         )
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
         val activeColor = tabColors[currentTabIndex.coerceIn(0, tabColors.lastIndex)]
@@ -797,7 +812,7 @@ class MainActivity : AppCompatActivity() {
         for (idx in 0 until binding.tabLayout.tabCount) {
             val tab = binding.tabLayout.getTabAt(idx) ?: continue
             val icon = tab.icon?.mutate() ?: continue
-            val tint = if (idx == currentTabIndex) tabColors[idx] else mutedColor
+            val tint = if (idx == currentTabIndex) tabColors.getOrElse(idx) { mutedColor } else mutedColor
             DrawableCompat.setTint(icon, tint)
             tab.icon = icon
         }

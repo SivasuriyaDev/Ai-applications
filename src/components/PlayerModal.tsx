@@ -2376,7 +2376,9 @@ export function PlayerModal({
           !minimized
             ? `${
                 isLight
-                  ? 'mx-player-light bg-[#F3F6FB] text-slate-900'
+                  ? item.kind === 'audio'
+                    ? 'mx-player-light bg-[#F3F6FB] text-slate-900'
+                    : 'mx-player-light bg-[#05070B] text-slate-900'
                   : 'mx-keep-dark bg-[#05070B] text-white'
               } fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden select-none transition-colors duration-200`
             : isFloatingPipVideo
@@ -2401,11 +2403,7 @@ export function PlayerModal({
           className={
             !minimized
               ? `relative flex-1 overflow-hidden touch-none ${
-                  isLight
-                    ? item.kind === 'audio'
-                      ? 'bg-[#F3F6FB]'
-                      : 'bg-[#E9EFF8]'
-                    : 'bg-[#05070B]'
+                  isLight && item.kind === 'audio' ? 'bg-[#F3F6FB]' : 'bg-[#05070B]'
                 }`
               : isFloatingPipVideo
               ? 'mx-keep-dark relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
@@ -2468,7 +2466,7 @@ export function PlayerModal({
             <div
               role="alert"
               onClick={(e) => e.stopPropagation()}
-              className="absolute inset-x-4 top-20 z-30 mx-auto max-w-md rounded-2xl border border-amber-400/35 bg-[#0D111A]/92 p-4 text-left shadow-2xl backdrop-blur-xl"
+              className="absolute inset-x-4 top-20 z-30 mx-auto max-w-md rounded-2xl border border-amber-400/35 bg-[#0D111A]/95 p-4 text-left shadow-2xl backdrop-blur-xl"
             >
               <div className="flex items-start gap-3">
                 <div className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-300">
@@ -2830,10 +2828,12 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className={`absolute inset-x-0 top-0 z-20 flex items-center justify-between gap-2 pb-4 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] sm:px-5 sm:py-3.5 ${
-              isLight
-                ? 'bg-gradient-to-b from-white/95 via-white/82 to-transparent'
-                : 'bg-gradient-to-b from-[#05070B]/92 via-[#05070B]/62 to-transparent'
+            className={`absolute z-20 flex items-center justify-between gap-2 ${
+              isLight && item.kind === 'video'
+                ? 'inset-x-3 top-[max(0.65rem,env(safe-area-inset-top))] mx-auto max-w-5xl rounded-2xl border border-slate-900/15 bg-white/95 px-3 py-2 shadow-[0_14px_34px_-10px_rgba(0,0,0,0.42)] backdrop-blur-2xl sm:inset-x-5 sm:px-4 sm:py-2.5'
+                : isLight
+                ? 'inset-x-0 top-0 pb-4 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] bg-gradient-to-b from-white/95 via-white/82 to-transparent sm:px-5 sm:py-3.5'
+                : 'inset-x-0 top-0 pb-4 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.65rem,env(safe-area-inset-top))] bg-gradient-to-b from-[#05070B]/92 via-[#05070B]/62 to-transparent sm:px-5 sm:py-3.5'
             }`}
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
@@ -4079,17 +4079,21 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className={`absolute inset-x-0 bottom-0 z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-6 sm:px-6 sm:pb-4 ${
+            className={`absolute inset-x-0 bottom-0 z-20 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-2 sm:px-6 sm:pb-4 ${
               isLight
-                ? 'bg-gradient-to-t from-[#F3F6FB]/98 via-[#F3F6FB]/85 to-transparent'
-                : 'bg-gradient-to-t from-[#05070B]/96 via-[#05070B]/78 to-transparent'
+                ? item.kind === 'audio'
+                  ? 'bg-gradient-to-t from-[#F3F6FB]/98 via-[#F3F6FB]/80 to-transparent'
+                  : 'bg-transparent'
+                : 'bg-gradient-to-t from-[#05070B]/90 via-[#05070B]/55 to-transparent'
             }`}
           >
             <div
               className={`mx-auto max-w-3xl rounded-3xl border px-3.5 py-3 backdrop-blur-2xl sm:px-5 sm:py-3.5 ${
                 isLight
-                  ? 'border-slate-900/10 bg-white/90 shadow-[0_18px_46px_-14px_rgba(15,23,42,0.16)]'
-                  : 'border-white/10 bg-[#0D121D]/86 shadow-[0_20px_54px_-12px_rgba(0,0,0,0.82)]'
+                  ? item.kind === 'video'
+                    ? 'border-slate-900/15 bg-white/95 shadow-[0_20px_50px_-10px_rgba(0,0,0,0.45)]'
+                    : 'border-slate-900/10 bg-white/95 shadow-[0_18px_46px_-14px_rgba(15,23,42,0.16)]'
+                  : 'border-white/10 bg-[#0D121D]/90 shadow-[0_20px_54px_-12px_rgba(0,0,0,0.82)]'
               }`}
             >
               {/* 1. Song / Video Timeline Scrubber */}

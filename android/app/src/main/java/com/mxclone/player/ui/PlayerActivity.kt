@@ -322,15 +322,75 @@ class PlayerActivity : AppCompatActivity() {
         val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         val insetsController = WindowInsetsControllerCompat(window, binding.playerRoot)
-        insetsController.isAppearanceLightStatusBars = !isNight
-        insetsController.isAppearanceLightNavigationBars = !isNight
+        // Video stays pure cinema black (white status icons); Audio daylight uses dark status icons
+        insetsController.isAppearanceLightStatusBars = !isNight && currentIsAudio
+        insetsController.isAppearanceLightNavigationBars = !isNight && currentIsAudio
 
         val surfaceBg = ContextCompat.getColor(this, R.color.mx_bg)
-        val videoBg = ContextCompat.getColor(this, if (isNight) R.color.black else R.color.mx_bg)
-        binding.playerRoot.setBackgroundColor(if (currentIsAudio) surfaceBg else videoBg)
-        binding.playerView.setShutterBackgroundColor(if (currentIsAudio) surfaceBg else videoBg)
+        val cinemaBlack = ContextCompat.getColor(this, R.color.black)
+        binding.playerRoot.setBackgroundColor(if (currentIsAudio) surfaceBg else cinemaBlack)
+        binding.playerView.setShutterBackgroundColor(if (currentIsAudio) surfaceBg else cinemaBlack)
 
         binding.audioNowPlayingContainer.visibility = if (currentIsAudio) View.VISIBLE else View.GONE
+        binding.audioNowPlayingContainer.setBackgroundColor(surfaceBg)
+        binding.audioNowPlayingCard.setBackgroundResource(R.drawable.bg_glass_sheet)
+        binding.tvAudioNowPlayingTitle.setTextColor(ContextCompat.getColor(this, R.color.mx_text_primary))
+        binding.tvAudioNowPlayingMeta.setTextColor(ContextCompat.getColor(this, R.color.mx_text_muted))
+
+        // Refresh floating glass cards & text colors live (works seamlessly on configChanges="uiMode")
+        binding.topControlsCard.setBackgroundResource(R.drawable.bg_player_floating_card)
+        binding.bottomControlsCard.setBackgroundResource(R.drawable.bg_player_floating_card)
+        binding.expandableControlsTray.setBackgroundResource(R.drawable.bg_glass_sheet)
+
+        val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val mutedText = ContextCompat.getColor(this, R.color.mx_text_muted)
+        binding.tvVideoTitle.setTextColor(primaryText)
+        binding.tvVideoMeta.setTextColor(mutedText)
+        binding.tvPosition.setTextColor(primaryText)
+        binding.tvDuration.setTextColor(mutedText)
+
+        // Refresh icon buttons and pills for live theme changes
+        binding.btnBack.setBackgroundResource(R.drawable.bg_icon_btn)
+        ImageViewCompat.setImageTintList(binding.btnBack, ColorStateList.valueOf(primaryText))
+        binding.btnPlayerTheme.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnPlayerTheme.setImageResource(if (isNight) R.drawable.ic_sun else R.drawable.ic_moon)
+        ImageViewCompat.setImageTintList(
+            binding.btnPlayerTheme,
+            ColorStateList.valueOf(ContextCompat.getColor(this, R.color.mx_amber))
+        )
+        binding.btnEqualizer.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnLock.setBackgroundResource(R.drawable.bg_icon_btn)
+        ImageViewCompat.setImageTintList(binding.btnLock, ColorStateList.valueOf(primaryText))
+
+        binding.btnPrevTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        ImageViewCompat.setImageTintList(binding.btnPrevTrack, ColorStateList.valueOf(primaryText))
+        binding.btnNextTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        ImageViewCompat.setImageTintList(binding.btnNextTrack, ColorStateList.valueOf(primaryText))
+        binding.btnShuffle.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnRepeatTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+
+        // Dynamic Emerald Play/Pause for Music, Amber for Video (matches Web Preview)
+        binding.btnPlayPause.setBackgroundResource(
+            if (currentIsAudio) R.drawable.bg_play_circle_emerald else R.drawable.bg_play_circle
+        )
+
+        binding.btnAudioTrack.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnAudioTrack.setTextColor(primaryText)
+        binding.btnAspect.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
+        binding.btnAspect.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnAspect.setTextColor(primaryText)
+        binding.btnAspect.iconTint = ColorStateList.valueOf(primaryText)
+        binding.btnSpeed.setBackgroundResource(R.drawable.bg_icon_btn)
+        binding.btnSpeed.setTextColor(primaryText)
+        binding.tvGestureHud.setBackgroundResource(R.drawable.bg_hud_pill)
+        binding.tvGestureHud.setTextColor(primaryText)
+        binding.llBrightnessHud.setBackgroundResource(R.drawable.bg_hud_pill)
+        binding.llVolumeHud.setBackgroundResource(R.drawable.bg_hud_pill)
+
+        binding.tvVideoMeta.text = "$decoderMode · ${currentSpeed}x · ${
+            if (currentIsAudio) "Dolby Atmos Audio" else "Cinema Engine"
+        }"
+
         if (currentIsAudio) {
             binding.tvAudioNowPlayingTitle.text = mediaTitle
             val isPlayingNow = player?.isPlaying == true
@@ -340,6 +400,14 @@ class PlayerActivity : AppCompatActivity() {
                 "Paused · SoundAlive Studio Engine"
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        updatePlaybackThemeAndAudioStage()
+        updateQueueAndModeButtonsUi()
+        updateSubtitleButtonUi()
+        updateMoreControlsUi()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -819,18 +887,27 @@ class PlayerActivity : AppCompatActivity() {
             currentSpeed = speeds[nextIdx]
             binding.btnSpeed.text = "${currentSpeed}x"
             player?.playbackParameters = PlaybackParameters(currentSpeed)
+            updatePlaybackThemeAndAudioStage()
         }
 
         binding.btnAspect.setOnClickListener {
             val modes = listOf(
-                AspectRatioFrameLayout.RESIZE_MODE_FIT to "Fit",
-                AspectRatioFrameLayout.RESIZE_MODE_FILL to "Stretch",
-                AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "Crop"
+                AspectRatioFrameLayout.RESIZE_MODE_FIT to "FIT",
+                AspectRatioFrameLayout.RESIZE_MODE_FILL to "FILL",
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM to "CROP"
             )
             currentAspectIndex = (currentAspectIndex + 1) % modes.size
             val (mode, label) = modes[currentAspectIndex]
             binding.playerView.resizeMode = mode
+            binding.btnAspect.text = label
             showHud("Aspect: $label")
+        }
+
+        binding.btnPlayerTheme.setOnClickListener {
+            val isLightNow = AppPreferences.getThemeMode(this) == "light"
+            val nextMode = if (isLightNow) "dark" else "light"
+            AppPreferences.setThemeMode(this, nextMode)
+            showHud(if (nextMode == "light") "Studio Daylight Theme" else "Obsidian Dark Theme")
         }
 
         binding.btnAbLoop.setOnClickListener {
@@ -1010,11 +1087,19 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun updateSubtitleButtonUi() {
         binding.btnSubtitle.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
-        val tintColor = ContextCompat.getColor(
-            this,
-            if (subtitlesEnabled) R.color.mx_primary_light else R.color.mx_text_muted
-        )
-        ImageViewCompat.setImageTintList(binding.btnSubtitle, ColorStateList.valueOf(tintColor))
+        if (subtitlesEnabled) {
+            val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
+            binding.btnSubtitle.setBackgroundResource(R.drawable.bg_btn_gradient_amber)
+            binding.btnSubtitle.text = "CC On"
+            binding.btnSubtitle.setTextColor(inkDark)
+            binding.btnSubtitle.iconTint = ColorStateList.valueOf(inkDark)
+        } else {
+            val muted = ContextCompat.getColor(this, R.color.mx_text_muted)
+            binding.btnSubtitle.setBackgroundResource(R.drawable.bg_icon_btn)
+            binding.btnSubtitle.text = "CC Off"
+            binding.btnSubtitle.setTextColor(muted)
+            binding.btnSubtitle.iconTint = ColorStateList.valueOf(muted)
+        }
         binding.btnSubtitle.contentDescription =
             if (subtitlesEnabled) "Subtitles ON" else "Subtitles OFF"
     }
@@ -1690,11 +1775,15 @@ class PlayerActivity : AppCompatActivity() {
     private fun updateMoreControlsUi() {
         binding.expandableControlsTray.visibility =
             if (moreControlsExpanded) View.VISIBLE else View.GONE
-        val tintColor = ContextCompat.getColor(
+        val color = ContextCompat.getColor(
             this,
-            if (moreControlsExpanded) R.color.mx_amber else R.color.mx_text_primary
+            if (moreControlsExpanded) R.color.mx_ink_dark else R.color.mx_text_primary
         )
-        ImageViewCompat.setImageTintList(binding.btnMoreControls, ColorStateList.valueOf(tintColor))
+        binding.btnMoreControls.setBackgroundResource(
+            if (moreControlsExpanded) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
+        )
+        binding.btnMoreControls.setTextColor(color)
+        binding.btnMoreControls.iconTint = ColorStateList.valueOf(color)
     }
 
     private fun playNextTrack() {

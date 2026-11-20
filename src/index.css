@@ -218,11 +218,11 @@ html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="border
   border-color: rgba(15, 23, 42, 0.11);
 }
 
-html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"] {
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *):not(.mx-player-light):not(.mx-player-light *)[class*="bg-white/"] {
   background-color: rgba(15, 23, 42, 0.045);
 }
 
-html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *)[class*="bg-white/"]:hover {
+html.light .mx-app-shell :not(.mx-keep-dark):not(.mx-keep-dark *):not(.mx-player-light):not(.mx-player-light *)[class*="bg-white/"]:hover {
   background-color: rgba(15, 23, 42, 0.09);
 }
 
