@@ -16,78 +16,344 @@
         app:surface_type="surface_view"
         app:use_controller="false" />
 
-    <!-- Theme-aware Audio Now Playing Stage (Visible for Music Playback in Light & Dark Themes) -->
-    <FrameLayout
-        android:id="@+id/audioNowPlayingContainer"
+    <!-- Full-Bleed Samsung Music-Inspired Now Playing Stage (Dark & Light Themes) -->
+    <LinearLayout
+        android:id="@+id/musicPlayerStage"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@color/mx_bg"
-        android:clickable="false"
-        android:focusable="false"
-        android:paddingHorizontal="24dp"
+        android:background="#080B08"
+        android:clickable="true"
+        android:focusable="true"
+        android:gravity="center_horizontal"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="24dp"
         android:visibility="gone">
 
+        <!-- 1. Boxless Minimal Top Bar -->
         <LinearLayout
-            android:id="@+id/audioNowPlayingCard"
+            android:id="@+id/musicTopBar"
+            android:layout_width="match_parent"
+            android:layout_height="52dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnMusicMinimize"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="-8dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Minimize music player"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_chevron_down"
+                app:tint="@color/mx_white_fixed" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnMusicTheme"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Switch Dark or Light theme"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_sun"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicVolume"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Volume and Boost"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_volume"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicEq"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginStart="2dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="SoundAlive Equalizer and Dolby Atmos"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_eq_bars"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicMore"
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:layout_marginEnd="-8dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="More music options"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_more_vert"
+                app:tint="@color/mx_white_fixed" />
+        </LinearLayout>
+
+        <!-- 2. Hero Rounded-Square Album Artwork -->
+        <FrameLayout
+            android:id="@+id/musicAlbumArtContainer"
+            android:layout_width="304dp"
+            android:layout_height="304dp"
+            android:layout_marginTop="16dp"
+            android:background="#152116"
+            android:elevation="12dp">
+
+            <ImageView
+                android:id="@+id/ivMusicAlbumArt"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="Album artwork"
+                android:scaleType="centerCrop" />
+
+            <ImageView
+                android:id="@+id/ivMusicAlbumPlaceholder"
+                android:layout_width="86dp"
+                android:layout_height="86dp"
+                android:layout_gravity="center"
+                android:alpha="0.72"
+                android:contentDescription="Default music cover"
+                android:src="@drawable/ic_music"
+                app:tint="@color/mx_white_fixed" />
+        </FrameLayout>
+
+        <!-- 3. Centered Song Title & Artist Directly Below Artwork -->
+        <TextView
+            android:id="@+id/tvMusicTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:background="@drawable/bg_glass_sheet"
-            android:gravity="center_horizontal"
-            android:orientation="vertical"
-            android:paddingHorizontal="24dp"
-            android:paddingVertical="28dp">
+            android:layout_marginTop="26dp"
+            android:ellipsize="marquee"
+            android:focusable="true"
+            android:focusableInTouchMode="true"
+            android:gravity="center"
+            android:marqueeRepeatLimit="marquee_forever"
+            android:paddingHorizontal="12dp"
+            android:scrollHorizontally="true"
+            android:singleLine="true"
+            android:text="Studio Audio Track"
+            android:textColor="@color/mx_white_fixed"
+            android:textSize="22sp"
+            android:textStyle="bold" />
 
-            <FrameLayout
-                android:layout_width="112dp"
-                android:layout_height="112dp"
-                android:background="@drawable/bg_play_circle_emerald"
-                android:elevation="6dp">
+        <TextView
+            android:id="@+id/tvMusicArtist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:paddingHorizontal="20dp"
+            android:singleLine="true"
+            android:text="Unknown Artist"
+            android:textColor="#B3FFFFFF"
+            android:textSize="14sp" />
 
-                <ImageView
-                    android:layout_width="48dp"
-                    android:layout_height="48dp"
-                    android:layout_gravity="center"
-                    android:contentDescription="Audio Cover"
-                    android:src="@drawable/ic_music"
-                    app:tint="@color/mx_white_fixed" />
-            </FrameLayout>
+        <!-- 4. Open Ambient Breathing Space -->
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <!-- 5. Three-Icon Utility Row: Queue · Favorite Heart · Add/Bookmark -->
+        <LinearLayout
+            android:id="@+id/musicUtilityRow"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="12dp">
+
+            <ImageButton
+                android:id="@+id/btnMusicQueue"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Up next queue"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_queue_music"
+                app:tint="@color/mx_white_fixed" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnMusicFavorite"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Favorite track"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_heart"
+                app:tint="@color/mx_white_fixed" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
+
+            <ImageButton
+                android:id="@+id/btnMusicAdd"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Add bookmark"
+                android:padding="10dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_plus"
+                app:tint="@color/mx_white_fixed" />
+        </LinearLayout>
+
+        <!-- 6. Ultra-Clean Thin Seekbar with Timestamps BELOW -->
+        <SeekBar
+            android:id="@+id/musicSeekBar"
+            android:layout_width="match_parent"
+            android:layout_height="30dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:progressDrawable="@drawable/bg_music_seekbar"
+            android:splitTrack="false"
+            android:thumb="@drawable/bg_music_seek_thumb"
+            android:thumbOffset="7dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:orientation="horizontal"
+            android:paddingHorizontal="6dp">
 
             <TextView
-                android:id="@+id/tvAudioNowPlayingEyebrow"
+                android:id="@+id/tvMusicPosition"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="18dp"
-                android:letterSpacing="0.14"
-                android:text="NOW PLAYING · DOLBY ATMOS"
-                android:textColor="@color/mx_emerald"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:fontFamily="monospace"
+                android:text="0:00"
+                android:textColor="#CCFFFFFF"
+                android:textSize="12sp" />
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="1dp"
+                android:layout_weight="1" />
 
             <TextView
-                android:id="@+id/tvAudioNowPlayingTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:ellipsize="end"
-                android:gravity="center"
-                android:maxLines="2"
-                android:text="Studio Audio Track"
-                android:textColor="@color/mx_text_primary"
-                android:textSize="20sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/tvAudioNowPlayingMeta"
+                android:id="@+id/tvMusicDuration"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
-                android:gravity="center"
-                android:text="Playing · SoundAlive Studio Engine"
-                android:textColor="@color/mx_text_muted"
+                android:fontFamily="monospace"
+                android:text="0:00"
+                android:textColor="#CCFFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
-    </FrameLayout>
+
+        <!-- 7. Five-Button Bare Transport Row -->
+        <LinearLayout
+            android:id="@+id/musicTransportRow"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:layout_marginTop="14dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <ImageButton
+                android:id="@+id/btnMusicShuffle"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Shuffle"
+                android:padding="13dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_shuffle"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicPrev"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Previous track"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_skip_previous"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicPlayPause"
+                android:layout_width="0dp"
+                android:layout_height="64dp"
+                android:layout_weight="1.25"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Play or Pause"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_pause"
+                app:tint="@color/mx_white_fixed" />
+
+            <ImageButton
+                android:id="@+id/btnMusicNext"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Next track"
+                android:padding="11dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_skip_next"
+                app:tint="@color/mx_white_fixed" />
+
+            <FrameLayout
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_weight="1">
+
+                <ImageButton
+                    android:id="@+id/btnMusicRepeat"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Repeat mode"
+                    android:padding="13dp"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_repeat"
+                    app:tint="@color/mx_white_fixed" />
+
+                <TextView
+                    android:id="@+id/tvMusicRepeatOneBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|center_horizontal"
+                    android:layout_marginStart="14dp"
+                    android:layout_marginTop="7dp"
+                    android:text="1"
+                    android:textColor="@color/mx_white_fixed"
+                    android:textSize="10sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Non-interactive Cinema Color Grading Tint Overlay -->
     <View

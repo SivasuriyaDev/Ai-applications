@@ -43,6 +43,7 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { MusicNowPlayingStage } from './MusicNowPlayingStage';
 import type { TranslationStrings } from '../i18n/translations';
 import type {
   AspectMode,
@@ -1772,12 +1773,12 @@ export function PlayerModal({
       }
 
       const canvas = canvasRef.current;
-      if (canvas && !minimized) {
+      if (canvas && !minimized && item.kind !== 'audio') {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
           const h = canvas.height;
-          const isAudioCanvas = item.kind === 'audio' || item.sceneTheme === 'audio';
+          const isAudioCanvas = item.sceneTheme === 'audio';
 
           if (isAudioCanvas && isLight) {
             const bgGrad = ctx.createLinearGradient(0, 0, w, h);
@@ -2522,101 +2523,113 @@ export function PlayerModal({
             </div>
           )}
 
-          {/* Centered Now Playing Music Card (Upgraded Light & Dark Acoustic Stage) */}
+          {/* Full-bleed Samsung Music-inspired Now Playing Stage (Dark & Light Themes) */}
           {!minimized && item.kind === 'audio' && (
-            <div
-              data-testid="music-now-playing-card"
-              className="pointer-events-none absolute inset-x-4 top-20 bottom-48 z-10 flex items-center justify-center sm:top-20 sm:bottom-44"
-            >
-              <div
-                className={`flex w-full max-w-md flex-col items-center gap-4 rounded-3xl border px-6 py-6 text-center backdrop-blur-2xl sm:px-8 sm:py-7 ${
-                  isLight
-                    ? 'border-slate-900/10 bg-white/95 ring-1 ring-white shadow-[0_24px_60px_-14px_rgba(15,23,42,0.14)]'
-                    : 'border-white/12 bg-[#0D121E]/85 shadow-[0_28px_68px_-14px_rgba(0,0,0,0.78)]'
-                }`}
-              >
-                <div className="relative">
-                  <div
-                    aria-hidden="true"
-                    className={`pointer-events-none absolute -inset-3 rounded-full blur-2xl transition-opacity duration-500 ${
-                      isPlaying ? 'opacity-80' : 'opacity-30'
-                    } ${
-                      isLight
-                        ? 'bg-gradient-to-tr from-emerald-400/30 via-cyan-300/20 to-amber-300/30'
-                        : 'bg-gradient-to-tr from-emerald-500/30 via-cyan-500/15 to-amber-500/25'
-                    }`}
-                  />
-                  {item.thumbnailUrl ? (
-                    <img
-                      src={item.thumbnailUrl}
-                      alt={trackMeta.primaryTitle}
-                      referrerPolicy="no-referrer"
-                      className={`relative h-28 w-28 rounded-2xl border object-cover shadow-xl sm:h-36 sm:w-36 ${
-                        isLight ? 'border-slate-900/10' : 'border-white/15'
-                      }`}
-                    />
-                  ) : (
-                    <div
-                      className={`relative flex h-28 w-28 items-center justify-center rounded-full border shadow-xl sm:h-36 sm:w-36 ${
-                        isPlaying ? 'mx-vinyl-spin' : ''
-                      } ${
-                        isLight
-                          ? 'border-emerald-600/25 bg-gradient-to-br from-emerald-50 via-white to-amber-50 text-emerald-700'
-                          : 'border-emerald-400/35 bg-gradient-to-br from-[#132426] via-[#0E1520] to-[#1A1610] text-emerald-300'
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className={`absolute inset-3 rounded-full border border-dashed ${
-                          isLight ? 'border-emerald-600/25' : 'border-emerald-300/25'
-                        }`}
-                      />
-                      <span
-                        aria-hidden="true"
-                        className={`absolute inset-7 rounded-full border ${
-                          isLight ? 'border-amber-500/25' : 'border-amber-400/20'
-                        }`}
-                      />
-                      <Disc3 className="h-11 w-11 sm:h-12 sm:w-12" aria-hidden="true" />
-                    </div>
-                  )}
-                </div>
-
-                <div className="w-full min-w-0 space-y-1.5">
-                  <p
-                    className={`font-mono text-[10px] font-bold uppercase tracking-[0.22em] ${
-                      isLight ? 'text-emerald-700' : 'text-emerald-300'
-                    }`}
-                  >
-                    {isPlaying ? 'Now Playing' : 'Paused'}
-                    {atmosDsp.active ? ' · Dolby Atmos' : ''}
-                  </p>
-                  <h2
-                    data-testid="playing-music-title"
-                    className={`font-display text-lg font-bold leading-snug line-clamp-2 break-words sm:text-xl ${
-                      isLight ? 'text-slate-900' : 'text-white'
-                    }`}
-                  >
-                    {trackMeta.primaryTitle}
-                  </h2>
-                  <p
-                    data-testid="playing-music-filename"
-                    className={`mx-auto max-w-full truncate font-mono text-[11px] font-medium sm:text-xs ${
-                      isLight ? 'text-amber-700' : 'text-amber-200/90'
-                    }`}
-                  >
-                    {trackMeta.fileNameLabel}
-                  </p>
-                  <p
-                    className={`pt-0.5 font-mono text-[11px] tabular-nums ${
-                      isLight ? 'text-slate-500' : 'text-slate-400'
-                    }`}
-                  >
-                    {item.folder} · {item.codec} · {item.resolution}
-                  </p>
-                </div>
-              </div>
-            </div>
+            <MusicNowPlayingStage
+              item={item}
+              isLight={isLight}
+              isPlaying={isPlaying}
+              currentTimeSec={currentTimeSec}
+              durationSec={durationSec}
+              volumePercent={volumePercent}
+              maxVolumePercent={decoderMode === 'HW' ? 100 : 200}
+              playbackSpeed={playbackSpeed}
+              shuffleEnabled={shuffleEnabled}
+              repeatMode={repeatMode}
+              isFavorite={Boolean(item.isFavorite)}
+              activeDrawer={activeDrawer}
+              sleepRemainingSec={sleepRemainingSec}
+              pointASec={pointASec}
+              pointBSec={pointBSec}
+              atmosActive={atmosDsp.active}
+              queueCount={queueItems.length}
+              bookmarksCount={itemBookmarks.length}
+              onExit={handleExitPlayer}
+              onToggleTheme={onToggleTheme}
+              onTogglePlay={togglePlay}
+              onSeek={seekTo}
+              onPrevTrack={
+                onPrevTrack
+                  ? () => onPrevTrack(currentTimeSec)
+                  : () => seekTo(0)
+              }
+              onNextTrack={
+                onNextTrack
+                  ? () => onNextTrack(currentTimeSec, false)
+                  : undefined
+              }
+              onToggleShuffle={
+                onToggleShuffle
+                  ? () => {
+                      onToggleShuffle();
+                      showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
+                    }
+                  : undefined
+              }
+              onCycleRepeat={
+                onCycleRepeat
+                  ? () => {
+                      onCycleRepeat();
+                    }
+                  : undefined
+              }
+              onToggleFavorite={
+                onToggleFavorite
+                  ? () => {
+                      onToggleFavorite(item.id);
+                      showTempHud(
+                        'Favorite',
+                        item.isFavorite ? 'Removed' : 'Saved',
+                      );
+                    }
+                  : undefined
+              }
+              onVolumeChange={(nextVol) => {
+                setVolumePercent(nextVol);
+              }}
+              onSpeedChange={(nextSpd) => {
+                setPlaybackSpeed(nextSpd);
+                showTempHud('Speed', `${nextSpd}x`);
+              }}
+              onToggleEqualizerDrawer={() =>
+                setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))
+              }
+              onToggleQueueDrawer={() =>
+                setActiveDrawer((prev) => (prev === 'queue' ? 'none' : 'queue'))
+              }
+              onToggleBookmarksDrawer={() =>
+                setActiveDrawer((prev) => (prev === 'bookmarks' ? 'none' : 'bookmarks'))
+              }
+              onCycleSleepTimer={() => {
+                const steps = [null, 15 * 60, 30 * 60, 45 * 60, 60 * 60];
+                const currentIdx = steps.findIndex(
+                  (s) => (s === null && sleepRemainingSec === null) || (s !== null && sleepRemainingSec !== null && Math.abs(sleepRemainingSec - s) <= 60),
+                );
+                const next = steps[(currentIdx + 1) % steps.length];
+                setSleepRemainingSec(next);
+                showTempHud('Sleep Timer', next ? `${Math.round(next / 60)}m` : 'Off');
+              }}
+              onCycleABLoop={() => {
+                if (pointASec === null) {
+                  setPointASec(currentTimeSec);
+                  setPointBSec(null);
+                  showTempHud('A-B Loop', `A set (${formatDuration(currentTimeSec)})`);
+                } else if (pointBSec === null) {
+                  if (currentTimeSec > pointASec + 0.5) {
+                    setPointBSec(currentTimeSec);
+                    showTempHud('A-B Loop', 'Active');
+                  } else {
+                    setPointASec(null);
+                    setPointBSec(null);
+                    showTempHud('A-B Loop', 'Cleared');
+                  }
+                } else {
+                  setPointASec(null);
+                  setPointBSec(null);
+                  showTempHud('A-B Loop', 'Off');
+                }
+              }}
+            />
           )}
 
           {/* Floating PiP Header Overlay */}
@@ -2757,7 +2770,7 @@ export function PlayerModal({
 
             <div
               data-testid="gesture-hud"
-              className={`pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 rounded-2xl border px-5 py-3 text-center shadow-xl backdrop-blur-xl ${
+              className={`pointer-events-none absolute left-1/2 top-1/2 z-30 -translate-x-1/2 -translate-y-1/2 rounded-2xl border px-5 py-3 text-center shadow-xl backdrop-blur-xl ${
                 isLight
                   ? 'border-slate-900/12 bg-white/94 text-slate-900'
                   : 'border-white/15 bg-[#0D0F14]/90 text-white'
@@ -2822,8 +2835,8 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Top Bar Overlay (Sheer Transparent Glass for Video; Porcelain/Obsidian for Audio) */}
-        {lockMode === 'none' && controlsVisible && (
+        {/* Top Bar Overlay (Sheer Transparent Glass for Video; Music uses MusicNowPlayingStage top bar) */}
+        {item.kind === 'video' && lockMode === 'none' && controlsVisible && (
           <div
             data-testid="player-top-controls"
             onClick={(e) => e.stopPropagation()}
@@ -2868,7 +2881,7 @@ export function PlayerModal({
                     isLightChrome ? 'text-slate-500' : 'text-slate-200/85'
                   }`}
                 >
-                  {item.kind === 'audio' || trackMeta.hasDistinctFileName ? (
+                  {trackMeta.hasDistinctFileName ? (
                     <span className={isLightChrome ? 'text-amber-700 font-medium' : 'text-amber-300'}>
                       {trackMeta.fileNameLabel} ·{' '}
                     </span>
@@ -4073,8 +4086,8 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Bottom Transport Dock (Sheer Transparent Glass for Video; Studio Console for Audio) */}
-        {lockMode === 'none' && controlsVisible && (
+        {/* Bottom Transport Dock (Sheer Transparent Glass for Video; Music uses MusicNowPlayingStage transport) */}
+        {item.kind === 'video' && lockMode === 'none' && controlsVisible && (
           <div
             data-testid="player-bottom-controls"
             onClick={(e) => e.stopPropagation()}

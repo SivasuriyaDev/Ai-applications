@@ -9,8 +9,13 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -23,7 +28,10 @@ import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.LinearLayout
 import android.widget.SeekBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +68,7 @@ import com.mxclone.player.databinding.DialogAudioStudioBinding
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.service.PlaybackService
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -91,6 +100,10 @@ class PlayerActivity : AppCompatActivity() {
     private var currentTrackIndex: Int = 0
     private var resumeActiveSession: Boolean = false
     private var exitingViaBack: Boolean = false
+    private val albumArtExecutor = Executors.newSingleThreadExecutor()
+    private var loadedArtUri: Uri? = null
+    private var musicAmbientRgb: Triple<Int, Int, Int>? = null
+    private var musicArtistName: String = ""
 
     private var shuffleEnabled: Boolean = false
     private var repeatMode: String = "off" // "off" | "all" | "one"
@@ -167,18 +180,24 @@ class PlayerActivity : AppCompatActivity() {
                 if (!isSeekingByUser) {
                     if (lastSyncedDurationMs != dur) {
                         lastSyncedDurationMs = dur
-                        binding.seekBar.max = dur.toInt().coerceAtLeast(1)
+                        val maxInt = dur.toInt().coerceAtLeast(1)
+                        binding.seekBar.max = maxInt
+                        binding.musicSeekBar.max = maxInt
                     }
-                    binding.seekBar.progress = pos.toInt().coerceAtLeast(0)
+                    val posInt = pos.toInt().coerceAtLeast(0)
+                    binding.seekBar.progress = posInt
+                    binding.musicSeekBar.progress = posInt
                     val posSec = pos / 1000L
                     if (posSec != lastPositionSec) {
                         lastPositionSec = posSec
                         binding.tvPosition.text = MediaFormatter.formatDuration(pos)
+                        binding.tvMusicPosition.text = formatCompactMusicMs(pos)
                     }
                     val durSec = dur / 1000L
                     if (durSec != lastDurationSec) {
                         lastDurationSec = durSec
                         binding.tvDuration.text = MediaFormatter.formatDuration(dur)
+                        binding.tvMusicDuration.text = formatCompactMusicMs(dur)
                     }
                 }
 
@@ -194,9 +213,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            binding.btnPlayPause.setImageResource(
-                if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
-            )
+            val iconRes = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
+            binding.btnPlayPause.setImageResource(iconRes)
+            binding.btnMusicPlayPause.setImageResource(iconRes)
             updatePlaybackThemeAndAudioStage()
         }
 
@@ -355,6 +374,290 @@ class PlayerActivity : AppCompatActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun formatCompactMusicMs(durationMs: Long): String {
+        val totalSec = (durationMs.coerceAtLeast(0L) / 1000L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0L) {
+            String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+        } else {
+            String.format(Locale.US, "%d:%02d", mins, secs)
+        }
+    }
+
+    private fun cleanMusicDisplayTitle(raw: String): String {
+        return raw.replace(
+            Regex("\\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|aiff|alac)$", RegexOption.IGNORE_CASE),
+            ""
+        ).trim().ifBlank { "Studio Audio Track" }
+    }
+
+    private fun fallbackAmbientRgbForSeed(seed: String): Triple<Int, Int, Int> {
+        val presets = listOf(
+            Triple(54, 124, 48),  // Samsung olive-emerald
+            Triple(46, 104, 132), // Sapphire teal
+            Triple(134, 82, 46),  // Warm bronze
+            Triple(92, 64, 134),  // Velvet indigo
+            Triple(124, 56, 74),  // Rose burgundy
+            Triple(42, 116, 96)   // Forest jade
+        )
+        var hash = 0
+        for (ch in seed) {
+            hash = hash * 31 + ch.code
+        }
+        val idx = (hash and 0x7FFFFFFF) % presets.size
+        return presets[idx]
+    }
+
+    private fun extractDominantRgb(bitmap: Bitmap): Triple<Int, Int, Int>? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return null
+        val stepX = (w / 16).coerceAtLeast(1)
+        val stepY = (h / 16).coerceAtLeast(1)
+        var rSum = 0.0
+        var gSum = 0.0
+        var bSum = 0.0
+        var wSum = 0.0
+        var y = 0
+        while (y < h) {
+            var x = 0
+            while (x < w) {
+                val pixel = bitmap.getPixel(x, y)
+                val r = Color.red(pixel)
+                val g = Color.green(pixel)
+                val b = Color.blue(pixel)
+                val maxC = maxOf(r, g, b)
+                val minC = minOf(r, g, b)
+                val chroma = maxC - minC
+                val luma = 0.299 * r + 0.587 * g + 0.114 * b
+                if (luma in 18.0..242.0) {
+                    val weight = 1.0 + chroma / 48.0
+                    rSum += r * weight
+                    gSum += g * weight
+                    bSum += b * weight
+                    wSum += weight
+                }
+                x += stepX
+            }
+            y += stepY
+        }
+        if (wSum <= 0.0) return null
+        return Triple(
+            (rSum / wSum).roundToInt().coerceIn(0, 255),
+            (gSum / wSum).roundToInt().coerceIn(0, 255),
+            (bSum / wSum).roundToInt().coerceIn(0, 255)
+        )
+    }
+
+    private fun mixColorRgb(base: Triple<Int, Int, Int>, tint: Triple<Int, Int, Int>, ratio: Float): Int {
+        val t = ratio.coerceIn(0f, 1f)
+        val r = (base.first + (tint.first - base.first) * t).roundToInt().coerceIn(0, 255)
+        val g = (base.second + (tint.second - base.second) * t).roundToInt().coerceIn(0, 255)
+        val b = (base.third + (tint.third - base.third) * t).roundToInt().coerceIn(0, 255)
+        return Color.rgb(r, g, b)
+    }
+
+    private fun buildAmbientMusicBackground(isNight: Boolean): GradientDrawable {
+        val raw = musicAmbientRgb ?: fallbackAmbientRgbForSeed(mediaTitle)
+        val avg = (raw.first + raw.second + raw.third) / 3f
+        val boosted = Triple(
+            (avg + (raw.first - avg) * 1.25f).roundToInt().coerceIn(0, 255),
+            (avg + (raw.second - avg) * 1.25f).roundToInt().coerceIn(0, 255),
+            (avg + (raw.third - avg) * 1.25f).roundToInt().coerceIn(0, 255)
+        )
+        val colors = if (isNight) {
+            intArrayOf(
+                mixColorRgb(Triple(5, 7, 6), boosted, 0.04f),
+                mixColorRgb(Triple(7, 10, 8), boosted, 0.12f),
+                mixColorRgb(Triple(11, 15, 12), boosted, 0.28f),
+                mixColorRgb(Triple(10, 13, 11), boosted, 0.17f)
+            )
+        } else {
+            intArrayOf(
+                mixColorRgb(Triple(249, 251, 253), boosted, 0.06f),
+                mixColorRgb(Triple(245, 248, 251), boosted, 0.12f),
+                mixColorRgb(Triple(240, 245, 249), boosted, 0.22f),
+                mixColorRgb(Triple(232, 238, 244), boosted, 0.16f)
+            )
+        }
+        return GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, colors)
+    }
+
+    private fun loadMusicMetadataAndArt(uri: Uri?) {
+        if (uri == null) {
+            loadedArtUri = null
+            musicAmbientRgb = fallbackAmbientRgbForSeed(mediaTitle)
+            musicArtistName = ""
+            binding.ivMusicAlbumArt.setImageDrawable(null)
+            binding.ivMusicAlbumPlaceholder.visibility = View.VISIBLE
+            return
+        }
+        if (loadedArtUri == uri) return
+        loadedArtUri = uri
+        val fallbackRgb = fallbackAmbientRgbForSeed(mediaTitle)
+        musicAmbientRgb = fallbackRgb
+        binding.ivMusicAlbumArt.setImageDrawable(null)
+        binding.ivMusicAlbumPlaceholder.visibility = View.VISIBLE
+
+        albumArtExecutor.execute {
+            var decodedBitmap: Bitmap? = null
+            var extractedArtist: String? = null
+            var extractedAlbum: String? = null
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(this@PlayerActivity, uri)
+                extractedArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                        ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+                extractedAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+                    ?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
+
+                val artBytes = retriever.embeddedPicture
+                if (artBytes != null && artBytes.isNotEmpty()) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size, bounds)
+                    var sampleSize = 1
+                    val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                    while (maxDim / sampleSize > 900) {
+                        sampleSize *= 2
+                    }
+                    val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                    decodedBitmap = BitmapFactory.decodeByteArray(artBytes, 0, artBytes.size, opts)
+                }
+            } catch (_: Exception) {
+                // Gracefully keep clean fallback artwork and metadata
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                }
+            }
+
+            val sampledRgb = decodedBitmap?.let { extractDominantRgb(it) } ?: fallbackRgb
+            val finalArtist = extractedArtist ?: extractedAlbum ?: ""
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed || loadedArtUri != uri) return@runOnUiThread
+                musicAmbientRgb = sampledRgb
+                musicArtistName = finalArtist
+                if (decodedBitmap != null) {
+                    binding.ivMusicAlbumArt.setImageBitmap(decodedBitmap)
+                    binding.ivMusicAlbumPlaceholder.visibility = View.GONE
+                } else {
+                    binding.ivMusicAlbumArt.setImageDrawable(null)
+                    binding.ivMusicAlbumPlaceholder.visibility = View.VISIBLE
+                }
+                if (currentIsAudio) {
+                    applyMusicStageVisuals()
+                }
+            }
+        }
+    }
+
+    private fun applyMusicStageVisuals() {
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val density = resources.displayMetrics.density
+
+        binding.musicPlayerStage.background = buildAmbientMusicBackground(isNight)
+
+        // Size square album art proportionally to screen width (Samsung Music hero cover proportion)
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val targetArtPx = minOf(
+            (screenW - (52f * density).toInt()).coerceAtLeast((210f * density).toInt()),
+            (screenH * 0.40f).toInt().coerceAtLeast((210f * density).toInt()),
+            (340f * density).toInt()
+        )
+        val artLp = binding.musicAlbumArtContainer.layoutParams
+        if (artLp.width != targetArtPx || artLp.height != targetArtPx) {
+            artLp.width = targetArtPx
+            artLp.height = targetArtPx
+            binding.musicAlbumArtContainer.layoutParams = artLp
+        }
+        val cornerRadiusPx = 24f * density
+        binding.musicAlbumArtContainer.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, cornerRadiusPx)
+            }
+        }
+        binding.musicAlbumArtContainer.clipToOutline = true
+        binding.musicAlbumArtContainer.setBackgroundColor(
+            if (isNight) Color.parseColor("#162218") else Color.parseColor("#DDE6E2")
+        )
+
+        val primaryInk = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val secondaryInk = if (isNight) Color.parseColor("#B8FFFFFF") else Color.parseColor("#475569")
+        val seekTrackBg = if (isNight) Color.parseColor("#40FFFFFF") else Color.parseColor("#2E0F172A")
+        val inkTint = ColorStateList.valueOf(primaryInk)
+
+        binding.btnMusicTheme.setImageResource(if (isNight) R.drawable.ic_sun else R.drawable.ic_moon)
+        ImageViewCompat.setImageTintList(binding.btnMusicMinimize, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicTheme, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicVolume, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicEq, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicMore, inkTint)
+        ImageViewCompat.setImageTintList(binding.ivMusicAlbumPlaceholder, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicQueue, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicAdd, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicPrev, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicPlayPause, inkTint)
+        ImageViewCompat.setImageTintList(binding.btnMusicNext, inkTint)
+
+        val isPlayingNow = player?.isPlaying == true
+        binding.btnMusicPlayPause.setImageResource(
+            if (isPlayingNow) R.drawable.ic_pause else R.drawable.ic_play
+        )
+
+        val cleanTitle = cleanMusicDisplayTitle(mediaTitle)
+        if (binding.tvMusicTitle.text?.toString() != cleanTitle) {
+            binding.tvMusicTitle.text = cleanTitle
+        }
+        binding.tvMusicTitle.isSelected = true
+        binding.tvMusicTitle.setTextColor(primaryInk)
+
+        val artistLabel = musicArtistName.ifBlank {
+            if (isPlayingNow) "Dolby Atmos · SoundAlive" else "Paused · SoundAlive"
+        }
+        binding.tvMusicArtist.text = artistLabel
+        binding.tvMusicArtist.setTextColor(secondaryInk)
+
+        binding.tvMusicPosition.setTextColor(secondaryInk)
+        binding.tvMusicDuration.setTextColor(secondaryInk)
+        binding.tvMusicRepeatOneBadge.setTextColor(primaryInk)
+
+        // Update seekbar thumb & progress tint dynamically for Light & Dark themes
+        binding.musicSeekBar.thumbTintList = inkTint
+        binding.musicSeekBar.progressTintList = inkTint
+        binding.musicSeekBar.progressBackgroundTintList = ColorStateList.valueOf(seekTrackBg)
+
+        updateMusicFavoriteUi(primaryInk)
+    }
+
+    private fun updateMusicFavoriteUi(defaultInk: Int? = null) {
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val fallbackInk = defaultInk ?: if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val uriKey = mediaUri?.toString()
+        val isFav = uriKey != null && AppPreferences.isFavorite(this, uriKey)
+        if (isFav) {
+            binding.btnMusicFavorite.setImageResource(R.drawable.ic_heart_filled)
+            ImageViewCompat.setImageTintList(
+                binding.btnMusicFavorite,
+                ColorStateList.valueOf(Color.parseColor("#F43F5E"))
+            )
+        } else {
+            binding.btnMusicFavorite.setImageResource(R.drawable.ic_heart)
+            ImageViewCompat.setImageTintList(
+                binding.btnMusicFavorite,
+                ColorStateList.valueOf(fallbackInk)
+            )
+        }
+    }
+
     private fun updatePlaybackThemeAndAudioStage() {
         val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
@@ -368,58 +671,46 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerRoot.setBackgroundColor(if (currentIsAudio) surfaceBg else cinemaBlack)
         binding.playerView.setShutterBackgroundColor(if (currentIsAudio) surfaceBg else cinemaBlack)
 
-        binding.audioNowPlayingContainer.visibility = if (currentIsAudio) View.VISIBLE else View.GONE
-        binding.audioNowPlayingContainer.setBackgroundColor(surfaceBg)
-        binding.audioNowPlayingCard.setBackgroundResource(R.drawable.bg_glass_sheet)
-        binding.tvAudioNowPlayingTitle.setTextColor(ContextCompat.getColor(this, R.color.mx_text_primary))
-        binding.tvAudioNowPlayingMeta.setTextColor(ContextCompat.getColor(this, R.color.mx_text_muted))
-
-        val isVideo = !currentIsAudio
-        val density = resources.displayMetrics.density
-        val cardBgRes = if (isVideo) {
-            R.drawable.bg_player_video_transparent
-        } else {
-            R.drawable.bg_player_floating_card
-        }
-        val trayBgRes = if (isVideo) {
-            R.drawable.bg_player_video_transparent
-        } else {
-            R.drawable.bg_glass_sheet
-        }
-        val btnBgRes = if (isVideo) {
-            R.drawable.bg_player_video_btn
-        } else {
-            R.drawable.bg_icon_btn
-        }
-        val hudBgRes = if (isVideo) {
-            R.drawable.bg_player_video_transparent
-        } else {
-            R.drawable.bg_hud_pill
+        if (currentIsAudio) {
+            binding.musicPlayerStage.visibility = View.VISIBLE
+            binding.topControls.visibility = View.GONE
+            binding.bottomControls.visibility = View.GONE
+            binding.expandableControlsTray.visibility = View.GONE
+            setImmersiveSystemBars(hidden = false)
+            loadMusicMetadataAndArt(mediaUri)
+            applyMusicStageVisuals()
+            updateQueueAndModeButtonsUi()
+            return
         }
 
-        // Video always uses sheer transparent cinema glass (never solid white!); Audio adapts to Porcelain/Obsidian
+        // Video Playback Mode: hide Samsung Music stage & preserve transparent floating cinema glass!
+        binding.musicPlayerStage.visibility = View.GONE
+        if (!isInPipMode && !isLocked) {
+            val vis = if (controlsVisible) View.VISIBLE else View.GONE
+            binding.topControls.visibility = vis
+            binding.bottomControls.visibility = vis
+        }
+
+        val cardBgRes = R.drawable.bg_player_video_transparent
+        val trayBgRes = R.drawable.bg_player_video_transparent
+        val btnBgRes = R.drawable.bg_player_video_btn
+        val hudBgRes = R.drawable.bg_player_video_transparent
+
+        // Video always uses sheer transparent cinema glass (never solid white!)
         binding.topControlsCard.setBackgroundResource(cardBgRes)
-        binding.topControlsCard.elevation = if (isVideo) 0f else 8f * density
+        binding.topControlsCard.elevation = 0f
         binding.bottomControlsCard.setBackgroundResource(cardBgRes)
-        binding.bottomControlsCard.elevation = if (isVideo) 0f else 10f * density
+        binding.bottomControlsCard.elevation = 0f
         binding.expandableControlsTray.setBackgroundResource(trayBgRes)
 
-        val primaryText = if (isVideo) {
-            ContextCompat.getColor(this, R.color.mx_white_fixed)
-        } else {
-            ContextCompat.getColor(this, R.color.mx_text_primary)
-        }
-        val mutedText = if (isVideo) {
-            Color.parseColor("#CBD5E1")
-        } else {
-            ContextCompat.getColor(this, R.color.mx_text_muted)
-        }
+        val primaryText = ContextCompat.getColor(this, R.color.mx_white_fixed)
+        val mutedText = Color.parseColor("#CBD5E1")
         binding.tvVideoTitle.setTextColor(primaryText)
         binding.tvVideoMeta.setTextColor(mutedText)
         binding.tvPosition.setTextColor(primaryText)
         binding.tvDuration.setTextColor(mutedText)
 
-        // Refresh icon buttons and pills for live theme changes & sheer video transparency
+        // Refresh icon buttons and pills for sheer video transparency
         binding.btnBack.setBackgroundResource(btnBgRes)
         ImageViewCompat.setImageTintList(binding.btnBack, ColorStateList.valueOf(primaryText))
         binding.btnPlayerTheme.setBackgroundResource(btnBgRes)
@@ -455,14 +746,11 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnColorGrade.setBackgroundResource(btnBgRes)
         binding.btnBookmark.setBackgroundResource(btnBgRes)
 
-        // Dynamic Emerald Play/Pause for Music, Amber for Video (matches Web Preview)
-        binding.btnPlayPause.setBackgroundResource(
-            if (currentIsAudio) R.drawable.bg_play_circle_emerald else R.drawable.bg_play_circle
-        )
+        binding.btnPlayPause.setBackgroundResource(R.drawable.bg_play_circle)
 
         binding.btnAudioTrack.setBackgroundResource(btnBgRes)
         binding.btnAudioTrack.setTextColor(primaryText)
-        binding.btnAspect.visibility = if (currentIsAudio) View.GONE else View.VISIBLE
+        binding.btnAspect.visibility = View.VISIBLE
         binding.btnAspect.setBackgroundResource(btnBgRes)
         binding.btnAspect.setTextColor(primaryText)
         binding.btnAspect.iconTint = ColorStateList.valueOf(primaryText)
@@ -473,19 +761,8 @@ class PlayerActivity : AppCompatActivity() {
         binding.llBrightnessHud.setBackgroundResource(hudBgRes)
         binding.llVolumeHud.setBackgroundResource(hudBgRes)
 
-        binding.tvVideoMeta.text = "$decoderMode · ${currentSpeed}x · ${
-            if (currentIsAudio) "Dolby Atmos Audio" else "Cinema Engine"
-        }"
+        binding.tvVideoMeta.text = "$decoderMode · ${currentSpeed}x · Cinema Engine"
 
-        if (currentIsAudio) {
-            binding.tvAudioNowPlayingTitle.text = mediaTitle
-            val isPlayingNow = player?.isPlaying == true
-            binding.tvAudioNowPlayingMeta.text = if (isPlayingNow) {
-                "Playing · Dolby Atmos & SoundAlive"
-            } else {
-                "Paused · SoundAlive Studio Engine"
-            }
-        }
         updateQueueAndModeButtonsUi()
         updateSubtitleButtonUi()
         updateMoreControlsUi()
@@ -851,6 +1128,12 @@ class PlayerActivity : AppCompatActivity() {
                 safe.right + padH,
                 safe.bottom + padBottomBase
             )
+            binding.musicPlayerStage.setPadding(
+                safe.left + (20 * density).toInt(),
+                safe.top + (10 * density).toInt(),
+                safe.right + (20 * density).toInt(),
+                safe.bottom + (22 * density).toInt()
+            )
             (binding.btnUnlock.layoutParams as? ViewGroup.MarginLayoutParams)?.let { lp ->
                 lp.topMargin = safe.top + unlockMarginBase
                 lp.marginStart = safe.left + unlockMarginBase
@@ -1135,6 +1418,183 @@ class PlayerActivity : AppCompatActivity() {
                 player?.seekTo(seekBar?.progress?.toLong() ?: 0L)
             }
         })
+
+        // Samsung Music Now Playing Stage Controls
+        binding.btnMusicMinimize.setOnClickListener { exitToLibrary() }
+
+        binding.btnMusicTheme.setOnClickListener {
+            val isLightNow = AppPreferences.getThemeMode(this) == "light"
+            val nextMode = if (isLightNow) "dark" else "light"
+            AppPreferences.setThemeMode(this, nextMode)
+            showHud(if (nextMode == "light") "Studio Daylight Theme" else "Obsidian Dark Theme")
+        }
+
+        binding.btnMusicVolume.setOnClickListener { showMusicVolumeDialog() }
+        binding.btnMusicEq.setOnClickListener { showEqualizerDialog() }
+        binding.btnMusicMore.setOnClickListener { showMusicMoreDialog() }
+        binding.btnMusicQueue.setOnClickListener { showMusicQueueDialog() }
+
+        binding.btnMusicFavorite.setOnClickListener {
+            val uriStr = mediaUri?.toString() ?: return@setOnClickListener
+            val nowFav = AppPreferences.toggleFavorite(this, uriStr)
+            updateMusicFavoriteUi()
+            showHud(if (nowFav) "Saved to Favorites" else "Removed from Favorites")
+        }
+
+        binding.btnMusicAdd.setOnClickListener { showBookmarksDialog() }
+
+        binding.btnMusicShuffle.setOnClickListener {
+            binding.btnShuffle.performClick()
+        }
+
+        binding.btnMusicPrev.setOnClickListener { playPrevTrack() }
+
+        binding.btnMusicPlayPause.setOnClickListener {
+            val ctrl = player ?: return@setOnClickListener
+            if (ctrl.isPlaying) ctrl.pause() else ctrl.play()
+        }
+
+        binding.btnMusicNext.setOnClickListener { playNextTrack() }
+
+        binding.btnMusicRepeat.setOnClickListener {
+            binding.btnRepeatTrack.performClick()
+        }
+
+        binding.musicSeekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    binding.tvMusicPosition.text = formatCompactMusicMs(progress.toLong())
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                isSeekingByUser = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                isSeekingByUser = false
+                player?.seekTo(seekBar?.progress?.toLong() ?: 0L)
+            }
+        })
+    }
+
+    private fun showMusicVolumeDialog() {
+        val density = resources.displayMetrics.density
+        val pad = (22 * density).toInt()
+        val maxSysVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curSysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val initialPct = if (currentBoostPercent > 100 && curSysVol >= maxSysVol) {
+            currentBoostPercent
+        } else {
+            ((curSysVol.toFloat() / maxSysVol.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+        }
+
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, (14 * density).toInt(), pad, (8 * density).toInt())
+        }
+        val readout = TextView(this).apply {
+            text = if (initialPct > 100) "Volume Boost: $initialPct%" else "Volume: $initialPct%"
+            textSize = 15f
+            setPadding(0, 0, 0, (12 * density).toInt())
+        }
+        val slider = SeekBar(this).apply {
+            max = 200
+            progress = initialPct
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, value: Int, fromUser: Boolean) {
+                    readout.text = if (value > 100) "Volume Boost: $value%" else "Volume: $value%"
+                    if (!fromUser) return
+                    if (value > 100) {
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, maxSysVol, 0)
+                        player?.volume = 1.0f
+                        currentBoostPercent = value
+                        sendBoostToService(currentBoostPercent)
+                    } else {
+                        if (currentBoostPercent != 100) {
+                            currentBoostPercent = 100
+                            sendBoostToService(100)
+                        }
+                        val targetStep = ((value / 100f) * maxSysVol).roundToInt().coerceIn(0, maxSysVol)
+                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                        player?.volume = if (value == 0) 0f else 1.0f
+                    }
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        container.addView(readout)
+        container.addView(slider)
+
+        AlertDialog.Builder(this)
+            .setTitle("Volume & 200% Boost")
+            .setView(container)
+            .setPositiveButton("Done", null)
+            .show()
+    }
+
+    private fun showMusicQueueDialog() {
+        if (playlistTitles.isEmpty()) {
+            Toast.makeText(this, "Single track in queue", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = playlistTitles.mapIndexed { idx, rawTitle ->
+            val prefix = if (idx == currentTrackIndex) "▶ " else "${idx + 1}. "
+            prefix + cleanMusicDisplayTitle(rawTitle)
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Up Next Queue (${playlistTitles.size})")
+            .setItems(labels) { _, which ->
+                val ctrl = player ?: return@setItems
+                if (which in 0 until ctrl.mediaItemCount) {
+                    ctrl.seekTo(which, 0L)
+                    ctrl.play()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun showMusicMoreDialog() {
+        val abLabel = when {
+            pointAMs != null && pointBMs != null -> "A-B Loop: Active (Tap to Clear)"
+            pointAMs != null -> "A-B Loop: Set Point B"
+            else -> "A-B Loop: Set Point A"
+        }
+        val options = arrayOf(
+            "Playback Speed (${currentSpeed}x)",
+            "SoundAlive & Dolby Atmos Studio",
+            "Scene Bookmarks",
+            abLabel,
+            "Audio Track / External File"
+        )
+        AlertDialog.Builder(this)
+            .setTitle(cleanMusicDisplayTitle(mediaTitle))
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val speeds = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+                        val speedLabels = speeds.map { "${it}x" }.toTypedArray()
+                        AlertDialog.Builder(this)
+                            .setTitle("Playback Speed")
+                            .setItems(speedLabels) { _, idx ->
+                                currentSpeed = speeds[idx]
+                                binding.btnSpeed.text = "${currentSpeed}x"
+                                player?.playbackParameters = PlaybackParameters(currentSpeed)
+                                showHud("Speed ${currentSpeed}x")
+                            }
+                            .show()
+                    }
+                    1 -> showEqualizerDialog()
+                    2 -> showBookmarksDialog()
+                    3 -> binding.btnAbLoop.performClick()
+                    4 -> showAudioTrackDialog()
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun showAudioTrackDialog() {
@@ -1652,6 +2112,7 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (currentIsAudio) return true
                 if (!isLocked) {
                     controlsVisible = !controlsVisible
                     if (!controlsVisible) {
@@ -1870,6 +2331,22 @@ class PlayerActivity : AppCompatActivity() {
             binding.btnBgPlay,
             ColorStateList.valueOf(if (videoBgPlayEnabled) emeraldColor else defaultColor)
         )
+
+        // Sync Samsung Music Now Playing transport indicators
+        val isNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val musicInk = if (isNight) Color.WHITE else Color.parseColor("#0F172A")
+        val musicInkTint = ColorStateList.valueOf(musicInk)
+        ImageViewCompat.setImageTintList(binding.btnMusicShuffle, musicInkTint)
+        binding.btnMusicShuffle.alpha = if (shuffleEnabled) 1.0f else 0.45f
+
+        ImageViewCompat.setImageTintList(binding.btnMusicRepeat, musicInkTint)
+        binding.btnMusicRepeat.alpha = if (repeatMode != "off") 1.0f else 0.45f
+        binding.tvMusicRepeatOneBadge.visibility = if (repeatMode == "one") View.VISIBLE else View.GONE
+
+        binding.btnMusicPrev.alpha = if (hasQueue) 1.0f else 0.55f
+        binding.btnMusicNext.alpha = if (hasQueue) 1.0f else 0.55f
+        updateMusicFavoriteUi(musicInk)
     }
 
     private fun updateMoreControlsUi() {
@@ -1969,7 +2446,11 @@ class PlayerActivity : AppCompatActivity() {
             binding.llBrightnessHud.visibility = View.GONE
             binding.llVolumeHud.visibility = View.GONE
         } else {
-            if (isLocked) {
+            if (currentIsAudio) {
+                binding.musicPlayerStage.visibility = View.VISIBLE
+                binding.topControls.visibility = View.GONE
+                binding.bottomControls.visibility = View.GONE
+            } else if (isLocked) {
                 binding.btnUnlock.visibility = View.VISIBLE
             } else {
                 val vis = if (controlsVisible) View.VISIBLE else View.GONE
@@ -2035,6 +2516,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         handler.removeCallbacksAndMessages(null)
+        albumArtExecutor.shutdownNow()
         ctrl?.removeListener(playerListener)
         binding.playerView.player = null
         controllerFuture?.let { MediaController.releaseFuture(it) }
