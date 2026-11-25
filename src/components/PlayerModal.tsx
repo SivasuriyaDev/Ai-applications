@@ -12,6 +12,7 @@ import {
   Clock,
   Disc3,
   FastForward,
+  FlipHorizontal2,
   Headphones,
   Heart,
   ListMusic,
@@ -21,6 +22,7 @@ import {
   Minimize2,
   Moon,
   MoreHorizontal,
+  Palette,
   Pause,
   PictureInPicture2,
   Play,
@@ -30,7 +32,9 @@ import {
   Repeat,
   Repeat1,
   Rewind,
+  RotateCcw,
   RotateCw,
+  Search,
   Shuffle,
   SkipBack,
   SkipForward,
@@ -113,6 +117,16 @@ import {
   syncSoundAliveFromDspState,
   type DspEngineState,
 } from '../utils/dspEngine';
+import {
+  DEFAULT_VIDEO_PICTURE_SETTINGS,
+  VIDEO_COLOR_PRESETS,
+  applyColorProfilePreset,
+  buildVideoFilterCss,
+  buildVideoTransformCss,
+  computeTimelineMarkers,
+  filterSubtitleTranscript,
+  type VideoPictureSettings,
+} from '../utils/cinemaStudio';
 
 const STORAGE_SOUND_ALIVE_KEY = 'mx_studio_soundalive_v1';
 
@@ -154,7 +168,7 @@ interface RippleSpark {
   color: string;
 }
 
-type DrawerTab = 'none' | 'subtitles' | 'audio' | 'bookmarks' | 'queue';
+type DrawerTab = 'none' | 'subtitles' | 'audio' | 'bookmarks' | 'queue' | 'picture';
 type EqTenBand = [number, number, number, number, number, number, number, number, number, number];
 type SubtitleColor = 'white' | 'yellow' | 'cyan';
 
@@ -304,6 +318,11 @@ export function PlayerModal({
   const [videoZoom, setVideoZoom] = useState<number>(1.0);
   const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
   const [brightness, setBrightness] = useState(1.0);
+  const [pictureSettings, setPictureSettings] = useState<VideoPictureSettings>(
+    DEFAULT_VIDEO_PICTURE_SETTINGS
+  );
+  const [subtitleTranscriptQuery, setSubtitleTranscriptQuery] = useState('');
+  const [liveAnalyserNode, setLiveAnalyserNode] = useState<AnalyserNode | null>(null);
   const [volumePercent, setVolumePercent] = useState(100);
   const [isMuted, setIsMuted] = useState(false);
 
@@ -1094,6 +1113,7 @@ export function PlayerModal({
         analyser.smoothingTimeConstant = 0.78;
         analyserRef.current = analyser;
         analyserBinsRef.current = new Uint8Array(analyser.frequencyBinCount);
+        setLiveAnalyserNode(analyser);
         onAnalyserReady?.(analyser);
 
         gain.connect(compressor);
@@ -1932,6 +1952,7 @@ export function PlayerModal({
   // Cleanup URLs and AudioContext
   useEffect(() => {
     return () => {
+      setLiveAnalyserNode(null);
       onAnalyserReady?.(null);
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
@@ -2415,14 +2436,22 @@ export function PlayerModal({
           <div
             data-testid={!minimized ? 'player-media-transform' : undefined}
             className={`relative flex h-full w-full transform-gpu items-center justify-center ${
-              videoZoom !== 1 || rotationDeg !== 0 ? 'transition-transform duration-150' : ''
+              videoZoom !== 1 || rotationDeg !== 0 || pictureSettings.mirrored
+                ? 'transition-transform duration-150'
+                : ''
             }`}
             style={{
-              filter: brightness !== 1 ? `brightness(${brightness})` : undefined,
-              transform:
-                videoZoom !== 1 || rotationDeg !== 0
-                  ? `scale(${videoZoom})${rotationDeg !== 0 ? ` rotate(${rotationDeg}deg)` : ''}`
+              filter:
+                item.kind === 'video'
+                  ? buildVideoFilterCss(brightness, pictureSettings)
+                  : brightness !== 1
+                  ? `brightness(${brightness})`
                   : undefined,
+              transform: buildVideoTransformCss(
+                videoZoom,
+                rotationDeg,
+                item.kind === 'video' && pictureSettings.mirrored
+              ),
             }}
           >
             {item.kind === 'audio' ? (
@@ -2542,6 +2571,7 @@ export function PlayerModal({
               pointASec={pointASec}
               pointBSec={pointBSec}
               atmosActive={atmosDsp.active}
+              analyserNode={liveAnalyserNode}
               queueCount={queueItems.length}
               bookmarksCount={itemBookmarks.length}
               onExit={handleExitPlayer}
@@ -2887,6 +2917,13 @@ export function PlayerModal({
                     </span>
                   ) : null}
                   {decoderMode} · {playbackSpeed}x · {selectedAudioTrack?.label ?? item.codec}
+                  {pictureSettings.profile !== 'standard'
+                    ? ` · ${
+                        VIDEO_COLOR_PRESETS.find((p) => p.id === pictureSettings.profile)?.label ??
+                        pictureSettings.profile
+                      }`
+                    : ''}
+                  {pictureSettings.mirrored ? ' · Mirror' : ''}
                   {sleepRemainingSec !== null
                     ? ` · Sleep ${formatDuration(sleepRemainingSec)}`
                     : ''}
@@ -2965,7 +3002,7 @@ export function PlayerModal({
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className={`mx-drawer-surface mx-sheet-enter absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-12rem)] sm:w-96 ${
+            className={`mx-drawer-surface mx-sheet-enter absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-2xl border p-4 shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-15.5rem)] sm:w-96 ${
               isLight
                 ? 'border-slate-900/12 bg-white/96 text-slate-900'
                 : 'border-white/12 bg-[#121723]/96 text-white'
@@ -3157,6 +3194,73 @@ export function PlayerModal({
                     </div>
                   </div>
                 </div>
+
+                {/* Interactive Searchable Subtitle Transcript */}
+                {subtitleCues.length > 0 && (
+                  <div className="space-y-2 border-t border-white/10 pt-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-slate-200">
+                        Interactive Transcript
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                        Tap cue to jump
+                      </span>
+                    </div>
+                    <div className="relative">
+                      <Search
+                        className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400"
+                        aria-hidden="true"
+                      />
+                      <input
+                        type="search"
+                        data-testid="subtitle-transcript-search"
+                        value={subtitleTranscriptQuery}
+                        onChange={(e) => setSubtitleTranscriptQuery(e.target.value)}
+                        placeholder="Search dialogue in subtitles..."
+                        aria-label="Search subtitle transcript"
+                        className="h-9 w-full rounded-lg border border-slate-700 bg-[#0D0F14] pl-8 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                      />
+                    </div>
+                    <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+                      {(() => {
+                        const matched = filterSubtitleTranscript(
+                          subtitleCues,
+                          subtitleTranscriptQuery
+                        );
+                        if (matched.length === 0) {
+                          return (
+                            <p className="py-3 text-center text-[11px] text-slate-400">
+                              No subtitle cues match &ldquo;{subtitleTranscriptQuery}&rdquo;.
+                            </p>
+                          );
+                        }
+                        return matched.map((cue) => {
+                          const isCurrentCue = activeCue?.id === cue.id;
+                          return (
+                            <button
+                              key={cue.id}
+                              type="button"
+                              onClick={() => {
+                                seekTo(cue.startMs / 1000);
+                                showTempHud('Jump', formatDuration(cue.startMs / 1000));
+                              }}
+                              className={`flex w-full items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors cursor-pointer ${
+                                isCurrentCue
+                                  ? 'border-amber-400/55 bg-amber-500/15 text-white'
+                                  : 'border-white/5 bg-[#0D0F14] text-slate-300 hover:border-white/15 hover:text-white'
+                              }`}
+                            >
+                              <span className="mt-0.5 shrink-0 font-mono text-[10px] font-semibold text-amber-300 tabular-nums">
+                                {formatDuration(cue.startMs / 1000)}
+                              </span>
+                              <span className="leading-snug">{cue.text}</span>
+                            </button>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -4083,6 +4187,188 @@ export function PlayerModal({
                 )}
               </div>
             )}
+
+            {activeDrawer === 'picture' && item.kind === 'video' && (
+              <div data-testid="picture-studio-drawer" className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-white">
+                      Cinema Picture Studio
+                    </h2>
+                    <p className="font-mono text-[10px] text-amber-300/90">
+                      Real-time Color Grading · Mirror · Eye-Care
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPictureSettings(DEFAULT_VIDEO_PICTURE_SETTINGS);
+                        showTempHud('Picture', 'Reset to Standard');
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-md border border-white/10 bg-[#0D0F14] px-2 text-[11px] font-medium text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      Reset
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer('none')}
+                      aria-label="Close picture studio"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Color Profiles */}
+                <div className="space-y-2">
+                  <span className="block text-xs font-medium text-slate-300">Color Profile</span>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {VIDEO_COLOR_PRESETS.map((preset, idx) => {
+                      const active = pictureSettings.profile === preset.id;
+                      const isLastOdd =
+                        idx === VIDEO_COLOR_PRESETS.length - 1 && VIDEO_COLOR_PRESETS.length % 2 === 1;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-testid={`picture-preset-${preset.id}`}
+                          onClick={() => {
+                            setPictureSettings((prev) =>
+                              applyColorProfilePreset(preset.id, prev.mirrored)
+                            );
+                            showTempHud('Picture', preset.label);
+                          }}
+                          className={`rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                            isLastOdd ? 'col-span-2' : ''
+                          } ${
+                            active
+                              ? 'border-amber-400 bg-amber-400 text-slate-950'
+                              : 'border-white/10 bg-[#0D0F14] text-slate-200 hover:border-white/25'
+                          }`}
+                        >
+                          <div className="text-xs font-bold">{preset.label}</div>
+                          <div
+                            className={`mt-0.5 text-[10px] leading-tight ${
+                              active ? 'text-slate-900/80' : 'text-slate-400'
+                            }`}
+                          >
+                            {preset.shortDesc}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Manual Grading Sliders */}
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0D0F14] p-3">
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="picture-contrast" className="text-slate-300">
+                        Contrast
+                      </label>
+                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        {pictureSettings.contrast}%
+                      </span>
+                    </div>
+                    <input
+                      id="picture-contrast"
+                      type="range"
+                      min={60}
+                      max={160}
+                      value={pictureSettings.contrast}
+                      onChange={(e) =>
+                        setPictureSettings((prev) => ({
+                          ...prev,
+                          contrast: Number(e.target.value),
+                        }))
+                      }
+                      className="mt-1 w-full accent-amber-400"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="picture-saturate" className="text-slate-300">
+                        Color Saturation
+                      </label>
+                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        {pictureSettings.saturate}%
+                      </span>
+                    </div>
+                    <input
+                      id="picture-saturate"
+                      type="range"
+                      min={0}
+                      max={180}
+                      value={pictureSettings.saturate}
+                      onChange={(e) =>
+                        setPictureSettings((prev) => ({
+                          ...prev,
+                          saturate: Number(e.target.value),
+                        }))
+                      }
+                      className="mt-1 w-full accent-amber-400"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between text-xs">
+                      <label htmlFor="picture-warmth" className="text-slate-300">
+                        Warmth / Night Eye-Care
+                      </label>
+                      <span className="font-mono text-[11px] text-amber-300 tabular-nums">
+                        {pictureSettings.warmth}%
+                      </span>
+                    </div>
+                    <input
+                      id="picture-warmth"
+                      type="range"
+                      min={0}
+                      max={60}
+                      value={pictureSettings.warmth}
+                      onChange={(e) =>
+                        setPictureSettings((prev) => ({
+                          ...prev,
+                          warmth: Number(e.target.value),
+                        }))
+                      }
+                      className="mt-1 w-full accent-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Horizontal Mirror Flip */}
+                <button
+                  type="button"
+                  data-testid="picture-mirror-toggle"
+                  onClick={() => {
+                    setPictureSettings((prev) => {
+                      const nextMirrored = !prev.mirrored;
+                      showTempHud('Mirror Flip', nextMirrored ? 'ON' : 'OFF');
+                      return { ...prev, mirrored: nextMirrored };
+                    });
+                  }}
+                  aria-pressed={pictureSettings.mirrored}
+                  className={`flex min-h-[40px] w-full items-center justify-between rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                    pictureSettings.mirrored
+                      ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                      : 'border-slate-800 bg-[#0D0F14] text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <FlipHorizontal2 className="h-4 w-4" aria-hidden="true" />
+                    Horizontal Mirror Flip
+                  </span>
+                  <span className="font-mono text-[11px]">
+                    {pictureSettings.mirrored ? 'MIRRORED' : 'NORMAL'}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -4120,16 +4406,34 @@ export function PlayerModal({
                 >
                   {formatDuration(currentTimeSec)}
                 </span>
-                <input
-                  type="range"
-                  aria-label="Seek timeline"
-                  min={0}
-                  max={durationSec}
-                  step={0.1}
-                  value={currentTimeSec}
-                  onChange={(e) => seekTo(Number(e.target.value))}
-                  className="mx-player-range flex-1 cursor-pointer accent-amber-500"
-                />
+                <div className="relative flex flex-1 items-center">
+                  <input
+                    type="range"
+                    aria-label="Seek timeline"
+                    min={0}
+                    max={durationSec}
+                    step={0.1}
+                    value={currentTimeSec}
+                    onChange={(e) => seekTo(Number(e.target.value))}
+                    className="mx-player-range w-full cursor-pointer accent-amber-500"
+                  />
+                  {computeTimelineMarkers(itemBookmarks, durationSec).map((marker) => (
+                    <button
+                      key={marker.id}
+                      type="button"
+                      data-testid="timeline-bookmark-marker"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        seekTo(marker.timeSec);
+                        showTempHud('Scene', `${marker.label} · ${formatDuration(marker.timeSec)}`);
+                      }}
+                      title={`${marker.label} (${formatDuration(marker.timeSec)})`}
+                      aria-label={`Jump to bookmark ${marker.label} at ${formatDuration(marker.timeSec)}`}
+                      style={{ left: `${marker.percent}%` }}
+                      className="group/pin absolute top-1/2 z-10 h-3 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-2 ring-black/70 transition-transform hover:scale-150 cursor-pointer"
+                    />
+                  ))}
+                </div>
                 <span
                   className={`font-mono text-[11px] tabular-nums sm:text-xs ${
                     isLightChrome ? 'text-slate-500' : 'text-slate-200/80'
@@ -4816,6 +5120,50 @@ export function PlayerModal({
                     <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>Rotate</span>
                   </button>
+
+                  {item.kind === 'video' && (
+                    <>
+                      <button
+                        type="button"
+                        data-testid="player-picture-btn"
+                        onClick={() =>
+                          setActiveDrawer((prev) => (prev === 'picture' ? 'none' : 'picture'))
+                        }
+                        aria-label="Cinema Picture Studio color grading"
+                        aria-pressed={activeDrawer === 'picture'}
+                        className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                          activeDrawer === 'picture' || pictureSettings.profile !== 'standard'
+                            ? 'bg-amber-400 text-slate-950'
+                            : 'bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Picture</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="player-mirror-btn"
+                        onClick={() => {
+                          setPictureSettings((prev) => {
+                            const nextMirrored = !prev.mirrored;
+                            showTempHud('Mirror', nextMirrored ? 'ON' : 'OFF');
+                            return { ...prev, mirrored: nextMirrored };
+                          });
+                        }}
+                        aria-label="Mirror flip video horizontally"
+                        aria-pressed={pictureSettings.mirrored}
+                        className={`inline-flex min-h-[36px] items-center gap-1 rounded-xl px-2.5 text-xs font-semibold cursor-pointer ${
+                          pictureSettings.mirrored
+                            ? 'bg-cyan-400 text-slate-950'
+                            : 'bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        <FlipHorizontal2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Mirror</span>
+                      </button>
+                    </>
+                  )}
 
                   {item.kind === 'video' && onToggleVideoBgPlay && (
                     <button

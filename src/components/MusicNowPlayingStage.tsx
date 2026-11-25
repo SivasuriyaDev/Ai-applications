@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AudioWaveform,
   Bookmark,
   ChevronDown,
   Clock,
@@ -48,6 +49,7 @@ export interface MusicNowPlayingStageProps {
   pointASec: number | null;
   pointBSec: number | null;
   atmosActive: boolean;
+  analyserNode?: AnalyserNode | null;
   queueCount: number;
   bookmarksCount: number;
   onExit: () => void;
@@ -107,6 +109,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   pointASec,
   pointBSec,
   atmosActive,
+  analyserNode = null,
   queueCount,
   bookmarksCount,
   onExit,
@@ -129,8 +132,10 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   const [sampledRgb, setSampledRgb] = useState<RgbColor | null>(null);
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const [showVisualizer, setShowVisualizer] = useState(true);
   const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const visualizerCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Extract dominant ambient RGB tint from album artwork when available
   useEffect(() => {
@@ -219,6 +224,80 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
     document.addEventListener('pointerdown', handlePointerDown);
     return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [volumeOpen, moreMenuOpen]);
+
+  // Live Ambient Spectrum Visualizer (Web Audio AnalyserNode or smooth organic demo bars)
+  useEffect(() => {
+    if (!showVisualizer) return;
+    const canvas = visualizerCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let rafId = 0;
+    const bins = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
+    const barCount = 32;
+
+    const draw = (now: number) => {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+
+      let hasLiveAudio = false;
+      if (analyserNode && bins && isPlaying) {
+        analyserNode.getByteFrequencyData(bins);
+        for (let k = 0; k < Math.min(20, bins.length); k++) {
+          if (bins[k] > 3) {
+            hasLiveAudio = true;
+            break;
+          }
+        }
+      }
+
+      const gap = 4;
+      const barW = Math.max(3, (w - gap * (barCount - 1)) / barCount);
+      ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.42)' : 'rgba(255, 255, 255, 0.56)';
+
+      for (let i = 0; i < barCount; i++) {
+        let energy: number;
+        if (hasLiveAudio && bins) {
+          const idx = Math.min(bins.length - 1, Math.floor((i / barCount) * bins.length * 0.65));
+          energy = Math.max(0.12, bins[idx] / 255);
+        } else if (isPlaying) {
+          const phase = now * 0.0036 + i * 0.42;
+          const envelope = Math.sin((i / (barCount - 1)) * Math.PI);
+          energy =
+            0.14 +
+            (0.28 + 0.56 * Math.abs(Math.sin(phase) * Math.cos(phase * 0.47))) *
+              (0.45 + 0.55 * envelope);
+        } else {
+          energy = 0.14;
+        }
+
+        const barH = Math.max(4, Math.min(h - 2, h * energy));
+        const x = i * (barW + gap);
+        const y = (h - barH) / 2;
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(x, y, barW, barH, barW / 2);
+          ctx.fill();
+        } else {
+          ctx.fillRect(x, y, barW, barH);
+        }
+      }
+
+      if (isPlaying) {
+        rafId = requestAnimationFrame(draw);
+      }
+    };
+
+    if (isPlaying) {
+      rafId = requestAnimationFrame(draw);
+    } else {
+      draw(performance.now());
+    }
+
+    return () => cancelAnimationFrame(rafId);
+  }, [showVisualizer, isPlaying, isLight, analyserNode]);
 
   const palette = useMemo(
     () => computeAmbientMusicPalette(sampledRgb, isLight ? 'light' : 'dark'),
@@ -517,6 +596,23 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                   <button
                     type="button"
                     onClick={() => {
+                      setShowVisualizer((prev) => !prev);
+                      setMoreMenuOpen(false);
+                    }}
+                    className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer ${iconHover}`}
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <AudioWaveform className="h-4 w-4 opacity-75" aria-hidden="true" />
+                      Live Spectrum Bars
+                    </span>
+                    <span className={`font-mono text-[11px] ${secondaryInk}`}>
+                      {showVisualizer ? 'On' : 'Off'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
                       setMoreMenuOpen(false);
                       onToggleEqualizerDrawer();
                     }}
@@ -587,11 +683,36 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
             >
               {trackDisplay.subtitle}
             </p>
+            {(atmosActive || Math.abs(playbackSpeed - 1) > 0.01 || sleepRemainingSec !== null || (pointASec !== null && pointBSec !== null)) && (
+              <p className={`mt-1.5 truncate font-mono text-[11px] tabular-nums ${secondaryInk}`}>
+                {[
+                  atmosActive ? 'Dolby Atmos' : null,
+                  Math.abs(playbackSpeed - 1) > 0.01 ? `${playbackSpeed}x` : null,
+                  sleepRemainingSec !== null ? `Sleep ${formatCompactMusicTime(sleepRemainingSec)}` : null,
+                  pointASec !== null && pointBSec !== null ? 'A-B Loop' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            )}
           </div>
+
+          {showVisualizer && (
+            <div className="mt-4 flex w-full justify-center px-4">
+              <canvas
+                ref={visualizerCanvasRef}
+                data-testid="music-live-visualizer"
+                width={280}
+                height={28}
+                aria-hidden="true"
+                className="h-7 w-[min(78%,280px)] opacity-85"
+              />
+            </div>
+          )}
         </section>
 
         {/* 3. Open Ambient Breathing Space (Samsung Music signature negative space) */}
-        <div className="min-h-[24px] flex-1" aria-hidden="true" />
+        <div className="min-h-[16px] flex-1" aria-hidden="true" />
 
         {/* 4. Lower Controls Cluster: 3-Icon Utility Row -> Slim Seekbar -> 5-Button Transport */}
         <section className="w-full pb-1">

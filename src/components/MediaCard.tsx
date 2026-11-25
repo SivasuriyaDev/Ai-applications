@@ -5,6 +5,7 @@ import {
   Disc3,
   Eye,
   EyeOff,
+  Info,
   ListPlus,
   Lock,
   LockOpen,
@@ -29,6 +30,7 @@ interface MediaCardProps {
   onToggleFavorite?: (item: MediaItem) => void;
   onEnqueueNext?: (item: MediaItem) => void;
   onToggleHideAudio?: (item: MediaItem) => void;
+  onShowInfo?: (item: MediaItem) => void;
   onEdit: (item: MediaItem) => void;
   onDelete: (itemId: string) => void;
 }
@@ -45,6 +47,7 @@ export function MediaCard({
   onToggleFavorite,
   onEnqueueNext,
   onToggleHideAudio,
+  onShowInfo,
   onEdit,
   onDelete,
 }: MediaCardProps) {
@@ -209,6 +212,21 @@ export function MediaCard({
               aria-hidden="true"
             />
             {item.isFavorite ? 'Remove Favorite' : 'Add to Favorites'}
+          </button>
+        )}
+
+        {onShowInfo && (
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenuOpen(false);
+              onShowInfo(item);
+            }}
+            className="flex min-h-[38px] w-full items-center gap-2.5 rounded-xl px-3 text-left text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+          >
+            <Info className="h-3.5 w-3.5 text-cyan-300" aria-hidden="true" />
+            Media Info &amp; Specs
           </button>
         )}
 
@@ -413,22 +431,47 @@ export function MediaCard({
           </div>
         </div>
 
-        <div ref={menuContainerRef} className="relative shrink-0">
-          <button
-            type="button"
-            data-menu-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((prev) => !prev);
-            }}
-            aria-label={`More options for ${item.title}`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
-          >
-            <MoreVertical className="h-4 w-4" aria-hidden="true" />
-          </button>
-          {renderOverflowMenu()}
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              data-menu-trigger="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite(item);
+              }}
+              aria-label={item.isFavorite ? `Remove ${item.title} from favorites` : `Favorite ${item.title}`}
+              aria-pressed={Boolean(item.isFavorite)}
+              className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                item.isFavorite
+                  ? 'border-amber-400/40 bg-amber-500/12 text-amber-400'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-amber-400/40 hover:text-amber-300'
+              }`}
+            >
+              <Star
+                className={`h-4 w-4 ${item.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+
+          <div ref={menuContainerRef} className="relative shrink-0">
+            <button
+              type="button"
+              data-menu-trigger="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((prev) => !prev);
+              }}
+              aria-label={`More options for ${item.title}`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+            >
+              <MoreVertical className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {renderOverflowMenu()}
+          </div>
         </div>
       </article>
     );
@@ -544,22 +587,47 @@ export function MediaCard({
           </p>
         </div>
 
-        <div ref={menuContainerRef} className="relative shrink-0">
-          <button
-            type="button"
-            data-menu-trigger="true"
-            onClick={(e) => {
-              e.stopPropagation();
-              setMenuOpen((prev) => !prev);
-            }}
-            aria-label={`More options for ${item.title}`}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
-          >
-            <MoreVertical className="h-4 w-4" aria-hidden="true" />
-          </button>
-          {renderOverflowMenu()}
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              data-menu-trigger="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleFavorite(item);
+              }}
+              aria-label={item.isFavorite ? `Remove ${item.title} from favorites` : `Favorite ${item.title}`}
+              aria-pressed={Boolean(item.isFavorite)}
+              className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+                item.isFavorite
+                  ? 'border-amber-400/40 bg-amber-500/12 text-amber-400'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-amber-400/40 hover:text-amber-300'
+              }`}
+            >
+              <Star
+                className={`h-3.5 w-3.5 ${item.isFavorite ? 'fill-amber-400 text-amber-400' : ''}`}
+                aria-hidden="true"
+              />
+            </button>
+          )}
+
+          <div ref={menuContainerRef} className="relative shrink-0">
+            <button
+              type="button"
+              data-menu-trigger="true"
+              onClick={(e) => {
+                e.stopPropagation();
+                setMenuOpen((prev) => !prev);
+              }}
+              aria-label={`More options for ${item.title}`}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+            >
+              <MoreVertical className="h-4 w-4" aria-hidden="true" />
+            </button>
+            {renderOverflowMenu()}
+          </div>
         </div>
       </div>
     </article>

@@ -10,6 +10,7 @@ import {
   EyeOff,
   Folder,
   FolderSearch,
+  Info,
   ListMusic,
   Lock,
   MoreVertical,
@@ -80,11 +81,19 @@ import { formatDuration, formatFileSize } from './utils/subtitles';
 import { BottomDock } from './components/BottomDock';
 import { FileEditModal } from './components/FileEditModal';
 import { MediaCard } from './components/MediaCard';
+import { MediaInfoModal } from './components/MediaInfoModal';
 import { PlayerModal } from './components/PlayerModal';
+import { QuickCommandBar } from './components/QuickCommandBar';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
 import { AudioStudioModal } from './components/audio/AudioStudioModal';
 import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
+import {
+  computeLibraryOverviewStats,
+  formatRemainingTime,
+  matchesSmartLibraryFilter,
+  type SmartLibraryFilter,
+} from './utils/cinemaStudio';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -220,14 +229,15 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortField, setSortField] = useState<SortField>('date');
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
-  const [libraryFilter, setLibraryFilter] = useState<'all' | 'favorites' | string>('all');
+  const [libraryFilter, setLibraryFilter] = useState<SmartLibraryFilter>('all');
 
   // Batch multi-select mode
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  // File & Folder Edit modals + 3-dot folder menus
+  // File & Folder Edit modals + Media Info modal + 3-dot folder menus
   const [editingItem, setEditingItem] = useState<MediaItem | null>(null);
+  const [mediaInfoItemId, setMediaInfoItemId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState<string | null>(null);
   const [folderRenameInput, setFolderRenameInput] = useState('');
   const [confirmFolderDelete, setConfirmFolderDelete] = useState(false);
@@ -1152,27 +1162,39 @@ export default function App() {
     [playlists, libraryFilter]
   );
 
-  const matchesCollectionFilter = useMemo(() => {
-    const playlistSet = activePlaylist ? new Set(activePlaylist.itemIds) : null;
-    return (item: MediaItem) => {
-      if (libraryFilter === 'favorites') return Boolean(item.isFavorite);
-      if (playlistSet) return playlistSet.has(item.id);
-      return true;
-    };
-  }, [libraryFilter, activePlaylist]);
-
   const publicLibraryItems = useMemo(() => {
     return mediaList.filter((item) => !item.isPrivate);
   }, [mediaList]);
 
-  const filteredPublicItems = useMemo(() => {
-    return publicLibraryItems.filter(matchesCollectionFilter);
-  }, [publicLibraryItems, matchesCollectionFilter]);
-
-  const favoriteCount = useMemo(
-    () => publicLibraryItems.filter((item) => item.isFavorite).length,
+  const libraryOverviewStats = useMemo(
+    () => computeLibraryOverviewStats(publicLibraryItems),
     [publicLibraryItems]
   );
+
+  const filteredPublicItems = useMemo(() => {
+    return publicLibraryItems.filter((item) =>
+      matchesSmartLibraryFilter(item, libraryFilter, playlists)
+    );
+  }, [publicLibraryItems, libraryFilter, playlists]);
+
+  const mediaInfoItem = useMemo(
+    () => (mediaInfoItemId ? mediaList.find((m) => m.id === mediaInfoItemId) ?? null : null),
+    [mediaInfoItemId, mediaList]
+  );
+
+  const handleResetProgress = (itemId: string) => {
+    setMediaList((prev) =>
+      prev.map((m) => (m.id === itemId ? { ...m, resumeSec: 0 } : m))
+    );
+  };
+
+  const handleMarkWatched = (itemId: string) => {
+    setMediaList((prev) =>
+      prev.map((m) =>
+        m.id === itemId ? { ...m, resumeSec: Math.max(0, m.durationSec) } : m
+      )
+    );
+  };
 
   const continueWatchingItems = useMemo(
     () => getContinueWatchingItems(publicLibraryItems, 3),
@@ -1307,11 +1329,16 @@ export default function App() {
     setSelectedIds(new Set(currentSelectableItems.map((i) => i.id)));
   };
 
-  // Pure read-only top section title metadata (ZERO buttons/options at the top!)
   const topTitleInfo = useMemo(() => {
     const filterSuffix =
       libraryFilter === 'favorites'
         ? ' · Favorites'
+        : libraryFilter === 'videos'
+        ? ' · Videos'
+        : libraryFilter === 'in-progress'
+        ? ' · In Progress'
+        : libraryFilter === 'unwatched'
+        ? ' · Unwatched'
         : activePlaylist
         ? ` · ${activePlaylist.name}`
         : '';
@@ -1438,77 +1465,53 @@ export default function App() {
       )}
 
       <main className="relative mx-auto max-w-7xl px-3.5 pt-6 sm:px-6 sm:pt-8">
-        {/* Strict Read-Only Top Header (ZERO buttons, dropdowns, inputs, or menus) */}
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-2 px-1">
+        {/* Editorial Top Header */}
+        <header className="mb-5 flex flex-wrap items-end justify-between gap-2 px-0.5">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="h-2 w-2 rounded-full bg-amber-400 shadow-[0_0_10px_rgba(245,158,11,0.75)]"
-              />
-              <p className="font-mono text-[11px] font-bold uppercase tracking-[0.24em] text-amber-400">
-                MX Studio
-              </p>
-            </div>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
+            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
+              MX Studio
+            </p>
+            <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
               {topTitleInfo.title}
             </h1>
           </div>
-          <span className="font-mono text-xs font-medium text-slate-300 tabular-nums">
-            {topTitleInfo.count}
-            {connectedFolderName ? ` · ${connectedFolderName}` : ''}
-          </span>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-slate-300 tabular-nums">
+            <span>{topTitleInfo.count}</span>
+            {activeTab !== 'settings' && libraryOverviewStats.totalSizeBytes > 0 && (
+              <span className="hidden text-slate-400 sm:inline">
+                · {formatFileSize(libraryOverviewStats.totalSizeBytes)}
+              </span>
+            )}
+            {connectedFolderName && (
+              <span className="text-amber-300">· {connectedFolderName}</span>
+            )}
+          </div>
         </header>
 
-        {/* Inline Collection & Playlist Strip inside <main> */}
+        {/* Upgraded Quick Command Bar: Instant Search (/ & Ctrl+K), Sort, View, DSP Studio, Theme & Smart Filters */}
         {showCollectionStrip && (
-          <div className="no-scrollbar mb-5 flex items-center gap-1.5 overflow-x-auto pb-1">
-            <button
-              type="button"
-              onClick={() => setLibraryFilter('all')}
-              className={`shrink-0 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                libraryFilter === 'all'
-                  ? 'border-amber-400/60 bg-amber-500 text-slate-950'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
-              }`}
-            >
-              All ({publicLibraryItems.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setLibraryFilter('favorites')}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                libraryFilter === 'favorites'
-                  ? 'border-amber-400/60 bg-amber-500 text-slate-950'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
-              }`}
-            >
-              <Star
-                className={`h-3.5 w-3.5 ${
-                  libraryFilter === 'favorites'
-                    ? 'fill-slate-950 text-slate-950'
-                    : 'fill-amber-400/80 text-amber-400'
-                }`}
-                aria-hidden="true"
-              />
-              Favorites ({favoriteCount})
-            </button>
-            {playlists.map((pl) => (
-              <button
-                key={pl.id}
-                type="button"
-                onClick={() => setLibraryFilter(pl.id)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                  libraryFilter === pl.id
-                    ? 'border-cyan-400/60 bg-cyan-400 text-slate-950'
-                    : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
-                }`}
-              >
-                <ListMusic className="h-3.5 w-3.5" aria-hidden="true" />
-                {pl.name} ({pl.itemIds.length})
-              </button>
-            ))}
-          </div>
+          <QuickCommandBar
+            searchQuery={searchQuery}
+            searchPlaceholder={strings.searchPlaceholder}
+            sortField={sortField}
+            viewMode={viewMode}
+            theme={settings.theme}
+            libraryFilter={libraryFilter}
+            playlists={playlists}
+            stats={libraryOverviewStats}
+            showMediaTypeFilters={activeTab === 'folders'}
+            onSearchChange={setSearchQuery}
+            onSortChange={setSortField}
+            onViewModeChange={setViewMode}
+            onThemeChange={(theme) => updateSettings({ theme })}
+            onFilterChange={(nextFilter) => {
+              setLibraryFilter(nextFilter);
+              if (nextFilter !== 'all' && activeTab === 'folders') {
+                setSelectedFolder(null);
+              }
+            }}
+            onOpenAudioStudio={() => setShowAudioStudio(true)}
+          />
         )}
 
         {/* Tab 1: Auto-Detected Folders & Continue Watching Spotlight */}
@@ -1556,63 +1559,74 @@ export default function App() {
                           </h2>
                           <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
                             <p className="font-mono text-xs text-slate-300 tabular-nums">
-                              {formatDuration(spotlightLead.resumeSec)} /{' '}
-                              {formatDuration(spotlightLead.durationSec)} ·{' '}
+                              {formatRemainingTime(spotlightLead.resumeSec, spotlightLead.durationSec)} ·{' '}
                               {Math.max(
                                 1,
                                 Math.round(
                                   (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
                                 )
                               )}
-                              % watched
+                              % {spotlightLead.kind === 'audio' ? 'played' : 'watched'}
                             </p>
-                            <button
-                              type="button"
-                              onClick={() => handlePlayItem(spotlightLead)}
-                              aria-label={`Resume ${spotlightLead.title}`}
-                              title={`Resume ${spotlightLead.title}`}
-                              className="group/btn relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
-                            >
-                              {(() => {
-                                const pct = computeResumePercent(
-                                  spotlightLead.resumeSec,
-                                  spotlightLead.durationSec
-                                );
-                                const r = 21;
-                                const circ = 2 * Math.PI * r;
-                                const offset = circ - (pct / 100) * circ;
-                                return (
-                                  <svg
-                                    viewBox="0 0 48 48"
-                                    className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
-                                    aria-hidden="true"
-                                  >
-                                    <circle
-                                      cx="24"
-                                      cy="24"
-                                      r={r}
-                                      fill="none"
-                                      stroke="rgba(255,255,255,0.16)"
-                                      strokeWidth="2.5"
-                                    />
-                                    <circle
-                                      cx="24"
-                                      cy="24"
-                                      r={r}
-                                      fill="none"
-                                      stroke="#F59E0B"
-                                      strokeWidth="2.5"
-                                      strokeLinecap="round"
-                                      strokeDasharray={circ}
-                                      strokeDashoffset={offset}
-                                    />
-                                  </svg>
-                                );
-                              })()}
-                              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/30 transition-colors group-hover/btn:bg-amber-300">
-                                <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                              </span>
-                            </button>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                data-testid="spotlight-info-btn"
+                                onClick={() => setMediaInfoItemId(spotlightLead.id)}
+                                aria-label={`Media info for ${spotlightLead.title}`}
+                                title="Media Info & Technical Specs"
+                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/55 text-slate-200 backdrop-blur-md transition-colors hover:border-cyan-400/60 hover:text-cyan-300 cursor-pointer"
+                              >
+                                <Info className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handlePlayItem(spotlightLead)}
+                                aria-label={`Resume ${spotlightLead.title}`}
+                                title={`Resume ${spotlightLead.title}`}
+                                className="group/btn relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                              >
+                                {(() => {
+                                  const pct = computeResumePercent(
+                                    spotlightLead.resumeSec,
+                                    spotlightLead.durationSec
+                                  );
+                                  const r = 21;
+                                  const circ = 2 * Math.PI * r;
+                                  const offset = circ - (pct / 100) * circ;
+                                  return (
+                                    <svg
+                                      viewBox="0 0 48 48"
+                                      className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                                      aria-hidden="true"
+                                    >
+                                      <circle
+                                        cx="24"
+                                        cy="24"
+                                        r={r}
+                                        fill="none"
+                                        stroke="rgba(255,255,255,0.16)"
+                                        strokeWidth="2.5"
+                                      />
+                                      <circle
+                                        cx="24"
+                                        cy="24"
+                                        r={r}
+                                        fill="none"
+                                        stroke="#F59E0B"
+                                        strokeWidth="2.5"
+                                        strokeLinecap="round"
+                                        strokeDasharray={circ}
+                                        strokeDashoffset={offset}
+                                      />
+                                    </svg>
+                                  );
+                                })()}
+                                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/30 transition-colors group-hover/btn:bg-amber-300">
+                                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                                </span>
+                              </button>
+                            </div>
                           </div>
 
                           {spotlightLead.bookmarks && spotlightLead.bookmarks.length > 0 && (
@@ -1685,7 +1699,7 @@ export default function App() {
                                   {item.title}
                                 </div>
                                 <div className="mt-1 truncate font-mono text-[11px] text-slate-400 tabular-nums">
-                                  {formatDuration(item.resumeSec)} left · {pct}% · {item.codec}
+                                  {formatRemainingTime(item.resumeSec, item.durationSec)} · {pct}% · {item.codec}
                                 </div>
                               </div>
                               <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 transition-colors group-hover:bg-amber-500 group-hover:text-slate-950">
@@ -1901,6 +1915,7 @@ export default function App() {
                       onToggleVault={handleToggleVault}
                       onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                       onEnqueueNext={handleEnqueueNext}
+                      onShowInfo={(target) => setMediaInfoItemId(target.id)}
                       onEdit={setEditingItem}
                       onDelete={(id) => handleDeleteFiles([id])}
                     />
@@ -2204,6 +2219,7 @@ export default function App() {
                           onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
                           onEnqueueNext={handleEnqueueNext}
                           onToggleHideAudio={handleToggleHideAudio}
+                          onShowInfo={(target) => setMediaInfoItemId(target.id)}
                           onEdit={setEditingItem}
                           onDelete={(id) => handleDeleteFiles([id])}
                         />
@@ -2310,6 +2326,7 @@ export default function App() {
                       onPlay={(target) => handlePlayItem(target, undefined, vaultItems)}
                       onToggleVault={handleToggleVault}
                       onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                      onShowInfo={(target) => setMediaInfoItemId(target.id)}
                       onEdit={setEditingItem}
                       onDelete={(id) => handleDeleteFiles([id])}
                     />
@@ -2545,6 +2562,18 @@ export default function App() {
           }
           onTogglePlaylistItem={handleTogglePlaylistItem}
           onDelete={(id) => handleDeleteFiles([id])}
+        />
+      )}
+
+      {/* Media Info & Technical Specs Modal */}
+      {mediaInfoItem && (
+        <MediaInfoModal
+          item={mediaInfoItem}
+          onClose={() => setMediaInfoItemId(null)}
+          onPlay={(target, startSec) => handlePlayItem(target, startSec)}
+          onResetProgress={handleResetProgress}
+          onMarkWatched={handleMarkWatched}
+          onToggleFavorite={handleToggleFavoriteById}
         />
       )}
 
