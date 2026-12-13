@@ -1107,6 +1107,31 @@ export function shouldKeepPlayingInBackground(
   return videoBackgroundPlayEnabled;
 }
 
+export function reorderQueueItems(
+  queueIds: string[],
+  fromIndex: number,
+  toIndex: number
+): string[] {
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= queueIds.length ||
+    toIndex >= queueIds.length ||
+    fromIndex === toIndex
+  ) {
+    return queueIds;
+  }
+  const next = [...queueIds];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved);
+  return next;
+}
+
+export function clearUpcomingQueue(queueIds: string[], currentId?: string): string[] {
+  if (!currentId) return [];
+  return queueIds.includes(currentId) ? [currentId] : [];
+}
+
 export function resolveAdjacentQueueItemId(
   queueIds: string[],
   currentId: string,

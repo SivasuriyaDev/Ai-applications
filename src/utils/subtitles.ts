@@ -30,14 +30,81 @@ export function parseTimestampToMs(raw: string): number {
   return Math.round((hours * 3600 + minutes * 60 + seconds) * 1000);
 }
 
+function parseAssSubtitles(normalized: string): SubtitleCue[] {
+  const lines = normalized.split('\n');
+  const cues: SubtitleCue[] = [];
+  let nextId = 1;
+  let startIndex = 1;
+  let endIndex = 2;
+  let textIndex = 9;
+  let fieldCount = 10;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('Format:')) {
+      const fields = line
+        .slice('Format:'.length)
+        .split(',')
+        .map((f) => f.trim().toLowerCase());
+      const sIdx = fields.indexOf('start');
+      const eIdx = fields.indexOf('end');
+      const tIdx = fields.indexOf('text');
+      if (sIdx !== -1 && eIdx !== -1 && tIdx !== -1) {
+        startIndex = sIdx;
+        endIndex = eIdx;
+        textIndex = tIdx;
+        fieldCount = fields.length;
+      }
+      continue;
+    }
+
+    if (!line.startsWith('Dialogue:')) continue;
+    const payload = line.slice('Dialogue:'.length).trimStart();
+    const parts = payload.split(',');
+    if (parts.length <= Math.max(startIndex, endIndex, textIndex)) continue;
+
+    const startMs = parseTimestampToMs(parts[startIndex] ?? '');
+    const endMs = parseTimestampToMs(parts[endIndex] ?? '');
+    if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) continue;
+
+    const rawText =
+      textIndex === fieldCount - 1
+        ? parts.slice(textIndex).join(',')
+        : (parts[textIndex] ?? '');
+
+    const cleanText = rawText
+      .replace(/\{[^}]*\}/g, '')
+      .replace(/\\[Nn]/g, '\n')
+      .replace(/\\h/g, ' ')
+      .trim();
+
+    if (!cleanText) continue;
+
+    cues.push({
+      id: nextId++,
+      startMs,
+      endMs,
+      text: cleanText,
+    });
+  }
+
+  return cues.sort((a, b) => a.startMs - b.startMs);
+}
+
 /**
- * Parses .srt or .vtt text into normalized SubtitleCue entries sorted by start time.
+ * Parses .srt, .vtt, or .ass/.ssa text into normalized SubtitleCue entries sorted by start time.
  */
 export function parseSubtitles(content: string): SubtitleCue[] {
   const normalized = content
     .replace(/^\uFEFF/, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n');
+
+  if (normalized.includes('Dialogue:') && (normalized.includes('[Events]') || normalized.includes('[Script Info]'))) {
+    const assCues = parseAssSubtitles(normalized);
+    if (assCues.length > 0) return assCues;
+  }
 
   const blocks = normalized.split(/\n{2,}/);
   const cues: SubtitleCue[] = [];
@@ -97,12 +164,34 @@ export function findActiveCue(
   currentTimeMs: number,
   offsetMs = 0
 ): SubtitleCue | null {
+  if (cues.length === 0) return null;
   const effectiveTimeMs = currentTimeMs - offsetMs;
-  for (const cue of cues) {
-    if (effectiveTimeMs >= cue.startMs && effectiveTimeMs <= cue.endMs) {
-      return cue;
+
+  // Binary search for the rightmost cue with startMs <= effectiveTimeMs
+  let lo = 0;
+  let hi = cues.length - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].startMs <= effectiveTimeMs) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
+
+  if (candidate !== -1) {
+    // Check candidate and a small backward window for overlapping cues (earliest matching cue wins)
+    const windowStart = Math.max(0, candidate - 12);
+    for (let i = windowStart; i <= candidate; i++) {
+      const cue = cues[i];
+      if (effectiveTimeMs >= cue.startMs && effectiveTimeMs <= cue.endMs) {
+        return cue;
+      }
+    }
+  }
+
   return null;
 }
 

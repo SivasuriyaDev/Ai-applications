@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, FileCode2, GitBranch, Smartphone, Terminal } from 'lucide-react';
 
 const WORKFLOW_SNIPPET = `name: Build MX Clone Android APK
@@ -75,6 +75,15 @@ const ANDROID_FILES = [
 export function ApkBuildPanel() {
   const [selectedSnippet, setSelectedSnippet] = useState<'workflow' | 'gradle'>('workflow');
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const activeText = selectedSnippet === 'workflow' ? WORKFLOW_SNIPPET : GRADLE_SNIPPET;
 
@@ -82,7 +91,13 @@ export function ApkBuildPanel() {
     try {
       await navigator.clipboard.writeText(activeText);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
     } catch {
       setCopied(false);
     }

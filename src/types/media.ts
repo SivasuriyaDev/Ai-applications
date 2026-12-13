@@ -2,7 +2,7 @@ export type MediaKind = 'video' | 'audio';
 export type DecoderMode = 'HW' | 'HW+' | 'SW';
 export type AspectMode = 'fit' | 'fill' | 'crop' | '16:9' | '4:3' | '100%';
 export type LockMode = 'none' | 'standard' | 'kids';
-export type ActiveTab = 'folders' | 'music' | 'vault' | 'settings';
+export type ActiveTab = 'folders' | 'music' | 'livetv' | 'vault' | 'settings';
 export type SortField = 'title' | 'duration' | 'size' | 'date';
 export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
 export type BufferProfile = 'smooth' | 'fast';
@@ -121,6 +121,9 @@ export interface MediaItem {
   isNew?: boolean;
   isPrivate: boolean;
   isFavorite?: boolean;
+  isLiveStream?: boolean;
+  streamReferer?: string;
+  streamUserAgent?: string;
   bookmarks?: MediaBookmark[];
   audioTracks: string[];
   defaultSubtitles: SubtitleCue[];

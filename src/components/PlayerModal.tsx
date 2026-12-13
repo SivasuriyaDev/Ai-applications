@@ -47,7 +47,9 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import Hls from 'hls.js';
 import { MusicNowPlayingStage } from './MusicNowPlayingStage';
+import { UpNextQueuePanel } from './UpNextQueuePanel';
 import type { TranslationStrings } from '../i18n/translations';
 import type {
   AspectMode,
@@ -147,6 +149,7 @@ interface PlayerModalProps {
   onPrevTrack?: (currentSec: number) => void;
   onNextTrack?: (currentSec: number, isAutoAdvance: boolean) => void;
   onPlayItemFromQueue?: (item: MediaItem) => void;
+  onMoveQueueItem?: (fromIndex: number, toIndex: number) => void;
   onRemoveFromQueue?: (itemId: string) => void;
   onClearQueue?: () => void;
   onAddBookmark?: (itemId: string, timeSec: number, label: string) => void;
@@ -189,6 +192,7 @@ export function PlayerModal({
   onPrevTrack,
   onNextTrack,
   onPlayItemFromQueue,
+  onMoveQueueItem,
   onRemoveFromQueue,
   onClearQueue,
   onAddBookmark,
@@ -265,15 +269,29 @@ export function PlayerModal({
   const extAudioSourceConnectedRef = useRef(false);
 
   const isRealMediaElement = Boolean(item.sourceUrl);
+  const resolvePreferredInitialStage = (targetItem: MediaItem): VideoLoadStage => {
+    const baseStage = resolveInitialVideoLoadStage(targetItem.sourceUrl);
+    if (
+      targetItem.isLiveStream &&
+      targetItem.sourceUrl &&
+      /^https?:\/\//i.test(targetItem.sourceUrl.trim()) &&
+      (targetItem.streamReferer ||
+        targetItem.streamUserAgent ||
+        targetItem.sourceUrl.trim().toLowerCase().startsWith('http://'))
+    ) {
+      return 'proxy';
+    }
+    return baseStage;
+  };
   const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
   const [videoLoadStage, setVideoLoadStage] = useState<VideoLoadStage>(() =>
-    resolveInitialVideoLoadStage(item.sourceUrl)
+    resolvePreferredInitialStage(item)
   );
   const [videoRetryNonce, setVideoRetryNonce] = useState(0);
   const [videoPlaybackError, setVideoPlaybackError] = useState<VideoPlaybackDiagnostic | null>(null);
 
   useEffect(() => {
-    setVideoLoadStage(resolveInitialVideoLoadStage(item.sourceUrl));
+    setVideoLoadStage(resolvePreferredInitialStage(item));
     setVideoPlaybackError(null);
     // Reset per-song adaptive spectral gains cleanly on every track change
     const ctx = audioCtxRef.current;
@@ -282,15 +300,30 @@ export function PlayerModal({
     adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.08);
     adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
     adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
-  }, [item.id, item.sourceUrl]);
+  }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent]);
 
   const effectiveVideoSrc = useMemo(() => {
     if (!item.sourceUrl) return undefined;
     if (videoLoadStage === 'proxy' && /^https?:\/\//i.test(item.sourceUrl)) {
-      return `/api/proxy-stream?url=${encodeURIComponent(item.sourceUrl)}`;
+      const params = new URLSearchParams({ url: item.sourceUrl });
+      if (item.streamReferer) params.set('referer', item.streamReferer);
+      if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+      return `/api/proxy-stream?${params.toString()}`;
     }
     return item.sourceUrl;
-  }, [item.sourceUrl, videoLoadStage]);
+  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, videoLoadStage]);
+
+  const isHlsSource = useMemo(() => {
+    if (!effectiveVideoSrc) return false;
+    const rawLower = (item.sourceUrl || '').toLowerCase();
+    return (
+      item.codec === 'HLS LIVE' ||
+      rawLower.includes('.m3u8') ||
+      effectiveVideoSrc.toLowerCase().includes('.m3u8')
+    );
+  }, [effectiveVideoSrc, item.sourceUrl, item.codec]);
+
+  const useHlsJs = Boolean(isRealMediaElement && isHlsSource && Hls.isSupported());
 
   const effectiveCrossOrigin: 'anonymous' | undefined =
     videoLoadStage === 'direct-cors' || videoLoadStage === 'proxy' ? 'anonymous' : undefined;
@@ -507,7 +540,7 @@ export function PlayerModal({
     [soundAlive.eqGains, soundAlive.bassBoost, soundAlive.clarity, soundAlive.deepBass]
   );
 
-  const lastSyncedSoundAliveSigRef = useRef<string>('');
+  const lastSyncedSoundAliveSigRef = useRef<string>(JSON.stringify(soundAlive));
 
   useEffect(() => {
     try {
@@ -578,6 +611,7 @@ export function PlayerModal({
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchSessionRef = useRef<{ startDist: number; startZoom: number } | null>(null);
   const hudTimeoutRef = useRef<number | null>(null);
+  const noticeTimeoutRef = useRef<number | null>(null);
   const trackEndedRef = useRef<() => void>(() => {});
   const pointARef = useRef<number | null>(pointASec);
   const pointBRef = useRef<number | null>(pointBSec);
@@ -585,6 +619,11 @@ export function PlayerModal({
   const onPrevTrackRef = useRef(onPrevTrack);
   const onNextTrackRef = useRef(onNextTrack);
   const onCloseRef = useRef(onClose);
+  const onAnalyserReadyRef = useRef(onAnalyserReady);
+  const customAudioTracksRef = useRef(customAudioTracks);
+  const usingExternalAudioFileRef = useRef(usingExternalAudioFile);
+  const audioSyncOffsetMsRef = useRef(audioSyncOffsetMs);
+  const activeDrawerRef = useRef(activeDrawer);
 
   pointARef.current = pointASec;
   pointBRef.current = pointBSec;
@@ -592,6 +631,11 @@ export function PlayerModal({
   onPrevTrackRef.current = onPrevTrack;
   onNextTrackRef.current = onNextTrack;
   onCloseRef.current = onClose;
+  onAnalyserReadyRef.current = onAnalyserReady;
+  customAudioTracksRef.current = customAudioTracks;
+  usingExternalAudioFileRef.current = usingExternalAudioFile;
+  audioSyncOffsetMsRef.current = audioSyncOffsetMs;
+  activeDrawerRef.current = activeDrawer;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeSec;
   durationRef.current = durationSec;
@@ -613,7 +657,13 @@ export function PlayerModal({
 
   const showNotice = (msg: string) => {
     setNoticeBanner(msg);
-    window.setTimeout(() => setNoticeBanner(null), 2800);
+    if (noticeTimeoutRef.current) {
+      window.clearTimeout(noticeTimeoutRef.current);
+    }
+    noticeTimeoutRef.current = window.setTimeout(() => {
+      setNoticeBanner(null);
+      noticeTimeoutRef.current = null;
+    }, 2800);
   };
 
   // Initialize Dolby Atmos + Samsung Music SoundAlive Web Audio Mastering Pipeline
@@ -1389,7 +1439,7 @@ export function PlayerModal({
     if (extEl.src !== selectedAudioTrack.url) {
       extEl.src = selectedAudioTrack.url;
     }
-    const targetSec = Math.max(0, currentTimeSec + audioSyncOffsetMs / 1000);
+    const targetSec = Math.max(0, currentTimeRef.current + audioSyncOffsetMs / 1000);
     if (Math.abs(extEl.currentTime - targetSec) > 0.35) {
       extEl.currentTime = targetSec;
     }
@@ -1405,7 +1455,6 @@ export function PlayerModal({
     isPlaying,
     playbackSpeed,
     audioSyncOffsetMs,
-    currentTimeSec,
   ]);
 
   // Sleep Timer countdown
@@ -1425,12 +1474,18 @@ export function PlayerModal({
     return () => window.clearTimeout(timer);
   }, [sleepRemainingSec]);
 
-  // Real <video> initial resume seek, autoplay & continuous progress persistence
+  // Real <video> (plus optional hls.js for Live TV / .m3u8) initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
     const videoEl = videoRef.current;
     if (!isRealMediaElement || !videoEl) return;
 
+    let hls: Hls | null = null;
+
     const applyPendingResumeSeek = (): boolean => {
+      if (item.isLiveStream) {
+        pendingResumeSeekRef.current = null;
+        return false;
+      }
       const realDur =
         Number.isFinite(videoEl.duration) && videoEl.duration > 0
           ? videoEl.duration
@@ -1481,7 +1536,7 @@ export function PlayerModal({
     };
 
     const handleLoadedData = () => {
-      if (item.kind === 'video' && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
+      if (item.kind === 'video' && !item.isLiveStream && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
         setVideoPlaybackError(
           diagnoseVideoPlaybackError({
             filename: item.filename || item.title,
@@ -1527,7 +1582,7 @@ export function PlayerModal({
       demoTimeRef.current = t;
       currentTimeRef.current = t;
 
-      const jumpTo = evaluateAbRepeat(t, pointARef.current, pointBRef.current);
+      const jumpTo = !item.isLiveStream ? evaluateAbRepeat(t, pointARef.current, pointBRef.current) : null;
       if (jumpTo !== null) {
         videoEl.currentTime = jumpTo;
         lastSyncedVideoSecRef.current = jumpTo;
@@ -1544,17 +1599,27 @@ export function PlayerModal({
         setCurrentTimeSec(t);
       }
 
-      if (now - lastSavedProgressAtRef.current >= 2000) {
+      if (externalAudioRef.current && usingExternalAudioFileRef.current) {
+        const targetExt = Math.max(0, t + audioSyncOffsetMsRef.current / 1000);
+        if (Math.abs(externalAudioRef.current.currentTime - targetExt) > 0.45) {
+          externalAudioRef.current.currentTime = targetExt;
+        }
+      }
+
+      if (!item.isLiveStream && now - lastSavedProgressAtRef.current >= 2000) {
         lastSavedProgressAtRef.current = now;
         onProgressUpdateRef.current?.(item.id, t, durationRef.current);
       }
     };
 
     const handlePause = () => {
-      onProgressUpdateRef.current?.(item.id, videoEl.currentTime, durationRef.current);
+      if (!item.isLiveStream) {
+        onProgressUpdateRef.current?.(item.id, videoEl.currentTime, durationRef.current);
+      }
     };
 
     const handleEnded = () => {
+      if (item.isLiveStream) return;
       onProgressUpdateRef.current?.(item.id, durationRef.current, durationRef.current);
       trackEndedRef.current();
     };
@@ -1567,14 +1632,45 @@ export function PlayerModal({
     videoEl.addEventListener('pause', handlePause);
     videoEl.addEventListener('ended', handleEnded);
 
-    // Handle already-ready media element (e.g. cached blob URL)
-    if (videoEl.readyState >= 1) {
+    if (useHlsJs && effectiveVideoSrc) {
+      hls = new Hls({
+        enableWorker: true,
+        lowLatencyMode: Boolean(item.isLiveStream),
+        backBufferLength: item.isLiveStream ? 30 : 90,
+      });
+      hls.loadSource(effectiveVideoSrc);
+      hls.attachMedia(videoEl);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        setVideoPlaybackError(null);
+        startPlayback();
+      });
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (!data.fatal) return;
+        const nextStage = resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+        if (nextStage) {
+          setVideoLoadStage(nextStage);
+          return;
+        }
+        setVideoPlaybackError(
+          diagnoseVideoPlaybackError({
+            mediaErrorCode: data.type === Hls.ErrorTypes.NETWORK_ERROR ? 2 : 4,
+            filename: item.filename || item.title,
+            sourceUrl: item.sourceUrl,
+            videoWidth: videoEl.videoWidth,
+            hasLoadedData: videoEl.readyState >= 2,
+          })
+        );
+      });
+    } else if (videoEl.readyState >= 1) {
+      // Handle already-ready media element (e.g. cached blob URL)
       applyPendingResumeSeek();
       startPlayback();
     }
 
     return () => {
-      onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
+      if (!item.isLiveStream) {
+        onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
+      }
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
       videoEl.removeEventListener('loadeddata', handleLoadedData);
       videoEl.removeEventListener('canplay', handleCanPlay);
@@ -1582,8 +1678,12 @@ export function PlayerModal({
       videoEl.removeEventListener('timeupdate', handleTimeUpdate);
       videoEl.removeEventListener('pause', handlePause);
       videoEl.removeEventListener('ended', handleEnded);
+      if (hls) {
+        hls.destroy();
+        hls = null;
+      }
     };
-  }, [isRealMediaElement, item.id, item.kind, item.filename, item.title, item.sourceUrl, videoLoadStage, videoRetryNonce]);
+  }, [isRealMediaElement, useHlsJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, videoLoadStage, videoRetryNonce]);
 
   // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
   useEffect(() => {
@@ -1612,38 +1712,36 @@ export function PlayerModal({
     }
   }, [isRealMediaElement, backgroundPlayAllowed, isPlaying, item.id]);
 
-  // Background Play policy + MediaSession metadata & lockscreen/notification controls
-  useEffect(() => {
-    trackEndedRef.current = () => {
-      if (repeatMode === 'one') {
-        demoTimeRef.current = 0;
-        currentTimeRef.current = 0;
-        setCurrentTimeSec(0);
-        if (videoRef.current) {
-          videoRef.current.currentTime = 0;
-          videoRef.current.play().catch(() => {});
-        }
-        if (externalAudioRef.current && usingExternalAudioFile) {
-          externalAudioRef.current.currentTime = 0;
-          externalAudioRef.current.play().catch(() => {});
-        }
-        setIsPlaying(true);
-        return;
+  // Track-ended handler kept fresh via ref without scheduling passive effects per frame
+  trackEndedRef.current = () => {
+    if (repeatMode === 'one') {
+      demoTimeRef.current = 0;
+      currentTimeRef.current = 0;
+      setCurrentTimeSec(0);
+      if (videoRef.current) {
+        videoRef.current.currentTime = 0;
+        videoRef.current.play().catch(() => {});
       }
+      if (externalAudioRef.current && usingExternalAudioFile) {
+        externalAudioRef.current.currentTime = 0;
+        externalAudioRef.current.play().catch(() => {});
+      }
+      setIsPlaying(true);
+      return;
+    }
 
-      const hasMoreToPlay =
-        queueItems.length > 1 || (queueItems.length === 1 && repeatMode === 'all');
-      if (onNextTrack && hasMoreToPlay) {
-        onNextTrack(durationSec, true);
-      } else {
-        setIsPlaying(false);
-        demoTimeRef.current = durationSec;
-        currentTimeRef.current = durationSec;
-        setCurrentTimeSec(durationSec);
-        onProgressUpdateRef.current?.(item.id, durationSec, durationSec);
-      }
-    };
-  });
+    const hasMoreToPlay =
+      queueItems.length > 1 || (queueItems.length === 1 && repeatMode === 'all');
+    if (onNextTrack && hasMoreToPlay) {
+      onNextTrack(durationSec, true);
+    } else {
+      setIsPlaying(false);
+      demoTimeRef.current = durationSec;
+      currentTimeRef.current = durationSec;
+      setCurrentTimeSec(durationSec);
+      onProgressUpdateRef.current?.(item.id, durationSec, durationSec);
+    }
+  };
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -1732,14 +1830,19 @@ export function PlayerModal({
     };
   }, [item.id, item.title, item.folder, item.kind, item.thumbnailUrl, isRealMediaElement, settings.seekStepSec]);
 
-  // Sync MediaSession playbackState & lock screen scrubber position state
+  // Sync MediaSession playbackState & lock screen scrubber position state on state/rate/duration changes
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     try {
       const ms = navigator.mediaSession;
       ms.playbackState = isPlaying ? 'playing' : 'paused';
-      if (typeof ms.setPositionState === 'function' && Number.isFinite(durationSec) && durationSec > 0) {
-        const safePos = Math.max(0, Math.min(durationSec, currentTimeSec));
+      if (
+        !item.isLiveStream &&
+        typeof ms.setPositionState === 'function' &&
+        Number.isFinite(durationSec) &&
+        durationSec > 0
+      ) {
+        const safePos = Math.max(0, Math.min(durationSec, currentTimeRef.current));
         ms.setPositionState({
           duration: durationSec,
           playbackRate: playbackSpeed || 1,
@@ -1749,11 +1852,11 @@ export function PlayerModal({
     } catch {
       // Ignore partial MediaSession implementations
     }
-  }, [isPlaying, currentTimeSec, durationSec, playbackSpeed]);
+  }, [isPlaying, durationSec, playbackSpeed, item.isLiveStream]);
 
-  // Demo Canvas Motion Cinema Engine & Live Audio Spectrum Visualizer
+  // Demo Canvas Motion Cinema Engine & Timeline Ticker (skipped completely for real HTMLMediaElement playback)
   useEffect(() => {
-    if (isRealMediaElement && item.kind !== 'audio') return;
+    if (isRealMediaElement) return;
     let rafId = 0;
     let lastTs = performance.now();
 
@@ -1765,7 +1868,7 @@ export function PlayerModal({
       const dt = Math.min(0.1, (now - lastTs) / 1000);
       lastTs = now;
 
-      if (!isRealMediaElement && isPlaying) {
+      if (isPlaying) {
         let next = demoTimeRef.current + dt * playbackSpeed;
         const loopTarget = evaluateAbRepeat(next, pointASec, pointBSec);
         if (loopTarget !== null) {
@@ -1780,6 +1883,12 @@ export function PlayerModal({
           } else {
             demoTimeRef.current = next;
             currentTimeRef.current = next;
+            if (externalAudioRef.current && usingExternalAudioFileRef.current) {
+              const targetExt = Math.max(0, next + audioSyncOffsetMsRef.current / 1000);
+              if (Math.abs(externalAudioRef.current.currentTime - targetExt) > 0.45) {
+                externalAudioRef.current.currentTime = targetExt;
+              }
+            }
             if (now - lastUiSyncRef.current >= 250) {
               lastUiSyncRef.current = now;
               setCurrentTimeSec(next);
@@ -1910,12 +2019,12 @@ export function PlayerModal({
         }
       }
 
-      if (isPlaying && !minimized) {
+      if (isPlaying && (!minimized || !isRealMediaElement)) {
         rafId = requestAnimationFrame(renderFrame);
       }
     };
 
-    if (item.thumbnailUrl) {
+    if (item.thumbnailUrl && item.kind !== 'audio') {
       img.onload = () => {
         if (!disposed && (!isPlaying || minimized)) {
           renderFrame(performance.now());
@@ -1924,7 +2033,7 @@ export function PlayerModal({
       img.src = item.thumbnailUrl;
     }
 
-    if (isPlaying && !minimized) {
+    if (isPlaying && (!minimized || !isRealMediaElement)) {
       rafId = requestAnimationFrame(renderFrame);
     } else {
       renderFrame(performance.now());
@@ -1940,6 +2049,7 @@ export function PlayerModal({
     durationSec,
     pointASec,
     pointBSec,
+    item.id,
     item.thumbnailUrl,
     item.kind,
     item.sceneTheme,
@@ -1949,56 +2059,25 @@ export function PlayerModal({
     isLight,
   ]);
 
-  // Cleanup URLs and AudioContext
+  // Cleanup URLs, timers, and AudioContext strictly on unmount
   useEffect(() => {
     return () => {
       setLiveAnalyserNode(null);
-      onAnalyserReady?.(null);
+      onAnalyserReadyRef.current?.(null);
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
+      if (noticeTimeoutRef.current) window.clearTimeout(noticeTimeoutRef.current);
       if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
         audioCtxRef.current.close().catch(() => {});
       }
-      customAudioTracks.forEach((t) => {
+      customAudioTracksRef.current.forEach((t) => {
         if (t.url.startsWith('blob:')) URL.revokeObjectURL(t.url);
       });
     };
-  }, [customAudioTracks, onAnalyserReady]);
-
-  // Keyboard shortcuts
-  useEffect(() => {
-    if (minimized) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-      if (e.key === ' ') {
-        e.preventDefault();
-        togglePlay();
-      } else if (e.key === 'ArrowLeft') {
-        seekTo(currentTimeSec - settings.seekStepSec);
-        showTempHud('Rewind', `-${settings.seekStepSec}s`);
-      } else if (e.key === 'ArrowRight') {
-        seekTo(currentTimeSec + settings.seekStepSec);
-        showTempHud('Forward', `+${settings.seekStepSec}s`);
-      } else if (e.key.toLowerCase() === 'm') {
-        setIsMuted((prev) => !prev);
-      } else if (e.key.toLowerCase() === 'f') {
-        handleFullscreen();
-      } else if (e.key.toLowerCase() === 'l') {
-        setLockMode((prev) => (prev === 'none' ? 'standard' : 'none'));
-      } else if (e.key === 'Escape') {
-        if (activeDrawer !== 'none') {
-          setActiveDrawer('none');
-        } else {
-          handleExitPlayer();
-        }
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const handleExitPlayer = () => {
     onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
-    if (shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlaying) && onMinimizeChange) {
+    if (shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlayingRef.current) && onMinimizeChange) {
       onMinimizeChange(true);
       return;
     }
@@ -2006,6 +2085,7 @@ export function PlayerModal({
   };
 
   const seekTo = (targetSec: number) => {
+    if (item.isLiveStream) return;
     const clamped = Math.max(0, Math.min(durationRef.current, targetSec));
     demoTimeRef.current = clamped;
     currentTimeRef.current = clamped;
@@ -2017,8 +2097,64 @@ export function PlayerModal({
     if (externalAudioRef.current && usingExternalAudioFile) {
       externalAudioRef.current.currentTime = Math.max(0, clamped + audioSyncOffsetMs / 1000);
     }
+    if (
+      typeof navigator !== 'undefined' &&
+      'mediaSession' in navigator &&
+      typeof navigator.mediaSession.setPositionState === 'function' &&
+      Number.isFinite(durationRef.current) &&
+      durationRef.current > 0
+    ) {
+      try {
+        navigator.mediaSession.setPositionState({
+          duration: durationRef.current,
+          playbackRate: playbackSpeed || 1,
+          position: clamped,
+        });
+      } catch {
+        // Ignore partial MediaSession support
+      }
+    }
     onProgressUpdateRef.current?.(item.id, clamped, durationRef.current);
   };
+
+  const togglePlayRef = useRef<() => void>(() => {});
+  const seekToRef = useRef<(sec: number) => void>(seekTo);
+  const handleFullscreenRef = useRef<() => void>(() => {});
+  const handleExitPlayerRef = useRef<() => void>(handleExitPlayer);
+  seekToRef.current = seekTo;
+  handleExitPlayerRef.current = handleExitPlayer;
+
+  // Keyboard shortcuts (bound once per minimized/seekStep change; reads latest handlers/time via refs)
+  useEffect(() => {
+    if (minimized) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+      if (e.key === ' ') {
+        e.preventDefault();
+        togglePlayRef.current();
+      } else if (e.key === 'ArrowLeft') {
+        seekToRef.current(currentTimeRef.current - settings.seekStepSec);
+        showTempHud('Rewind', `-${settings.seekStepSec}s`);
+      } else if (e.key === 'ArrowRight') {
+        seekToRef.current(currentTimeRef.current + settings.seekStepSec);
+        showTempHud('Forward', `+${settings.seekStepSec}s`);
+      } else if (e.key.toLowerCase() === 'm') {
+        setIsMuted((prev) => !prev);
+      } else if (e.key.toLowerCase() === 'f') {
+        handleFullscreenRef.current();
+      } else if (e.key.toLowerCase() === 'l') {
+        setLockMode((prev) => (prev === 'none' ? 'standard' : 'none'));
+      } else if (e.key === 'Escape') {
+        if (activeDrawerRef.current !== 'none') {
+          setActiveDrawer('none');
+        } else {
+          handleExitPlayerRef.current();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [minimized, settings.seekStepSec]);
 
   const togglePlay = () => {
     ensureAudioGraph();
@@ -2313,6 +2449,9 @@ export function PlayerModal({
     }
   };
 
+  togglePlayRef.current = togglePlay;
+  handleFullscreenRef.current = handleFullscreen;
+
   const activeCue = useMemo(() => {
     if (!subtitlesEnabled || activeEmbeddedSubIdx !== null) return null;
     return findActiveCue(subtitleCues, currentTimeSec * 1000, subtitleOffsetMs);
@@ -2465,7 +2604,7 @@ export function PlayerModal({
                 {isRealMediaElement && (
                   <video
                     ref={videoRef}
-                    src={effectiveVideoSrc}
+                    src={useHlsJs ? undefined : effectiveVideoSrc}
                     playsInline
                     preload="auto"
                     crossOrigin={effectiveCrossOrigin}
@@ -2476,7 +2615,7 @@ export function PlayerModal({
             ) : isRealMediaElement ? (
               <video
                 ref={videoRef}
-                src={effectiveVideoSrc}
+                src={useHlsJs ? undefined : effectiveVideoSrc}
                 playsInline
                 preload="auto"
                 crossOrigin={effectiveCrossOrigin}
@@ -2997,8 +3136,54 @@ export function PlayerModal({
           </div>
         )}
 
+        {/* Dedicated Bottom-Up Up Next Queue Sheet for Music Mode */}
+        {lockMode === 'none' && item.kind === 'audio' && activeDrawer === 'queue' && (
+          <div
+            onClick={() => setActiveDrawer('none')}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 p-0 backdrop-blur-sm sm:p-4"
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Playing Queue"
+              onClick={(e) => e.stopPropagation()}
+              className={`mx-drawer-surface mx-sheet-enter flex max-h-[80dvh] w-full max-w-[540px] flex-col rounded-t-3xl border px-4 pb-5 pt-3 shadow-2xl backdrop-blur-2xl sm:rounded-3xl sm:p-5 ${
+                isLight
+                  ? 'border-slate-900/12 bg-white/97 text-slate-900'
+                  : 'border-white/12 bg-[#0F1420]/97 text-white'
+              }`}
+            >
+              <div
+                aria-hidden="true"
+                className={`mx-auto mb-3 h-1 w-10 shrink-0 rounded-full sm:hidden ${
+                  isLight ? 'bg-slate-900/15' : 'bg-white/20'
+                }`}
+              />
+              <UpNextQueuePanel
+                currentItem={item}
+                queueItems={queueItems}
+                isPlaying={isPlaying}
+                isLight={isLight}
+                shuffleEnabled={shuffleEnabled}
+                repeatMode={repeatMode}
+                onPlayItem={(queued) => onPlayItemFromQueue?.(queued)}
+                onTogglePlay={togglePlay}
+                onToggleShuffle={onToggleShuffle}
+                onCycleRepeat={onCycleRepeat}
+                onMoveItem={onMoveQueueItem}
+                onRemoveItem={onRemoveFromQueue}
+                onClearQueue={onClearQueue}
+                onClose={() => setActiveDrawer('none')}
+              />
+            </div>
+          </div>
+        )}
+
         {/* Responsive Subtitle or Multi-Language Audio & 10-Band EQ Drawer */}
-        {lockMode === 'none' && activeDrawer !== 'none' && (
+        {lockMode === 'none' &&
+          activeDrawer !== 'none' &&
+          !(item.kind === 'audio' && activeDrawer === 'queue') && (
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
@@ -4106,86 +4291,23 @@ export function PlayerModal({
               </div>
             )}
 
-            {activeDrawer === 'queue' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <h2 className="font-display text-sm font-semibold text-white">Up Next Queue</h2>
-                  <div className="flex items-center gap-2">
-                    {queueItems.length > 0 && onClearQueue && (
-                      <button
-                        type="button"
-                        onClick={onClearQueue}
-                        className="rounded-md bg-slate-800 px-2 py-1 text-[11px] font-medium text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => setActiveDrawer('none')}
-                      aria-label="Close queue panel"
-                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                {queueItems.length === 0 ? (
-                  <div className="rounded-xl border border-slate-800/80 bg-[#0D0F14] p-4 text-center text-xs text-slate-400">
-                    Playback queue is empty. Use &ldquo;Play Next&rdquo; on any video or track to queue it here.
-                  </div>
-                ) : (
-                  <ul className="space-y-2">
-                    {queueItems.map((queued) => {
-                      const isCurrent = queued.id === item.id;
-                      return (
-                        <li
-                          key={queued.id}
-                          className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
-                            isCurrent
-                              ? 'border-amber-400/55 bg-amber-500/12'
-                              : 'border-slate-800 bg-[#0D0F14]'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!isCurrent) {
-                                onPlayItemFromQueue?.(queued);
-                              }
-                            }}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 text-left cursor-pointer"
-                          >
-                            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-amber-400">
-                              <Play className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="truncate text-xs font-medium text-white">
-                                {queued.title}
-                              </div>
-                              <div className="truncate font-mono text-[10px] text-slate-400 tabular-nums">
-                                {isCurrent ? 'Playing now' : queued.folder} ·{' '}
-                                {formatDuration(queued.durationSec)}
-                              </div>
-                            </div>
-                          </button>
-                          {onRemoveFromQueue && (
-                            <button
-                              type="button"
-                              onClick={() => onRemoveFromQueue(queued.id)}
-                              aria-label={`Remove ${queued.title} from queue`}
-                              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-800 hover:text-rose-400 cursor-pointer"
-                            >
-                              <X className="h-3.5 w-3.5" aria-hidden="true" />
-                            </button>
-                          )}
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
-              </div>
+            {activeDrawer === 'queue' && item.kind !== 'audio' && (
+              <UpNextQueuePanel
+                currentItem={item}
+                queueItems={queueItems}
+                isPlaying={isPlaying}
+                isLight={isLight}
+                shuffleEnabled={shuffleEnabled}
+                repeatMode={repeatMode}
+                onPlayItem={(queued) => onPlayItemFromQueue?.(queued)}
+                onTogglePlay={togglePlay}
+                onToggleShuffle={onToggleShuffle}
+                onCycleRepeat={onCycleRepeat}
+                onMoveItem={onMoveQueueItem}
+                onRemoveItem={onRemoveFromQueue}
+                onClearQueue={onClearQueue}
+                onClose={() => setActiveDrawer('none')}
+              />
             )}
 
             {activeDrawer === 'picture' && item.kind === 'video' && (
@@ -4396,52 +4518,67 @@ export function PlayerModal({
                   : 'max-w-3xl rounded-3xl border-white/10 bg-[#0D121D]/90 px-3.5 py-3 shadow-[0_20px_54px_-12px_rgba(0,0,0,0.82)] backdrop-blur-2xl sm:px-5 sm:py-3.5'
               }`}
             >
-              {/* 1. Song / Video Timeline Scrubber */}
-              <div className="flex items-center gap-2 sm:gap-3">
-                <span
-                  data-testid="player-current-time"
-                  className={`font-mono text-[11px] font-medium tabular-nums sm:text-xs ${
-                    isLightChrome ? 'text-slate-700' : 'text-white'
-                  }`}
-                >
-                  {formatDuration(currentTimeSec)}
-                </span>
-                <div className="relative flex flex-1 items-center">
-                  <input
-                    type="range"
-                    aria-label="Seek timeline"
-                    min={0}
-                    max={durationSec}
-                    step={0.1}
-                    value={currentTimeSec}
-                    onChange={(e) => seekTo(Number(e.target.value))}
-                    className="mx-player-range w-full cursor-pointer accent-amber-500"
-                  />
-                  {computeTimelineMarkers(itemBookmarks, durationSec).map((marker) => (
-                    <button
-                      key={marker.id}
-                      type="button"
-                      data-testid="timeline-bookmark-marker"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        seekTo(marker.timeSec);
-                        showTempHud('Scene', `${marker.label} · ${formatDuration(marker.timeSec)}`);
-                      }}
-                      title={`${marker.label} (${formatDuration(marker.timeSec)})`}
-                      aria-label={`Jump to bookmark ${marker.label} at ${formatDuration(marker.timeSec)}`}
-                      style={{ left: `${marker.percent}%` }}
-                      className="group/pin absolute top-1/2 z-10 h-3 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-2 ring-black/70 transition-transform hover:scale-150 cursor-pointer"
-                    />
-                  ))}
+              {/* 1. Song / Video Timeline Scrubber (or Live Broadcast Status) */}
+              {item.isLiveStream ? (
+                <div className="flex items-center gap-3 py-1">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase tracking-wider text-rose-400">
+                    <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" aria-hidden="true" />
+                    LIVE
+                  </span>
+                  <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/15">
+                    <div className="h-full w-full rounded-full bg-gradient-to-r from-cyan-400 via-emerald-400 to-rose-400 opacity-85" />
+                  </div>
+                  <span className="font-mono text-[11px] font-medium tabular-nums text-cyan-300">
+                    {item.resolution || 'Live Broadcast'}
+                  </span>
                 </div>
-                <span
-                  className={`font-mono text-[11px] tabular-nums sm:text-xs ${
-                    isLightChrome ? 'text-slate-500' : 'text-slate-200/80'
-                  }`}
-                >
-                  {formatDuration(durationSec)}
-                </span>
-              </div>
+              ) : (
+                <div className="flex items-center gap-2 sm:gap-3">
+                  <span
+                    data-testid="player-current-time"
+                    className={`font-mono text-[11px] font-medium tabular-nums sm:text-xs ${
+                      isLightChrome ? 'text-slate-700' : 'text-white'
+                    }`}
+                  >
+                    {formatDuration(currentTimeSec)}
+                  </span>
+                  <div className="relative flex flex-1 items-center">
+                    <input
+                      type="range"
+                      aria-label="Seek timeline"
+                      min={0}
+                      max={durationSec}
+                      step={0.1}
+                      value={currentTimeSec}
+                      onChange={(e) => seekTo(Number(e.target.value))}
+                      className="mx-player-range w-full cursor-pointer accent-amber-500"
+                    />
+                    {computeTimelineMarkers(itemBookmarks, durationSec).map((marker) => (
+                      <button
+                        key={marker.id}
+                        type="button"
+                        data-testid="timeline-bookmark-marker"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          seekTo(marker.timeSec);
+                          showTempHud('Scene', `${marker.label} · ${formatDuration(marker.timeSec)}`);
+                        }}
+                        title={`${marker.label} (${formatDuration(marker.timeSec)})`}
+                        aria-label={`Jump to bookmark ${marker.label} at ${formatDuration(marker.timeSec)}`}
+                        style={{ left: `${marker.percent}%` }}
+                        className="group/pin absolute top-1/2 z-10 h-3 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-2 ring-black/70 transition-transform hover:scale-150 cursor-pointer"
+                      />
+                    ))}
+                  </div>
+                  <span
+                    className={`font-mono text-[11px] tabular-nums sm:text-xs ${
+                      isLightChrome ? 'text-slate-500' : 'text-slate-200/80'
+                    }`}
+                  >
+                    {formatDuration(durationSec)}
+                  </span>
+                </div>
+              )}
 
               {item.kind === 'video' ? (
                 /* 2. VIDEO: Single-Line Unified Outer Controls Below Timeline */

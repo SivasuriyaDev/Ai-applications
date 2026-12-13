@@ -727,8 +727,8 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               onClick={onToggleQueueDrawer}
               aria-label={`Open up next queue (${queueCount} tracks)`}
               aria-pressed={activeDrawer === 'queue'}
-              title="Up Next Queue"
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors cursor-pointer ${
+              title={`Up Next Queue (${queueCount})`}
+              className={`relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-full px-2 transition-colors cursor-pointer ${
                 activeDrawer === 'queue'
                   ? isLight
                     ? 'bg-slate-900/12 text-slate-950'
@@ -737,6 +737,15 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               }`}
             >
               <ListMusic className="h-[22px] w-[22px]" strokeWidth={1.85} aria-hidden="true" />
+              {queueCount > 1 && (
+                <span
+                  className={`font-mono text-[10px] font-bold tabular-nums ${
+                    isLight ? 'text-slate-700' : 'text-white/80'
+                  }`}
+                >
+                  {queueCount}
+                </span>
+              )}
             </button>
 
             <button

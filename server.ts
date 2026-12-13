@@ -19,6 +19,12 @@ import {
   type DownloadFormatMode,
   type ExtractedVideoStream,
 } from './src/utils/videoExtractor.ts';
+import {
+  DEFAULT_TAMIL_IPTV_SOURCE,
+  parseM3uPlaylist,
+  rewriteHlsManifestUrls,
+  type LiveTvChannel,
+} from './src/utils/liveTv.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -516,8 +522,8 @@ function runFfmpegToResponse(
     stderrTail = (stderrTail + chunk.toString()).slice(-800);
   });
 
-  req.on('close', () => {
-    if (!ff.killed) ff.kill('SIGTERM');
+  res.on('close', () => {
+    if (!res.writableFinished && !ff.killed) ff.kill('SIGTERM');
   });
 
   ff.stdout.on('data', (chunk: Buffer) => {
@@ -527,7 +533,15 @@ function runFfmpegToResponse(
       res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     }
     if (!res.writableEnded) {
-      res.write(chunk);
+      const canContinue = res.write(chunk);
+      if (!canContinue && !ff.stdout.destroyed) {
+        ff.stdout.pause();
+        res.once('drain', () => {
+          if (!ff.killed && !ff.stdout.destroyed && !res.writableEnded) {
+            ff.stdout.resume();
+          }
+        });
+      }
     }
   });
 
@@ -623,10 +637,15 @@ async function runYtDlpDownloadToResponse(
 
     const stream = fs.createReadStream(fullPath);
     stream.on('close', cleanup);
-    stream.on('error', cleanup);
-    req.on('close', () => {
-      stream.destroy();
+    stream.on('error', () => {
       cleanup();
+      if (!res.writableEnded) res.destroy();
+    });
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        stream.destroy();
+        cleanup();
+      }
     });
     stream.pipe(res);
   } catch (err) {
@@ -680,17 +699,29 @@ async function handleDownloadRequest(
     return;
   }
 
+  const controller = new AbortController();
+  const connectTimeout = setTimeout(() => controller.abort(), 25_000);
+  let nodeStream: Readable | null = null;
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      controller.abort();
+      nodeStream?.destroy();
+    }
+  });
+
   try {
     const upstream = await fetchWithRefererFallback(
       rawUrl,
       rawReferer,
       undefined,
-      undefined,
+      controller.signal,
       cookieHeader,
       authHeader
     );
+    clearTimeout(connectTimeout);
 
     if (!upstream.ok || !upstream.body) {
+      await upstream.body?.cancel();
       res.status(upstream.status || 502).json({
         error: `Upstream returned HTTP ${upstream.status}`,
       });
@@ -703,10 +734,13 @@ async function handleDownloadRequest(
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     if (cl) res.setHeader('Content-Length', cl);
 
-    const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
-    req.on('close', () => nodeStream.destroy());
+    nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+    nodeStream.on('error', () => {
+      if (!res.writableEnded) res.destroy();
+    });
     nodeStream.pipe(res);
   } catch (err) {
+    clearTimeout(connectTimeout);
     if (!res.headersSent) {
       const message = err instanceof Error ? err.message : 'Download failed';
       res.status(502).json({ error: message });
@@ -941,40 +975,183 @@ async function startServer() {
     });
   });
 
-  // Range-Aware Stream Proxy so CORS-restricted MP4/WebM links play inside MX Studio's PlayerModal
+  const liveTvCache = new Map<
+    string,
+    { channels: LiveTvChannel[]; fetchedAt: number; sourceUrl: string }
+  >();
+  const LIVE_TV_CACHE_TTL_MS = 15 * 60 * 1000;
+
+  // Tamil Live TV Channels from GitHub IPTV Repositories (iptv-org & custom raw M3U playlists)
+  app.get('/api/live-tv/tamil', async (req, res) => {
+    const requestedUrl =
+      typeof req.query.playlistUrl === 'string' && req.query.playlistUrl.trim()
+        ? req.query.playlistUrl.trim()
+        : DEFAULT_TAMIL_IPTV_SOURCE.url;
+    const forceRefresh = req.query.refresh === '1';
+
+    if (!isSafeExternalHttpUrl(requestedUrl)) {
+      res.status(400).json({ error: 'Enter a valid http(s) M3U or GitHub raw playlist URL.' });
+      return;
+    }
+
+    const cached = liveTvCache.get(requestedUrl);
+    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < LIVE_TV_CACHE_TTL_MS) {
+      res.json({
+        sourceUrl: cached.sourceUrl,
+        fetchedAt: cached.fetchedAt,
+        count: cached.channels.length,
+        channels: cached.channels,
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15_000);
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+
+    try {
+      const upstream = await fetch(requestedUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
+        },
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        await upstream.body?.cancel();
+        if (cached) {
+          res.json({
+            sourceUrl: cached.sourceUrl,
+            fetchedAt: cached.fetchedAt,
+            count: cached.channels.length,
+            channels: cached.channels,
+            stale: true,
+          });
+          return;
+        }
+        res.status(502).json({ error: `Playlist host returned HTTP ${upstream.status}` });
+        return;
+      }
+
+      const rawText = (await upstream.text()).slice(0, 6_000_000);
+      const channels = parseM3uPlaylist(rawText, 'Tamil');
+      const fetchedAt = Date.now();
+      if (channels.length > 0) {
+        liveTvCache.set(requestedUrl, {
+          channels,
+          fetchedAt,
+          sourceUrl: upstream.url || requestedUrl,
+        });
+      }
+
+      res.json({
+        sourceUrl: upstream.url || requestedUrl,
+        fetchedAt,
+        count: channels.length,
+        channels,
+      });
+    } catch (err) {
+      clearTimeout(timeout);
+      if (cached) {
+        res.json({
+          sourceUrl: cached.sourceUrl,
+          fetchedAt: cached.fetchedAt,
+          count: cached.channels.length,
+          channels: cached.channels,
+          stale: true,
+        });
+        return;
+      }
+      const message = err instanceof Error ? err.message : 'Could not fetch Tamil Live TV list';
+      res.status(502).json({ error: message });
+    }
+  });
+
+  // Range-Aware & HLS-Rewriting Stream Proxy so CORS-restricted MP4/WebM/M3U8 links play inside MX Studio
   app.get('/api/proxy-stream', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = typeof req.query.referer === 'string' ? req.query.referer : undefined;
+    const rawUa = sanitizeHeaderValue(req.query.ua);
     if (!isSafeExternalHttpUrl(rawUrl)) {
       res.status(400).end();
       return;
     }
+
+    const controller = new AbortController();
+    const connectTimeout = setTimeout(() => controller.abort(), 25_000);
+    let nodeStream: Readable | null = null;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        controller.abort();
+        nodeStream?.destroy();
+      }
+    });
 
     try {
       const extraHeaders: Record<string, string> = {};
       if (typeof req.headers.range === 'string') {
         extraHeaders.Range = req.headers.range;
       }
+      if (rawUa) {
+        extraHeaders['User-Agent'] = rawUa;
+      }
 
-      const upstream = await fetchWithRefererFallback(rawUrl, rawReferer, extraHeaders);
-      res.status(upstream.status);
+      const upstream = await fetchWithRefererFallback(
+        rawUrl,
+        rawReferer,
+        extraHeaders,
+        controller.signal
+      );
+      clearTimeout(connectTimeout);
+
       res.setHeader('Access-Control-Allow-Origin', '*');
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 
+      const finalUpstreamUrl = upstream.url || rawUrl;
       let upstreamType = upstream.headers.get('content-type') || '';
+      const lowerPath = finalUpstreamUrl.split('?')[0].toLowerCase();
       if (!upstreamType || /application\/octet-stream/i.test(upstreamType)) {
-        const lowerPath = rawUrl.split('?')[0].toLowerCase();
         if (lowerPath.endsWith('.mp4') || lowerPath.endsWith('.m4v')) upstreamType = 'video/mp4';
         else if (lowerPath.endsWith('.webm')) upstreamType = 'video/webm';
         else if (lowerPath.endsWith('.mov')) upstreamType = 'video/quicktime';
         else if (lowerPath.endsWith('.mkv')) upstreamType = 'video/x-matroska';
         else if (lowerPath.endsWith('.m3u8')) upstreamType = 'application/vnd.apple.mpegurl';
+        else if (lowerPath.endsWith('.ts')) upstreamType = 'video/mp2t';
         else if (lowerPath.endsWith('.mp3')) upstreamType = 'audio/mpeg';
         else if (lowerPath.endsWith('.flac')) upstreamType = 'audio/flac';
         else if (lowerPath.endsWith('.m4a')) upstreamType = 'audio/mp4';
         else if (lowerPath.endsWith('.ogg') || lowerPath.endsWith('.opus')) upstreamType = 'audio/ogg';
         else if (lowerPath.endsWith('.wav')) upstreamType = 'audio/wav';
       }
+
+      const isHlsManifest =
+        upstream.ok &&
+        (upstreamType.toLowerCase().includes('mpegurl') ||
+          lowerPath.endsWith('.m3u8') ||
+          lowerPath.endsWith('.m3u'));
+
+      if (isHlsManifest && upstream.body) {
+        const manifestText = (await upstream.text()).slice(0, 2_000_000);
+        const rewritten = rewriteHlsManifestUrls(
+          manifestText,
+          finalUpstreamUrl,
+          rawReferer,
+          rawUa
+        );
+        res.status(upstream.status);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(rewritten);
+        return;
+      }
+
+      res.status(upstream.status);
       if (upstreamType) res.setHeader('content-type', upstreamType);
 
       for (const h of ['content-length', 'content-range', 'accept-ranges']) {
@@ -989,10 +1166,13 @@ async function startServer() {
         res.end();
         return;
       }
-      const nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
-      req.on('close', () => nodeStream.destroy());
+      nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.writableEnded) res.destroy();
+      });
       nodeStream.pipe(res);
     } catch {
+      clearTimeout(connectTimeout);
       if (!res.headersSent) res.status(502).end();
     }
   });

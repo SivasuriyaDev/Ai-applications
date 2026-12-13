@@ -52,6 +52,8 @@ import {
   moveMediaItemsToFolder,
   removeBookmarkFromItem,
   removeFromQueue,
+  reorderQueueItems,
+  clearUpcomingQueue,
   isSubtitleFilename,
   matchSidecarSubtitleFilenames,
   renameFolderGroup,
@@ -470,6 +472,9 @@ test('handles favorites, bookmarks, playlists, queue, folder edits, and continue
   const q1 = enqueueNextItem(['v1', 'v3'], 'v2', 'v1');
   assert.deepEqual(q1, ['v1', 'v2', 'v3']);
   assert.deepEqual(removeFromQueue(q1, 'v2'), ['v1', 'v3']);
+  assert.deepEqual(reorderQueueItems(q1, 2, 1), ['v1', 'v3', 'v2']);
+  assert.deepEqual(clearUpcomingQueue(q1, 'v2'), ['v2']);
+  assert.deepEqual(clearUpcomingQueue(q1), []);
 });
 
 test('filters unwanted short audio clips, voice notes, and manually hidden tracks/folders', () => {

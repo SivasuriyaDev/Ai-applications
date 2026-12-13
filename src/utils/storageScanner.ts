@@ -116,40 +116,105 @@ export interface ScannedFileEntry {
   folderName: string;
 }
 
+export interface ScannedMediaBuildResult {
+  items: MediaItem[];
+  fileById: Map<string, File>;
+  matchedFilesByKey: Map<string, File>;
+}
+
+function createMediaItemFromEntry(
+  entry: ScannedFileEntry,
+  classified: { kind: MediaKind; codec: string },
+  id: string,
+  today: string
+): MediaItem {
+  return {
+    id,
+    title: entry.file.name.replace(/\.[^/.]+$/, ''),
+    filename: entry.file.name,
+    folder: entry.folderName || (classified.kind === 'audio' ? 'Music' : 'Storage'),
+    kind: classified.kind,
+    durationSec: 120,
+    resumeSec: 0,
+    sizeBytes: entry.file.size,
+    resolution:
+      classified.kind === 'audio'
+        ? `${classified.codec} Audio`
+        : 'Auto-Detected',
+    codec: classified.codec,
+    dateAdded: today,
+    sourceUrl: URL.createObjectURL(entry.file),
+    isLocalUpload: true,
+    isNew: true,
+    isPrivate: false,
+    audioTracks: [`Default (${classified.codec})`],
+    defaultSubtitles: [],
+  };
+}
+
 export function buildMediaItemsFromScannedFiles(entries: ScannedFileEntry[]): MediaItem[] {
   const items: MediaItem[] = [];
   const today = new Date().toISOString().slice(0, 10);
+  const stamp = Date.now();
 
   entries.forEach((entry, index) => {
     const classified = classifyMediaExtension(entry.file.name, entry.file.type);
     if (!classified) return;
-
-    const url = URL.createObjectURL(entry.file);
-    items.push({
-      id: `scan-${Date.now()}-${index}-${entry.file.name}`,
-      title: entry.file.name.replace(/\.[^/.]+$/, ''),
-      filename: entry.file.name,
-      folder: entry.folderName || (classified.kind === 'audio' ? 'Music' : 'Storage'),
-      kind: classified.kind,
-      durationSec: 120,
-      resumeSec: 0,
-      sizeBytes: entry.file.size,
-      resolution:
-        classified.kind === 'audio'
-          ? `${classified.codec} Audio`
-          : 'Auto-Detected',
-      codec: classified.codec,
-      dateAdded: today,
-      sourceUrl: url,
-      isLocalUpload: true,
-      isNew: true,
-      isPrivate: false,
-      audioTracks: [`Default (${classified.codec})`],
-      defaultSubtitles: [],
-    });
+    items.push(
+      createMediaItemFromEntry(
+        entry,
+        classified,
+        `scan-${stamp}-${index}-${entry.file.name}`,
+        today
+      )
+    );
   });
 
   return items;
+}
+
+/**
+ * Builds MediaItems only for entries not already in `existingKeys`, while returning
+ * exact `File` mappings both for new items and already-known `${folder}/${filename}` keys
+ * (preventing duplicate blob URL creation and leaks on rescan).
+ */
+export function buildScannedMediaWithFiles(
+  entries: ScannedFileEntry[],
+  existingKeys?: Set<string>
+): ScannedMediaBuildResult {
+  const items: MediaItem[] = [];
+  const fileById = new Map<string, File>();
+  const matchedFilesByKey = new Map<string, File>();
+  const today = new Date().toISOString().slice(0, 10);
+  const stamp = Date.now();
+  const seenKeys = new Set(existingKeys);
+
+  entries.forEach((entry, index) => {
+    const classified = classifyMediaExtension(entry.file.name, entry.file.type);
+    if (!classified) return;
+    const folder = entry.folderName || (classified.kind === 'audio' ? 'Music' : 'Storage');
+    const key = `${folder}/${entry.file.name}`;
+
+    if (existingKeys && existingKeys.has(key)) {
+      if (!matchedFilesByKey.has(key)) {
+        matchedFilesByKey.set(key, entry.file);
+      }
+      return;
+    }
+
+    // Also skip exact duplicates within the same scan batch
+    if (seenKeys.has(key)) {
+      return;
+    }
+    seenKeys.add(key);
+
+    const id = `scan-${stamp}-${index}-${entry.file.name}`;
+    const item = createMediaItemFromEntry(entry, classified, id, today);
+    items.push(item);
+    fileById.set(id, entry.file);
+  });
+
+  return { items, fileById, matchedFilesByKey };
 }
 
 export async function attachSidecarSubtitlesFromEntries(
@@ -167,6 +232,8 @@ export async function attachSidecarSubtitlesFromEntries(
   }
   if (subsByFolder.size === 0) return items;
 
+  const parsedCache = new Map<File, ReturnType<typeof parseSubtitles>>();
+
   const updated = await Promise.all(
     items.map(async (item) => {
       if (item.kind !== 'video') return item;
@@ -180,18 +247,25 @@ export async function attachSidecarSubtitlesFromEntries(
       if (matches.length === 0) return item;
 
       const tracks: SubtitleTrack[] = [...(item.subtitleTracks ?? [])];
+      const existingLabels = new Set(tracks.map((t) => `${t.lang}:${t.label}`));
       for (const match of matches) {
+        if (existingLabels.has(`${match.lang}:${match.label}`)) continue;
         const file = folderSubs.find((f) => f.name === match.filename);
         if (!file) continue;
         try {
-          const text = await file.text();
-          const cues = parseSubtitles(text);
+          let cues = parsedCache.get(file);
+          if (!cues) {
+            const text = await file.text();
+            cues = parseSubtitles(text);
+            parsedCache.set(file, cues);
+          }
           if (cues.length > 0) {
             tracks.push({
               lang: match.lang,
               label: match.label,
               cues,
             });
+            existingLabels.add(`${match.lang}:${match.label}`);
           }
         } catch {
           // Ignore unreadable sidecar file
@@ -210,6 +284,24 @@ export async function attachSidecarSubtitlesFromEntries(
   return updated;
 }
 
+const SCAN_CONCURRENCY = 10;
+
+async function mapWithConcurrency<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>
+): Promise<void> {
+  if (items.length === 0) return;
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      await worker(items[idx]);
+    }
+  });
+  await Promise.all(runners);
+}
+
 /**
  * Recursively scans a FileSystemDirectoryHandle (granted once by user) and collects all video, audio, and sidecar subtitle files grouped by subfolder.
  */
@@ -226,20 +318,49 @@ export async function scanDirectoryHandleRecursive(
     }
   ).values();
 
+  const fileHandles: FileSystemFileHandle[] = [];
+  const dirHandles: FileSystemDirectoryHandle[] = [];
+
   for await (const handle of iterator) {
     if (handle.kind === 'file') {
-      const file = await (handle as FileSystemFileHandle).getFile();
-      if (classifyMediaExtension(file.name, file.type) || isSubtitleFilename(file.name)) {
-        entries.push({ file, folderName: currentFolder || 'Storage' });
+      // Quick extension pre-filter before paying IPC cost for handle.getFile()
+      const lower = handle.name.toLowerCase();
+      const dotIdx = lower.lastIndexOf('.');
+      const ext = dotIdx >= 0 ? lower.slice(dotIdx + 1) : '';
+      if (
+        SUPPORTED_VIDEO_EXTENSIONS.has(ext) ||
+        SUPPORTED_AUDIO_EXTENSIONS.has(ext) ||
+        isSubtitleFilename(handle.name) ||
+        dotIdx === -1
+      ) {
+        fileHandles.push(handle as FileSystemFileHandle);
       }
     } else if (handle.kind === 'directory') {
       // Skip hidden Android system trash/cache folders unless explicit
       if (handle.name === '.thumbnails' || handle.name === '.Trash') continue;
-      const subEntries = await scanDirectoryHandleRecursive(
-        handle as FileSystemDirectoryHandle,
-        currentFolder
-      );
-      entries.push(...subEntries);
+      dirHandles.push(handle as FileSystemDirectoryHandle);
+    }
+  }
+
+  await mapWithConcurrency(fileHandles, SCAN_CONCURRENCY, async (fh) => {
+    try {
+      const file = await fh.getFile();
+      if (classifyMediaExtension(file.name, file.type) || isSubtitleFilename(file.name)) {
+        entries.push({ file, folderName: currentFolder || 'Storage' });
+      }
+    } catch {
+      // Skip unreadable file handles
+    }
+  });
+
+  if (dirHandles.length > 0) {
+    const subResults = await Promise.all(
+      dirHandles.map((subDir) => scanDirectoryHandleRecursive(subDir, currentFolder))
+    );
+    for (const subEntries of subResults) {
+      for (const entry of subEntries) {
+        entries.push(entry);
+      }
     }
   }
 
@@ -251,17 +372,36 @@ const HANDLE_DB_NAME = 'mx_studio_storage_db';
 const HANDLE_STORE = 'handles';
 const HANDLE_KEY = 'primary_storage_root';
 
+let cachedHandleDbPromise: Promise<IDBDatabase> | null = null;
+
 function openHandleDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedHandleDbPromise) return cachedHandleDbPromise;
+
+  cachedHandleDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(HANDLE_DB_NAME, 1);
     req.onupgradeneeded = () => {
       if (!req.result.objectStoreNames.contains(HANDLE_STORE)) {
         req.result.createObjectStore(HANDLE_STORE);
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedHandleDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedHandleDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      cachedHandleDbPromise = null;
+      reject(req.error);
+    };
   });
+
+  return cachedHandleDbPromise;
 }
 
 export async function saveDirectoryHandle(handle: FileSystemDirectoryHandle): Promise<void> {
@@ -274,7 +414,6 @@ export async function saveDirectoryHandle(handle: FileSystemDirectoryHandle): Pr
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
-    db.close();
   } catch {
     // Ignore IndexedDB errors inside restricted contexts
   }
@@ -290,7 +429,6 @@ export async function loadSavedDirectoryHandle(): Promise<FileSystemDirectoryHan
       req.onsuccess = () => resolve((req.result as FileSystemDirectoryHandle) ?? null);
       req.onerror = () => resolve(null);
     });
-    db.close();
     return handle;
   } catch {
     return null;
@@ -307,7 +445,6 @@ export async function clearSavedDirectoryHandle(): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
-    db.close();
   } catch {
     // Ignore
   }

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Delete,
@@ -59,8 +59,45 @@ export function VaultGate({
   const [newPinInput, setNewPinInput] = useState('');
   const [showNewPin, setShowNewPin] = useState(false);
   const [pinSavedMsg, setPinSavedMsg] = useState<string | null>(null);
+  const [pinModalError, setPinModalError] = useState<string | null>(null);
+  const pinSavedTimerRef = useRef<number | null>(null);
 
   const [pickedIds, setPickedIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    return () => {
+      if (pinSavedTimerRef.current !== null) {
+        window.clearTimeout(pinSavedTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showChangePinModal) return;
+    setPinModalError(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinModalError(null);
+        setNewPinInput('');
+        setShowNewPin(false);
+        onCloseChangePinModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showChangePinModal, onCloseChangePinModal]);
+
+  useEffect(() => {
+    if (!showLibraryPickerModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPickedIds(new Set());
+        onCloseLibraryPickerModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showLibraryPickerModal, onCloseLibraryPickerModal]);
 
   const triggerPinError = (message: string) => {
     setErrorMsg(message);
@@ -108,16 +145,31 @@ export function VaultGate({
     evaluateCompletePin(pinInput);
   };
 
+  const closePinModal = () => {
+    setPinModalError(null);
+    setNewPinInput('');
+    setShowNewPin(false);
+    onCloseChangePinModal();
+  };
+
   const handleChangePinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!validatePinCode(newPinInput)) {
-      setPinSavedMsg('New PIN must be exactly 4 digits.');
+      setPinModalError('New PIN must be exactly 4 digits.');
       return;
     }
     onUpdatePin(newPinInput);
+    setPinModalError(null);
     setNewPinInput('');
     setShowNewPin(false);
     setPinSavedMsg('Vault PIN updated.');
+    if (pinSavedTimerRef.current !== null) {
+      window.clearTimeout(pinSavedTimerRef.current);
+    }
+    pinSavedTimerRef.current = window.setTimeout(() => {
+      setPinSavedMsg(null);
+      pinSavedTimerRef.current = null;
+    }, 3500);
     onCloseChangePinModal();
   };
 
@@ -173,7 +225,7 @@ export function VaultGate({
             aria-modal="true"
             aria-label="Change Vault PIN"
             className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
-            onClick={onCloseChangePinModal}
+            onClick={closePinModal}
           >
             <div
               className="mx-sheet-enter glass-dock w-full max-w-sm rounded-t-3xl p-5 sm:rounded-3xl sm:p-6"
@@ -189,7 +241,7 @@ export function VaultGate({
                 </div>
                 <button
                   type="button"
-                  onClick={onCloseChangePinModal}
+                  onClick={closePinModal}
                   aria-label="Close PIN modal"
                   className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-white/5 text-slate-300 hover:text-white cursor-pointer"
                 >
@@ -212,7 +264,10 @@ export function VaultGate({
                       inputMode="numeric"
                       maxLength={4}
                       value={newPinInput}
-                      onChange={(e) => setNewPinInput(e.target.value.replace(/\D/g, ''))}
+                      onChange={(e) => {
+                        setPinModalError(null);
+                        setNewPinInput(e.target.value.replace(/\D/g, ''));
+                      }}
                       placeholder="Enter 4 digits"
                       className="glass-input h-11 w-full rounded-xl pl-3.5 pr-10 font-mono text-sm tracking-[0.25em] text-white focus:outline-none"
                     />
@@ -227,16 +282,16 @@ export function VaultGate({
                   </div>
                 </div>
 
-                {pinSavedMsg && (
+                {pinModalError && (
                   <p className="text-xs font-medium text-rose-300" role="alert">
-                    {pinSavedMsg}
+                    {pinModalError}
                   </p>
                 )}
 
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={onCloseChangePinModal}
+                    onClick={closePinModal}
                     className="min-h-[40px] rounded-xl border border-white/12 bg-white/5 px-4 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                   >
                     Cancel

@@ -392,6 +392,28 @@ html.light .mx-app-shell .bg-rose-500 {
   animation: mxVinylSpin 16s linear infinite;
 }
 
+@keyframes mxEqBar {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.mx-eq-bar-1 {
+  transform-origin: bottom;
+  animation: mxEqBar 0.72s ease-in-out infinite;
+}
+.mx-eq-bar-2 {
+  transform-origin: bottom;
+  animation: mxEqBar 0.56s ease-in-out 0.18s infinite;
+}
+.mx-eq-bar-3 {
+  transform-origin: bottom;
+  animation: mxEqBar 0.68s ease-in-out 0.34s infinite;
+}
+
 /* Subtle anodized scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

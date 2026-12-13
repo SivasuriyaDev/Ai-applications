@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
   computeDspFrequencyResponseCurve,
   type DspAnalysisSnapshot,
@@ -32,6 +32,20 @@ export function DspSpectrumCanvas({
   });
   const [readout, setReadout] = React.useState<DspAnalysisSnapshot>(metricsRef.current);
 
+  const sampleRate = analyserNode?.context.sampleRate || 48000;
+  const responseCurve = useMemo(
+    () => computeDspFrequencyResponseCurve(dspState, sampleRate, 64),
+    [dspState, sampleRate]
+  );
+
+  const dspStateRef = useRef(dspState);
+  dspStateRef.current = dspState;
+  const responseCurveRef = useRef(responseCurve);
+  responseCurveRef.current = responseCurve;
+  const liveSnapshotRef = useRef(liveSnapshot);
+  liveSnapshotRef.current = liveSnapshot;
+  const drawFrameRef = useRef<(now: number) => void>(() => {});
+
   useEffect(() => {
     if (liveSnapshot) {
       metricsRef.current = liveSnapshot;
@@ -44,6 +58,9 @@ export function DspSpectrumCanvas({
     let lastReadoutTick = 0;
     const freqData = analyserNode ? new Uint8Array(analyserNode.frequencyBinCount) : null;
     const timeData = analyserNode ? new Float32Array(analyserNode.fftSize) : null;
+    const computedBars = new Array<number>(64).fill(0);
+    let cachedBarGrad: CanvasGradient | null = null;
+    let cachedBarGradH = 0;
 
     const renderFrame = (now: number) => {
       const canvas = canvasRef.current;
@@ -54,6 +71,7 @@ export function DspSpectrumCanvas({
         if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
           canvas.width = Math.round(cssW * dpr);
           canvas.height = Math.round(cssH * dpr);
+          cachedBarGrad = null;
         }
         const ctx = canvas.getContext('2d');
         if (ctx) {
@@ -90,8 +108,9 @@ export function DspSpectrumCanvas({
           // Logarithmic frequency gridlines
           const fMin = 20;
           const fMax = 20000;
+          const logRange = Math.log10(fMax / fMin);
           const freqToX = (f: number) =>
-            padL + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / Math.log10(fMax / fMin)) * plotW;
+            padL + (Math.log10(Math.max(fMin, Math.min(fMax, f)) / fMin) / logRange) * plotW;
 
           ctx.textAlign = 'center';
           ctx.textBaseline = 'top';
@@ -107,14 +126,15 @@ export function DspSpectrumCanvas({
             ctx.fillText(GRID_LABELS[idx], x, padT + plotH + 6);
           });
 
+          const activeDsp = dspStateRef.current;
+
           // Live FFT Spectrum bars
-          let bars = liveSnapshot?.spectrumBins64;
+          let bars = liveSnapshotRef.current?.spectrumBins64;
           if (analyserNode && freqData && timeData) {
             analyserNode.getByteFrequencyData(freqData);
             analyserNode.getFloatTimeDomainData(timeData);
             const sr = analyserNode.context.sampleRate || 48000;
             const binHz = sr / analyserNode.fftSize;
-            const computedBars: number[] = new Array(64).fill(0);
             for (let b = 0; b < 64; b++) {
               const f0 = fMin * Math.pow(fMax / fMin, b / 64);
               const f1 = fMin * Math.pow(fMax / fMin, (b + 1) / 64);
@@ -128,7 +148,7 @@ export function DspSpectrumCanvas({
             }
             bars = computedBars;
 
-            if (now - lastReadoutTick > 90) {
+            if (now - lastReadoutTick > 110) {
               lastReadoutTick = now;
               let peak = 0;
               let sumSq = 0;
@@ -146,15 +166,25 @@ export function DspSpectrumCanvas({
                 lufsApprox: Number(Math.max(-70, rmsDb - 0.7).toFixed(1)),
                 stereoCorrelation: 0.94,
                 dynamicRangeDb: Number(Math.max(0, peakDb - rmsDb).toFixed(1)),
-                thdPercent: dspState.tubeEnabled ? Number((dspState.tubeDrive * 0.045).toFixed(2)) : 0.02,
-                gainReductionDb: dspState.compressorEnabled && rmsDb > dspState.compThresholdDb ? Number(((rmsDb - dspState.compThresholdDb) * 0.4).toFixed(1)) : 0,
-                spectrumBins64: computedBars,
+                thdPercent: activeDsp.tubeEnabled ? Number((activeDsp.tubeDrive * 0.045).toFixed(2)) : 0.02,
+                gainReductionDb:
+                  activeDsp.compressorEnabled && rmsDb > activeDsp.compThresholdDb
+                    ? Number(((rmsDb - activeDsp.compThresholdDb) * 0.4).toFixed(1))
+                    : 0,
+                spectrumBins64: computedBars.slice(),
               };
               setReadout(nextSnap);
             }
           }
 
           if (bars) {
+            if (!cachedBarGrad || cachedBarGradH !== plotH) {
+              cachedBarGrad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+              cachedBarGrad.addColorStop(0, 'rgba(34, 211, 238, 0.85)');
+              cachedBarGrad.addColorStop(1, 'rgba(16, 185, 129, 0.14)');
+              cachedBarGradH = plotH;
+            }
+            ctx.fillStyle = cachedBarGrad;
             const barW = Math.max(2, plotW / 64 - 1.5);
             for (let b = 0; b < bars.length; b++) {
               const norm = Math.max(0, Math.min(1, bars[b]));
@@ -162,17 +192,12 @@ export function DspSpectrumCanvas({
               const x = padL + (b / 64) * plotW;
               const h = norm * plotH;
               const y = padT + plotH - h;
-              const grad = ctx.createLinearGradient(0, y, 0, padT + plotH);
-              grad.addColorStop(0, 'rgba(34, 211, 238, 0.75)');
-              grad.addColorStop(1, 'rgba(16, 185, 129, 0.12)');
-              ctx.fillStyle = grad;
               ctx.fillRect(x, y, barW, h);
             }
           }
 
-          // Combined DSP Frequency Response Curve (64 points)
-          const sr = analyserNode?.context.sampleRate || 48000;
-          const resp = computeDspFrequencyResponseCurve(dspState, sr, 64);
+          // Precomputed DSP Frequency Response Curve (64 points)
+          const resp = responseCurveRef.current;
 
           const drawCurve = (valuesDb: number[], stroke: string, lineWidth: number, dashed = false) => {
             ctx.save();
@@ -193,15 +218,15 @@ export function DspSpectrumCanvas({
             ctx.restore();
           };
 
-          if (dspState.hearingEnabled && !dspState.masterBypass) {
+          if (activeDsp.hearingEnabled && !activeDsp.masterBypass) {
             drawCurve(resp.leftMagDb, 'rgba(34, 211, 238, 0.75)', 1.5, true);
             drawCurve(resp.rightMagDb, 'rgba(16, 185, 129, 0.75)', 1.5, true);
           }
           drawCurve(
             resp.magDb,
-            dspState.masterBypass ? '#64748B' : '#F59E0B',
+            activeDsp.masterBypass ? '#64748B' : '#F59E0B',
             2.4,
-            dspState.masterBypass
+            activeDsp.masterBypass
           );
 
           ctx.restore();
@@ -212,11 +237,19 @@ export function DspSpectrumCanvas({
       }
     };
 
+    drawFrameRef.current = renderFrame;
     renderFrame(performance.now());
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [analyserNode, dspState, liveSnapshot]);
+  }, [analyserNode]);
+
+  // Redraw immediately when curve or static snapshot changes while no live analyser loop is running
+  useEffect(() => {
+    if (!analyserNode) {
+      drawFrameRef.current(performance.now());
+    }
+  }, [analyserNode, responseCurve, liveSnapshot, dspState.hearingEnabled, dspState.masterBypass]);
 
   return (
     <div className="rounded-2xl border border-white/10 bg-[#07090E] p-2.5">

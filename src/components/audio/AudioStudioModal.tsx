@@ -115,6 +115,7 @@ export function AudioStudioModal({
     right: Float32Array;
   } | null>(null);
   const [comparison, setComparison] = useState<WavComparisonResult | null>(null);
+  const [wavError, setWavError] = useState<string | null>(null);
   const [abMode, setAbMode] = useState<'processed' | 'dry'>('processed');
 
   // Dedicated internal Web Audio context for test tones & WAV A/B audition
@@ -249,9 +250,13 @@ export function AudioStudioModal({
 
   const handleWavFileUpload = async (file: File | undefined) => {
     if (!file) return;
+    setWavError(null);
     const buf = await file.arrayBuffer();
     const parsed = parseWavFile(buf);
-    if (!parsed) return;
+    if (!parsed) {
+      setWavError('Unsupported or invalid WAV file. Please select an uncompressed PCM WAV file.');
+      return;
+    }
     setRefFileName(file.name);
     setRefAudio({ sampleRate: parsed.sampleRate, left: parsed.left, right: parsed.right });
     const comp = compareReferenceVsDsp(parsed.left, parsed.right, parsed.sampleRate, dspState);
@@ -260,10 +265,12 @@ export function AudioStudioModal({
   };
 
   useEffect(() => {
-    if (refAudio && activeTab === 'signals') {
+    if (!refAudio || activeTab !== 'signals') return;
+    const timer = window.setTimeout(() => {
       const comp = compareReferenceVsDsp(refAudio.left, refAudio.right, refAudio.sampleRate, dspState);
       setComparison(comp);
-    }
+    }, 180);
+    return () => window.clearTimeout(timer);
   }, [dspState, refAudio, activeTab]);
 
   // Precompute Tube curve SVG path
@@ -1612,6 +1619,12 @@ export function AudioStudioModal({
                     </button>
                   </div>
                 </div>
+
+                {wavError && (
+                  <p className="text-xs font-medium text-rose-300" role="alert">
+                    {wavError}
+                  </p>
+                )}
 
                 {comparison && (
                   <div className="space-y-3 rounded-xl border border-white/10 bg-[#080A10] p-3.5">

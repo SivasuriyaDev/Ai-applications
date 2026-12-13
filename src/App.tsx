@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Bookmark,
@@ -34,6 +34,7 @@ import type {
 import {
   addBookmarkToItem,
   clampResumePosition,
+  clearUpcomingQueue,
   computeResumePercent,
   createPlaylist,
   cycleRepeatMode,
@@ -51,6 +52,7 @@ import {
   removeFromQueue,
   renameFolderGroup,
   renameMediaItem,
+  reorderQueueItems,
   resolveAdjacentQueueItemId,
   selectLastResumeAudio,
   selectLastResumeVideo,
@@ -62,15 +64,15 @@ import {
 } from './utils/playerState';
 import {
   deleteMediaBlobs,
-  loadMediaBlobUrl,
+  loadMediaBlobUrls,
   loadSavedMediaLibrary,
-  saveMediaBlob,
+  saveMediaBlobs,
   saveMediaLibrary,
 } from './utils/mediaStorage';
 import {
   ALL_AUDIO_FORMATS_LABEL,
   attachSidecarSubtitlesFromEntries,
-  buildMediaItemsFromScannedFiles,
+  buildScannedMediaWithFiles,
   clearSavedDirectoryHandle,
   loadSavedDirectoryHandle,
   saveDirectoryHandle,
@@ -86,8 +88,10 @@ import { PlayerModal } from './components/PlayerModal';
 import { QuickCommandBar } from './components/QuickCommandBar';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
+import { LiveTvView } from './components/LiveTvView';
 import { AudioStudioModal } from './components/audio/AudioStudioModal';
 import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
+import { channelToMediaItem, type LiveTvChannel } from './utils/liveTv';
 import {
   computeLibraryOverviewStats,
   formatRemainingTime,
@@ -108,6 +112,8 @@ const STORAGE_HIDE_SHORT_AUDIO_KEY = 'mx_studio_hide_short_audio_v1';
 const STORAGE_LAST_PLAYED_VIDEO_ID_KEY = 'mx_studio_last_played_video_id_v1';
 const STORAGE_LAST_PLAYED_AUDIO_ID_KEY = 'mx_studio_last_played_audio_id_v1';
 const STORAGE_DSP_STATE_KEY = 'mx_studio_dsp_v1';
+const STORAGE_LIVE_TV_FAVS_KEY = 'mx_studio_livetv_favs_v1';
+const STORAGE_LIVE_TV_RECENTS_KEY = 'mx_studio_livetv_recents_v1';
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
@@ -196,6 +202,8 @@ export default function App() {
       return DEMO_MEDIA;
     }
   });
+  const mediaListRef = useRef<MediaItem[]>(mediaList);
+  mediaListRef.current = mediaList;
 
   const [playlists, setPlaylists] = useState<MediaPlaylist[]>(() => {
     try {
@@ -322,12 +330,52 @@ export default function App() {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
 
+  // Live TV Favorites, Recents & Session Channels
+  const [favoriteLiveChannelIds, setFavoriteLiveChannelIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_LIVE_TV_FAVS_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
+  const [recentLiveChannelIds, setRecentLiveChannelIds] = useState<string[]>(() => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(STORAGE_LIVE_TV_RECENTS_KEY) || '[]');
+      return Array.isArray(raw) ? raw : [];
+    } catch {
+      return [];
+    }
+  });
+  const [liveTvSessionItems, setLiveTvSessionItems] = useState<MediaItem[]>([]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LIVE_TV_FAVS_KEY, JSON.stringify(favoriteLiveChannelIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [favoriteLiveChannelIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LIVE_TV_RECENTS_KEY, JSON.stringify(recentLiveChannelIds));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [recentLiveChannelIds]);
+
+  const allMediaForPlayer = useMemo(
+    () => (liveTvSessionItems.length > 0 ? [...mediaList, ...liveTvSessionItems] : mediaList),
+    [mediaList, liveTvSessionItems]
+  );
+
   const strings = TRANSLATIONS[settings.language];
 
   const activePlayerItem = useMemo(() => {
     if (!activePlayerId) return null;
-    return mediaList.find((m) => m.id === activePlayerId) ?? activePlayerFallback;
-  }, [activePlayerId, mediaList, activePlayerFallback]);
+    return allMediaForPlayer.find((m) => m.id === activePlayerId) ?? activePlayerFallback;
+  }, [activePlayerId, allMediaForPlayer, activePlayerFallback]);
 
   useEffect(() => {
     if (folderInputRef.current) {
@@ -336,30 +384,33 @@ export default function App() {
     }
   }, []);
 
-  // Rehydrate locally persisted IndexedDB blobs for saved library & vaulted files
+  // Rehydrate locally persisted IndexedDB blobs for saved library & vaulted files in one batched transaction
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const itemsNeedingBlob = mediaList.filter((m) => m.isLocalUpload && !m.sourceUrl);
+      const itemsNeedingBlob = mediaListRef.current.filter(
+        (m) => m.isLocalUpload && !m.sourceUrl
+      );
       if (itemsNeedingBlob.length === 0) return;
 
-      const resolvedEntries = await Promise.all(
-        itemsNeedingBlob.map(async (item) => ({
-          id: item.id,
-          url: await loadMediaBlobUrl(item.id),
-        }))
-      );
-      if (cancelled) return;
-
-      const urlMap = new Map<string, string>();
-      for (const entry of resolvedEntries) {
-        if (entry.url) urlMap.set(entry.id, entry.url);
+      const urlMap = await loadMediaBlobUrls(itemsNeedingBlob.map((item) => item.id));
+      if (cancelled) {
+        for (const url of Object.values(urlMap)) {
+          URL.revokeObjectURL(url);
+        }
+        return;
       }
-      if (urlMap.size > 0) {
+
+      if (Object.keys(urlMap).length > 0) {
         setMediaList((prev) =>
           prev.map((item) => {
-            const url = urlMap.get(item.id);
-            return url ? { ...item, sourceUrl: url } : item;
+            const url = urlMap[item.id];
+            if (!url) return item;
+            if (item.sourceUrl) {
+              URL.revokeObjectURL(url);
+              return item;
+            }
+            return { ...item, sourceUrl: url };
           })
         );
       }
@@ -384,7 +435,7 @@ export default function App() {
           setIsScanning(true);
           const entries = await scanDirectoryHandleRecursive(handle);
           if (!cancelled) {
-            mergeScannedEntries(entries, handle.name, false);
+            await mergeScannedEntries(entries, handle.name, false);
           }
         }
       } catch {
@@ -432,12 +483,12 @@ export default function App() {
     }
   }, [queueIds]);
 
-  useEffect(() => {
-    saveMediaLibrary(mediaList);
+  const flushMediaPersistence = useCallback((itemsToSave: MediaItem[]) => {
+    saveMediaLibrary(itemsToSave);
     try {
       const progressMap: Record<string, number> = {};
       const vaultIds: string[] = [];
-      for (const item of mediaList) {
+      for (const item of itemsToSave) {
         if (item.resumeSec > 0) {
           progressMap[item.id] = Number(item.resumeSec.toFixed(1));
         }
@@ -450,7 +501,50 @@ export default function App() {
     } catch {
       // Ignore storage quota errors
     }
-  }, [mediaList]);
+  }, []);
+
+  const persistTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (persistTimerRef.current !== null) {
+      window.clearTimeout(persistTimerRef.current);
+    }
+    persistTimerRef.current = window.setTimeout(() => {
+      persistTimerRef.current = null;
+      flushMediaPersistence(mediaList);
+    }, 900);
+
+    return () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+    };
+  }, [mediaList, flushMediaPersistence]);
+
+  useEffect(() => {
+    const flushNow = () => {
+      if (persistTimerRef.current !== null) {
+        window.clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      flushMediaPersistence(mediaListRef.current);
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushNow();
+    };
+    window.addEventListener('pagehide', flushNow);
+    window.addEventListener('beforeunload', flushNow);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      if (noticeTimerRef.current !== null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+      window.removeEventListener('pagehide', flushNow);
+      window.removeEventListener('beforeunload', flushNow);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flushNow();
+    };
+  }, [flushMediaPersistence]);
 
   useEffect(() => {
     try {
@@ -522,7 +616,7 @@ export default function App() {
     };
   }, [openFolderMenuKey]);
 
-  const showTimedNotice = (msg: string, ms = 4000) => {
+  const showTimedNotice = useCallback((msg: string, ms = 4000) => {
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
     }
@@ -531,7 +625,7 @@ export default function App() {
       setScanNotice(null);
       noticeTimerRef.current = null;
     }, ms);
-  };
+  }, []);
 
   const updateSettings = (patch: Partial<PlayerSettings>) => {
     setSettings((prev) => ({ ...prev, ...patch }));
@@ -550,28 +644,66 @@ export default function App() {
     rootName: string,
     switchToFolders = true
   ) => {
-    const rawItems = buildMediaItemsFromScannedFiles(entries);
-    if (rawItems.length === 0) {
+    const existingKeys = new Set(
+      mediaListRef.current.map((m) => `${m.folder}/${m.filename}`)
+    );
+    const { items: rawNewItems, matchedFilesByKey } = buildScannedMediaWithFiles(
+      entries,
+      existingKeys
+    );
+
+    if (rawNewItems.length === 0 && matchedFilesByKey.size === 0) {
       showTimedNotice(`Scanned "${rootName}" — no supported video or audio files found.`);
       return;
     }
-    const newItems = await attachSidecarSubtitlesFromEntries(rawItems, entries);
+
+    const newItems =
+      rawNewItems.length > 0
+        ? await attachSidecarSubtitlesFromEntries(rawNewItems, entries)
+        : [];
+
     setConnectedFolderName(rootName);
-    setDetectedFileCount(newItems.length);
+    setDetectedFileCount(newItems.length + matchedFilesByKey.size);
+
     setMediaList((prev) => {
-      const existingKeys = new Set(prev.map((m) => `${m.folder}/${m.filename}`));
-      const unique = newItems.filter(
-        (item) => !existingKeys.has(`${item.folder}/${item.filename}`)
-      );
-      return [...unique, ...prev];
+      const prevKeys = new Set(prev.map((m) => `${m.folder}/${m.filename}`));
+      // Guard against concurrent state updates creating duplicates
+      const uniqueNew = newItems.filter((item) => {
+        const key = `${item.folder}/${item.filename}`;
+        if (prevKeys.has(key)) {
+          if (item.sourceUrl?.startsWith('blob:')) URL.revokeObjectURL(item.sourceUrl);
+          return false;
+        }
+        return true;
+      });
+
+      const refreshedPrev = prev.map((item) => {
+        if (item.sourceUrl) return item;
+        const matchedFile = matchedFilesByKey.get(`${item.folder}/${item.filename}`);
+        if (!matchedFile) return item;
+        return {
+          ...item,
+          sourceUrl: URL.createObjectURL(matchedFile),
+          sizeBytes: matchedFile.size,
+        };
+      });
+
+      return [...uniqueNew, ...refreshedPrev];
     });
+
     if (switchToFolders) {
       setActiveTab('folders');
       setSelectedFolder(null);
     }
-    const folderCount = new Set(newItems.map((i) => i.folder)).size;
+    const totalDetected = newItems.length + matchedFilesByKey.size;
+    const folderCount = new Set([
+      ...newItems.map((i) => i.folder),
+      ...mediaListRef.current
+        .filter((m) => matchedFilesByKey.has(`${m.folder}/${m.filename}`))
+        .map((m) => m.folder),
+    ]).size;
     showTimedNotice(
-      `Auto-detected ${newItems.length} files across ${folderCount} folders in "${rootName}".`,
+      `Auto-detected ${totalDetected} files across ${Math.max(1, folderCount)} folders in "${rootName}".`,
       5000
     );
   };
@@ -590,7 +722,7 @@ export default function App() {
         setSavedDirHandle(dirHandle);
         await saveDirectoryHandle(dirHandle);
         const entries = await scanDirectoryHandleRecursive(dirHandle);
-        mergeScannedEntries(entries, dirHandle.name, true);
+        await mergeScannedEntries(entries, dirHandle.name, true);
         return;
       } catch (err) {
         if ((err as DOMException)?.name === 'AbortError') return;
@@ -614,7 +746,7 @@ export default function App() {
       }
       if (perm === 'granted') {
         const entries = await scanDirectoryHandleRecursive(savedDirHandle);
-        mergeScannedEntries(entries, savedDirHandle.name, true);
+        await mergeScannedEntries(entries, savedDirHandle.name, true);
       } else {
         await handleScanStorageFolder();
       }
@@ -633,21 +765,26 @@ export default function App() {
     showTimedNotice('Saved storage connection cleared.');
   };
 
-  const handleFolderInputFiles = (files: FileList | null) => {
+  const handleFolderInputFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    const entries: ScannedFileEntry[] = [];
-    let rootFolder = 'Storage';
+    setIsScanning(true);
+    try {
+      const entries: ScannedFileEntry[] = [];
+      let rootFolder = 'Storage';
 
-    Array.from(files).forEach((file) => {
-      const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
-      const parts = rel.split('/').filter(Boolean);
-      if (parts.length > 0) rootFolder = parts[0];
-      const folderName =
-        parts.length >= 2 ? parts.slice(0, parts.length - 1).join(' / ') : rootFolder;
-      entries.push({ file, folderName });
-    });
+      Array.from(files).forEach((file) => {
+        const rel = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        const parts = rel.split('/').filter(Boolean);
+        if (parts.length > 0) rootFolder = parts[0];
+        const folderName =
+          parts.length >= 2 ? parts.slice(0, parts.length - 1).join(' / ') : rootFolder;
+        entries.push({ file, folderName });
+      });
 
-    mergeScannedEntries(entries, rootFolder, true);
+      await mergeScannedEntries(entries, rootFolder, true);
+    } finally {
+      setIsScanning(false);
+    }
   };
 
   const addLocalFiles = async (files: FileList | null, targetPrivate = false) => {
@@ -661,19 +798,15 @@ export default function App() {
           ? 'Local Audio'
           : 'Local Imports',
     }));
-    const rawAdded = buildMediaItemsFromScannedFiles(entries).map((item) => ({
+    const { items: rawBuilt, fileById } = buildScannedMediaWithFiles(entries);
+    const rawAdded = rawBuilt.map((item) => ({
       ...item,
       isPrivate: targetPrivate,
     }));
     const added = await attachSidecarSubtitlesFromEntries(rawAdded, entries);
 
     if (added.length > 0) {
-      await Promise.all(
-        added.map((item) => {
-          const matchingFile = fileArray.find((f) => f.name === item.filename);
-          return matchingFile ? saveMediaBlob(item.id, matchingFile) : Promise.resolve();
-        })
-      );
+      // Update library and start playback immediately; persist blobs to IndexedDB in background
       setMediaList((prev) => [...added, ...prev]);
       if (targetPrivate) {
         showTimedNotice(
@@ -681,6 +814,15 @@ export default function App() {
         );
       } else {
         handlePlayItem(added[0]);
+      }
+
+      const blobsToPersist: Array<{ id: string; blob: Blob }> = [];
+      for (const item of added) {
+        const file = fileById.get(item.id);
+        if (file) blobsToPersist.push({ id: item.id, blob: file });
+      }
+      if (blobsToPersist.length > 0) {
+        void saveMediaBlobs(blobsToPersist);
       }
     }
   };
@@ -739,45 +881,64 @@ export default function App() {
     showTimedNotice(`Moved to "${newFolder.trim()}".`);
   };
 
-  const handleDeleteFiles = (ids: string[]) => {
-    const idSet = new Set(ids);
-    mediaList.forEach((item) => {
-      if (idSet.has(item.id) && item.sourceUrl?.startsWith('blob:')) {
-        URL.revokeObjectURL(item.sourceUrl);
-      }
-    });
-    void deleteMediaBlobs(ids);
-    setMediaList((prev) => deleteMediaItems(prev, idSet));
-    setQueueIds((prev) => prev.filter((id) => !idSet.has(id)));
-    if (activePlayerId && idSet.has(activePlayerId)) {
-      setActivePlayerId(null);
-      setActivePlayerFallback(null);
-      setPlayerMinimized(false);
-    }
-    if (lastPlayedVideoId && idSet.has(lastPlayedVideoId)) {
-      setLastPlayedVideoId(null);
-    }
-    if (lastPlayedAudioId && idSet.has(lastPlayedAudioId)) {
-      setLastPlayedAudioId(null);
-    }
-    setSelectedIds(new Set());
-    setSelectionMode(false);
-    showTimedNotice(`Deleted ${ids.length} ${ids.length === 1 ? 'file' : 'files'}.`);
-  };
+  const handleDeleteFiles = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      mediaListRef.current.forEach((item) => {
+        if (idSet.has(item.id) && item.sourceUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(item.sourceUrl);
+        }
+      });
+      void deleteMediaBlobs(ids);
+      setMediaList((prev) => deleteMediaItems(prev, idSet));
+      setQueueIds((prev) => prev.filter((id) => !idSet.has(id)));
+      setActivePlayerId((prevId) => {
+        if (prevId && idSet.has(prevId)) {
+          setActivePlayerFallback(null);
+          setPlayerMinimized(false);
+          return null;
+        }
+        return prevId;
+      });
+      setLastPlayedVideoId((prev) => (prev && idSet.has(prev) ? null : prev));
+      setLastPlayedAudioId((prev) => (prev && idSet.has(prev) ? null : prev));
+      setSelectedIds(new Set());
+      setSelectionMode(false);
+      showTimedNotice(`Deleted ${ids.length} ${ids.length === 1 ? 'file' : 'files'}.`);
+    },
+    [showTimedNotice]
+  );
 
-  const handleToggleVault = (target: MediaItem) => {
-    const nextPrivate = !target.isPrivate;
-    setMediaList((prev) => setVaultStateForItems(prev, [target.id], nextPrivate));
-    showTimedNotice(
-      nextPrivate
-        ? `Moved "${target.title}" to Private Vault.`
-        : `Unhid "${target.title}" back to library.`
-    );
-  };
+  const handleDeleteSingleItem = useCallback(
+    (id: string) => handleDeleteFiles([id]),
+    [handleDeleteFiles]
+  );
 
-  const handleToggleFavoriteById = (itemId: string) => {
+  const handleToggleVault = useCallback(
+    (target: MediaItem) => {
+      const nextPrivate = !target.isPrivate;
+      setMediaList((prev) => setVaultStateForItems(prev, [target.id], nextPrivate));
+      showTimedNotice(
+        nextPrivate
+          ? `Moved "${target.title}" to Private Vault.`
+          : `Unhid "${target.title}" back to library.`
+      );
+    },
+    [showTimedNotice]
+  );
+
+  const handleToggleFavoriteById = useCallback((itemId: string) => {
     setMediaList((prev) => toggleFavoriteItem(prev, itemId));
-  };
+  }, []);
+
+  const handleToggleFavoriteItem = useCallback(
+    (target: MediaItem) => handleToggleFavoriteById(target.id),
+    [handleToggleFavoriteById]
+  );
+
+  const handleShowInfoItem = useCallback((target: MediaItem) => {
+    setMediaInfoItemId(target.id);
+  }, []);
 
   const handleAddBookmark = (itemId: string, timeSec: number, label: string) => {
     setMediaList((prev) => addBookmarkToItem(prev, itemId, timeSec, label));
@@ -808,14 +969,25 @@ export default function App() {
     setPlaylists((prev) => toggleItemInPlaylist(prev, playlistId, itemId));
   };
 
-  const handleEnqueueNext = (item: MediaItem) => {
-    setQueueIds((prev) => enqueueNextItem(prev, item.id, activePlayerId ?? undefined));
-    showTimedNotice(`Added "${item.title}" to Up Next queue.`);
-  };
+  const handleEnqueueNext = useCallback(
+    (item: MediaItem) => {
+      setQueueIds((prev) => enqueueNextItem(prev, item.id, activePlayerId ?? undefined));
+      showTimedNotice(`Added "${item.title}" to Up Next queue.`);
+    },
+    [activePlayerId, showTimedNotice]
+  );
 
   const handleRemoveFromQueue = (itemId: string) => {
     setQueueIds((prev) => removeFromQueue(prev, itemId));
   };
+
+  const handleMoveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
+    setQueueIds((prev) => reorderQueueItems(prev, fromIndex, toIndex));
+  }, []);
+
+  const handleToggleFavoriteLiveChannel = useCallback((channelId: string) => {
+    setFavoriteLiveChannelIds((prev) => toggleStringInList(prev, channelId));
+  }, []);
 
   const clearFolderLongPress = () => {
     if (folderLongPressTimerRef.current !== null) {
@@ -848,29 +1020,37 @@ export default function App() {
     }
   };
 
-  const handleToggleHideAudio = (target: MediaItem) => {
-    const currentlyHidden = isAudioItemHidden(
-      target,
-      hiddenAudioIdSet,
-      hiddenAudioFolderSet,
-      hideShortAudio
-    );
-    if (currentlyHidden) {
-      if (hiddenAudioIdSet.has(target.id)) {
+  const hiddenAudioIdsRef = useRef(hiddenAudioIds);
+  hiddenAudioIdsRef.current = hiddenAudioIds;
+  const hiddenAudioFoldersRef = useRef(hiddenAudioFolders);
+  hiddenAudioFoldersRef.current = hiddenAudioFolders;
+  const hideShortAudioRef = useRef(hideShortAudio);
+  hideShortAudioRef.current = hideShortAudio;
+
+  const handleToggleHideAudio = useCallback(
+    (target: MediaItem) => {
+      const idSet = new Set(hiddenAudioIdsRef.current);
+      const folderSet = new Set(hiddenAudioFoldersRef.current);
+      const hideShort = hideShortAudioRef.current;
+      const currentlyHidden = isAudioItemHidden(target, idSet, folderSet, hideShort);
+      if (currentlyHidden) {
+        if (idSet.has(target.id)) {
+          setHiddenAudioIds((prev) => toggleStringInList(prev, target.id));
+        }
+        if (folderSet.has(target.folder)) {
+          setHiddenAudioFolders((prev) => prev.filter((f) => f !== target.folder));
+        }
+        if (hideShort && isUnwantedAudioClip(target)) {
+          setHideShortAudio(false);
+        }
+        showTimedNotice(`Restored "${target.title}" to Music library.`);
+      } else {
         setHiddenAudioIds((prev) => toggleStringInList(prev, target.id));
+        showTimedNotice(`Hidden "${target.title}" from Music.`);
       }
-      if (hiddenAudioFolderSet.has(target.folder)) {
-        setHiddenAudioFolders((prev) => prev.filter((f) => f !== target.folder));
-      }
-      if (hideShortAudio && isUnwantedAudioClip(target)) {
-        setHideShortAudio(false);
-      }
-      showTimedNotice(`Restored "${target.title}" to Music library.`);
-    } else {
-      setHiddenAudioIds((prev) => toggleStringInList(prev, target.id));
-      showTimedNotice(`Hidden "${target.title}" from Music.`);
-    }
-  };
+    },
+    [showTimedNotice]
+  );
 
   const handleToggleHideMusicFolder = (folderName: string) => {
     const willHide = !hiddenAudioFolders.includes(folderName);
@@ -899,14 +1079,14 @@ export default function App() {
     showTimedNotice(`Locked ${ids.length} ${ids.length === 1 ? 'file' : 'files'} in Private Vault.`);
   };
 
-  const handleToggleSelectItem = (target: MediaItem) => {
+  const handleToggleSelectItem = useCallback((target: MediaItem) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(target.id)) next.delete(target.id);
       else next.add(target.id);
       return next;
     });
-  };
+  }, []);
 
   const handleBatchVaultToggle = (moveToVault: boolean) => {
     if (selectedIds.size === 0) return;
@@ -971,55 +1151,75 @@ export default function App() {
     setConfirmFolderDelete(false);
   };
 
-  const handlePlayItem = (
-    item: MediaItem,
-    overrideStartSec?: number,
-    contextItems?: MediaItem[]
-  ) => {
-    const playedAt = Date.now();
-    const resolvedItem: MediaItem = {
-      ...item,
-      lastPlayedAt: playedAt,
-      ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
-    };
-    setMediaList((prev) =>
-      prev.map((m) =>
-        m.id === item.id
-          ? {
-              ...m,
-              lastPlayedAt: playedAt,
-              ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
-            }
-          : m
-      )
-    );
-    if (!item.isPrivate) {
-      if (item.kind === 'audio') {
-        setLastPlayedAudioId(item.id);
-      } else {
-        setLastPlayedVideoId(item.id);
-      }
-    }
+  const queueIdsRef = useRef(queueIds);
+  queueIdsRef.current = queueIds;
 
-    if (contextItems && contextItems.length > 0) {
-      const nextQueue = contextItems.map((m) => m.id);
-      setQueueIds(nextQueue.includes(item.id) ? nextQueue : [item.id, ...nextQueue]);
-    } else if (!queueIds.includes(item.id)) {
-      const folderSiblings = mediaList
-        .filter((m) => !m.isPrivate && m.kind === item.kind && m.folder === item.folder)
-        .map((m) => m.id);
-      if (folderSiblings.length > 0) {
-        setQueueIds(folderSiblings.includes(item.id) ? folderSiblings : [item.id, ...folderSiblings]);
-      } else {
-        setQueueIds([item.id]);
+  const handlePlayItem = useCallback(
+    (item: MediaItem, overrideStartSec?: number, contextItems?: MediaItem[]) => {
+      const playedAt = Date.now();
+      const resolvedItem: MediaItem = {
+        ...item,
+        lastPlayedAt: playedAt,
+        ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
+      };
+      setMediaList((prev) =>
+        prev.map((m) =>
+          m.id === item.id
+            ? {
+                ...m,
+                lastPlayedAt: playedAt,
+                ...(typeof overrideStartSec === 'number' ? { resumeSec: overrideStartSec } : {}),
+              }
+            : m
+        )
+      );
+      if (!item.isPrivate) {
+        if (item.kind === 'audio') {
+          setLastPlayedAudioId(item.id);
+        } else {
+          setLastPlayedVideoId(item.id);
+        }
       }
-    }
 
-    setPlayHistoryIds([]);
-    setActivePlayerId(item.id);
-    setActivePlayerFallback(resolvedItem);
-    setPlayerMinimized(false);
-  };
+      if (contextItems && contextItems.length > 0) {
+        const nextQueue = contextItems.map((m) => m.id);
+        setQueueIds(nextQueue.includes(item.id) ? nextQueue : [item.id, ...nextQueue]);
+      } else if (!queueIdsRef.current.includes(item.id)) {
+        const folderSiblings = mediaListRef.current
+          .filter((m) => !m.isPrivate && m.kind === item.kind && m.folder === item.folder)
+          .map((m) => m.id);
+        if (folderSiblings.length > 0) {
+          setQueueIds(
+            folderSiblings.includes(item.id) ? folderSiblings : [item.id, ...folderSiblings]
+          );
+        } else {
+          setQueueIds([item.id]);
+        }
+      }
+
+      setPlayHistoryIds([]);
+      setActivePlayerId(item.id);
+      setActivePlayerFallback(resolvedItem);
+      setPlayerMinimized(false);
+    },
+    []
+  );
+
+  const handlePlayLiveChannel = useCallback(
+    (channel: LiveTvChannel, channelList: LiveTvChannel[]) => {
+      const convertedList = (channelList.length > 0 ? channelList : [channel]).map(channelToMediaItem);
+      const selected =
+        convertedList.find((entry) => entry.id === channel.id) ?? channelToMediaItem(channel);
+      setLiveTvSessionItems(convertedList);
+      setRecentLiveChannelIds((prev) => [channel.id, ...prev.filter((id) => id !== channel.id)].slice(0, 12));
+      setQueueIds(convertedList.map((entry) => entry.id));
+      setPlayHistoryIds([]);
+      setActivePlayerId(selected.id);
+      setActivePlayerFallback(selected);
+      setPlayerMinimized(false);
+    },
+    []
+  );
 
   const handleSwitchTrack = (
     direction: 'next' | 'prev',
@@ -1028,14 +1228,17 @@ export default function App() {
   ) => {
     if (!activePlayerId) return;
     const prevId = activePlayerId;
-    setMediaList((prev) =>
-      prev.map((m) => (m.id === prevId ? { ...m, resumeSec: currentSec } : m))
-    );
+    const prevIsLive = Boolean(activePlayerItem?.isLiveStream);
+    if (!prevIsLive) {
+      setMediaList((prev) =>
+        prev.map((m) => (m.id === prevId ? { ...m, resumeSec: currentSec } : m))
+      );
+    }
 
     const activeQueue =
       queueIds.length > 0
         ? queueIds
-        : mediaList
+        : allMediaForPlayer
             .filter(
               (m) =>
                 !m.isPrivate &&
@@ -1050,7 +1253,7 @@ export default function App() {
       const historyCopy = [...playHistoryIds];
       while (historyCopy.length > 0) {
         const candidate = historyCopy.pop()!;
-        if (mediaList.some((m) => m.id === candidate)) {
+        if (allMediaForPlayer.some((m) => m.id === candidate)) {
           targetId = candidate;
           break;
         }
@@ -1075,58 +1278,66 @@ export default function App() {
       setPlayHistoryIds((prev) => [...prev.slice(-24), prevId]);
     }
 
-    const nextItem = mediaList.find((m) => m.id === targetId);
+    const nextItem = allMediaForPlayer.find((m) => m.id === targetId);
     if (!nextItem) return;
 
     const playedAt = Date.now();
-    setMediaList((prev) =>
-      prev.map((m) => (m.id === nextItem.id ? { ...m, lastPlayedAt: playedAt } : m))
-    );
-    if (!nextItem.isPrivate) {
-      if (nextItem.kind === 'audio') {
-        setLastPlayedAudioId(nextItem.id);
-      } else {
-        setLastPlayedVideoId(nextItem.id);
+    if (nextItem.isLiveStream) {
+      setRecentLiveChannelIds((prev) =>
+        [nextItem.id, ...prev.filter((id) => id !== nextItem.id)].slice(0, 12)
+      );
+    } else {
+      setMediaList((prev) =>
+        prev.map((m) => (m.id === nextItem.id ? { ...m, lastPlayedAt: playedAt } : m))
+      );
+      if (!nextItem.isPrivate) {
+        if (nextItem.kind === 'audio') {
+          setLastPlayedAudioId(nextItem.id);
+        } else {
+          setLastPlayedVideoId(nextItem.id);
+        }
       }
     }
     setActivePlayerId(nextItem.id);
     setActivePlayerFallback({ ...nextItem, resumeSec: 0, lastPlayedAt: playedAt });
   };
 
-  const handlePlayerProgressUpdate = (
-    itemId: string,
-    currentSec: number,
-    realDurationSec?: number
-  ) => {
-    const updatedAt = Date.now();
-    setMediaList((prev) =>
-      prev.map((item) => {
-        if (item.id !== itemId) return item;
-        const nextDuration =
-          typeof realDurationSec === 'number' && Number.isFinite(realDurationSec) && realDurationSec > 1
-            ? Math.round(realDurationSec)
-            : item.durationSec;
-        const nextResume = clampResumePosition(currentSec, nextDuration);
-        if (item.durationSec === nextDuration && Math.abs(item.resumeSec - nextResume) < 0.4) {
-          return item;
-        }
-        return {
-          ...item,
-          durationSec: nextDuration,
-          resumeSec: nextResume,
-          lastPlayedAt: updatedAt,
-        };
-      })
-    );
-  };
+  const handlePlayerProgressUpdate = useCallback(
+    (itemId: string, currentSec: number, realDurationSec?: number) => {
+      if (itemId.startsWith('livetv-')) return;
+      const updatedAt = Date.now();
+      setMediaList((prev) =>
+        prev.map((item) => {
+          if (item.id !== itemId || item.isLiveStream) return item;
+          const nextDuration =
+            typeof realDurationSec === 'number' &&
+            Number.isFinite(realDurationSec) &&
+            realDurationSec > 1
+              ? Math.round(realDurationSec)
+              : item.durationSec;
+          const nextResume = clampResumePosition(currentSec, nextDuration);
+          if (item.durationSec === nextDuration && Math.abs(item.resumeSec - nextResume) < 0.4) {
+            return item;
+          }
+          return {
+            ...item,
+            durationSec: nextDuration,
+            resumeSec: nextResume,
+            lastPlayedAt: updatedAt,
+          };
+        })
+      );
+    },
+    []
+  );
 
   const handleClosePlayer = (resumeSec: number, realDurationSec?: number) => {
-    if (activePlayerId) {
+    if (activePlayerId && !activePlayerItem?.isLiveStream) {
       const targetId = activePlayerId;
       const closedAt = Date.now();
       setMediaList((prev) =>
         prev.map((item) => {
-          if (item.id !== targetId) return item;
+          if (item.id !== targetId || item.isLiveStream) return item;
           const nextDuration =
             typeof realDurationSec === 'number' &&
             Number.isFinite(realDurationSec) &&
@@ -1355,6 +1566,11 @@ export default function App() {
               title: strings.navMusic,
               count: `${musicFolderGroups.length} folders · ${visibleMusic.length} tracks`,
             };
+      case 'livetv':
+        return {
+          title: strings.navLiveTv,
+          count: 'Tamil IPTV · GitHub',
+        };
       case 'vault':
         return {
           title: 'Private Vault',
@@ -1379,6 +1595,26 @@ export default function App() {
     strings,
   ]);
 
+  const activeFolderItemsRef = useRef(activeFolderItems);
+  activeFolderItemsRef.current = activeFolderItems;
+  const activeMusicFolderItemsRef = useRef(activeMusicFolderItems);
+  activeMusicFolderItemsRef.current = activeMusicFolderItems;
+  const vaultItemsRef = useRef(vaultItems);
+  vaultItemsRef.current = vaultItems;
+
+  const handlePlayFolderItem = useCallback(
+    (target: MediaItem) => handlePlayItem(target, undefined, activeFolderItemsRef.current),
+    [handlePlayItem]
+  );
+  const handlePlayMusicItem = useCallback(
+    (target: MediaItem) => handlePlayItem(target, undefined, activeMusicFolderItemsRef.current),
+    [handlePlayItem]
+  );
+  const handlePlayVaultItem = useCallback(
+    (target: MediaItem) => handlePlayItem(target, undefined, vaultItemsRef.current),
+    [handlePlayItem]
+  );
+
   const showCollectionStrip =
     (activeTab === 'folders' || activeTab === 'music') &&
     publicLibraryItems.length > 0;
@@ -1392,7 +1628,11 @@ export default function App() {
         e.preventDefault();
         setIsDraggingFile(true);
       }}
-      onDragLeave={() => setIsDraggingFile(false)}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setIsDraggingFile(false);
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
         setIsDraggingFile(false);
@@ -1445,7 +1685,7 @@ export default function App() {
         type="file"
         multiple
         onChange={(e) => {
-          handleFolderInputFiles(e.target.files);
+          void handleFolderInputFiles(e.target.files);
           e.target.value = '';
         }}
         className="hidden"
@@ -1911,13 +2151,13 @@ export default function App() {
                       selectionMode={selectionMode}
                       isSelected={selectedIds.has(item.id)}
                       onToggleSelect={handleToggleSelectItem}
-                      onPlay={(target) => handlePlayItem(target, undefined, activeFolderItems)}
+                      onPlay={handlePlayFolderItem}
                       onToggleVault={handleToggleVault}
-                      onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                      onToggleFavorite={handleToggleFavoriteItem}
                       onEnqueueNext={handleEnqueueNext}
-                      onShowInfo={(target) => setMediaInfoItemId(target.id)}
+                      onShowInfo={handleShowInfoItem}
                       onEdit={setEditingItem}
-                      onDelete={(id) => handleDeleteFiles([id])}
+                      onDelete={handleDeleteSingleItem}
                     />
                   ))}
                 </div>
@@ -2212,16 +2452,14 @@ export default function App() {
                             hideShortAudio
                           )}
                           onToggleSelect={handleToggleSelectItem}
-                          onPlay={(target) =>
-                            handlePlayItem(target, undefined, activeMusicFolderItems)
-                          }
+                          onPlay={handlePlayMusicItem}
                           onToggleVault={handleToggleVault}
-                          onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
+                          onToggleFavorite={handleToggleFavoriteItem}
                           onEnqueueNext={handleEnqueueNext}
                           onToggleHideAudio={handleToggleHideAudio}
-                          onShowInfo={(target) => setMediaInfoItemId(target.id)}
+                          onShowInfo={handleShowInfoItem}
                           onEdit={setEditingItem}
-                          onDelete={(id) => handleDeleteFiles([id])}
+                          onDelete={handleDeleteSingleItem}
                         />
                       ))}
                     </div>
@@ -2258,7 +2496,19 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 3: Usable Private Vault */}
+        {/* Tab 3: Tamil Live TV (GitHub IPTV Integration) */}
+        {activeTab === 'livetv' && (
+          <LiveTvView
+            globalSearchQuery={searchQuery}
+            favoriteChannelIds={favoriteLiveChannelIds}
+            recentChannelIds={recentLiveChannelIds}
+            activeChannelId={activePlayerItem?.isLiveStream ? activePlayerItem.id : null}
+            onPlayChannel={handlePlayLiveChannel}
+            onToggleFavoriteChannel={handleToggleFavoriteLiveChannel}
+          />
+        )}
+
+        {/* Tab 4: Usable Private Vault */}
         {activeTab === 'vault' && (
           <section aria-label="Private Vault">
             <VaultGate
@@ -2323,12 +2573,12 @@ export default function App() {
                       selectionMode={selectionMode}
                       isSelected={selectedIds.has(item.id)}
                       onToggleSelect={handleToggleSelectItem}
-                      onPlay={(target) => handlePlayItem(target, undefined, vaultItems)}
+                      onPlay={handlePlayVaultItem}
                       onToggleVault={handleToggleVault}
-                      onToggleFavorite={(target) => handleToggleFavoriteById(target.id)}
-                      onShowInfo={(target) => setMediaInfoItemId(target.id)}
+                      onToggleFavorite={handleToggleFavoriteItem}
+                      onShowInfo={handleShowInfoItem}
                       onEdit={setEditingItem}
-                      onDelete={(id) => handleDeleteFiles([id])}
+                      onDelete={handleDeleteSingleItem}
                     />
                   ))}
                 </div>
@@ -2792,7 +3042,7 @@ export default function App() {
           settings={settings}
           strings={strings}
           minimized={playerMinimized}
-          allMediaItems={mediaList}
+          allMediaItems={allMediaForPlayer}
           queueIds={queueIds}
           shuffleEnabled={shuffleEnabled}
           repeatMode={repeatMode}
@@ -2804,8 +3054,11 @@ export default function App() {
           onPrevTrack={(currentSec) => handleSwitchTrack('prev', false, currentSec)}
           onNextTrack={(currentSec, isAuto) => handleSwitchTrack('next', isAuto, currentSec)}
           onPlayItemFromQueue={(next) => handlePlayItem(next)}
+          onMoveQueueItem={handleMoveQueueItem}
           onRemoveFromQueue={handleRemoveFromQueue}
-          onClearQueue={() => setQueueIds([])}
+          onClearQueue={() =>
+            setQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined))
+          }
           onAddBookmark={handleAddBookmark}
           onRemoveBookmark={handleRemoveBookmark}
           onToggleFavorite={handleToggleFavoriteById}

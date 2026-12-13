@@ -35,7 +35,7 @@ interface MediaCardProps {
   onDelete: (itemId: string) => void;
 }
 
-export function MediaCard({
+export const MediaCard = React.memo(function MediaCard({
   item,
   viewMode,
   selectionMode = false,
@@ -54,6 +54,10 @@ export function MediaCard({
   const [imgFailed, setImgFailed] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [item.thumbnailUrl]);
 
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
@@ -372,6 +376,8 @@ export function MediaCard({
               <img
                 src={item.thumbnailUrl}
                 alt={item.title}
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}
                 className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
@@ -503,6 +509,8 @@ export function MediaCard({
             <img
               src={item.thumbnailUrl}
               alt={item.title}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
@@ -632,4 +640,4 @@ export function MediaCard({
       </div>
     </article>
   );
-}
+});
