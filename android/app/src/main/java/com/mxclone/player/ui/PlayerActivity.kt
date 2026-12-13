@@ -66,6 +66,8 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.LiveTvClearKey
+import com.mxclone.player.data.StreamClearKeyRegistry
 import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.databinding.ActivityPlayerBinding
 import com.mxclone.player.databinding.BottomSheetMusicQueueBinding
@@ -91,6 +93,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST_IS_AUDIO = "extra_playlist_is_audio"
         const val EXTRA_PLAYLIST_REFERERS = "extra_playlist_referers"
         const val EXTRA_PLAYLIST_USER_AGENTS = "extra_playlist_user_agents"
+        const val EXTRA_PLAYLIST_CLEAR_KEY_KIDS = "extra_playlist_clearkey_kids"
+        const val EXTRA_PLAYLIST_CLEAR_KEY_KEYS = "extra_playlist_clearkey_keys"
         const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
         const val EXTRA_RESUME_ACTIVE_SESSION = "extra_resume_active_session"
     }
@@ -880,8 +884,15 @@ class PlayerActivity : AppCompatActivity() {
         binding.llVolumeHud.setBackgroundResource(hudBgRes)
 
         binding.tvVideoMeta.text = if (isCurrentStreamLive(player)) {
-            val isDash = mediaUri?.toString()?.substringBefore('?')?.endsWith(".mpd", ignoreCase = true) == true
-            val streamKindLabel = if (isDash) "DASH Stream" else "HLS Stream"
+            val uriLower = mediaUri?.toString()?.lowercase(Locale.US).orEmpty()
+            val pathLower = uriLower.substringBefore('?')
+            val isDash = pathLower.endsWith(".mpd") || pathLower.contains("manifest.mpd") || uriLower.contains("format=mpd")
+            val isClearKey = StreamClearKeyRegistry.resolve(mediaUri) != null
+            val streamKindLabel = when {
+                isDash && isClearKey -> "DASH ClearKey"
+                isDash -> "DASH Stream"
+                else -> "HLS Stream"
+            }
             "LIVE TV · $decoderMode · $streamKindLabel"
         } else {
             "$decoderMode · ${currentSpeed}x · Cinema Engine"
@@ -969,12 +980,19 @@ class PlayerActivity : AppCompatActivity() {
         val audioFlags = sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO)
         val refererList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_REFERERS)
         val userAgentList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_USER_AGENTS)
+        val clearKeyKidList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KIDS)
+        val clearKeyKeyList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KEYS)
 
         if (!uriStrings.isNullOrEmpty()) {
             uriStrings.forEachIndexed { idx, uriStr ->
                 val ref = refererList?.getOrNull(idx)
                 val ua = userAgentList?.getOrNull(idx)
                 StreamHeadersRegistry.register(uriStr, ref, ua)
+                val kid = clearKeyKidList?.getOrNull(idx).orEmpty()
+                val key = clearKeyKeyList?.getOrNull(idx).orEmpty()
+                if (kid.isNotBlank() && key.isNotBlank()) {
+                    StreamClearKeyRegistry.register(uriStr, LiveTvClearKey(kid = kid, key = key))
+                }
             }
             playlistUris = uriStrings.map { Uri.parse(it) }
             playlistTitles = if (titleList != null && titleList.size == uriStrings.size) {
@@ -1108,11 +1126,14 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun inferLiveMimeType(uri: Uri): String? {
-        val cleanPath = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        val fullLower = uri.toString().lowercase(Locale.US)
+        val cleanPath = fullLower.substringBefore('?').substringBefore('#')
         return when {
-            cleanPath.endsWith(".m3u8") || cleanPath.contains(".m3u8") || cleanPath.endsWith(".m3u") ->
+            cleanPath.endsWith(".m3u8") || cleanPath.contains(".m3u8") ||
+                cleanPath.endsWith(".m3u") || fullLower.contains("format=m3u8") ->
                 MimeTypes.APPLICATION_M3U8
-            cleanPath.endsWith(".mpd") || cleanPath.contains("manifest.mpd") ->
+            cleanPath.endsWith(".mpd") || cleanPath.contains("manifest.mpd") ||
+                fullLower.contains("format=mpd") ->
                 MimeTypes.APPLICATION_MPD
             cleanPath.endsWith(".ism") || cleanPath.endsWith(".isml") ->
                 MimeTypes.APPLICATION_SS

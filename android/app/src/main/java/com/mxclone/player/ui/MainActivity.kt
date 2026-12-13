@@ -54,6 +54,7 @@ import com.mxclone.player.data.LiveTvChannel
 import com.mxclone.player.data.LiveTvRepository
 import com.mxclone.player.data.MediaScanner
 import com.mxclone.player.data.RenameOutcome
+import com.mxclone.player.data.StreamClearKeyRegistry
 import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.databinding.ActivityMainBinding
 import com.mxclone.player.databinding.BottomSheetFileEditBinding
@@ -87,6 +88,7 @@ class MainActivity : AppCompatActivity() {
     private var liveTvError: String? = null
     private var liveTvLoadAttempted: Boolean = false
     private var selectedLiveTvCategory: String = "all" // "all" | "favorites" | "recent" | group
+    private var liveTvQualityFilter: String = "all" // "all" | "fhd" | "hd"
     private var currentTabIndex: Int = TAB_FOLDERS // 0 = Folders, 1 = Music, 2 = Live TV, 3 = Vault
     private var selectedFolder: String? = null
     private var selectedMusicFolder: String? = null
@@ -240,6 +242,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         hideShortAudio = AppPreferences.isHideShortAudioEnabled(this)
+        liveTvQualityFilter = AppPreferences.getLiveTvQualityFilter(this)
 
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayerWithContext(item) },
@@ -368,6 +371,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnLiveTvQualityAll.setOnClickListener { setLiveTvQualityFilter("all") }
+        binding.btnLiveTvQualityFhd.setOnClickListener { setLiveTvQualityFilter("fhd") }
+        binding.btnLiveTvQualityHd.setOnClickListener { setLiveTvQualityFilter("hd") }
         binding.btnLiveTvRefresh.setOnClickListener {
             loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
         }
@@ -386,7 +392,11 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnGrantPermission.setOnClickListener {
             if (currentTabIndex == TAB_LIVE_TV) {
-                loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+                if (liveTvQualityFilter != "all" && liveTvChannels.isNotEmpty()) {
+                    setLiveTvQualityFilter("all")
+                } else {
+                    loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+                }
             } else {
                 requestFullStorageAccess()
             }
@@ -897,6 +907,7 @@ class MainActivity : AppCompatActivity() {
         binding.vaultLockContainer.visibility = if (isLockedVault) View.VISIBLE else View.GONE
         binding.vaultUnlockedBar.visibility =
             if (isVaultTab && vaultUnlocked) View.VISIBLE else View.GONE
+        binding.liveTvQualityBar.visibility = if (isLiveTvTab) View.VISIBLE else View.GONE
         binding.liveTvFilterBar.visibility = if (isLiveTvTab) View.VISIBLE else View.GONE
         binding.liveTvLoadingRow.visibility = if (isLiveTvTab && liveTvLoading) View.VISIBLE else View.GONE
 
@@ -1887,17 +1898,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun setLiveTvQualityFilter(filter: String) {
+        if (liveTvQualityFilter == filter) return
+        liveTvQualityFilter = filter
+        AppPreferences.setLiveTvQualityFilter(this, filter)
+        renderTab()
+    }
+
     private fun filteredLiveTvChannels(): List<LiveTvChannel> {
         val favIds = AppPreferences.getLiveTvFavorites(this)
         val recentIds = AppPreferences.getLiveTvRecents(this)
+        val qualityFiltered = when (liveTvQualityFilter) {
+            "fhd" -> liveTvChannels.filter { LiveTvRepository.isFullHdQuality(it.quality) }
+            "hd" -> liveTvChannels.filter { LiveTvRepository.isHdOrBetterQuality(it.quality) }
+            else -> liveTvChannels
+        }
         val base = when (selectedLiveTvCategory) {
-            "all" -> liveTvChannels
-            "favorites" -> liveTvChannels.filter { favIds.contains(it.id) }
+            "all" -> qualityFiltered
+            "favorites" -> qualityFiltered.filter { favIds.contains(it.id) }
             "recent" -> {
-                val byId = liveTvChannels.associateBy { it.id }
+                val byId = qualityFiltered.associateBy { it.id }
                 recentIds.mapNotNull { byId[it] }
             }
-            else -> liveTvChannels.filter { it.group.equals(selectedLiveTvCategory, ignoreCase = true) }
+            else -> qualityFiltered.filter { it.group.equals(selectedLiveTvCategory, ignoreCase = true) }
         }
         val filtered = if (searchQuery.isEmpty()) {
             base
@@ -1905,7 +1928,8 @@ class MainActivity : AppCompatActivity() {
             base.filter { ch ->
                 ch.name.lowercase().contains(searchQuery) ||
                     ch.group.lowercase().contains(searchQuery) ||
-                    (ch.quality?.lowercase()?.contains(searchQuery) == true)
+                    (ch.quality?.lowercase()?.contains(searchQuery) == true) ||
+                    (ch.sourceLabel?.lowercase()?.contains(searchQuery) == true)
             }
         }
         return when (sortMode) {
@@ -1919,18 +1943,93 @@ class MainActivity : AppCompatActivity() {
             binding.recyclerMedia.adapter = liveTvAdapter
         }
 
+        val density = resources.displayMetrics.density
+        val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
+        val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val padH = (12 * density).toInt()
+        val heightPx = (34 * density).toInt()
+        val marginEndPx = (6 * density).toInt()
+
+        val totalCount = liveTvChannels.size
+        val fhdTotalCount = liveTvChannels.count { LiveTvRepository.isFullHdQuality(it.quality) }
+        val hdTotalCount = liveTvChannels.count { LiveTvRepository.isHdOrBetterQuality(it.quality) }
+
+        binding.btnLiveTvQualityAll.text = "All ($totalCount)"
+        binding.btnLiveTvQualityAll.setBackgroundResource(
+            if (liveTvQualityFilter == "all") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnLiveTvQualityAll.setTextColor(if (liveTvQualityFilter == "all") inkDark else primaryText)
+
+        binding.btnLiveTvQualityFhd.text = "Full HD 1080p+ ($fhdTotalCount)"
+        binding.btnLiveTvQualityFhd.setBackgroundResource(
+            if (liveTvQualityFilter == "fhd") R.drawable.bg_btn_gradient_emerald else R.drawable.bg_icon_btn
+        )
+        binding.btnLiveTvQualityFhd.setTextColor(if (liveTvQualityFilter == "fhd") inkDark else primaryText)
+
+        binding.btnLiveTvQualityHd.text = "HD 720p+ ($hdTotalCount)"
+        binding.btnLiveTvQualityHd.setBackgroundResource(
+            if (liveTvQualityFilter == "hd") R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn
+        )
+        binding.btnLiveTvQualityHd.setTextColor(if (liveTvQualityFilter == "hd") inkDark else primaryText)
+
+        // Source presets strip inside liveTvQualityBar
+        val activePlaylistUrl = AppPreferences.getLiveTvPlaylistUrl(this)
+            .ifBlank { LiveTvRepository.DEFAULT_TAMIL_IPTV_URL }
+        val presetContainer = binding.liveTvPresetContainer
+        presetContainer.removeAllViews()
+        for (preset in LiveTvRepository.SOURCE_PRESETS) {
+            val active = activePlaylistUrl == preset.url
+            val tv = TextView(this).apply {
+                text = preset.shortLabel
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                gravity = android.view.Gravity.CENTER
+                setPadding(padH, 0, padH, 0)
+                setBackgroundResource(if (active) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn)
+                setTextColor(if (active) inkDark else primaryText)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    heightPx
+                ).apply {
+                    marginEnd = marginEndPx
+                }
+                setOnClickListener {
+                    val saved = if (preset.url == LiveTvRepository.DEFAULT_TAMIL_IPTV_URL) "" else preset.url
+                    AppPreferences.setLiveTvPlaylistUrl(this@MainActivity, saved)
+                    selectedLiveTvCategory = "all"
+                    loadLiveTvChannelsAsync(forceRefresh = false, showToast = true)
+                    renderTab()
+                }
+            }
+            presetContainer.addView(tv)
+        }
+
+        val isCustomSource = LiveTvRepository.SOURCE_PRESETS.none { it.url == activePlaylistUrl }
+        binding.btnLiveTvCustomUrl.setBackgroundResource(
+            if (isCustomSource) R.drawable.bg_btn_gradient_amber else R.drawable.bg_icon_btn
+        )
+        binding.btnLiveTvCustomUrl.setTextColor(if (isCustomSource) inkDark else primaryText)
+        binding.btnLiveTvCustomUrl.text = if (isCustomSource) "Custom M3U" else "M3U URL"
+
         val favIds = AppPreferences.getLiveTvFavorites(this)
         val recentIds = AppPreferences.getLiveTvRecents(this)
-        val favCount = liveTvChannels.count { favIds.contains(it.id) }
-        val recentCount = recentIds.count { id -> liveTvChannels.any { it.id == id } }
+        val qualityScoped = when (liveTvQualityFilter) {
+            "fhd" -> liveTvChannels.filter { LiveTvRepository.isFullHdQuality(it.quality) }
+            "hd" -> liveTvChannels.filter { LiveTvRepository.isHdOrBetterQuality(it.quality) }
+            else -> liveTvChannels
+        }
+        val favCount = qualityScoped.count { favIds.contains(it.id) }
+        val recentCount = recentIds.count { id -> qualityScoped.any { it.id == id } }
 
-        val dynamicGroups = liveTvChannels
+        val dynamicGroups = qualityScoped
             .map { it.group }
             .distinct()
             .sorted()
 
         val chips = mutableListOf<Pair<String, String>>()
-        chips += "all" to "All (${liveTvChannels.size})"
+        chips += "all" to "All (${qualityScoped.size})"
         chips += "favorites" to "★ Favorites ($favCount)"
         if (recentCount > 0) {
             chips += "recent" to "Recent ($recentCount)"
@@ -1944,12 +2043,6 @@ class MainActivity : AppCompatActivity() {
 
         val container = binding.liveTvCategoryContainer
         container.removeAllViews()
-        val density = resources.displayMetrics.density
-        val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
-        val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
-        val padH = (12 * density).toInt()
-        val heightPx = (34 * density).toInt()
-        val marginEndPx = (6 * density).toInt()
 
         for ((key, label) in chips) {
             val active = selectedLiveTvCategory == key
@@ -1978,7 +2071,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val visible = filteredLiveTvChannels()
-        binding.tvSectionCount.text = "${visible.size} ${if (visible.size == 1) "channel" else "channels"}"
+        val visibleFhdCount = visible.count { LiveTvRepository.isFullHdQuality(it.quality) }
+        binding.tvSectionCount.text = if (visibleFhdCount > 0) {
+            "${visible.size} ${if (visible.size == 1) "ch" else "ch"} · $visibleFhdCount FHD"
+        } else {
+            "${visible.size} ${if (visible.size == 1) "channel" else "channels"}"
+        }
         liveTvAdapter.submitChannels(visible)
 
         val isEmpty = visible.isEmpty()
@@ -1986,7 +2084,11 @@ class MainActivity : AppCompatActivity() {
         binding.emptyContainer.visibility = if (isEmpty && !liveTvLoading) View.VISIBLE else View.GONE
         if (isEmpty && !liveTvLoading) {
             binding.btnGrantPermission.visibility = View.VISIBLE
-            binding.btnGrantPermission.text = "Retry Live TV"
+            binding.btnGrantPermission.text = if (liveTvQualityFilter != "all" && liveTvChannels.isNotEmpty()) {
+                "Show All Qualities"
+            } else {
+                "Retry Live TV"
+            }
             binding.btnEmptyOpenFile.visibility = View.VISIBLE
             binding.btnEmptyOpenFile.text = "Set M3U URL"
             binding.tvEmptyMessage.text = when {
@@ -1994,10 +2096,12 @@ class MainActivity : AppCompatActivity() {
                     "Could not load Tamil Live TV channels (${liveTvError}).\nCheck your internet connection and tap Retry Live TV."
                 selectedLiveTvCategory == "favorites" ->
                     "No favorite channels yet.\nTap the ★ icon on any channel to save it here."
+                liveTvQualityFilter != "all" && liveTvChannels.isNotEmpty() ->
+                    "No ${if (liveTvQualityFilter == "fhd") "Full HD 1080p+" else "HD 720p+"} channels in this filter.\nTap Show All Qualities to see all ${liveTvChannels.size} channels."
                 searchQuery.isNotEmpty() ->
                     "No channels match \"$searchQuery\"."
                 else ->
-                    "Tap Retry Live TV to fetch Tamil channels from GitHub IPTV."
+                    "Tap Retry Live TV to fetch Tamil Full HD channels."
             }
         }
     }
@@ -2008,7 +2112,7 @@ class MainActivity : AppCompatActivity() {
         val input = EditText(this).apply {
             setText(currentUrl)
             setSelection(currentUrl.length)
-            hint = LiveTvRepository.DEFAULT_TAMIL_IPTV_URL
+            hint = "https://... (.m3u / .m3u8)"
             inputType = InputType.TYPE_TEXT_VARIATION_URI
         }
         AlertDialog.Builder(this)
@@ -2021,10 +2125,12 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     AppPreferences.setLiveTvPlaylistUrl(this, entered)
                 }
+                selectedLiveTvCategory = "all"
                 loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
             }
-            .setNeutralButton("Reset Default") { _, _ ->
+            .setNeutralButton("Reset Multi-Source FHD") { _, _ ->
                 AppPreferences.setLiveTvPlaylistUrl(this, "")
+                selectedLiveTvCategory = "all"
                 loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
             }
             .setNegativeButton("Cancel", null)
@@ -2053,6 +2159,7 @@ class MainActivity : AppCompatActivity() {
 
         safeQueue.forEach { ch ->
             StreamHeadersRegistry.register(ch.streamUrl, ch.referer, ch.userAgent)
+            StreamClearKeyRegistry.register(ch.streamUrl, ch.clearKey)
         }
 
         val intent = Intent(this, PlayerActivity::class.java).apply {
@@ -2080,6 +2187,14 @@ class MainActivity : AppCompatActivity() {
             putStringArrayListExtra(
                 PlayerActivity.EXTRA_PLAYLIST_USER_AGENTS,
                 ArrayList(safeQueue.map { it.userAgent ?: "" })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_CLEAR_KEY_KIDS,
+                ArrayList(safeQueue.map { it.clearKey?.kid ?: "" })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_CLEAR_KEY_KEYS,
+                ArrayList(safeQueue.map { it.clearKey?.key ?: "" })
             )
             putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, index)
         }

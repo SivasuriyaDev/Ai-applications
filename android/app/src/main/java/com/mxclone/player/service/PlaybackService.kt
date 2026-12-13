@@ -38,7 +38,10 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -62,6 +65,7 @@ import com.mxclone.player.audio.AtmosConfig
 import com.mxclone.player.audio.AtmosSpatialAudioProcessor
 import com.mxclone.player.audio.DspEngineHolder
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.StreamClearKeyRegistry
 import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.ui.PlayerActivity
 
@@ -393,7 +397,26 @@ class PlaybackService : MediaSessionService() {
             override fun getSupportedTypes(): IntArray = baseFactory.supportedTypes
 
             override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-                val primary = baseFactory.createMediaSource(mediaItem)
+                val clearKey = StreamClearKeyRegistry.resolve(mediaItem.localConfiguration?.uri)
+                val effectiveFactory = if (clearKey != null) {
+                    try {
+                        val jsonBytes = StreamClearKeyRegistry.buildClearKeyJson(clearKey)
+                            .toByteArray(Charsets.UTF_8)
+                        val drmManager = DefaultDrmSessionManager.Builder()
+                            .setUuidAndExoMediaDrmProvider(
+                                C.CLEARKEY_UUID,
+                                FrameworkMediaDrm.DEFAULT_PROVIDER
+                            )
+                            .build(LocalMediaDrmCallback(jsonBytes))
+                        DefaultMediaSourceFactory(resolvingDataSourceFactory, extractorsFactory)
+                            .setDrmSessionManagerProvider(DrmSessionManagerProvider { _ -> drmManager })
+                    } catch (_: Throwable) {
+                        baseFactory
+                    }
+                } else {
+                    baseFactory
+                }
+                val primary = effectiveFactory.createMediaSource(mediaItem)
                 val extAudioStr = mediaItem.mediaMetadata.extras?.getString(EXTRA_EXTERNAL_AUDIO_URI)
                 if (!extAudioStr.isNullOrBlank()) {
                     val extSource = baseFactory.createMediaSource(MediaItem.fromUri(Uri.parse(extAudioStr)))

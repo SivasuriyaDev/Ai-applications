@@ -47,6 +47,7 @@ object AppPreferences {
     private const val KEY_LIVE_TV_PLAYLIST_URL = "live_tv_playlist_url"
     private const val KEY_LIVE_TV_FAVORITES = "live_tv_favorite_ids"
     private const val KEY_LIVE_TV_RECENTS = "live_tv_recent_ids"
+    private const val KEY_LIVE_TV_QUALITY_FILTER = "live_tv_quality_filter"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -629,6 +630,14 @@ object AppPreferences {
 
     fun setLiveTvPlaylistUrl(context: Context, url: String) {
         prefs(context).edit().putString(KEY_LIVE_TV_PLAYLIST_URL, url.trim()).apply()
+    }
+
+    fun getLiveTvQualityFilter(context: Context): String =
+        prefs(context).getString(KEY_LIVE_TV_QUALITY_FILTER, "all") ?: "all"
+
+    fun setLiveTvQualityFilter(context: Context, filter: String) {
+        val safe = if (filter in setOf("all", "fhd", "hd")) filter else "all"
+        prefs(context).edit().putString(KEY_LIVE_TV_QUALITY_FILTER, safe).apply()
     }
 
     fun getLiveTvFavorites(context: Context): Set<String> =

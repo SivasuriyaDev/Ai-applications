@@ -3,6 +3,7 @@ package com.mxclone.player.ui
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
@@ -13,6 +14,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.data.LiveTvChannel
+import com.mxclone.player.data.LiveTvRepository
 import com.mxclone.player.databinding.ItemLiveChannelBinding
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,9 +61,37 @@ class LiveTvAdapter(
             val ctx = binding.root.context
 
             binding.tvChannelName.text = channel.name
-            val qualityText = channel.quality?.let { " · $it" } ?: ""
-            binding.tvChannelMeta.text = "${channel.group}$qualityText · HLS"
-            binding.tvLiveBadge.text = channel.quality ?: "LIVE"
+            val isFhd = LiveTvRepository.isFullHdQuality(channel.quality)
+            val isHd = LiveTvRepository.isHdOrBetterQuality(channel.quality)
+            val qualityBadge = when {
+                channel.quality.equals("1080p", ignoreCase = true) -> "1080p"
+                channel.quality.equals("2160p", ignoreCase = true) ||
+                    channel.quality.equals("4K", ignoreCase = true) -> "4K"
+                !channel.quality.isNullOrBlank() -> channel.quality
+                else -> "LIVE"
+            }
+            val qualityMeta = when {
+                channel.quality.equals("1080p", ignoreCase = true) -> " · 1080p FHD"
+                channel.quality.equals("2160p", ignoreCase = true) ||
+                    channel.quality.equals("4K", ignoreCase = true) -> " · 4K UHD"
+                !channel.quality.isNullOrBlank() -> " · ${channel.quality}"
+                else -> ""
+            }
+            val formatLabel = when (channel.format) {
+                "dash" -> if (channel.clearKey != null) "DASH Key" else "DASH"
+                "hls" -> "HLS"
+                else -> "LIVE"
+            }
+            val sourceText = channel.sourceLabel?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+            binding.tvChannelMeta.text = "${channel.group}$qualityMeta · $formatLabel$sourceText"
+            binding.tvLiveBadge.text = qualityBadge
+            binding.tvLiveBadge.setTextColor(
+                when {
+                    isFhd -> Color.parseColor("#34D399")
+                    isHd -> Color.parseColor("#22D3EE")
+                    else -> Color.parseColor("#FBBF24")
+                }
+            )
 
             val initials = channel.name
                 .split(Regex("\\s+"))
