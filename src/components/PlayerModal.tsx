@@ -51,6 +51,9 @@ import Hls from 'hls.js';
 import * as dashjs from 'dashjs';
 import { MusicNowPlayingStage } from './MusicNowPlayingStage';
 import { UpNextQueuePanel } from './UpNextQueuePanel';
+import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
+import { hexToBase64Url } from '../utils/liveTv';
+import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import type { TranslationStrings } from '../i18n/translations';
 import type {
   AspectMode,
@@ -472,6 +475,19 @@ export function PlayerModal({
   const [activeDrawer, setActiveDrawer] = useState<DrawerTab>('none');
 
   const trackMeta = useMemo(() => resolveTrackDisplayMeta(item), [item]);
+  const musicDisplay = useMemo(
+    () => (item.kind === 'audio' ? resolveMusicTrackDisplay(item) : null),
+    [item]
+  );
+  const effectiveAudioArtwork = useMemo(() => {
+    if (item.thumbnailUrl) return item.thumbnailUrl;
+    if (item.kind !== 'audio') return undefined;
+    return buildGeneratedTrackArtworkDataUrl(
+      musicDisplay?.title || trackMeta.primaryTitle,
+      musicDisplay?.artist || musicDisplay?.subtitle,
+      item.id || item.title
+    );
+  }, [item.thumbnailUrl, item.kind, item.id, item.title, musicDisplay, trackMeta.primaryTitle]);
   const backgroundPlayAllowed = shouldKeepPlayingInBackground(item.kind, videoBgPlay);
   const isFloatingPipVideo = minimized && item.kind === 'video' && !videoBgPlay;
   const minimizeOnBackExit = shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlaying);
@@ -1875,7 +1891,8 @@ export function PlayerModal({
         nudgeOffset: 0.2,
         nudgeMaxRetry: 8,
         startFragPrefetch: true,
-        abrEwmaDefaultEstimate: 2_500_000,
+        abrEwmaDefaultEstimate:
+          item.isLiveStream && /1080|2160|4k|fhd/i.test(item.resolution) ? 5_000_000 : 2_500_000,
         abrBandWidthFactor: 0.85,
         abrBandWidthUpFactor: 0.65,
         fragLoadingMaxRetry: 6,
@@ -1982,6 +1999,17 @@ export function PlayerModal({
           );
         }
       });
+      if (item.streamClearKey) {
+        const kidB64 = hexToBase64Url(item.streamClearKey.kid);
+        const keyB64 = hexToBase64Url(item.streamClearKey.key);
+        dashPlayer.setProtectionData({
+          'org.w3.clearkey': {
+            clearkeys: {
+              [kidB64]: keyB64,
+            },
+          },
+        });
+      }
       dashPlayer.initialize(videoEl, effectiveVideoSrc, isPlayingRef.current);
     } else if (videoEl.readyState >= 1) {
       // Handle already-ready media element (e.g. cached blob URL)
@@ -2014,7 +2042,7 @@ export function PlayerModal({
         dashPlayer = null;
       }
     };
-  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
+  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamClearKey, item.resolution, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
 
   // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
   useEffect(() => {
@@ -2094,14 +2122,21 @@ export function PlayerModal({
     try {
       const ms = navigator.mediaSession;
       if (typeof MediaMetadata !== 'undefined') {
+        const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
+        const resolvedArtist =
+          item.kind === 'audio'
+            ? musicDisplay?.artist || musicDisplay?.subtitle || item.folder
+            : item.folder;
+        const resolvedAlbum =
+          item.album || (item.kind === 'audio' ? item.folder || 'MX Studio Music' : 'MX Studio Video');
         const artwork = buildMediaSessionArtwork(
-          item.thumbnailUrl,
+          effectiveAudioArtwork || item.thumbnailUrl,
           typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
         );
         ms.metadata = new MediaMetadata({
-          title: item.title,
-          artist: item.folder,
-          album: item.kind === 'audio' ? 'MX Studio Music' : 'MX Studio Video',
+          title: resolvedTitle,
+          artist: resolvedArtist,
+          album: resolvedAlbum,
           artwork,
         });
       }
@@ -2159,7 +2194,20 @@ export function PlayerModal({
         // Ignore
       }
     };
-  }, [item.id, item.title, item.folder, item.kind, item.thumbnailUrl, isRealMediaElement, settings.seekStepSec]);
+  }, [
+    item.id,
+    item.title,
+    item.artist,
+    item.album,
+    item.folder,
+    item.kind,
+    item.thumbnailUrl,
+    effectiveAudioArtwork,
+    musicDisplay,
+    trackMeta.primaryTitle,
+    isRealMediaElement,
+    settings.seekStepSec,
+  ]);
 
   // Sync MediaSession playbackState & lock screen scrubber position state on state/rate/duration changes
   useEffect(() => {
@@ -3398,14 +3446,18 @@ export function PlayerModal({
                     isLightChrome ? 'text-slate-900' : 'text-white'
                   }`}
                 >
-                  {trackMeta.primaryTitle}
+                  {musicDisplay?.title || trackMeta.primaryTitle}
                 </h1>
                 <p
                   className={`truncate font-mono text-[10px] tabular-nums sm:text-[11px] ${
                     isLightChrome ? 'text-slate-500' : 'text-slate-200/85'
                   }`}
                 >
-                  {trackMeta.hasDistinctFileName ? (
+                  {musicDisplay?.artist ? (
+                    <span className={isLightChrome ? 'text-emerald-700 font-medium' : 'text-emerald-300'}>
+                      {musicDisplay.artist} ·{' '}
+                    </span>
+                  ) : trackMeta.hasDistinctFileName ? (
                     <span className={isLightChrome ? 'text-amber-700 font-medium' : 'text-amber-300'}>
                       {trackMeta.fileNameLabel} ·{' '}
                     </span>
@@ -5806,13 +5858,20 @@ export function PlayerModal({
               className="flex min-w-0 flex-1 items-center gap-2 sm:gap-3 text-left cursor-pointer"
             >
               <div
-                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border sm:h-11 sm:w-11 ${
+                className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-xl border sm:h-11 sm:w-11 ${
                   isLight
                     ? 'border-emerald-600/25 bg-emerald-50 text-emerald-700'
                     : 'border-emerald-400/25 bg-gradient-to-br from-emerald-500/20 to-teal-500/10 text-emerald-300'
                 }`}
               >
-                {item.kind === 'audio' ? (
+                {item.kind === 'audio' && effectiveAudioArtwork ? (
+                  <img
+                    src={effectiveAudioArtwork}
+                    alt={musicDisplay?.title || trackMeta.primaryTitle}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : item.kind === 'audio' ? (
                   <Disc3 className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
                 ) : (
                   <Headphones className="h-4 w-4 sm:h-5 sm:w-5" aria-hidden="true" />
@@ -5820,11 +5879,11 @@ export function PlayerModal({
               </div>
               <div className="min-w-0 flex-1">
                 <div className={`truncate font-display text-xs font-semibold ${isLight ? 'text-slate-900' : 'text-white'}`}>
-                  {trackMeta.primaryTitle}
+                  {musicDisplay?.title || trackMeta.primaryTitle}
                 </div>
-                {item.kind === 'audio' && trackMeta.hasDistinctFileName && (
-                  <div className={`truncate font-mono text-[10px] ${isLight ? 'text-amber-700' : 'text-amber-200/90'}`}>
-                    {trackMeta.fileNameLabel}
+                {item.kind === 'audio' && (musicDisplay?.artist || trackMeta.hasDistinctFileName) && (
+                  <div className={`truncate font-mono text-[10px] ${isLight ? 'text-emerald-700' : 'text-emerald-300/90'}`}>
+                    {musicDisplay?.artist || trackMeta.fileNameLabel}
                   </div>
                 )}
                 <div className={`mt-0.5 truncate font-mono text-[10.5px] tabular-nums sm:text-[11px] ${isLight ? 'text-slate-500' : 'text-slate-400'}`}>

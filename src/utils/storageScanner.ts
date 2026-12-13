@@ -1,6 +1,17 @@
 import type { MediaItem, MediaKind, SubtitleTrack } from '../types/media';
+import {
+  buildGeneratedTrackArtworkDataUrl,
+  parseTrackTitleAndArtist,
+} from './audioMetadata';
 import { isSubtitleFilename, matchSidecarSubtitleFilenames } from './playerState';
 import { parseSubtitles } from './subtitles';
+
+export const COVER_IMAGE_FILENAME_REGEX =
+  /^(?:cover|folder|album|front|artwork|poster|thumb|albumart(?:small|large)?)\.(?:jpe?g|png|webp)$/i;
+
+export function isFolderCoverImageFilename(filename: string): boolean {
+  return COVER_IMAGE_FILENAME_REGEX.test(filename.trim());
+}
 
 export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
   'mp4',
@@ -128,11 +139,24 @@ function createMediaItemFromEntry(
   id: string,
   today: string
 ): MediaItem {
+  const folder = entry.folderName || (classified.kind === 'audio' ? 'Music' : 'Storage');
+  const parsedTrack =
+    classified.kind === 'audio'
+      ? parseTrackTitleAndArtist({
+          filename: entry.file.name,
+          folder,
+        })
+      : null;
+
+  const title =
+    parsedTrack?.title || entry.file.name.replace(/\.[^/.]+$/, '');
+
   return {
     id,
-    title: entry.file.name.replace(/\.[^/.]+$/, ''),
+    title,
+    ...(parsedTrack?.artist ? { artist: parsedTrack.artist } : {}),
     filename: entry.file.name,
-    folder: entry.folderName || (classified.kind === 'audio' ? 'Music' : 'Storage'),
+    folder,
     kind: classified.kind,
     durationSec: 120,
     resumeSec: 0,
@@ -143,6 +167,15 @@ function createMediaItemFromEntry(
         : 'Auto-Detected',
     codec: classified.codec,
     dateAdded: today,
+    ...(classified.kind === 'audio'
+      ? {
+          thumbnailUrl: buildGeneratedTrackArtworkDataUrl(
+            title,
+            parsedTrack?.artist,
+            `${folder}/${entry.file.name}`
+          ),
+        }
+      : {}),
     sourceUrl: URL.createObjectURL(entry.file),
     isLocalUpload: true,
     isNew: true,
@@ -150,6 +183,19 @@ function createMediaItemFromEntry(
     audioTracks: [`Default (${classified.codec})`],
     defaultSubtitles: [],
   };
+}
+
+export function extractFolderCoverFiles(entries: ScannedFileEntry[]): Map<string, File> {
+  const covers = new Map<string, File>();
+  for (const entry of entries) {
+    if (isFolderCoverImageFilename(entry.file.name)) {
+      const folderKey = entry.folderName || 'Storage';
+      if (!covers.has(folderKey)) {
+        covers.set(folderKey, entry.file);
+      }
+    }
+  }
+  return covers;
 }
 
 export function buildMediaItemsFromScannedFiles(entries: ScannedFileEntry[]): MediaItem[] {
@@ -331,6 +377,7 @@ export async function scanDirectoryHandleRecursive(
         SUPPORTED_VIDEO_EXTENSIONS.has(ext) ||
         SUPPORTED_AUDIO_EXTENSIONS.has(ext) ||
         isSubtitleFilename(handle.name) ||
+        isFolderCoverImageFilename(handle.name) ||
         dotIdx === -1
       ) {
         fileHandles.push(handle as FileSystemFileHandle);
@@ -345,7 +392,11 @@ export async function scanDirectoryHandleRecursive(
   await mapWithConcurrency(fileHandles, SCAN_CONCURRENCY, async (fh) => {
     try {
       const file = await fh.getFile();
-      if (classifyMediaExtension(file.name, file.type) || isSubtitleFilename(file.name)) {
+      if (
+        classifyMediaExtension(file.name, file.type) ||
+        isSubtitleFilename(file.name) ||
+        isFolderCoverImageFilename(file.name)
+      ) {
         entries.push({ file, folderName: currentFolder || 'Storage' });
       }
     } catch {

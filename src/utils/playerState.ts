@@ -1132,6 +1132,73 @@ export function clearUpcomingQueue(queueIds: string[], currentId?: string): stri
   return queueIds.includes(currentId) ? [currentId] : [];
 }
 
+/**
+ * Builds a non-repeating Fisher-Yates shuffled playback deck, placing `anchorId` (current track)
+ * at index 0 when present so every other track in the queue plays once before any track repeats.
+ */
+export function buildShuffledQueueOrder(
+  queueIds: string[],
+  anchorId?: string | null,
+  randomFn: () => number = Math.random
+): string[] {
+  const unique = Array.from(new Set(queueIds.filter(Boolean)));
+  if (unique.length <= 1) return unique;
+
+  const hasAnchor = Boolean(anchorId && unique.includes(anchorId));
+  const pool = hasAnchor ? unique.filter((id) => id !== anchorId) : [...unique];
+
+  for (let i = pool.length - 1; i > 0; i--) {
+    const r = clamp(randomFn(), 0, 0.999999);
+    const j = Math.floor(r * (i + 1));
+    const tmp = pool[i];
+    pool[i] = pool[j];
+    pool[j] = tmp;
+  }
+
+  return hasAnchor && anchorId ? [anchorId, ...pool] : pool;
+}
+
+/**
+ * Synchronizes an existing shuffled order with queue additions/removals while preserving
+ * the upcoming shuffled sequence and inserting newly added items randomly after `anchorId`.
+ */
+export function syncShuffledQueueOrder(
+  prevShuffledIds: string[],
+  queueIds: string[],
+  anchorId?: string | null,
+  randomFn: () => number = Math.random
+): string[] {
+  const uniqueQueue = Array.from(new Set(queueIds.filter(Boolean)));
+  if (uniqueQueue.length <= 1) return uniqueQueue;
+  if (prevShuffledIds.length === 0) {
+    return buildShuffledQueueOrder(uniqueQueue, anchorId, randomFn);
+  }
+
+  const queueSet = new Set(uniqueQueue);
+  const kept = prevShuffledIds.filter((id) => queueSet.has(id));
+  const keptSet = new Set(kept);
+  const added = uniqueQueue.filter((id) => !keptSet.has(id));
+
+  if (kept.length === 0) {
+    return buildShuffledQueueOrder(uniqueQueue, anchorId, randomFn);
+  }
+
+  if (added.length === 0) return kept;
+
+  const next = [...kept];
+  const anchorIdx = anchorId ? next.indexOf(anchorId) : -1;
+  const minInsertIdx = anchorIdx >= 0 ? anchorIdx + 1 : 0;
+
+  for (const newId of added) {
+    const span = Math.max(1, next.length - minInsertIdx + 1);
+    const r = clamp(randomFn(), 0, 0.999999);
+    const insertIdx = minInsertIdx + Math.floor(r * span);
+    next.splice(insertIdx, 0, newId);
+  }
+
+  return next;
+}
+
 export function resolveAdjacentQueueItemId(
   queueIds: string[],
   currentId: string,
@@ -1141,6 +1208,8 @@ export function resolveAdjacentQueueItemId(
   options?: {
     isAutoAdvance?: boolean;
     randomFn?: () => number;
+    shuffledOrderIds?: string[];
+    playedIds?: string[] | Set<string>;
   }
 ): string | null {
   if (queueIds.length === 0) return null;
@@ -1158,9 +1227,56 @@ export function resolveAdjacentQueueItemId(
   }
 
   if (shuffleEnabled && queueIds.length > 1) {
-    const candidateIndices: number[] = [];
+    const deck =
+      options?.shuffledOrderIds && options.shuffledOrderIds.length > 0
+        ? options.shuffledOrderIds.filter((id) => queueIds.includes(id))
+        : null;
+
+    if (deck && deck.length > 1) {
+      const deckIdx = deck.indexOf(currentId);
+      if (deckIdx >= 0) {
+        if (direction === 'next') {
+          if (deckIdx + 1 < deck.length) {
+            return deck[deckIdx + 1];
+          }
+          if (repeatMode === 'all' || !isAutoAdvance) {
+            // Wrap without repeating currentId back-to-back
+            return deck[0] !== currentId ? deck[0] : deck[1] ?? deck[0];
+          }
+          return null;
+        } else {
+          if (deckIdx - 1 >= 0) {
+            return deck[deckIdx - 1];
+          }
+          if (repeatMode === 'all' || !isAutoAdvance) {
+            const last = deck[deck.length - 1];
+            return last !== currentId ? last : deck[deck.length - 2] ?? last;
+          }
+          return null;
+        }
+      }
+    }
+
+    const playedSet = options?.playedIds
+      ? options.playedIds instanceof Set
+        ? options.playedIds
+        : new Set(options.playedIds)
+      : null;
+
+    let candidateIndices: number[] = [];
     for (let i = 0; i < queueIds.length; i++) {
-      if (i !== currentIdx) candidateIndices.push(i);
+      if (i !== currentIdx && (!playedSet || !playedSet.has(queueIds[i]))) {
+        candidateIndices.push(i);
+      }
+    }
+    if (candidateIndices.length === 0) {
+      if (isAutoAdvance && repeatMode === 'off' && playedSet && playedSet.size >= queueIds.length - 1) {
+        return null;
+      }
+      candidateIndices = [];
+      for (let i = 0; i < queueIds.length; i++) {
+        if (i !== currentIdx) candidateIndices.push(i);
+      }
     }
     const randVal = clamp(randomFn(), 0, 0.999999);
     const chosenIndex = candidateIndices[Math.floor(randVal * candidateIndices.length)];
@@ -1311,11 +1427,16 @@ export function createSilentWavDataUrl(durationSec = 0.5): string {
  * so the track title and underlying file name are always legible even if metadata/title is blank.
  */
 export function resolveTrackDisplayMeta(
-  item: Pick<MediaItem, 'title' | 'filename' | 'folder' | 'codec' | 'kind'>
+  item: Pick<MediaItem, 'title' | 'filename' | 'folder' | 'codec' | 'kind'> & {
+    artist?: string;
+    album?: string;
+  }
 ): {
   primaryTitle: string;
   fileNameLabel: string;
   hasDistinctFileName: boolean;
+  artistLabel?: string;
+  albumLabel?: string;
 } {
   const cleanTitle = (item.title ?? '').trim();
   const cleanFilename = (item.filename ?? '').trim();
@@ -1329,6 +1450,8 @@ export function resolveTrackDisplayMeta(
     primaryTitle,
     fileNameLabel,
     hasDistinctFileName,
+    ...(item.artist?.trim() ? { artistLabel: item.artist.trim() } : {}),
+    ...(item.album?.trim() ? { albumLabel: item.album.trim() } : {}),
   };
 }
 

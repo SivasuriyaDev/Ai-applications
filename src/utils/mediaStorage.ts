@@ -59,23 +59,34 @@ export async function saveMediaBlobs(
   if (typeof indexedDB === 'undefined' || entries.length === 0) return;
   const persistable = entries.filter((entry) => entry.blob.size <= MAX_IDB_BLOB_BYTES);
   if (persistable.length === 0) return;
-  try {
-    const db = await openMediaDb();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(MEDIA_BLOB_STORE, 'readwrite');
-      const store = tx.objectStore(MEDIA_BLOB_STORE);
-      for (const entry of persistable) {
-        store.put(entry.blob, entry.id);
+
+  const CHUNK_SIZE = 5;
+  for (let i = 0; i < persistable.length; i += CHUNK_SIZE) {
+    const chunk = persistable.slice(i, i + CHUNK_SIZE);
+    try {
+      const db = await openMediaDb();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(MEDIA_BLOB_STORE, 'readwrite');
+        const store = tx.objectStore(MEDIA_BLOB_STORE);
+        for (const entry of chunk) {
+          store.put(entry.blob, entry.id);
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    } catch {
+      for (const entry of chunk) {
+        await saveMediaBlob(entry.id, entry.blob);
       }
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } catch {
-    // Fallback to best-effort per-item writes if batch exceeds quota
-    for (const entry of persistable) {
-      await saveMediaBlob(entry.id, entry.blob);
+    }
+    if (i + CHUNK_SIZE < persistable.length && typeof window !== 'undefined') {
+      await new Promise<void>((r) => window.setTimeout(r, 0));
     }
   }
+}
+
+export function getThumbnailBlobKey(itemId: string): string {
+  return `thumb:${itemId}`;
 }
 
 export async function loadMediaBlobUrl(id: string): Promise<string | null> {
@@ -131,6 +142,7 @@ export async function deleteMediaBlobs(ids: string[]): Promise<void> {
       const store = tx.objectStore(MEDIA_BLOB_STORE);
       for (const id of ids) {
         store.delete(id);
+        store.delete(getThumbnailBlobKey(id));
       }
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
@@ -151,6 +163,10 @@ export function loadSavedMediaLibrary(): MediaItem[] {
       // Stale blob: URLs from a prior session must be rehydrated from IndexedDB
       sourceUrl:
         item.sourceUrl && item.sourceUrl.startsWith('blob:') ? undefined : item.sourceUrl,
+      thumbnailUrl:
+        item.thumbnailUrl && item.thumbnailUrl.startsWith('blob:')
+          ? undefined
+          : item.thumbnailUrl,
     }));
   } catch {
     return [];
@@ -163,6 +179,11 @@ export function saveMediaLibrary(items: MediaItem[]): void {
     // Never persist ephemeral blob: strings directly; blobs live in IndexedDB
     sourceUrl:
       item.sourceUrl && item.sourceUrl.startsWith('blob:') ? undefined : item.sourceUrl,
+    thumbnailUrl:
+      item.thumbnailUrl &&
+      (item.thumbnailUrl.startsWith('blob:') || item.thumbnailUrl.startsWith('data:'))
+        ? undefined
+        : item.thumbnailUrl,
   }));
   try {
     localStorage.setItem(MEDIA_METADATA_STORAGE_KEY, JSON.stringify(serializable));

@@ -104,6 +104,8 @@ export interface SoundAliveProfile {
 export interface MediaItem {
   id: string;
   title: string;
+  artist?: string;
+  album?: string;
   filename: string;
   folder: string;
   kind: MediaKind;
@@ -124,6 +126,7 @@ export interface MediaItem {
   isLiveStream?: boolean;
   streamReferer?: string;
   streamUserAgent?: string;
+  streamClearKey?: { kid: string; key: string };
   bookmarks?: MediaBookmark[];
   audioTracks: string[];
   defaultSubtitles: SubtitleCue[];

@@ -16,6 +16,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { MediaItem } from '../types/media';
+import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
+import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import { formatDuration, formatFileSize } from '../utils/subtitles';
 
 interface MediaCardProps {
@@ -159,6 +161,18 @@ export const MediaCard = React.memo(function MediaCard({
   };
 
   const isAudio = item.kind === 'audio';
+  const audioDisplay = isAudio ? resolveMusicTrackDisplay(item) : null;
+  const displayTitle = audioDisplay ? audioDisplay.title : item.title;
+  const displayArtist = audioDisplay?.artist || item.artist;
+  const effectiveThumbnailUrl =
+    item.thumbnailUrl ||
+    (isAudio
+      ? buildGeneratedTrackArtworkDataUrl(
+          displayTitle,
+          displayArtist,
+          item.id || `${item.folder}/${item.filename}`
+        )
+      : undefined);
   const bookmarkCount = item.bookmarks?.length ?? 0;
 
   const renderOverflowMenu = () => {
@@ -341,7 +355,7 @@ export const MediaCard = React.memo(function MediaCard({
         onPointerUp={handleCardPointerUpOrCancel}
         onPointerCancel={handleCardPointerUpOrCancel}
         onContextMenu={handleCardContextMenu}
-        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3.5 transition-all duration-150 ${
+        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 ${
           menuOpen ? 'z-30' : ''
         } ${
           isSelected
@@ -354,7 +368,7 @@ export const MediaCard = React.memo(function MediaCard({
             <button
               type="button"
               onClick={() => onToggleSelect?.(item)}
-              aria-label={`Select ${item.title}`}
+              aria-label={`Select ${displayTitle}`}
               aria-pressed={isSelected}
               className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors cursor-pointer ${
                 isSelected
@@ -369,13 +383,15 @@ export const MediaCard = React.memo(function MediaCard({
           <button
             type="button"
             onClick={handlePrimaryClick}
-            aria-label={`Play ${item.title}`}
-            className="mx-keep-dark relative h-16 w-24 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 sm:w-28"
+            aria-label={`Play ${displayTitle}`}
+            className={`mx-keep-dark relative shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
+              isAudio ? 'h-16 w-16' : 'h-16 w-24 sm:w-28'
+            }`}
           >
-            {item.thumbnailUrl && !imgFailed ? (
+            {effectiveThumbnailUrl && !imgFailed ? (
               <img
-                src={item.thumbnailUrl}
-                alt={item.title}
+                src={effectiveThumbnailUrl}
+                alt={displayTitle}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
@@ -395,7 +411,7 @@ export const MediaCard = React.memo(function MediaCard({
                 )}
               </div>
             )}
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent" />
+            <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-transparent" />
             <span className="font-mono tabular-nums absolute bottom-1 right-1.5 text-[10px] font-medium text-white">
               {formatDuration(item.durationSec)}
             </span>
@@ -416,7 +432,7 @@ export const MediaCard = React.memo(function MediaCard({
                 onClick={handlePrimaryClick}
                 className="min-w-0 flex-1 text-left font-display text-sm font-semibold text-white truncate transition-colors hover:text-amber-300 cursor-pointer"
               >
-                {item.title}
+                {displayTitle}
               </button>
               {item.isFavorite && (
                 <Star
@@ -426,12 +442,16 @@ export const MediaCard = React.memo(function MediaCard({
               )}
             </div>
             <p className="mt-1 text-xs text-slate-300 truncate tabular-nums">
-              {item.folder} · {formatFileSize(item.sizeBytes)} · {item.codec}
+              {isAudio
+                ? `${displayArtist || audioDisplay?.subtitle || item.folder} · ${formatFileSize(item.sizeBytes)} · ${item.codec}`
+                : `${item.folder} · ${formatFileSize(item.sizeBytes)} · ${item.codec}`}
             </p>
             <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
-              {isAudio && item.filename ? `${item.filename} · ` : ''}
-              {item.resolution} · {item.audioTracks.length}{' '}
-              {item.audioTracks.length === 1 ? 'track' : 'tracks'}
+              {isAudio
+                ? `${item.album ? `${item.album} · ` : item.folder ? `${item.folder} · ` : ''}${item.filename || item.resolution}`
+                : `${item.resolution} · ${item.audioTracks.length} ${
+                    item.audioTracks.length === 1 ? 'track' : 'tracks'
+                  }`}
               {bookmarkCount > 0 ? ` · ${bookmarkCount} scenes` : ''}
             </p>
           </div>
@@ -490,7 +510,7 @@ export const MediaCard = React.memo(function MediaCard({
       onPointerUp={handleCardPointerUpOrCancel}
       onPointerCancel={handleCardPointerUpOrCancel}
       onContextMenu={handleCardContextMenu}
-      className={`glass-card group relative flex flex-col rounded-2xl transition-all duration-150 ${
+      className={`glass-card group relative flex flex-col rounded-2xl transition-[transform,border-color] duration-150 ${
         menuOpen ? 'z-30' : ''
       } ${
         isSelected
@@ -502,13 +522,13 @@ export const MediaCard = React.memo(function MediaCard({
         <button
           type="button"
           onClick={handlePrimaryClick}
-          aria-label={`Play ${item.title}`}
+          aria-label={`Play ${displayTitle}`}
           className="relative block aspect-video w-full overflow-hidden bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
         >
-          {item.thumbnailUrl && !imgFailed ? (
+          {effectiveThumbnailUrl && !imgFailed ? (
             <img
-              src={item.thumbnailUrl}
-              alt={item.title}
+              src={effectiveThumbnailUrl}
+              alt={displayTitle}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
@@ -554,7 +574,7 @@ export const MediaCard = React.memo(function MediaCard({
           <button
             type="button"
             onClick={() => onToggleSelect?.(item)}
-            aria-label={`Select ${item.title}`}
+            aria-label={`Select ${displayTitle}`}
             aria-pressed={isSelected}
             className={`absolute left-2.5 top-2.5 flex h-7 w-7 items-center justify-center rounded-lg border shadow cursor-pointer ${
               isSelected
@@ -583,14 +603,17 @@ export const MediaCard = React.memo(function MediaCard({
             onClick={handlePrimaryClick}
             className="block w-full text-left font-display text-sm font-semibold text-white truncate transition-colors hover:text-amber-300 cursor-pointer"
           >
-            {item.title}
+            {displayTitle}
           </button>
           <p className="mt-1 text-xs text-slate-300 truncate tabular-nums">
-            {item.folder} · {formatFileSize(item.sizeBytes)} · {item.resolution}
+            {isAudio
+              ? `${displayArtist || audioDisplay?.subtitle || item.folder} · ${formatFileSize(item.sizeBytes)}`
+              : `${item.folder} · ${formatFileSize(item.sizeBytes)} · ${item.resolution}`}
           </p>
           <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
             {item.codec}
-            {item.audioTracks.length > 1 ? ` · ${item.audioTracks.length} Lang` : ''}
+            {isAudio && item.album ? ` · ${item.album}` : ''}
+            {!isAudio && item.audioTracks.length > 1 ? ` · ${item.audioTracks.length} Lang` : ''}
             {bookmarkCount > 0 ? ` · ${bookmarkCount} scenes` : ''}
           </p>
         </div>

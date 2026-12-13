@@ -141,26 +141,53 @@ export function deriveFallbackRgbFromSeed(seed: string): RgbColor {
 }
 
 /**
- * Splits a media item's title & metadata into a clean Samsung Music primary title + quiet artist/album
- * subtitle without ugly file extensions or technical clutter.
+ * Splits a media item's title & metadata into a clean primary Song Title + Artist subtitle
+ * without ugly file extensions, site tags, or technical clutter.
  */
 export function resolveMusicTrackDisplay(
-  item: Pick<MediaItem, 'title' | 'filename' | 'folder' | 'audioTracks'>,
+  item: Pick<MediaItem, 'title' | 'filename' | 'folder' | 'audioTracks'> & {
+    artist?: string;
+    album?: string;
+  },
 ): {
   title: string;
   subtitle: string;
+  artist?: string;
 } {
   const rawTitle = (item.title || item.filename || 'Unknown Track')
     .replace(/\.(mp3|flac|wav|m4a|aac|ogg|opus|wma|aiff|alac)$/i, '')
     .trim();
+  const explicitArtist = item.artist?.trim();
 
-  // If title uses "Artist — Song" or "Song — Subtitle", split gracefully for clean two-line hierarchy
+  if (explicitArtist) {
+    return {
+      title: rawTitle || 'Unknown Track',
+      subtitle: explicitArtist,
+      artist: explicitArtist,
+    };
+  }
+
+  // If title uses "Song — Subtitle", split gracefully for clean two-line hierarchy
   const emDashParts = rawTitle.split(/\s+[—–]\s+/);
   if (emDashParts.length === 2 && emDashParts[0].trim() && emDashParts[1].trim()) {
     return {
       title: emDashParts[0].trim(),
       subtitle: emDashParts[1].trim(),
     };
+  }
+
+  // If title or filename contains "A - B", check smart hyphen split (e.g. "Artist - Song" vs "Song - Artist1, Artist2")
+  const hyphenParts = rawTitle.split(/\s+-\s+/).map((p) => p.trim()).filter(Boolean);
+  if (hyphenParts.length === 2) {
+    const [left, right] = hyphenParts;
+    const rightHasMulti = /,\s*[a-z]|\s+(?:&|feat\.?|ft\.?)\s+/i.test(right);
+    const leftLooksSongMod = /\((?:from\s+|remix|lofi|unplugged|acoustic|bgm|theme)/i.test(left);
+    const rightLooksSongMod = /\((?:from\s+|remix|lofi|unplugged|acoustic|bgm|theme)/i.test(right);
+
+    if (rightHasMulti || (leftLooksSongMod && !rightLooksSongMod)) {
+      return { title: left, subtitle: right, artist: right };
+    }
+    return { title: right, subtitle: left, artist: left };
   }
 
   const fallbackSubtitle =

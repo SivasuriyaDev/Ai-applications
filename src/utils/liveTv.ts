@@ -8,12 +8,44 @@ export interface LiveTvSourcePreset {
   url: string;
 }
 
-export const DEFAULT_TAMIL_IPTV_SOURCE: LiveTvSourcePreset = {
-  id: 'iptv-org-tamil',
-  label: 'iptv-org Tamil (GitHub)',
-  description: 'Open-source community Tamil live TV channels from iptv-org/iptv',
-  url: 'https://iptv-org.github.io/iptv/languages/tam.m3u',
-};
+export const LIVE_TV_PRESET_MULTI_FHD_URL = 'preset://tamil-multi-fhd';
+export const LIVE_TV_PRESET_FHD_ONLY_URL = 'preset://tamil-full-hd';
+export const LIVE_TV_PRESET_REGIONAL_URL = 'preset://tamil-regional-cable';
+
+export const LIVE_TV_SOURCE_PRESETS: LiveTvSourcePreset[] = [
+  {
+    id: 'tamil-multi-fhd',
+    label: 'All Tamil + Full HD (Multi-Source)',
+    description:
+      'Aggregated Tamil Live TV from iptv-org, PiShow, TangoTV, YuppTV, Samsung TV Plus & Regional HD feeds',
+    url: LIVE_TV_PRESET_MULTI_FHD_URL,
+  },
+  {
+    id: 'tamil-full-hd',
+    label: 'Full HD & HD Only (1080p / 720p)',
+    description: 'High-bitrate 1080p Full HD, 4K & 720p HD Tamil live streams prioritized first',
+    url: LIVE_TV_PRESET_FHD_ONLY_URL,
+  },
+  {
+    id: 'iptv-org-tamil',
+    label: 'iptv-org Tamil (GitHub)',
+    description: 'Open-source community Tamil live TV channels from iptv-org/iptv',
+    url: 'https://iptv-org.github.io/iptv/languages/tam.m3u',
+  },
+  {
+    id: 'tamil-regional-cable',
+    label: 'Tamil Local Cable & OTT',
+    description: 'Madurai, Nellai, Chennai & South Tamil regional cable + OTT live feeds',
+    url: LIVE_TV_PRESET_REGIONAL_URL,
+  },
+];
+
+export const DEFAULT_TAMIL_IPTV_SOURCE: LiveTvSourcePreset = LIVE_TV_SOURCE_PRESETS[0];
+
+export interface LiveTvClearKey {
+  kid: string;
+  key: string;
+}
 
 export interface LiveTvChannel {
   id: string;
@@ -25,8 +57,50 @@ export interface LiveTvChannel {
   language: string;
   referer?: string;
   userAgent?: string;
+  clearKey?: LiveTvClearKey;
+  sourceLabel?: string;
   format: 'hls' | 'dash' | 'stream';
   tvgId?: string;
+}
+
+const KNOWN_DEAD_LIVE_TV_HOSTS = new Set([
+  'rtmphub.in',
+  'srvvii.nellaiiptv.com',
+  'ipcloud.live',
+]);
+
+function isKnownDeadStreamUrl(streamUrl: string): boolean {
+  try {
+    const parsed = new URL(streamUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (KNOWN_DEAD_LIVE_TV_HOSTS.has(host) || host.endsWith('.proxy.nellaiiptv.com')) {
+      return true;
+    }
+    const hdnts = parsed.searchParams.get('hdnts') || '';
+    const expMatch = hdnts.match(/(?:^|~)exp=(\d+)/i);
+    if (expMatch) {
+      const expSec = Number(expMatch[1]);
+      if (Number.isFinite(expSec) && expSec > 1_000_000_000 && expSec < Date.now() / 1000) {
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+export function findExtInfTitleCommaIndex(metaLine: string): number {
+  let inDoubleQuotes = false;
+  for (let i = 0; i < metaLine.length; i++) {
+    const ch = metaLine[i];
+    if (ch === '"' && metaLine[i - 1] !== '\\') {
+      inDoubleQuotes = !inDoubleQuotes;
+    } else if (ch === ',' && !inDoubleQuotes) {
+      return i;
+    }
+  }
+  return metaLine.lastIndexOf(',');
 }
 
 function parseExtInfAttributes(metaLine: string): Record<string, string> {
@@ -39,16 +113,32 @@ function parseExtInfAttributes(metaLine: string): Record<string, string> {
   return attrs;
 }
 
-function extractDisplayTitleAndQuality(rawName: string): { name: string; quality?: string } {
-  const qualityMatch = rawName.match(/\b(2160p|1080p|720p|576p|480p|360p|4K|FHD|HD|SD)\b/i);
-  const cleaned = rawName
+function cleanRawChannelTitle(rawName: string): string {
+  return rawName
     .replace(/\[[^\]]*\]/g, '')
-    .replace(/\((?:2160p|1080p|720p|576p|480p|360p|Geo-blocked|Not 24\/7)\)/gi, '')
+    .replace(/\((?:2160p|1080p|720p|576p|480p|396p|360p|240p|Geo-blocked|Not 24\/7|Fastway)\)/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+function extractDisplayTitleAndQuality(rawName: string): { name: string; quality?: string } {
+  const qualityMatch = rawName.match(/\b(2160p|1080p|720p|576p|480p|396p|360p|240p|4K|UHD|FHD|HD|SD)\b/i);
+  const cleaned = cleanRawChannelTitle(rawName);
+  let quality = qualityMatch ? qualityMatch[1].toUpperCase() : undefined;
+  if (quality === '1080P') quality = '1080p';
+  else if (quality === '2160P') quality = '2160p';
+  else if (quality === '720P') quality = '720p';
+  else if (quality === '576P') quality = '576p';
+  else if (quality === '480P') quality = '480p';
+  else if (quality === '396P') quality = '396p';
+  else if (quality === '360P') quality = '360p';
+  else if (quality === '240P') quality = '240p';
+  else if (!quality && /\bHD\b/i.test(cleaned)) quality = 'HD';
+  else if (!quality && /\bFHD\b/i.test(cleaned)) quality = '1080p';
+
   return {
     name: cleaned || rawName.trim() || 'Tamil Channel',
-    quality: qualityMatch ? qualityMatch[1] : undefined,
+    quality,
   };
 }
 
@@ -60,7 +150,50 @@ function normalizeGroupTitle(rawGroup?: string): string {
     .find(Boolean);
   if (!primary) return 'General';
   if (/undefined/i.test(primary)) return 'General';
-  return primary;
+  const stripped = primary.replace(/^tamil\s+/i, '').trim();
+  if (/^religious$/i.test(stripped)) return 'Devotional';
+  if (/^radio$/i.test(stripped)) return 'Music';
+  if (/^local$/i.test(stripped)) return 'Entertainment';
+  return stripped || primary;
+}
+
+export function inferChannelGroup(name: string, existingGroup = 'General'): string {
+  const normalized = normalizeGroupTitle(existingGroup);
+  if (normalized !== 'General') return normalized;
+  const lower = name.toLowerCase();
+  if (
+    /\b(news|seithigal|thanthi|puthiya\s*thalaimurai|polimer\s*news|malai\s*murasu|sathiyam|news18|news\s*7|news\s*tamil|sahana\s*news|lotus\s*news|velicham|tamil\s*janam|madhimugam)\b/i.test(
+      lower
+    )
+  ) {
+    return 'News';
+  }
+  if (/\b(music|musix|isai|songs|melody|7s|aaryaa|tunes|murasu|jaya\s*max|isaioli)\b/i.test(lower)) {
+    return 'Music';
+  }
+  if (/\b(movie|movies|cinema|thirai|ktv|j\s*movie|megamax|nh\s*tamil\s*gold|takkar)\b/i.test(lower)) {
+    return 'Movies';
+  }
+  if (/\b(chutti|chithiram|kids|cartoon|pogo)\b/i.test(lower)) {
+    return 'Kids';
+  }
+  if (/\b(comedy|sirippoli|adithya)\b/i.test(lower)) {
+    return 'Comedy';
+  }
+  if (
+    /\b(angel|aastha|sankara|hosanna|bhakti|bakthi|devotional|sivan|svbc|subin|mahimai|hebron|verbum|ratchagar|joshua|grace|dharsan|mta\d|kirubai)\b/i.test(
+      lower
+    )
+  ) {
+    return 'Devotional';
+  }
+  if (/\b(sports|dd\s*sports)\b/i.test(lower)) {
+    return 'Sports';
+  }
+  if (/\b(discovery|history|travelxp|infotainment)\b/i.test(lower)) {
+    return 'Infotainment';
+  }
+  return 'Entertainment';
 }
 
 export function sanitizeM3uHeaderValue(raw?: string): string | undefined {
@@ -106,10 +239,101 @@ function hashChannelId(input: string): string {
   return `livetv-${(hash >>> 0).toString(36)}`;
 }
 
+function parseClearKeyPair(rawVal: string): LiveTvClearKey | undefined {
+  const cleaned = rawVal.trim();
+  const pipeIdx = cleaned.indexOf('|');
+  const pairPart = pipeIdx >= 0 ? cleaned.slice(pipeIdx + 1).trim() : cleaned;
+  const colonIdx = pairPart.indexOf(':');
+  if (colonIdx <= 0) return undefined;
+  const kid = pairPart.slice(0, colonIdx).trim();
+  const key = pairPart.slice(colonIdx + 1).trim();
+  if (!/^[a-fA-F0-9]{16,64}$/.test(kid) || !/^[a-fA-F0-9]{16,64}$/.test(key)) {
+    return undefined;
+  }
+  return { kid: kid.toLowerCase(), key: key.toLowerCase() };
+}
+
+export function hexToBase64Url(hex: string): string {
+  const clean = hex.replace(/[^a-fA-F0-9]/g, '');
+  let binary = '';
+  for (let i = 0; i + 1 < clean.length; i += 2) {
+    binary += String.fromCharCode(parseInt(clean.slice(i, i + 2), 16));
+  }
+  const base64 =
+    typeof btoa === 'function'
+      ? btoa(binary)
+      : Buffer.from(binary, 'binary').toString('base64');
+  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function qualityRank(quality?: string): number {
+  if (!quality) return 50;
+  const q = quality.toLowerCase();
+  if (q.includes('2160') || q.includes('4k') || q.includes('uhd')) return 500;
+  if (q.includes('1080') || q.includes('fhd') || q.includes('full hd')) return 400;
+  if (q.includes('720')) return 300;
+  if (q === 'hd') return 280;
+  if (q.includes('abr') || q.includes('adaptive')) return 240;
+  if (q.includes('576')) return 200;
+  if (q.includes('480')) return 150;
+  if (q.includes('396') || q.includes('360') || q.includes('240') || q === 'sd') return 100;
+  return 50;
+}
+
+export function isFullHdQuality(quality?: string): boolean {
+  return qualityRank(quality) >= 400;
+}
+
+export function isHdOrBetterQuality(quality?: string): boolean {
+  return qualityRank(quality) >= 280;
+}
+
+const TAMIL_CHANNEL_PATTERN =
+  /\b(tamil|tamizh|pudhu|puthu\s*yugam|puthiya|thanthi|polimer|sun\s*(?:tv|music|news|life)|ktv|adithya|chutti|chithiram|vijay|kalaignar|seithigal|murasu|sirippoli|isai\s*(?:aruvi|oli)|isaioli|jaya\s*(?:tv|plus|max)|j\s*movies?|raj\s*(?:tv|news|musix|digital)|makkal|captain|sathiyam|malai\s*murasu|velicham|vendhar|vasanth|peppers|mega\s*(?:tv|24|musix)|dd\s*tamil|news\s*18\s*tamil|news18\s*tamil|news\s*7\s*tamil|news7\s*tamil|news\s*tamil|angel\s*tv|sana\s*(?:tv|plus)|aaryaa|moon\s*tv|nh\s*tamil|hosanna|tamilan|madurai|nellai|kumari|eyetv|eye\s*tamil|right\s*tv|annai\s*tamil|thirai\s*tamil|sankara|aathavan|win\s*tv|lotus\s*news|cauvery|imayam|marutam|bhagyam|oli\s*tv|sooriyan|tamilvision|shakthi|ibc\s*tamil|ibc\s*bakthi|thalaa|suriya\s*tv|vaanavil|me24|tunes\s*6|7s\s*music|madhimugam|discovery\s*tamil|kirubai|tamizh\s*tv|acp\s*hd|tamil\s*star)\b/i;
+
+const NON_TAMIL_CHANNEL_PATTERN =
+  /\b(telugu|malayalam|kannada|hindi|bengali|bangla|marathi|gujarati|punjabi|odia|oriya|assamese|urdu|bhojpuri|rajasthan|lokmat|kerala|bihar|jharkhand|gujarat|karnataka|andhra|telangana|sinhala|nepali|arabic|spanish|portuguese|russian|chinese|hebrew|indonesia|indo-china|america|europe|africa|australia|fareast)\b/i;
+
+export function isLikelyTamilChannel(channel: Pick<LiveTvChannel, 'name' | 'group' | 'tvgId'>): boolean {
+  const combined = `${channel.name} ${channel.group} ${channel.tvgId ?? ''}`;
+  if (NON_TAMIL_CHANNEL_PATTERN.test(combined)) {
+    return false;
+  }
+  return TAMIL_CHANNEL_PATTERN.test(combined);
+}
+
+export function normalizeChannelComparisonKey(rawName: string): string {
+  return rawName
+    .toLowerCase()
+    .replace(/^\d{1,4}\s+(?=[a-z\u0B80-\u0BFF])/, '')
+    .replace(/\[[^\]]*\]/g, '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\b(2160p|1080p|720p|576p|480p|396p|360p|4k|uhd|fhd|hd|sd|tv|channel|tamil|live)\b/g, ' ')
+    .replace(/[^a-z0-9\u0B80-\u0BFF]+/g, '')
+    .trim();
+}
+
+export function stripLeadingChannelNumber(rawName: string): string {
+  const trimmed = rawName.trim();
+  const match = trimmed.match(/^(\d{1,4})\s+(.+)$/);
+  if (!match) return trimmed;
+  const candidate = match[2].trim();
+  // Keep genuine brand names like "24 News" or "7 News", strip cable LCN prefixes like "317 News Tamil"
+  if (/^(news|tv|music)\b/i.test(candidate) && Number(match[1]) < 30) {
+    return trimmed;
+  }
+  return candidate.length >= 3 ? candidate : trimmed;
+}
+
 /**
- * Parses an M3U / M3U8 IPTV playlist (e.g. iptv-org tam.m3u) into normalized LiveTvChannel objects.
+ * Parses an M3U / M3U8 IPTV playlist (including #EXTVLCOPT and ClearKey #KODIPROP)
+ * into normalized LiveTvChannel objects.
  */
-export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvChannel[] {
+export function parseM3uPlaylist(
+  content: string,
+  language = 'Tamil',
+  options?: { sourceLabel?: string; dropKnownDeadHosts?: boolean }
+): LiveTvChannel[] {
   const lines = content
     .replace(/^\uFEFF/, '')
     .replace(/\r\n/g, '\n')
@@ -122,6 +346,18 @@ export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvCha
   let pendingMeta: string | null = null;
   let pendingReferer: string | undefined;
   let pendingUserAgent: string | undefined;
+  let pendingClearKey: LiveTvClearKey | undefined;
+  let pendingUnsupportedDrm = false;
+  let pendingLicenseType: string | undefined;
+
+  const resetPending = () => {
+    pendingMeta = null;
+    pendingReferer = undefined;
+    pendingUserAgent = undefined;
+    pendingClearKey = undefined;
+    pendingUnsupportedDrm = false;
+    pendingLicenseType = undefined;
+  };
 
   for (const rawLine of lines) {
     const line = rawLine.trim();
@@ -130,6 +366,7 @@ export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvCha
     if (line.startsWith('#EXTM3U')) continue;
 
     if (line.startsWith('#EXTINF:')) {
+      resetPending();
       pendingMeta = line;
       const attrs = parseExtInfAttributes(line);
       pendingReferer = sanitizeM3uHeaderValue(attrs['http-referrer']);
@@ -147,32 +384,76 @@ export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvCha
       continue;
     }
 
+    if (line.startsWith('#KODIPROP:')) {
+      const prop = line.slice('#KODIPROP:'.length).trim();
+      const lowerProp = prop.toLowerCase();
+      if (lowerProp.startsWith('inputstream.adaptive.drm_legacy=')) {
+        const val = prop.slice('inputstream.adaptive.drm_legacy='.length).trim();
+        if (/^org\.w3\.clearkey\|/i.test(val)) {
+          const parsedKey = parseClearKeyPair(val);
+          if (parsedKey) {
+            pendingClearKey = parsedKey;
+            pendingUnsupportedDrm = false;
+          }
+        } else if (/widevine|playready/i.test(val)) {
+          pendingUnsupportedDrm = true;
+        }
+      } else if (lowerProp.startsWith('inputstream.adaptive.license_type=')) {
+        pendingLicenseType = prop.slice('inputstream.adaptive.license_type='.length).trim().toLowerCase();
+        if (/widevine|playready/.test(pendingLicenseType)) {
+          pendingUnsupportedDrm = true;
+        }
+      } else if (lowerProp.startsWith('inputstream.adaptive.license_key=')) {
+        const val = prop.slice('inputstream.adaptive.license_key='.length).trim();
+        if (!pendingLicenseType || pendingLicenseType.includes('clearkey')) {
+          const parsedKey = parseClearKeyPair(val);
+          if (parsedKey) {
+            pendingClearKey = parsedKey;
+            pendingUnsupportedDrm = false;
+          }
+        }
+      }
+      continue;
+    }
+
     if (line.startsWith('#')) continue;
 
     if (!isSafeExternalHttpUrl(line)) {
-      pendingMeta = null;
-      pendingReferer = undefined;
-      pendingUserAgent = undefined;
+      resetPending();
+      continue;
+    }
+
+    if (options?.dropKnownDeadHosts && isKnownDeadStreamUrl(line)) {
+      resetPending();
+      continue;
+    }
+
+    if (pendingUnsupportedDrm && !pendingClearKey) {
+      resetPending();
       continue;
     }
 
     if (seenUrls.has(line)) {
-      pendingMeta = null;
-      pendingReferer = undefined;
-      pendingUserAgent = undefined;
+      resetPending();
       continue;
     }
     seenUrls.add(line);
 
     const meta = pendingMeta ?? '';
     const attrs = parseExtInfAttributes(meta);
-    const commaIdx = meta.indexOf(',');
-    const rawName = commaIdx >= 0 ? meta.slice(commaIdx + 1).trim() : '';
-    const { name, quality } = extractDisplayTitleAndQuality(rawName || 'Tamil Channel');
+    const commaIdx = findExtInfTitleCommaIndex(meta);
+    const rawTitleAfterComma = commaIdx >= 0 ? meta.slice(commaIdx + 1).trim() : '';
+    const cleanedRawTitle = stripLeadingChannelNumber(rawTitleAfterComma || 'Tamil Channel');
+    const { name, quality: parsedQuality } = extractDisplayTitleAndQuality(cleanedRawTitle);
     const logoUrl =
       attrs['tvg-logo'] && isSafeExternalHttpUrl(attrs['tvg-logo']) ? attrs['tvg-logo'] : undefined;
-    const group = normalizeGroupTitle(attrs['group-title']);
+    const group = inferChannelGroup(name, attrs['group-title'] || 'General');
     const format = detectStreamFormat(line);
+    const inferredQuality =
+      pendingClearKey && format === 'dash' && (!parsedQuality || parsedQuality === 'HD')
+        ? '1080p'
+        : parsedQuality ??
+          (/1080|fhd/i.test(line) ? '1080p' : /720/i.test(line) ? '720p' : undefined);
 
     channels.push({
       id: hashChannelId(`${attrs['tvg-id'] || name}::${line}`),
@@ -180,20 +461,122 @@ export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvCha
       streamUrl: line,
       logoUrl,
       group,
-      quality,
+      quality: inferredQuality,
       language,
       referer: pendingReferer && isSafeExternalHttpUrl(pendingReferer) ? pendingReferer : undefined,
       userAgent: pendingUserAgent || undefined,
+      clearKey: pendingClearKey,
+      sourceLabel: options?.sourceLabel,
       format,
       tvgId: attrs['tvg-id'] || undefined,
     });
 
-    pendingMeta = null;
-    pendingReferer = undefined;
-    pendingUserAgent = undefined;
+    resetPending();
   }
 
   return channels;
+}
+
+/**
+ * Merges multi-source Tamil IPTV lists, enriches missing logos/groups from catalog feeds,
+ * deduplicates identical streams, caps mirror spam per channel, and sorts Full HD 1080p first.
+ */
+export function mergeAndPrioritizeTamilChannels(
+  primaryChannels: LiveTvChannel[],
+  supplementalChannels: LiveTvChannel[],
+  catalogReferenceChannels: LiveTvChannel[] = [],
+  options?: { maxMirrorsPerChannel?: number }
+): LiveTvChannel[] {
+  const maxMirrors = options?.maxMirrorsPerChannel ?? 2;
+  const logoByTvgId = new Map<string, string>();
+  const groupByTvgId = new Map<string, string>();
+  const logoByNameKey = new Map<string, string>();
+  const groupByNameKey = new Map<string, string>();
+
+  const indexMetadata = (list: LiveTvChannel[]) => {
+    for (const ch of list) {
+      const tvgBase = ch.tvgId ? ch.tvgId.split('@')[0].toLowerCase() : '';
+      const nameKey = normalizeChannelComparisonKey(ch.name);
+      if (ch.logoUrl) {
+        if (tvgBase && !logoByTvgId.has(tvgBase)) logoByTvgId.set(tvgBase, ch.logoUrl);
+        if (nameKey && !logoByNameKey.has(nameKey)) logoByNameKey.set(nameKey, ch.logoUrl);
+      }
+      if (ch.group && ch.group !== 'General' && ch.group !== 'Entertainment') {
+        if (tvgBase && !groupByTvgId.has(tvgBase)) groupByTvgId.set(tvgBase, ch.group);
+        if (nameKey && !groupByNameKey.has(nameKey)) groupByNameKey.set(nameKey, ch.group);
+      }
+    }
+  };
+
+  indexMetadata(primaryChannels);
+  indexMetadata(catalogReferenceChannels);
+  indexMetadata(supplementalChannels);
+
+  const byUrl = new Map<string, LiveTvChannel>();
+  const ingest = (ch: LiveTvChannel) => {
+    if (isKnownDeadStreamUrl(ch.streamUrl)) return;
+    const normalizedUrl = ch.streamUrl.trim();
+    const tvgBase = ch.tvgId ? ch.tvgId.split('@')[0].toLowerCase() : '';
+    const nameKey = normalizeChannelComparisonKey(ch.name);
+    const enrichedLogo =
+      ch.logoUrl ||
+      (tvgBase ? logoByTvgId.get(tvgBase) : undefined) ||
+      (nameKey ? logoByNameKey.get(nameKey) : undefined);
+    const enrichedGroup = inferChannelGroup(
+      ch.name,
+      ch.group !== 'General'
+        ? ch.group
+        : (tvgBase ? groupByTvgId.get(tvgBase) : undefined) ||
+            (nameKey ? groupByNameKey.get(nameKey) : undefined) ||
+            ch.group
+    );
+
+    const existing = byUrl.get(normalizedUrl);
+    if (!existing) {
+      byUrl.set(normalizedUrl, {
+        ...ch,
+        logoUrl: enrichedLogo,
+        group: enrichedGroup,
+      });
+      return;
+    }
+
+    // Upgrade existing entry if supplemental source has higher quality label or logo/clearKey
+    byUrl.set(normalizedUrl, {
+      ...existing,
+      logoUrl: existing.logoUrl || enrichedLogo,
+      group: existing.group === 'General' ? enrichedGroup : existing.group,
+      quality:
+        qualityRank(ch.quality) > qualityRank(existing.quality) ? ch.quality : existing.quality,
+      clearKey: existing.clearKey || ch.clearKey,
+      referer: existing.referer || ch.referer,
+      userAgent: existing.userAgent || ch.userAgent,
+    });
+  };
+
+  for (const ch of primaryChannels) ingest(ch);
+  for (const ch of supplementalChannels) ingest(ch);
+
+  const sorted = Array.from(byUrl.values()).sort((a, b) => {
+    const qDiff = qualityRank(b.quality) - qualityRank(a.quality);
+    if (qDiff !== 0) return qDiff;
+    const logoDiff = Number(Boolean(b.logoUrl)) - Number(Boolean(a.logoUrl));
+    if (logoDiff !== 0) return logoDiff;
+    return a.name.localeCompare(b.name);
+  });
+
+  // Cap duplicate mirrors per normalized channel name so users get rich channel variety + FHD backups
+  const mirrorCounts = new Map<string, number>();
+  const finalList: LiveTvChannel[] = [];
+  for (const ch of sorted) {
+    const key = normalizeChannelComparisonKey(ch.name) || ch.id;
+    const count = mirrorCounts.get(key) ?? 0;
+    if (count >= maxMirrors) continue;
+    mirrorCounts.set(key, count + 1);
+    finalList.push(ch);
+  }
+
+  return finalList;
 }
 
 /**
@@ -324,6 +707,7 @@ export function channelToMediaItem(channel: LiveTvChannel): MediaItem {
     isLiveStream: true,
     streamReferer: channel.referer,
     streamUserAgent: channel.userAgent,
+    streamClearKey: channel.clearKey,
     audioTracks: ['Tamil Live Audio'],
     defaultSubtitles: [],
   };

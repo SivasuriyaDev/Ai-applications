@@ -33,6 +33,7 @@ import type {
 } from './types/media';
 import {
   addBookmarkToItem,
+  buildShuffledQueueOrder,
   clampResumePosition,
   clearUpcomingQueue,
   computeResumePercent,
@@ -58,12 +59,14 @@ import {
   selectLastResumeVideo,
   setVaultStateForItems,
   sortMediaItems,
+  syncShuffledQueueOrder,
   toggleFavoriteItem,
   toggleItemInPlaylist,
   toggleStringInList,
 } from './utils/playerState';
 import {
   deleteMediaBlobs,
+  getThumbnailBlobKey,
   loadMediaBlobUrls,
   loadSavedMediaLibrary,
   saveMediaBlobs,
@@ -74,11 +77,18 @@ import {
   attachSidecarSubtitlesFromEntries,
   buildScannedMediaWithFiles,
   clearSavedDirectoryHandle,
+  extractFolderCoverFiles,
   loadSavedDirectoryHandle,
   saveDirectoryHandle,
   scanDirectoryHandleRecursive,
   type ScannedFileEntry,
 } from './utils/storageScanner';
+import {
+  buildGeneratedTrackArtworkDataUrl,
+  compressArtworkBlob,
+  extractAudioMetadataFromFile,
+  parseTrackTitleAndArtist,
+} from './utils/audioMetadata';
 import { formatDuration, formatFileSize } from './utils/subtitles';
 import { BottomDock } from './components/BottomDock';
 import { FileEditModal } from './components/FileEditModal';
@@ -114,6 +124,42 @@ const STORAGE_LAST_PLAYED_AUDIO_ID_KEY = 'mx_studio_last_played_audio_id_v1';
 const STORAGE_DSP_STATE_KEY = 'mx_studio_dsp_v1';
 const STORAGE_LIVE_TV_FAVS_KEY = 'mx_studio_livetv_favs_v1';
 const STORAGE_LIVE_TV_RECENTS_KEY = 'mx_studio_livetv_recents_v1';
+const STORAGE_SHUFFLE_KEY = 'mx_studio_shuffle_v1';
+const STORAGE_REPEAT_KEY = 'mx_studio_repeat_v1';
+
+async function probeAudioDurationSec(file: Blob): Promise<number | undefined> {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return undefined;
+  let objectUrl = '';
+  try {
+    objectUrl = URL.createObjectURL(file);
+    return await new Promise<number | undefined>((resolve) => {
+      const audio = document.createElement('audio');
+      audio.preload = 'metadata';
+      let settled = false;
+      const finish = (val: number | undefined) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        audio.removeAttribute('src');
+        audio.load();
+        resolve(val);
+      };
+      const timer = window.setTimeout(() => finish(undefined), 2400);
+      audio.onloadedmetadata = () => {
+        const dur = audio.duration;
+        finish(Number.isFinite(dur) && dur > 0 ? Math.round(dur) : undefined);
+      };
+      audio.onerror = () => finish(undefined);
+      audio.src = objectUrl;
+    });
+  } catch {
+    return undefined;
+  } finally {
+    if (objectUrl) {
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 100);
+    }
+  }
+}
 
 const DEFAULT_SETTINGS: PlayerSettings = {
   language: 'en',
@@ -193,11 +239,36 @@ export default function App() {
         localStorage.getItem(STORAGE_VAULT_IDS_KEY) || 'null'
       ) as string[] | null;
 
-      return baseList.map((item) => ({
-        ...item,
-        resumeSec: savedProgress[item.id] ?? item.resumeSec,
-        isPrivate: savedVaultIds ? savedVaultIds.includes(item.id) : item.isPrivate,
-      }));
+      return baseList.map((item) => {
+        const resumeSec = savedProgress[item.id] ?? item.resumeSec;
+        const isPrivate = savedVaultIds ? savedVaultIds.includes(item.id) : item.isPrivate;
+        if (item.kind !== 'audio' || item.isLiveStream) {
+          return { ...item, resumeSec, isPrivate };
+        }
+        const parsed =
+          !item.artist && item.isLocalUpload
+            ? parseTrackTitleAndArtist({
+                tagTitle: item.title,
+                tagArtist: item.artist,
+                tagAlbum: item.album,
+                filename: item.filename,
+                folder: item.folder,
+              })
+            : null;
+        const resolvedTitle = parsed?.title || item.title;
+        const resolvedArtist = item.artist || parsed?.artist;
+        const fallbackThumb =
+          item.thumbnailUrl ||
+          buildGeneratedTrackArtworkDataUrl(resolvedTitle, resolvedArtist, item.id);
+        return {
+          ...item,
+          title: resolvedTitle,
+          ...(resolvedArtist ? { artist: resolvedArtist } : {}),
+          thumbnailUrl: fallbackThumb,
+          resumeSec,
+          isPrivate,
+        };
+      });
     } catch {
       return DEMO_MEDIA;
     }
@@ -321,14 +392,38 @@ export default function App() {
     }
   });
   const [playerMinimized, setPlayerMinimized] = useState(false);
-  const [shuffleEnabled, setShuffleEnabled] = useState(false);
-  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [shuffleEnabled, setShuffleEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(STORAGE_SHUFFLE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_REPEAT_KEY);
+      if (saved === 'all' || saved === 'one' || saved === 'off') return saved;
+    } catch {
+      // Ignore
+    }
+    return 'off';
+  });
+  const [shuffledQueueIds, setShuffledQueueIds] = useState<string[]>(() =>
+    shuffleEnabled ? buildShuffledQueueOrder(queueIds) : []
+  );
   const [videoBgPlay, setVideoBgPlay] = useState(false);
   const [playHistoryIds, setPlayHistoryIds] = useState<string[]>([]);
   const [showStreamDialog, setShowStreamDialog] = useState(false);
   const [streamUrlInput, setStreamUrlInput] = useState('');
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
+
+  const activePlayerIdRef = useRef(activePlayerId);
+  activePlayerIdRef.current = activePlayerId;
+  const shuffleEnabledRef = useRef(shuffleEnabled);
+  shuffleEnabledRef.current = shuffleEnabled;
+  const shuffledQueueIdsRef = useRef(shuffledQueueIds);
+  shuffledQueueIdsRef.current = shuffledQueueIds;
 
   // Live TV Favorites, Recents & Session Channels
   const [favoriteLiveChannelIds, setFavoriteLiveChannelIds] = useState<string[]>(() => {
@@ -384,16 +479,27 @@ export default function App() {
     }
   }, []);
 
-  // Rehydrate locally persisted IndexedDB blobs for saved library & vaulted files in one batched transaction
+  // Rehydrate locally persisted IndexedDB blobs & song album artwork thumbnails in one batched transaction
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const itemsNeedingBlob = mediaListRef.current.filter(
-        (m) => m.isLocalUpload && !m.sourceUrl
-      );
-      if (itemsNeedingBlob.length === 0) return;
+      const currentItems = mediaListRef.current;
+      const keysToLoad = new Set<string>();
+      for (const m of currentItems) {
+        if (m.isLocalUpload && !m.sourceUrl) {
+          keysToLoad.add(m.id);
+        }
+        if (
+          m.isLocalUpload &&
+          m.kind === 'audio' &&
+          (!m.thumbnailUrl || m.thumbnailUrl.startsWith('data:image/svg+xml'))
+        ) {
+          keysToLoad.add(getThumbnailBlobKey(m.id));
+        }
+      }
+      if (keysToLoad.size === 0) return;
 
-      const urlMap = await loadMediaBlobUrls(itemsNeedingBlob.map((item) => item.id));
+      const urlMap = await loadMediaBlobUrls(Array.from(keysToLoad));
       if (cancelled) {
         for (const url of Object.values(urlMap)) {
           URL.revokeObjectURL(url);
@@ -404,13 +510,28 @@ export default function App() {
       if (Object.keys(urlMap).length > 0) {
         setMediaList((prev) =>
           prev.map((item) => {
-            const url = urlMap[item.id];
-            if (!url) return item;
-            if (item.sourceUrl) {
-              URL.revokeObjectURL(url);
-              return item;
+            const mediaUrl = urlMap[item.id];
+            const thumbUrl = urlMap[getThumbnailBlobKey(item.id)];
+            let nextItem = item;
+
+            if (mediaUrl) {
+              if (item.sourceUrl) {
+                URL.revokeObjectURL(mediaUrl);
+              } else {
+                nextItem = { ...nextItem, sourceUrl: mediaUrl };
+              }
             }
-            return { ...item, sourceUrl: url };
+            if (thumbUrl) {
+              if (
+                nextItem.thumbnailUrl &&
+                !nextItem.thumbnailUrl.startsWith('data:image/svg+xml')
+              ) {
+                URL.revokeObjectURL(thumbUrl);
+              } else {
+                nextItem = { ...nextItem, thumbnailUrl: thumbUrl };
+              }
+            }
+            return nextItem;
           })
         );
       }
@@ -482,6 +603,29 @@ export default function App() {
       // Ignore
     }
   }, [queueIds]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_SHUFFLE_KEY, shuffleEnabled ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [shuffleEnabled]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_REPEAT_KEY, repeatMode);
+    } catch {
+      // Ignore
+    }
+  }, [repeatMode]);
+
+  useEffect(() => {
+    if (!shuffleEnabled) return;
+    setShuffledQueueIds((prev) =>
+      syncShuffledQueueOrder(prev, queueIds, activePlayerIdRef.current)
+    );
+  }, [shuffleEnabled, queueIds]);
 
   const flushMediaPersistence = useCallback((itemsToSave: MediaItem[]) => {
     saveMediaLibrary(itemsToSave);
@@ -639,6 +783,136 @@ export default function App() {
     setSelectedIds(new Set());
   };
 
+  const enrichAudioMetadataInBackground = useCallback(
+    async (
+      items: MediaItem[],
+      fileById: Map<string, File>,
+      folderCovers?: Map<string, File>
+    ) => {
+      const audioTargets = items.filter(
+        (item) => item.kind === 'audio' && fileById.has(item.id)
+      );
+      if (audioTargets.length === 0) return;
+
+      const compressedFolderCovers = new Map<string, Blob>();
+      if (folderCovers && folderCovers.size > 0) {
+        for (const [folderKey, coverFile] of folderCovers.entries()) {
+          try {
+            const compressed = await compressArtworkBlob(coverFile);
+            compressedFolderCovers.set(folderKey, compressed);
+          } catch {
+            compressedFolderCovers.set(folderKey, coverFile);
+          }
+        }
+      }
+
+      const BATCH_SIZE = 4;
+      for (let i = 0; i < audioTargets.length; i += BATCH_SIZE) {
+        const batch = audioTargets.slice(i, i + BATCH_SIZE);
+        const blobsToSave: Array<{ id: string; blob: Blob }> = [];
+        const patches = new Map<
+          string,
+          {
+            title: string;
+            artist?: string;
+            album?: string;
+            durationSec?: number;
+            thumbnailUrl?: string;
+          }
+        >();
+
+        await Promise.all(
+          batch.map(async (item) => {
+            const file = fileById.get(item.id);
+            if (!file) return;
+            try {
+              const meta = await extractAudioMetadataFromFile(file, item.folder);
+              let durationSec = meta.durationSec;
+              if (!durationSec && file.size <= 150 * 1024 * 1024) {
+                durationSec = await probeAudioDurationSec(file);
+              }
+              const artBlob =
+                meta.artworkBlob ?? compressedFolderCovers.get(item.folder);
+              let thumbnailUrl: string | undefined;
+              if (artBlob) {
+                blobsToSave.push({ id: getThumbnailBlobKey(item.id), blob: artBlob });
+                thumbnailUrl = URL.createObjectURL(artBlob);
+              } else {
+                thumbnailUrl = buildGeneratedTrackArtworkDataUrl(
+                  meta.title,
+                  meta.artist,
+                  item.id
+                );
+              }
+              patches.set(item.id, {
+                title: meta.title,
+                artist: meta.artist,
+                album: meta.album,
+                durationSec,
+                thumbnailUrl,
+              });
+            } catch {
+              // Keep filename-derived fallback metadata
+            }
+          })
+        );
+
+        if (blobsToSave.length > 0) {
+          void saveMediaBlobs(blobsToSave);
+        }
+
+        if (patches.size > 0) {
+          setMediaList((prev) =>
+            prev.map((m) => {
+              const patch = patches.get(m.id);
+              if (!patch) return m;
+              if (
+                m.thumbnailUrl?.startsWith('blob:') &&
+                patch.thumbnailUrl &&
+                patch.thumbnailUrl !== m.thumbnailUrl
+              ) {
+                URL.revokeObjectURL(m.thumbnailUrl);
+              }
+              return {
+                ...m,
+                title: patch.title || m.title,
+                ...(patch.artist ? { artist: patch.artist } : {}),
+                ...(patch.album ? { album: patch.album } : {}),
+                ...(patch.durationSec && patch.durationSec > 0
+                  ? { durationSec: patch.durationSec }
+                  : {}),
+                ...(patch.thumbnailUrl ? { thumbnailUrl: patch.thumbnailUrl } : {}),
+              };
+            })
+          );
+
+          const activeId = activePlayerIdRef.current;
+          if (activeId && patches.has(activeId)) {
+            const activePatch = patches.get(activeId)!;
+            setActivePlayerFallback((prevFallback) => {
+              if (!prevFallback || prevFallback.id !== activeId) return prevFallback;
+              return {
+                ...prevFallback,
+                title: activePatch.title || prevFallback.title,
+                ...(activePatch.artist ? { artist: activePatch.artist } : {}),
+                ...(activePatch.album ? { album: activePatch.album } : {}),
+                ...(activePatch.durationSec && activePatch.durationSec > 0
+                  ? { durationSec: activePatch.durationSec }
+                  : {}),
+                ...(activePatch.thumbnailUrl ? { thumbnailUrl: activePatch.thumbnailUrl } : {}),
+              };
+            });
+          }
+        }
+
+        if (i + BATCH_SIZE < audioTargets.length) {
+          await new Promise<void>((r) => window.setTimeout(r, 0));
+        }
+      }
+    },
+    []
+  );
+
   const mergeScannedEntries = async (
     entries: ScannedFileEntry[],
     rootName: string,
@@ -647,7 +921,7 @@ export default function App() {
     const existingKeys = new Set(
       mediaListRef.current.map((m) => `${m.folder}/${m.filename}`)
     );
-    const { items: rawNewItems, matchedFilesByKey } = buildScannedMediaWithFiles(
+    const { items: rawNewItems, fileById, matchedFilesByKey } = buildScannedMediaWithFiles(
       entries,
       existingKeys
     );
@@ -661,9 +935,13 @@ export default function App() {
       rawNewItems.length > 0
         ? await attachSidecarSubtitlesFromEntries(rawNewItems, entries)
         : [];
+    const folderCovers = extractFolderCoverFiles(entries);
 
     setConnectedFolderName(rootName);
     setDetectedFileCount(newItems.length + matchedFilesByKey.size);
+
+    const existingNeedingEnrich: MediaItem[] = [];
+    const existingFileMap = new Map<string, File>(fileById);
 
     setMediaList((prev) => {
       const prevKeys = new Set(prev.map((m) => `${m.folder}/${m.filename}`));
@@ -678,9 +956,16 @@ export default function App() {
       });
 
       const refreshedPrev = prev.map((item) => {
-        if (item.sourceUrl) return item;
         const matchedFile = matchedFilesByKey.get(`${item.folder}/${item.filename}`);
         if (!matchedFile) return item;
+        if (
+          item.kind === 'audio' &&
+          (!item.artist || !item.thumbnailUrl || item.thumbnailUrl.startsWith('data:image/svg+xml'))
+        ) {
+          existingNeedingEnrich.push(item);
+          existingFileMap.set(item.id, matchedFile);
+        }
+        if (item.sourceUrl) return item;
         return {
           ...item,
           sourceUrl: URL.createObjectURL(matchedFile),
@@ -690,6 +975,14 @@ export default function App() {
 
       return [...uniqueNew, ...refreshedPrev];
     });
+
+    if (newItems.length > 0 || existingNeedingEnrich.length > 0) {
+      void enrichAudioMetadataInBackground(
+        [...newItems, ...existingNeedingEnrich],
+        existingFileMap,
+        folderCovers
+      );
+    }
 
     if (switchToFolders) {
       setActiveTab('folders');
@@ -824,6 +1117,7 @@ export default function App() {
       if (blobsToPersist.length > 0) {
         void saveMediaBlobs(blobsToPersist);
       }
+      void enrichAudioMetadataInBackground(added, fileById);
     }
   };
 
@@ -972,17 +1266,27 @@ export default function App() {
   const handleEnqueueNext = useCallback(
     (item: MediaItem) => {
       setQueueIds((prev) => enqueueNextItem(prev, item.id, activePlayerId ?? undefined));
+      if (shuffleEnabledRef.current) {
+        setShuffledQueueIds((prev) =>
+          enqueueNextItem(prev, item.id, activePlayerId ?? undefined)
+        );
+      }
       showTimedNotice(`Added "${item.title}" to Up Next queue.`);
     },
     [activePlayerId, showTimedNotice]
   );
 
-  const handleRemoveFromQueue = (itemId: string) => {
+  const handleRemoveFromQueue = useCallback((itemId: string) => {
     setQueueIds((prev) => removeFromQueue(prev, itemId));
-  };
+    setShuffledQueueIds((prev) => removeFromQueue(prev, itemId));
+  }, []);
 
   const handleMoveQueueItem = useCallback((fromIndex: number, toIndex: number) => {
-    setQueueIds((prev) => reorderQueueItems(prev, fromIndex, toIndex));
+    if (shuffleEnabledRef.current) {
+      setShuffledQueueIds((prev) => reorderQueueItems(prev, fromIndex, toIndex));
+    } else {
+      setQueueIds((prev) => reorderQueueItems(prev, fromIndex, toIndex));
+    }
   }, []);
 
   const handleToggleFavoriteLiveChannel = useCallback((channelId: string) => {
@@ -1154,8 +1458,25 @@ export default function App() {
   const queueIdsRef = useRef(queueIds);
   queueIdsRef.current = queueIds;
 
+  const handleToggleShuffle = useCallback(() => {
+    setShuffleEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        setShuffledQueueIds(
+          buildShuffledQueueOrder(queueIdsRef.current, activePlayerIdRef.current)
+        );
+      }
+      return next;
+    });
+  }, []);
+
   const handlePlayItem = useCallback(
-    (item: MediaItem, overrideStartSec?: number, contextItems?: MediaItem[]) => {
+    (
+      item: MediaItem,
+      overrideStartSec?: number,
+      contextItems?: MediaItem[],
+      preserveShuffleDeck = false
+    ) => {
       const playedAt = Date.now();
       const resolvedItem: MediaItem = {
         ...item,
@@ -1181,20 +1502,39 @@ export default function App() {
         }
       }
 
+      let resolvedNextQueue: string[] | null = null;
       if (contextItems && contextItems.length > 0) {
         const nextQueue = contextItems.map((m) => m.id);
-        setQueueIds(nextQueue.includes(item.id) ? nextQueue : [item.id, ...nextQueue]);
-      } else if (!queueIdsRef.current.includes(item.id)) {
+        resolvedNextQueue = nextQueue.includes(item.id) ? nextQueue : [item.id, ...nextQueue];
+      } else if (!queueIdsRef.current.includes(item.id) || queueIdsRef.current.length <= 1) {
         const folderSiblings = mediaListRef.current
           .filter((m) => !m.isPrivate && m.kind === item.kind && m.folder === item.folder)
           .map((m) => m.id);
-        if (folderSiblings.length > 0) {
-          setQueueIds(
-            folderSiblings.includes(item.id) ? folderSiblings : [item.id, ...folderSiblings]
-          );
+        if (folderSiblings.length > 1) {
+          resolvedNextQueue = folderSiblings.includes(item.id)
+            ? folderSiblings
+            : [item.id, ...folderSiblings];
         } else {
-          setQueueIds([item.id]);
+          const allKindSiblings = mediaListRef.current
+            .filter((m) => !m.isPrivate && m.kind === item.kind)
+            .map((m) => m.id);
+          if (allKindSiblings.length > 0) {
+            resolvedNextQueue = allKindSiblings.includes(item.id)
+              ? allKindSiblings
+              : [item.id, ...allKindSiblings];
+          } else {
+            resolvedNextQueue = [item.id];
+          }
         }
+      }
+
+      if (resolvedNextQueue) {
+        setQueueIds(resolvedNextQueue);
+        if (shuffleEnabledRef.current) {
+          setShuffledQueueIds(buildShuffledQueueOrder(resolvedNextQueue, item.id));
+        }
+      } else if (shuffleEnabledRef.current && !preserveShuffleDeck) {
+        setShuffledQueueIds(buildShuffledQueueOrder(queueIdsRef.current, item.id));
       }
 
       setPlayHistoryIds([]);
@@ -1205,6 +1545,13 @@ export default function App() {
     []
   );
 
+  const handlePlayItemFromQueue = useCallback(
+    (nextItem: MediaItem) => {
+      handlePlayItem(nextItem, undefined, undefined, true);
+    },
+    [handlePlayItem]
+  );
+
   const handlePlayLiveChannel = useCallback(
     (channel: LiveTvChannel, channelList: LiveTvChannel[]) => {
       const convertedList = (channelList.length > 0 ? channelList : [channel]).map(channelToMediaItem);
@@ -1212,7 +1559,11 @@ export default function App() {
         convertedList.find((entry) => entry.id === channel.id) ?? channelToMediaItem(channel);
       setLiveTvSessionItems(convertedList);
       setRecentLiveChannelIds((prev) => [channel.id, ...prev.filter((id) => id !== channel.id)].slice(0, 12));
-      setQueueIds(convertedList.map((entry) => entry.id));
+      const liveQueueIds = convertedList.map((entry) => entry.id);
+      setQueueIds(liveQueueIds);
+      if (shuffleEnabledRef.current) {
+        setShuffledQueueIds(buildShuffledQueueOrder(liveQueueIds, selected.id));
+      }
       setPlayHistoryIds([]);
       setActivePlayerId(selected.id);
       setActivePlayerFallback(selected);
@@ -1248,6 +1599,12 @@ export default function App() {
             )
             .map((m) => m.id);
 
+    const activeShuffleDeck = shuffleEnabled
+      ? shuffledQueueIds.length > 0
+        ? syncShuffledQueueOrder(shuffledQueueIds, activeQueue, prevId)
+        : buildShuffledQueueOrder(activeQueue, prevId)
+      : undefined;
+
     let targetId: string | null = null;
     if (direction === 'prev' && shuffleEnabled && playHistoryIds.length > 0) {
       const historyCopy = [...playHistoryIds];
@@ -1268,14 +1625,30 @@ export default function App() {
         direction,
         repeatMode,
         shuffleEnabled,
-        { isAutoAdvance }
+        {
+          isAutoAdvance,
+          shuffledOrderIds: activeShuffleDeck,
+          playedIds: [...playHistoryIds, prevId],
+        }
       );
     }
 
     if (!targetId) return;
 
+    if (shuffleEnabled && activeShuffleDeck && activeShuffleDeck.length > 1) {
+      const deckIdx = activeShuffleDeck.indexOf(prevId);
+      const wrappedCycle =
+        (direction === 'next' && deckIdx === activeShuffleDeck.length - 1) ||
+        (direction === 'prev' && deckIdx === 0 && playHistoryIds.length === 0);
+      if (wrappedCycle && targetId !== prevId) {
+        setShuffledQueueIds(buildShuffledQueueOrder(activeQueue, targetId));
+      } else if (shuffledQueueIds.length === 0) {
+        setShuffledQueueIds(activeShuffleDeck);
+      }
+    }
+
     if (direction === 'next' && targetId !== prevId) {
-      setPlayHistoryIds((prev) => [...prev.slice(-24), prevId]);
+      setPlayHistoryIds((prev) => [...prev.slice(-99), prevId]);
     }
 
     const nextItem = allMediaForPlayer.find((m) => m.id === targetId);
@@ -1427,7 +1800,12 @@ export default function App() {
       (folder) =>
         queryLower === '' ||
         folder.name.toLowerCase().includes(queryLower) ||
-        folder.items.some((item) => item.title.toLowerCase().includes(queryLower))
+        folder.items.some(
+          (item) =>
+            item.title.toLowerCase().includes(queryLower) ||
+            (item.artist?.toLowerCase().includes(queryLower) ?? false) ||
+            (item.album?.toLowerCase().includes(queryLower) ?? false)
+        )
     );
   }, [filteredPublicItems, queryLower]);
 
@@ -1460,6 +1838,8 @@ export default function App() {
       (item) =>
         queryLower === '' ||
         item.title.toLowerCase().includes(queryLower) ||
+        (item.artist?.toLowerCase().includes(queryLower) ?? false) ||
+        (item.album?.toLowerCase().includes(queryLower) ?? false) ||
         item.folder.toLowerCase().includes(queryLower) ||
         item.codec.toLowerCase().includes(queryLower)
     );
@@ -1481,6 +1861,8 @@ export default function App() {
         item.isPrivate &&
         (queryLower === '' ||
           item.title.toLowerCase().includes(queryLower) ||
+          (item.artist?.toLowerCase().includes(queryLower) ?? false) ||
+          (item.album?.toLowerCase().includes(queryLower) ?? false) ||
           item.folder.toLowerCase().includes(queryLower) ||
           item.codec.toLowerCase().includes(queryLower))
     );
@@ -1507,7 +1889,10 @@ export default function App() {
       filteredPublicItems.filter(
         (item) =>
           item.folder === selectedFolder &&
-          (queryLower === '' || item.title.toLowerCase().includes(queryLower))
+          (queryLower === '' ||
+            item.title.toLowerCase().includes(queryLower) ||
+            (item.artist?.toLowerCase().includes(queryLower) ?? false) ||
+            (item.album?.toLowerCase().includes(queryLower) ?? false))
       ),
       sortField,
       sortField === 'title' ? 'asc' : 'desc'
@@ -1916,7 +2301,7 @@ export default function App() {
                               key={item.id}
                               type="button"
                               onClick={() => handlePlayItem(item)}
-                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 cursor-pointer"
+                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 cursor-pointer"
                             >
                               <div className="mx-keep-dark relative h-16 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0A0C12] sm:w-24">
                                 {item.thumbnailUrl ? (
@@ -2018,7 +2403,7 @@ export default function App() {
                           clearFolderLongPress();
                           setOpenFolderMenuKey(folderMenuKey);
                         }}
-                        className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 sm:p-4 ${
+                        className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 sm:p-4 ${
                           isMenuOpen ? 'z-30' : ''
                         }`}
                       >
@@ -2320,7 +2705,7 @@ export default function App() {
                             clearFolderLongPress();
                             setOpenFolderMenuKey(folderMenuKey);
                           }}
-                          className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-emerald-400/45 sm:p-4 ${
+                          className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-emerald-400/45 sm:p-4 ${
                             isMenuOpen ? 'z-30' : ''
                           }`}
                         >
@@ -2335,8 +2720,26 @@ export default function App() {
                             }}
                             className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
                           >
-                            <div className="relative flex h-14 w-14 shrink-0 items-center justify-center rounded-xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/18 to-cyan-500/8 text-emerald-300 shadow-inner">
-                              <Disc3 className="h-6 w-6" aria-hidden="true" />
+                            <div className="mx-keep-dark relative flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-emerald-400/35 bg-gradient-to-br from-emerald-500/18 to-cyan-500/8 text-emerald-300 shadow-inner">
+                              <img
+                                src={
+                                  folder.previewThumbnailUrl ||
+                                  buildGeneratedTrackArtworkDataUrl(
+                                    folder.name,
+                                    undefined,
+                                    folder.name
+                                  )
+                                }
+                                alt=""
+                                loading="lazy"
+                                decoding="async"
+                                className="h-full w-full object-cover opacity-90 transition-transform duration-200 group-hover:scale-105"
+                              />
+                              <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
+                              <Disc3
+                                className="absolute bottom-1 left-1.5 h-3.5 w-3.5 text-emerald-300 drop-shadow"
+                                aria-hidden="true"
+                              />
                             </div>
                             <div className="min-w-0 flex-1">
                               <div className="font-display text-sm font-semibold text-white truncate transition-colors group-hover:text-emerald-300">
@@ -3043,22 +3446,25 @@ export default function App() {
           strings={strings}
           minimized={playerMinimized}
           allMediaItems={allMediaForPlayer}
-          queueIds={queueIds}
+          queueIds={
+            shuffleEnabled && shuffledQueueIds.length > 0 ? shuffledQueueIds : queueIds
+          }
           shuffleEnabled={shuffleEnabled}
           repeatMode={repeatMode}
           videoBgPlay={videoBgPlay}
           onMinimizeChange={setPlayerMinimized}
-          onToggleShuffle={() => setShuffleEnabled((prev) => !prev)}
+          onToggleShuffle={handleToggleShuffle}
           onCycleRepeat={() => setRepeatMode((prev) => cycleRepeatMode(prev))}
           onToggleVideoBgPlay={() => setVideoBgPlay((prev) => !prev)}
           onPrevTrack={(currentSec) => handleSwitchTrack('prev', false, currentSec)}
           onNextTrack={(currentSec, isAuto) => handleSwitchTrack('next', isAuto, currentSec)}
-          onPlayItemFromQueue={(next) => handlePlayItem(next)}
+          onPlayItemFromQueue={handlePlayItemFromQueue}
           onMoveQueueItem={handleMoveQueueItem}
           onRemoveFromQueue={handleRemoveFromQueue}
-          onClearQueue={() =>
-            setQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined))
-          }
+          onClearQueue={() => {
+            setQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
+            setShuffledQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
+          }}
           onAddBookmark={handleAddBookmark}
           onRemoveBookmark={handleRemoveBookmark}
           onToggleFavorite={handleToggleFavoriteById}

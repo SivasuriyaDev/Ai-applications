@@ -13,10 +13,14 @@ import {
 } from 'lucide-react';
 import {
   DEFAULT_TAMIL_IPTV_SOURCE,
+  LIVE_TV_SOURCE_PRESETS,
+  isFullHdQuality,
+  isHdOrBetterQuality,
   type LiveTvChannel,
 } from '../utils/liveTv';
 
 const STORAGE_LIVETV_PLAYLIST_URL_KEY = 'mx_studio_livetv_playlist_url_v1';
+type QualityFilterMode = 'all' | 'fhd' | 'hd';
 
 interface LiveTvViewProps {
   globalSearchQuery: string;
@@ -102,6 +106,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [qualityFilter, setQualityFilter] = useState<QualityFilterMode>('all');
   const [localSearch, setLocalSearch] = useState('');
 
   const fetchChannels = useCallback(async (targetUrl: string, forceRefresh = false) => {
@@ -150,6 +155,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
   }, [playlistUrl]);
 
+  const activePreset = useMemo(
+    () => LIVE_TV_SOURCE_PRESETS.find((preset) => preset.url === playlistUrl),
+    [playlistUrl]
+  );
+
+  const fhdCount = useMemo(
+    () => channels.filter((ch) => isFullHdQuality(ch.quality)).length,
+    [channels]
+  );
+
+  const hdOrBetterCount = useMemo(
+    () => channels.filter((ch) => isHdOrBetterQuality(ch.quality)).length,
+    [channels]
+  );
+
   const favoriteSet = useMemo(() => new Set(favoriteChannelIds), [favoriteChannelIds]);
 
   const categories = useMemo(() => {
@@ -173,6 +193,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
   const filteredChannels = useMemo(() => {
     return channels.filter((ch) => {
+      if (qualityFilter === 'fhd' && !isFullHdQuality(ch.quality)) return false;
+      if (qualityFilter === 'hd' && !isHdOrBetterQuality(ch.quality)) return false;
       if (selectedCategory === 'Favorites' && !favoriteSet.has(ch.id)) return false;
       if (
         selectedCategory !== 'All' &&
@@ -185,10 +207,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       return (
         ch.name.toLowerCase().includes(effectiveSearch) ||
         ch.group.toLowerCase().includes(effectiveSearch) ||
-        (ch.quality ?? '').toLowerCase().includes(effectiveSearch)
+        (ch.quality ?? '').toLowerCase().includes(effectiveSearch) ||
+        (ch.sourceLabel ?? '').toLowerCase().includes(effectiveSearch)
       );
     });
-  }, [channels, selectedCategory, favoriteSet, effectiveSearch]);
+  }, [channels, qualityFilter, selectedCategory, favoriteSet, effectiveSearch]);
 
   const recentChannels = useMemo(() => {
     if (recentChannelIds.length === 0 || channels.length === 0) return [];
@@ -206,6 +229,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     setPlaylistUrl(trimmed);
     setShowCustomUrlForm(false);
     setSelectedCategory('All');
+    setQualityFilter('all');
+  };
+
+  const handleSelectPreset = (presetUrl: string) => {
+    setPlaylistUrl(presetUrl);
+    setShowCustomUrlForm(false);
+    setSelectedCategory('All');
+    setQualityFilter('all');
   };
 
   const handleResetDefaultPlaylist = () => {
@@ -213,13 +244,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     setCustomUrlInput('');
     setShowCustomUrlForm(false);
     setSelectedCategory('All');
+    setQualityFilter('all');
   };
 
-  const isCustomSource = playlistUrl !== DEFAULT_TAMIL_IPTV_SOURCE.url;
+  const isCustomSource = !activePreset;
 
   return (
     <section aria-label="Tamil Live TV Channels" className="mx-panel-enter space-y-4">
-      {/* Header & GitHub M3U Source Controls */}
+      {/* Header, Multi-Source Presets & GitHub M3U Controls */}
       <div className="glass-panel rounded-2xl p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
@@ -230,10 +262,24 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               </h2>
             </div>
             <p className="mt-1 truncate text-xs text-slate-300">
-              {isCustomSource ? 'Custom GitHub M3U Playlist' : DEFAULT_TAMIL_IPTV_SOURCE.label}
+              {activePreset ? activePreset.label : 'Custom GitHub M3U Playlist'}
               {' · '}
               <span className="font-mono tabular-nums">{channels.length} channels</span>
-              {fetchedAt ? ` · Updated ${new Date(fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+              {fhdCount > 0 ? (
+                <span className="font-mono text-cyan-300 tabular-nums">
+                  {` · ${fhdCount} Full HD`}
+                </span>
+              ) : hdOrBetterCount > 0 ? (
+                <span className="font-mono text-cyan-300 tabular-nums">
+                  {` · ${hdOrBetterCount} HD`}
+                </span>
+              ) : null}
+              {fetchedAt
+                ? ` · Updated ${new Date(fetchedAt).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}`
+                : ''}
             </p>
           </div>
 
@@ -259,6 +305,64 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               />
               Refresh
             </button>
+          </div>
+        </div>
+
+        {/* Source Preset Selector & Quality Filter Strip */}
+        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/10 pt-3.5">
+          <div
+            role="group"
+            aria-label="Tamil Live TV playlist sources"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {LIVE_TV_SOURCE_PRESETS.map((preset) => {
+              const active = playlistUrl === preset.url;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => handleSelectPreset(preset.url)}
+                  title={preset.description}
+                  className={`inline-flex min-h-[34px] items-center rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'border-amber-400/60 bg-amber-400 text-slate-950'
+                      : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            role="group"
+            aria-label="Stream quality filter"
+            className="flex shrink-0 items-center gap-1.5"
+          >
+            {(
+              [
+                { id: 'all', label: 'All Qualities' },
+                { id: 'fhd', label: `Full HD (${fhdCount})` },
+                { id: 'hd', label: `HD 720p+ (${hdOrBetterCount})` },
+              ] as const
+            ).map((opt) => {
+              const active = qualityFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setQualityFilter(opt.id)}
+                  className={`inline-flex min-h-[34px] items-center rounded-xl border px-2.5 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
+                    active
+                      ? 'border-cyan-400/60 bg-cyan-400 text-slate-950'
+                      : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -315,7 +419,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               type="search"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Filter channels (News, Music, Sun, HD...)"
+              placeholder="Filter channels (News, Music, Sun, 1080p...)"
               className="glass-input h-10 w-full rounded-xl pl-9 pr-8 text-xs text-white placeholder:text-slate-400 focus:outline-none"
             />
             {localSearch && (
@@ -360,7 +464,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       </div>
 
       {/* Recently Watched Quick Strip */}
-      {recentChannels.length > 0 && !effectiveSearch && selectedCategory === 'All' && (
+      {recentChannels.length > 0 && !effectiveSearch && selectedCategory === 'All' && qualityFilter === 'all' && (
         <div className="space-y-2">
           <h3 className="font-display text-xs font-semibold uppercase tracking-wider text-slate-400">
             Recently Watched
@@ -371,17 +475,17 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 key={ch.id}
                 type="button"
                 onClick={() => onPlayChannel(ch, channels)}
-                className={`glass-card flex min-h-[56px] shrink-0 items-center gap-2.5 rounded-2xl px-3 py-2 text-left transition-all hover:border-cyan-400/45 cursor-pointer ${
+                className={`glass-card flex min-h-[56px] shrink-0 items-center gap-2.5 rounded-2xl px-3 py-2 text-left transition-[transform,border-color] hover:border-cyan-400/45 cursor-pointer ${
                   activeChannelId === ch.id ? 'border-cyan-400/70' : ''
                 }`}
               >
                 <ChannelLogoTile channel={ch} />
-                <div className="min-w-0 max-w-[140px]">
+                <div className="min-w-0 max-w-[150px]">
                   <div className="truncate font-display text-xs font-bold text-white">
                     {ch.name}
                   </div>
                   <div className="truncate text-[11px] text-slate-400">
-                    {ch.group}
+                    {[ch.group, ch.quality].filter(Boolean).join(' · ')}
                   </div>
                 </div>
               </button>
@@ -453,13 +557,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             No matching Tamil channels
           </h3>
           <p className="mt-1 text-xs text-slate-300">
-            Try clearing your search filter or switching to All channels.
+            Try clearing your search, quality, or category filter to view all Tamil channels.
           </p>
           <button
             type="button"
             onClick={() => {
               setLocalSearch('');
               setSelectedCategory('All');
+              setQualityFilter('all');
             }}
             className="mt-4 inline-flex min-h-[40px] items-center rounded-xl bg-cyan-400 px-4 text-xs font-bold text-slate-950 hover:bg-cyan-300 cursor-pointer"
           >
@@ -474,10 +579,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           {filteredChannels.map((channel) => {
             const isFav = favoriteSet.has(channel.id);
             const isPlayingNow = activeChannelId === channel.id;
+            const isFhd = isFullHdQuality(channel.quality);
             const metaLine = [
               channel.group,
-              channel.quality,
-              channel.format.toUpperCase(),
+              isFhd ? `${channel.quality} Full HD` : channel.quality,
+              channel.sourceLabel || channel.format.toUpperCase(),
             ]
               .filter(Boolean)
               .join(' · ');
@@ -486,7 +592,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               <div
                 key={channel.id}
                 data-testid={`livetv-channel-${channel.id}`}
-                className={`glass-card group flex min-h-[80px] items-center gap-3 rounded-2xl p-3 transition-all hover:-translate-y-0.5 hover:border-cyan-400/50 ${
+                className={`glass-card group flex min-h-[80px] items-center gap-3 rounded-2xl p-3 transition-[transform,border-color] hover:-translate-y-0.5 hover:border-cyan-400/50 ${
                   isPlayingNow ? 'border-cyan-400/80 ring-1 ring-cyan-400/35' : ''
                 }`}
               >
@@ -500,7 +606,11 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     <h3 className="truncate font-display text-sm font-bold text-white group-hover:text-cyan-300">
                       {channel.name}
                     </h3>
-                    <p className="mt-0.5 truncate text-xs text-slate-400 tabular-nums">
+                    <p
+                      className={`mt-0.5 truncate text-xs tabular-nums ${
+                        isFhd ? 'text-cyan-300' : 'text-slate-400'
+                      }`}
+                    >
                       {isPlayingNow ? 'Playing now · ' : ''}
                       {metaLine}
                     </p>

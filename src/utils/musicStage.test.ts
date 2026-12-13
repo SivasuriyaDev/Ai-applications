@@ -65,4 +65,24 @@ test('resolveMusicTrackDisplay splits em-dash title cleanly and strips audio ext
   });
   assert.equal(plain.title, 'May Madham Track');
   assert.equal(plain.subtitle, 'A.R. Rahman Classics');
+
+  const withExplicitArtist = resolveMusicTrackDisplay({
+    title: 'Hukum',
+    artist: 'Anirudh Ravichander',
+    filename: '01_Hukum.mp3',
+    folder: 'Downloads',
+    audioTracks: [],
+  });
+  assert.equal(withExplicitArtist.title, 'Hukum');
+  assert.equal(withExplicitArtist.artist, 'Anirudh Ravichander');
+  assert.equal(withExplicitArtist.subtitle, 'Anirudh Ravichander');
+
+  const withHyphenMultiArtist = resolveMusicTrackDisplay({
+    title: 'Naa Ready (From Leo) - Vijay, Anirudh',
+    filename: 'Naa_Ready.mp3',
+    folder: 'Hits',
+    audioTracks: [],
+  });
+  assert.equal(withHyphenMultiArtist.title, 'Naa Ready (From Leo)');
+  assert.equal(withHyphenMultiArtist.artist, 'Vijay, Anirudh');
 });

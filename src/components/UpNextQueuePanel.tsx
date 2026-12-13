@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import type { MediaItem, RepeatMode } from '../types/media';
+import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import {
   deriveFallbackRgbFromSeed,
   formatCompactMusicTime,
@@ -72,22 +73,36 @@ function QueueArtwork({ item, isCurrent, isPlaying, isLight }: QueueArtworkProps
   );
 
   const FallbackIcon = item.isLiveStream ? Tv : item.kind === 'video' ? Film : Disc3;
+  const resolvedArtworkUrl = useMemo(() => {
+    if (!imgFailed && item.thumbnailUrl) return item.thumbnailUrl;
+    if (item.kind === 'audio' && !item.isLiveStream) {
+      const parsed = resolveMusicTrackDisplay(item);
+      return buildGeneratedTrackArtworkDataUrl(
+        parsed.title,
+        parsed.artist || parsed.subtitle,
+        item.id || item.title
+      );
+    }
+    return undefined;
+  }, [imgFailed, item]);
 
   return (
     <div
       className={`relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border ${
         isLight ? 'border-slate-900/10' : 'border-white/12'
       }`}
-      style={!item.thumbnailUrl || imgFailed ? fallbackStyle : undefined}
+      style={!resolvedArtworkUrl ? fallbackStyle : undefined}
     >
-      {item.thumbnailUrl && !imgFailed ? (
+      {resolvedArtworkUrl ? (
         <img
-          src={item.thumbnailUrl}
+          src={resolvedArtworkUrl}
           alt={item.title}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
+          onError={() => {
+            if (!imgFailed && item.thumbnailUrl) setImgFailed(true);
+          }}
           className="h-full w-full object-cover"
         />
       ) : (
@@ -330,6 +345,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
           <p className={`mt-0.5 truncate text-xs tabular-nums ${secondaryText}`}>
             {queueItems.length} {queueItems.length === 1 ? 'track' : 'tracks'}
             {totalQueueSec > 0 ? ` · ${formatDuration(totalQueueSec)} total` : ''}
+            {shuffleEnabled ? ' · Shuffled' : ''}
           </p>
         </div>
 

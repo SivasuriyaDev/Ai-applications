@@ -17,6 +17,7 @@ import {
   applyAtmosModePreset,
   applySoundAlivePreset,
   buildMediaSessionArtwork,
+  buildShuffledQueueOrder,
   clampResumePosition,
   clampVideoZoom,
   computeAtmosDspParameters,
@@ -71,6 +72,7 @@ import {
   shouldKeepPlayingInBackground,
   shouldMinimizeOnBackExit,
   sortMediaItems,
+  syncShuffledQueueOrder,
   toggleFavoriteItem,
   toggleItemInPlaylist,
   toggleStringInList,
@@ -1076,5 +1078,34 @@ test('Sidecar subtitle matcher auto-detects .srt, .vtt, and .ass files bundled a
   assert.equal(matches[0].label, 'Bundled (SRT)');
   assert.equal(matches[1].label, 'Tamil (VTT)');
   assert.equal(matches[2].label, 'English (ASS)');
+});
+
+test('Fine-tuned shuffle builds non-repeating deck anchored on current track and visits every song once', () => {
+  const queue = ['t1', 't2', 't3', 't4', 't5'];
+  const deck = buildShuffledQueueOrder(queue, 't3', () => 0.42);
+  assert.equal(deck[0], 't3');
+  assert.equal(deck.length, queue.length);
+  assert.deepEqual([...deck].sort(), [...queue].sort());
+
+  // Walk entire deck via auto-advance with repeatMode = off -> visits all 5 once then stops (null)
+  const visited: string[] = [deck[0]];
+  let current: string = deck[0];
+  while (true) {
+    const next = resolveAdjacentQueueItemId(queue, current, 'next', 'off', true, {
+      isAutoAdvance: true,
+      shuffledOrderIds: deck,
+    });
+    if (!next) break;
+    visited.push(next);
+    current = next;
+  }
+  assert.deepEqual(visited, deck);
+  assert.equal(new Set(visited).size, queue.length);
+
+  // Syncing newly added track inserts after anchor without scrambling earlier items
+  const synced = syncShuffledQueueOrder(deck, [...queue, 't6'], 't3', () => 0.5);
+  assert.equal(synced.length, 6);
+  assert.equal(synced[0], 't3');
+  assert.ok(synced.indexOf('t6') > 0);
 });
 

@@ -12,7 +12,9 @@ import {
   X,
 } from 'lucide-react';
 import type { MediaItem } from '../types/media';
+import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import { estimateBitrateLabel, formatRemainingTime } from '../utils/cinemaStudio';
+import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import { formatDuration, formatFileSize } from '../utils/subtitles';
 
 interface MediaInfoModalProps {
@@ -48,12 +50,23 @@ export function MediaInfoModal({
   const subtitleTracks = item.subtitleTracks ?? [];
   const bookmarks = [...(item.bookmarks ?? [])].sort((a, b) => a.timeSec - b.timeSec);
   const isAudio = item.kind === 'audio';
+  const musicDisplay = isAudio ? resolveMusicTrackDisplay(item) : null;
+  const displayTitle = musicDisplay ? musicDisplay.title : item.title;
+  const artworkUrl =
+    item.thumbnailUrl ||
+    (isAudio
+      ? buildGeneratedTrackArtworkDataUrl(
+          displayTitle,
+          musicDisplay?.artist || musicDisplay?.subtitle,
+          item.id || item.title
+        )
+      : undefined);
 
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Media info for ${item.title}`}
+      aria-label={`Media info for ${displayTitle}`}
       data-testid="media-info-modal"
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
       onClick={onClose}
@@ -67,11 +80,15 @@ export function MediaInfoModal({
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-3">
-            <div className="mx-keep-dark relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border border-white/12 bg-[#0A0C12]">
-              {item.thumbnailUrl ? (
+            <div
+              className={`mx-keep-dark relative h-14 shrink-0 overflow-hidden rounded-xl border border-white/12 bg-[#0A0C12] ${
+                isAudio ? 'w-14' : 'w-20'
+              }`}
+            >
+              {artworkUrl ? (
                 <img
-                  src={item.thumbnailUrl}
-                  alt={item.title}
+                  src={artworkUrl}
+                  alt={displayTitle}
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
@@ -87,8 +104,15 @@ export function MediaInfoModal({
             </div>
             <div className="min-w-0">
               <h2 className="font-display text-base font-bold text-white truncate">
-                {item.title}
+                {displayTitle}
               </h2>
+              {isAudio && (musicDisplay?.artist || item.album) && (
+                <p className="mt-0.5 truncate text-xs font-medium text-emerald-300">
+                  {[musicDisplay?.artist || musicDisplay?.subtitle, item.album]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
               <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
                 {item.filename}
               </p>

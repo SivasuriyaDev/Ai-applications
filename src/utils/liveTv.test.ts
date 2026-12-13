@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   channelToMediaItem,
+  hexToBase64Url,
+  isFullHdQuality,
+  isLikelyTamilChannel,
+  mergeAndPrioritizeTamilChannels,
   parseM3uPlaylist,
+  qualityRank,
   rewriteDashManifestUrls,
   rewriteHlsManifestUrls,
   sanitizeM3uHeaderValue,
@@ -67,6 +72,74 @@ http://127.0.0.1:8080/internal.m3u8
   assert.equal(mediaItem.codec, 'HLS LIVE');
   assert.equal(mediaItem.streamReferer, 'https://stream.example.com/player');
   assert.equal(mediaItem.streamUserAgent, 'Mozilla/5.0 MXTest');
+});
+
+test('handles quoted commas inside http-user-agent and parses ClearKey KODIPROP DASH streams', () => {
+  const m3u = `#EXTM3U
+#EXTINF:-1 tvg-id="DDTamil.in@SD" tvg-logo="https://cdn.example.com/dd.png" http-user-agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36" group-title="General",DD Tamil (1080p)
+https://cdn.example.com/ddtamil/index.m3u8
+
+#EXTINF:-1 tvg-id="22376" group-title="Tamil Entertainment",Jaya TV HD
+#KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|240e85c531b3557b9f80f460de9d3632:00112233445566778899aabbccddeeff
+https://login.example.com/bpk-tv/22376/output/index.mpd?
+
+#EXTINF:-1 group-title="Tamil Movies",Widevine Locked Channel
+#KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha
+https://drm.example.com/widevine/index.mpd
+`;
+
+  const parsed = parseM3uPlaylist(m3u, 'Tamil');
+  assert.equal(parsed.length, 2);
+
+  assert.equal(parsed[0].name, 'DD Tamil');
+  assert.equal(parsed[0].quality, '1080p');
+  assert.ok(parsed[0].userAgent?.includes('like Gecko'));
+
+  assert.equal(parsed[1].name, 'Jaya TV HD');
+  assert.equal(parsed[1].group, 'Entertainment');
+  assert.equal(parsed[1].quality, '1080p');
+  assert.equal(parsed[1].format, 'dash');
+  assert.deepEqual(parsed[1].clearKey, {
+    kid: '240e85c531b3557b9f80f460de9d3632',
+    key: '00112233445566778899aabbccddeeff',
+  });
+  assert.equal(hexToBase64Url('240e85c531b3557b9f80f460de9d3632'), 'JA6FxTGzVXufgPRg3p02Mg');
+});
+
+test('filters Tamil channels accurately and prioritizes Full HD streams with logo enrichment', () => {
+  assert.equal(isLikelyTamilChannel({ name: 'Polimer News', group: 'News' }), true);
+  assert.equal(isLikelyTamilChannel({ name: 'Jaya TV HD', group: 'Entertainment' }), true);
+  assert.equal(isLikelyTamilChannel({ name: 'KTV Bangla', group: 'Movies' }), false);
+  assert.equal(isLikelyTamilChannel({ name: 'ABN Andhra Jyoti', group: 'News' }), false);
+
+  assert.ok(qualityRank('1080p') > qualityRank('720p'));
+  assert.equal(isFullHdQuality('1080p'), true);
+  assert.equal(isFullHdQuality('720p'), false);
+
+  const primary = parseM3uPlaylist(
+    `#EXTM3U
+#EXTINF:-1 tvg-id="PolimerNews.in" tvg-logo="https://cdn.example.com/polimer.png" group-title="News",Polimer News (576p)
+https://cdn1.example.com/polimer-576.m3u8
+`,
+    'Tamil'
+  );
+  const supplemental = parseM3uPlaylist(
+    `#EXTM3U
+#EXTINF:-1 group-title="General",317 News Tamil (1080p)
+https://cdn2.example.com/newstamil-1080.m3u8
+#EXTINF:-1 group-title="General",Polimer News (1080p)
+https://cdn3.example.com/polimer-1080.m3u8
+`,
+    'Tamil'
+  );
+
+  const merged = mergeAndPrioritizeTamilChannels(primary, supplemental);
+  assert.equal(merged.length, 3);
+  assert.equal(merged[0].quality, '1080p');
+  assert.equal(merged[1].quality, '1080p');
+  const polimer1080 = merged.find((c) => c.streamUrl.includes('polimer-1080'));
+  assert.equal(polimer1080?.logoUrl, 'https://cdn.example.com/polimer.png');
+  assert.equal(polimer1080?.group, 'News');
 });
 
 test('sanitizes nested #EXTVLCOPT header strings and resolves Live TV remux fallbacks', () => {

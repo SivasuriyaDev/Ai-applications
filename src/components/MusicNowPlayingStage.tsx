@@ -24,6 +24,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { MediaItem, RepeatMode } from '../types/media';
+import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import {
   computeAmbientMusicPalette,
   deriveFallbackRgbFromSeed,
@@ -133,9 +134,14 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   const [volumeOpen, setVolumeOpen] = useState(false);
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showVisualizer, setShowVisualizer] = useState(true);
+  const [artLoadFailed, setArtLoadFailed] = useState(false);
   const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const visualizerCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    setArtLoadFailed(false);
+  }, [item.id, item.thumbnailUrl]);
 
   // Extract dominant ambient RGB tint from album artwork when available
   useEffect(() => {
@@ -305,6 +311,17 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   );
 
   const trackDisplay = useMemo(() => resolveMusicTrackDisplay(item), [item]);
+  const generatedArtUrl = useMemo(
+    () =>
+      buildGeneratedTrackArtworkDataUrl(
+        trackDisplay.title,
+        trackDisplay.artist || trackDisplay.subtitle,
+        item.id || item.title
+      ),
+    [trackDisplay.title, trackDisplay.artist, trackDisplay.subtitle, item.id, item.title]
+  );
+  const effectiveArtUrl =
+    !artLoadFailed && item.thumbnailUrl ? item.thumbnailUrl : generatedArtUrl;
   const safeDuration = Math.max(1, durationSec || item.durationSec || 1);
   const progressRatio = Math.max(0, Math.min(1, currentTimeSec / safeDuration));
   const progressPercent = progressRatio * 100;
@@ -645,11 +662,12 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                 : 'shadow-[0_28px_72px_-16px_rgba(0,0,0,0.72)]'
             }`}
           >
-            {item.thumbnailUrl ? (
+            {effectiveArtUrl ? (
               <img
-                src={item.thumbnailUrl}
+                src={effectiveArtUrl}
                 alt={trackDisplay.title}
                 referrerPolicy="no-referrer"
+                onError={() => setArtLoadFailed(true)}
                 className="h-full w-full object-cover"
               />
             ) : (
