@@ -25,6 +25,10 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -58,6 +62,7 @@ import com.mxclone.player.audio.AtmosConfig
 import com.mxclone.player.audio.AtmosSpatialAudioProcessor
 import com.mxclone.player.audio.DspEngineHolder
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.ui.PlayerActivity
 
 @OptIn(UnstableApi::class)
@@ -350,7 +355,25 @@ class PlaybackService : MediaSessionService() {
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
-        val baseFactory = DefaultMediaSourceFactory(this, extractorsFactory)
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(15_000)
+        val resolvingDataSourceFactory = ResolvingDataSource.Factory(
+            DefaultDataSource.Factory(this, httpFactory)
+        ) { dataSpec: DataSpec ->
+            val headers = StreamHeadersRegistry.resolve(dataSpec.uri)
+            if (headers != null) {
+                val extra = HashMap<String, String>(2)
+                headers.referer?.let { extra["Referer"] = it }
+                headers.userAgent?.let { extra["User-Agent"] = it }
+                if (extra.isNotEmpty()) dataSpec.withAdditionalHeaders(extra) else dataSpec
+            } else {
+                dataSpec
+            }
+        }
+        val baseFactory = DefaultMediaSourceFactory(resolvingDataSourceFactory, extractorsFactory)
 
         val mergingAwareFactory = object : MediaSource.Factory {
             override fun setDrmSessionManagerProvider(
@@ -426,7 +449,9 @@ class PlaybackService : MediaSessionService() {
                 if (isPlaying) {
                     val activeId = exo.currentMediaItem?.mediaId
                     lastTrackedMediaId = activeId
-                    if (!activeId.isNullOrBlank()) {
+                    val isLiveOrRemote = exo.isCurrentMediaItemLive ||
+                        (activeId?.startsWith("http", ignoreCase = true) == true)
+                    if (!activeId.isNullOrBlank() && !isLiveOrRemote) {
                         AppPreferences.saveLastPlayedUri(this@PlaybackService, activeId)
                     }
                     handler.postDelayed(resumeSaveRunnable, 2_000L)
@@ -444,8 +469,10 @@ class PlaybackService : MediaSessionService() {
                     DspEngineHolder.engine.reset()
                 }
                 lastTrackedMediaId = mediaItem?.mediaId
-                mediaItem?.mediaId?.let { id ->
-                    AppPreferences.saveLastPlayedUri(this@PlaybackService, id)
+                val nextId = mediaItem?.mediaId
+                val isRemote = nextId?.startsWith("http", ignoreCase = true) == true
+                if (!nextId.isNullOrBlank() && !isRemote && !exo.isCurrentMediaItemLive) {
+                    AppPreferences.saveLastPlayedUri(this@PlaybackService, nextId)
                 }
                 syncAudioContentType(mediaItem)
             }
@@ -671,9 +698,10 @@ class PlaybackService : MediaSessionService() {
         val exo = player ?: return
         val id = overrideMediaId ?: exo.currentMediaItem?.mediaId ?: return
         if (id.isBlank()) return
+        if (exo.isCurrentMediaItemLive || id.startsWith("http", ignoreCase = true)) return
         val pos = exo.currentPosition
         val dur = exo.duration
-        if (pos > 0L) {
+        if (pos > 0L && dur > 0L) {
             AppPreferences.saveResumePosition(this, id, pos, dur)
         }
     }

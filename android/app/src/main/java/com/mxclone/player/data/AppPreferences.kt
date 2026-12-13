@@ -44,6 +44,9 @@ object AppPreferences {
     private const val KEY_LAST_PLAYED_AUDIO_URI = "last_played_audio_uri"
     private const val KEY_THEME_MODE = "app_theme_mode"
     private const val KEY_SUBTITLES_ENABLED = "player_subtitles_enabled"
+    private const val KEY_LIVE_TV_PLAYLIST_URL = "live_tv_playlist_url"
+    private const val KEY_LIVE_TV_FAVORITES = "live_tv_favorite_ids"
+    private const val KEY_LIVE_TV_RECENTS = "live_tv_recent_ids"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -619,6 +622,57 @@ object AppPreferences {
         o.put("limiterReleaseMs", s.limiterReleaseMs.toDouble())
         o.put("limiterSoftClip", s.limiterSoftClip)
         prefs(context).edit().putString(KEY_DSP_ENGINE_STATE, o.toString()).apply()
+    }
+
+    fun getLiveTvPlaylistUrl(context: Context): String =
+        prefs(context).getString(KEY_LIVE_TV_PLAYLIST_URL, "") ?: ""
+
+    fun setLiveTvPlaylistUrl(context: Context, url: String) {
+        prefs(context).edit().putString(KEY_LIVE_TV_PLAYLIST_URL, url.trim()).apply()
+    }
+
+    fun getLiveTvFavorites(context: Context): Set<String> =
+        HashSet(prefs(context).getStringSet(KEY_LIVE_TV_FAVORITES, emptySet()) ?: emptySet())
+
+    fun isLiveTvFavorite(context: Context, channelId: String): Boolean {
+        val current = prefs(context).getStringSet(KEY_LIVE_TV_FAVORITES, emptySet()) ?: emptySet()
+        return current.contains(channelId)
+    }
+
+    fun toggleLiveTvFavorite(context: Context, channelId: String): Boolean {
+        val current = HashSet(prefs(context).getStringSet(KEY_LIVE_TV_FAVORITES, emptySet()) ?: emptySet())
+        val added = if (current.contains(channelId)) {
+            current.remove(channelId)
+            false
+        } else {
+            current.add(channelId)
+            true
+        }
+        prefs(context).edit().putStringSet(KEY_LIVE_TV_FAVORITES, current).apply()
+        return added
+    }
+
+    fun getLiveTvRecents(context: Context): List<String> {
+        val raw = prefs(context).getString(KEY_LIVE_TV_RECENTS, "[]") ?: "[]"
+        return try {
+            val arr = JSONArray(raw)
+            val list = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val id = arr.optString(i, "")
+                if (id.isNotBlank()) list.add(id)
+            }
+            list
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun recordLiveTvRecent(context: Context, channelId: String) {
+        if (channelId.isBlank()) return
+        val updated = (listOf(channelId) + getLiveTvRecents(context).filter { it != channelId }).take(20)
+        val arr = JSONArray()
+        updated.forEach { arr.put(it) }
+        prefs(context).edit().putString(KEY_LIVE_TV_RECENTS, arr.toString()).apply()
     }
 
     private fun prefs(context: Context) =

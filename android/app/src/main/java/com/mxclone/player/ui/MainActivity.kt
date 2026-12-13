@@ -24,6 +24,8 @@ import android.text.TextWatcher
 import android.util.Size
 import android.view.View
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.IntentSenderRequest
@@ -48,8 +50,11 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
 import com.mxclone.player.data.DeleteOutcome
+import com.mxclone.player.data.LiveTvChannel
+import com.mxclone.player.data.LiveTvRepository
 import com.mxclone.player.data.MediaScanner
 import com.mxclone.player.data.RenameOutcome
+import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.databinding.ActivityMainBinding
 import com.mxclone.player.databinding.BottomSheetFileEditBinding
 import com.mxclone.player.model.FolderBucket
@@ -63,12 +68,26 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : AppCompatActivity() {
 
+    companion object {
+        private const val TAB_FOLDERS = 0
+        private const val TAB_MUSIC = 1
+        private const val TAB_LIVE_TV = 2
+        private const val TAB_VAULT = 3
+        private const val TAB_SETTINGS = 4
+    }
+
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: MediaAdapter
+    private lateinit var liveTvAdapter: LiveTvAdapter
 
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
-    private var currentTabIndex: Int = 0 // 0 = Folders, 1 = Music, 2 = Vault
+    private var liveTvChannels: List<LiveTvChannel> = emptyList()
+    private var liveTvLoading: Boolean = false
+    private var liveTvError: String? = null
+    private var liveTvLoadAttempted: Boolean = false
+    private var selectedLiveTvCategory: String = "all" // "all" | "favorites" | "recent" | group
+    private var currentTabIndex: Int = TAB_FOLDERS // 0 = Folders, 1 = Music, 2 = Live TV, 3 = Vault
     private var selectedFolder: String? = null
     private var selectedMusicFolder: String? = null
     private var vaultUnlocked: Boolean = false
@@ -225,7 +244,7 @@ class MainActivity : AppCompatActivity() {
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayerWithContext(item) },
             onFolderClick = { bucket ->
-                if (currentTabIndex == 1) {
+                if (currentTabIndex == TAB_MUSIC) {
                     selectedMusicFolder = bucket.name
                 } else {
                     selectedFolder = bucket.name
@@ -236,6 +255,22 @@ class MainActivity : AppCompatActivity() {
             onEditFolderClick = { bucket -> showFolderEditDialog(bucket) },
             onMoreMediaClick = { item -> showMediaMoreDialog(item) },
             onMoreFolderClick = { bucket -> showFolderMoreDialog(bucket) }
+        )
+
+        liveTvAdapter = LiveTvAdapter(
+            onChannelClick = { channel ->
+                AppPreferences.recordLiveTvRecent(this, channel.id)
+                launchLiveTvPlayer(channel, filteredLiveTvChannels())
+            },
+            onFavoriteToggle = { channel ->
+                val added = AppPreferences.toggleLiveTvFavorite(this, channel.id)
+                Toast.makeText(
+                    this,
+                    if (added) "Added ${channel.name} to Live TV Favorites" else "Removed from Favorites",
+                    Toast.LENGTH_SHORT
+                ).show()
+                renderTab()
+            }
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
@@ -306,9 +341,16 @@ class MainActivity : AppCompatActivity() {
 
         val openFileClick = View.OnClickListener {
             closeDrawers()
+            if (currentTabIndex == TAB_LIVE_TV) {
+                showLiveTvCustomUrlDialog()
+            } else {
+                filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
+            }
+        }
+        binding.btnOpenFile.setOnClickListener {
+            closeDrawers()
             filePickerLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
         }
-        binding.btnOpenFile.setOnClickListener(openFileClick)
         binding.btnEmptyOpenFile.setOnClickListener(openFileClick)
 
         binding.btnSettings.setOnClickListener {
@@ -317,11 +359,20 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnRescan.setOnClickListener {
-            if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
+            if (currentTabIndex == TAB_LIVE_TV) {
+                loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+            } else if (hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) {
                 loadLibraryAsync(showToast = true)
             } else {
                 requestFullStorageAccess()
             }
+        }
+
+        binding.btnLiveTvRefresh.setOnClickListener {
+            loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+        }
+        binding.btnLiveTvCustomUrl.setOnClickListener {
+            showLiveTvCustomUrlDialog()
         }
 
         binding.btnAllowAllFiles.setOnClickListener {
@@ -333,10 +384,16 @@ class MainActivity : AppCompatActivity() {
             showStreamUrlDialog()
         }
 
-        binding.btnGrantPermission.setOnClickListener { requestFullStorageAccess() }
+        binding.btnGrantPermission.setOnClickListener {
+            if (currentTabIndex == TAB_LIVE_TV) {
+                loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+            } else {
+                requestFullStorageAccess()
+            }
+        }
 
         binding.btnBackFolder.setOnClickListener {
-            if (currentTabIndex == 1) {
+            if (currentTabIndex == TAB_MUSIC) {
                 selectedMusicFolder = null
             } else {
                 selectedFolder = null
@@ -345,7 +402,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnEditFolder.setOnClickListener {
-            if (currentTabIndex == 1) {
+            if (currentTabIndex == TAB_MUSIC) {
                 val folderName = selectedMusicFolder ?: return@setOnClickListener
                 val items = allAudio.filter { !it.isPrivate && it.folderName == folderName }
                 val bucket = FolderBucket(
@@ -372,9 +429,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
-                if (tab.position == 3) {
+                if (tab.position == TAB_SETTINGS) {
                     closeDrawers()
-                    val previousTab = currentTabIndex.coerceIn(0, 2)
+                    val previousTab = currentTabIndex.coerceIn(TAB_FOLDERS, TAB_VAULT)
                     binding.tabLayout.post {
                         binding.tabLayout.getTabAt(previousTab)?.select()
                     }
@@ -385,23 +442,28 @@ class MainActivity : AppCompatActivity() {
                 selectedFolder = null
                 selectedMusicFolder = null
                 closeDrawers()
-                if (currentTabIndex != 2) {
+                if (currentTabIndex != TAB_VAULT) {
                     vaultPinBuffer = ""
                     updatePinDots()
+                }
+                if (currentTabIndex == TAB_LIVE_TV && liveTvChannels.isEmpty() && !liveTvLoading) {
+                    loadLiveTvChannelsAsync(forceRefresh = false)
                 }
                 renderTab()
             }
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
-                if (tab.position == 3) {
+                if (tab.position == TAB_SETTINGS) {
                     closeDrawers()
                     startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                     return
                 }
                 closeDrawers()
-                if (tab.position == 2 && !vaultUnlocked) {
+                if (tab.position == TAB_VAULT && !vaultUnlocked) {
                     renderTab()
+                } else if (tab.position == TAB_LIVE_TV && liveTvChannels.isEmpty() && !liveTvLoading) {
+                    loadLiveTvChannelsAsync(forceRefresh = true)
                 }
             }
         })
@@ -706,9 +768,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateStorageBanner() {
-        val isLockedVault = currentTabIndex == 2 && !vaultUnlocked
+        val isLockedVault = currentTabIndex == TAB_VAULT && !vaultUnlocked
+        val isLiveTv = currentTabIndex == TAB_LIVE_TV
         binding.bannerFullStorage.visibility =
-            if (!isLockedVault && !MediaScanner.hasFullAllFilesAccess()) {
+            if (!isLockedVault && !isLiveTv && !MediaScanner.hasFullAllFilesAccess()) {
                 View.VISIBLE
             } else {
                 View.GONE
@@ -796,8 +859,9 @@ class MainActivity : AppCompatActivity() {
         val tabColors = intArrayOf(
             ContextCompat.getColor(this, R.color.mx_amber),
             ContextCompat.getColor(this, R.color.mx_emerald),
+            ContextCompat.getColor(this, R.color.mx_cyan),
             ContextCompat.getColor(this, R.color.mx_rose),
-            ContextCompat.getColor(this, R.color.mx_cyan)
+            ContextCompat.getColor(this, R.color.mx_primary_light)
         )
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
         val activeColor = tabColors[currentTabIndex.coerceIn(0, tabColors.lastIndex)]
@@ -806,7 +870,7 @@ class MainActivity : AppCompatActivity() {
         binding.tabLayout.setSelectedTabIndicatorColor(activeColor)
         binding.tabLayout.setTabTextColors(mutedColor, activeColor)
 
-        val vaultTab = binding.tabLayout.getTabAt(2)
+        val vaultTab = binding.tabLayout.getTabAt(TAB_VAULT)
         vaultTab?.setIcon(if (vaultUnlocked) R.drawable.ic_lock_open else R.drawable.ic_lock)
 
         for (idx in 0 until binding.tabLayout.tabCount) {
@@ -820,17 +884,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTab() {
         updateDockTabColors()
-        val isVideoFolderInside = currentTabIndex == 0 && selectedFolder != null
-        val isMusicFolderInside = currentTabIndex == 1 && selectedMusicFolder != null
+        val isVideoFolderInside = currentTabIndex == TAB_FOLDERS && selectedFolder != null
+        val isMusicFolderInside = currentTabIndex == TAB_MUSIC && selectedMusicFolder != null
         val isFolderInside = isVideoFolderInside || isMusicFolderInside
         binding.folderBreadcrumbBar.visibility = if (isFolderInside) View.VISIBLE else View.GONE
         binding.tvCurrentFolder.text = if (isMusicFolderInside) selectedMusicFolder ?: "" else selectedFolder ?: ""
 
-        val isMusicTab = currentTabIndex == 1
-        val isLockedVault = currentTabIndex == 2 && !vaultUnlocked
+        val isMusicTab = currentTabIndex == TAB_MUSIC
+        val isLiveTvTab = currentTabIndex == TAB_LIVE_TV
+        val isVaultTab = currentTabIndex == TAB_VAULT
+        val isLockedVault = isVaultTab && !vaultUnlocked
         binding.vaultLockContainer.visibility = if (isLockedVault) View.VISIBLE else View.GONE
         binding.vaultUnlockedBar.visibility =
-            if (currentTabIndex == 2 && vaultUnlocked) View.VISIBLE else View.GONE
+            if (isVaultTab && vaultUnlocked) View.VISIBLE else View.GONE
+        binding.liveTvFilterBar.visibility = if (isLiveTvTab) View.VISIBLE else View.GONE
+        binding.liveTvLoadingRow.visibility = if (isLiveTvTab && liveTvLoading) View.VISIBLE else View.GONE
 
         if (isLockedVault) {
             binding.btnResetVaultPin.visibility =
@@ -839,15 +907,12 @@ class MainActivity : AppCompatActivity() {
 
         // Update read-only top header typography
         when (currentTabIndex) {
-            0 -> {
-                if (selectedFolder != null) {
-                    binding.tvSectionTitle.text = selectedFolder
-                } else {
-                    binding.tvSectionTitle.text = "Auto-Detected Folders"
-                }
+            TAB_FOLDERS -> {
+                binding.tvSectionTitle.text = selectedFolder ?: "Auto-Detected Folders"
             }
-            1 -> binding.tvSectionTitle.text = selectedMusicFolder ?: "Music Folders"
-            2 -> binding.tvSectionTitle.text =
+            TAB_MUSIC -> binding.tvSectionTitle.text = selectedMusicFolder ?: "Music Folders"
+            TAB_LIVE_TV -> binding.tvSectionTitle.text = "Tamil Live TV"
+            TAB_VAULT -> binding.tvSectionTitle.text =
                 if (vaultUnlocked) "Private Vault" else "Vault Locked"
         }
 
@@ -864,11 +929,24 @@ class MainActivity : AppCompatActivity() {
 
         updateStorageBanner()
         binding.libraryColumn.visibility = View.VISIBLE
+
+        if (isLiveTvTab) {
+            binding.quickFilterStrip.visibility = View.GONE
+            binding.musicFilterBar.visibility = View.GONE
+            updateSpotlightCard(null)
+            updateLastResumeFab()
+            renderLiveTvTab()
+            return
+        }
+
+        if (binding.recyclerMedia.adapter !== adapter) {
+            binding.recyclerMedia.adapter = adapter
+        }
         binding.recyclerMedia.visibility = View.VISIBLE
 
         val publicItems = (allVideos + allAudio).filter { !it.isPrivate }
         val favCount = publicItems.count { AppPreferences.isFavorite(this, it.uri.toString()) }
-        val showFilterChips = currentTabIndex != 2 && publicItems.isNotEmpty()
+        val showFilterChips = !isVaultTab && publicItems.isNotEmpty()
         binding.quickFilterStrip.visibility = if (showFilterChips) View.VISIBLE else View.GONE
         binding.chipFilterAll.text = "All (${publicItems.size})"
         binding.chipFilterFavorites.text = "★ Favorites ($favCount)"
@@ -885,7 +963,7 @@ class MainActivity : AppCompatActivity() {
 
         // Update Continue Watching Spotlight hero on Folders root (prioritizing last played)
         val lastUri = AppPreferences.getLastPlayedUri(this)
-        val spotlightItem = if (currentTabIndex == 0 && selectedFolder == null && !favoritesOnly && searchQuery.isEmpty()) {
+        val spotlightItem = if (currentTabIndex == TAB_FOLDERS && selectedFolder == null && !favoritesOnly && searchQuery.isEmpty()) {
             allVideos.firstOrNull {
                 !it.isPrivate && it.uri.toString() == lastUri && AppPreferences.getResumePosition(this, it.uri.toString()) > 0L
             } ?: allVideos
@@ -920,7 +998,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val rows: List<LibraryRow> = when (currentTabIndex) {
-            0 -> {
+            TAB_FOLDERS -> {
                 val folder = selectedFolder
                 if (folder == null) {
                     val sourceVideos = if (favoritesOnly) {
@@ -946,7 +1024,7 @@ class MainActivity : AppCompatActivity() {
                     items.map { LibraryRow.MediaRow(it) }
                 }
             }
-            1 -> {
+            TAB_MUSIC -> {
                 val filteredAudio = publicAudio.filter { item ->
                     val isHidden = AppPreferences.isAudioHidden(
                         this,
@@ -982,7 +1060,7 @@ class MainActivity : AppCompatActivity() {
                     items.map { LibraryRow.MediaRow(it) }
                 }
             }
-            2 -> {
+            TAB_VAULT -> {
                 val vaultItems = sortMediaList(
                     (allVideos + allAudio).filter { it.isPrivate && matchesSearch(it) }
                 )
@@ -998,11 +1076,13 @@ class MainActivity : AppCompatActivity() {
         val missingPermission = !hasMediaPermission() && !MediaScanner.hasFullAllFilesAccess()
         binding.recyclerMedia.visibility = if (isEmpty) View.GONE else View.VISIBLE
         binding.emptyContainer.visibility = if (isEmpty) View.VISIBLE else View.GONE
-        binding.btnGrantPermission.visibility = if (missingPermission && currentTabIndex != 2) View.VISIBLE else View.GONE
-        binding.btnEmptyOpenFile.visibility = if (currentTabIndex == 2) View.GONE else View.VISIBLE
+        binding.btnGrantPermission.text = getString(R.string.grant_permission)
+        binding.btnEmptyOpenFile.text = getString(R.string.action_pick_file)
+        binding.btnGrantPermission.visibility = if (missingPermission && !isVaultTab) View.VISIBLE else View.GONE
+        binding.btnEmptyOpenFile.visibility = if (isVaultTab) View.GONE else View.VISIBLE
         binding.tvEmptyMessage.text = when {
-            currentTabIndex == 2 -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or open the 3-dot menu on any file to move it to Vault."
-            currentTabIndex == 1 && hiddenAudioCount > 0 && !showHiddenMusic -> "$hiddenAudioCount audio file(s) are currently hidden.\nTap \"Hidden ($hiddenAudioCount)\" above to inspect or restore them."
+            isVaultTab -> "Your Private Vault is empty.\nTap \"+ Import\" or \"Add from Library\" below, or open the 3-dot menu on any file to move it to Vault."
+            isMusicTab && hiddenAudioCount > 0 && !showHiddenMusic -> "$hiddenAudioCount audio file(s) are currently hidden.\nTap \"Hidden ($hiddenAudioCount)\" above to inspect or restore them."
             missingPermission -> getString(R.string.empty_media)
             else -> "No media files found in this view.\nTap \"+ Scan Folders\" in the bottom dock or pick a file."
         }
@@ -1484,11 +1564,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLastResumeFab() {
-        val isVaultTab = currentTabIndex == 2
-        val isMusicTab = currentTabIndex == 1
+        val isVaultOrLiveTab = currentTabIndex == TAB_VAULT || currentTabIndex == TAB_LIVE_TV
+        val isMusicTab = currentTabIndex == TAB_MUSIC
         val miniVisible = binding.miniPlayerBar.visibility == View.VISIBLE
         val target = when {
-            isVaultTab || miniVisible -> null
+            isVaultOrLiveTab || miniVisible -> null
             isMusicTab -> findLastResumeAudio()
             else -> findLastResumeVideo()
         }
@@ -1765,6 +1845,243 @@ class MainActivity : AppCompatActivity() {
             putExtra(PlayerActivity.EXTRA_MEDIA_URI, uri.toString())
             putExtra(PlayerActivity.EXTRA_TITLE, title)
             putExtra(PlayerActivity.EXTRA_IS_AUDIO, false)
+        }
+        startActivity(intent)
+    }
+
+    private fun loadLiveTvChannelsAsync(forceRefresh: Boolean = false, showToast: Boolean = false) {
+        if (liveTvLoading) return
+        liveTvLoading = true
+        liveTvError = null
+        liveTvLoadAttempted = true
+        if (currentTabIndex == TAB_LIVE_TV) {
+            binding.liveTvLoadingRow.visibility = View.VISIBLE
+        }
+        val savedCustomUrl = AppPreferences.getLiveTvPlaylistUrl(this).ifBlank { null }
+        lifecycleScope.launch {
+            val result = LiveTvRepository.fetchTamilChannels(
+                context = this@MainActivity,
+                customUrl = savedCustomUrl,
+                forceRefresh = forceRefresh
+            )
+            liveTvLoading = false
+            if (result.channels.isNotEmpty()) {
+                liveTvChannels = result.channels
+                liveTvError = result.errorMessage
+                if (showToast) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Loaded ${result.channels.size} Tamil Live TV channels",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } else {
+                liveTvError = result.errorMessage ?: "Unable to load channels"
+                if (showToast) {
+                    Toast.makeText(this@MainActivity, liveTvError, Toast.LENGTH_SHORT).show()
+                }
+            }
+            if (currentTabIndex == TAB_LIVE_TV) {
+                renderTab()
+            }
+        }
+    }
+
+    private fun filteredLiveTvChannels(): List<LiveTvChannel> {
+        val favIds = AppPreferences.getLiveTvFavorites(this)
+        val recentIds = AppPreferences.getLiveTvRecents(this)
+        val base = when (selectedLiveTvCategory) {
+            "all" -> liveTvChannels
+            "favorites" -> liveTvChannels.filter { favIds.contains(it.id) }
+            "recent" -> {
+                val byId = liveTvChannels.associateBy { it.id }
+                recentIds.mapNotNull { byId[it] }
+            }
+            else -> liveTvChannels.filter { it.group.equals(selectedLiveTvCategory, ignoreCase = true) }
+        }
+        val filtered = if (searchQuery.isEmpty()) {
+            base
+        } else {
+            base.filter { ch ->
+                ch.name.lowercase().contains(searchQuery) ||
+                    ch.group.lowercase().contains(searchQuery) ||
+                    (ch.quality?.lowercase()?.contains(searchQuery) == true)
+            }
+        }
+        return when (sortMode) {
+            "name" -> filtered.sortedBy { it.name.lowercase() }
+            else -> filtered
+        }
+    }
+
+    private fun renderLiveTvTab() {
+        if (binding.recyclerMedia.adapter !== liveTvAdapter) {
+            binding.recyclerMedia.adapter = liveTvAdapter
+        }
+
+        val favIds = AppPreferences.getLiveTvFavorites(this)
+        val recentIds = AppPreferences.getLiveTvRecents(this)
+        val favCount = liveTvChannels.count { favIds.contains(it.id) }
+        val recentCount = recentIds.count { id -> liveTvChannels.any { it.id == id } }
+
+        val dynamicGroups = liveTvChannels
+            .map { it.group }
+            .distinct()
+            .sorted()
+
+        val chips = mutableListOf<Pair<String, String>>()
+        chips += "all" to "All (${liveTvChannels.size})"
+        chips += "favorites" to "★ Favorites ($favCount)"
+        if (recentCount > 0) {
+            chips += "recent" to "Recent ($recentCount)"
+        }
+        dynamicGroups.forEach { g ->
+            chips += g to g
+        }
+        if (chips.none { it.first == selectedLiveTvCategory }) {
+            selectedLiveTvCategory = "all"
+        }
+
+        val container = binding.liveTvCategoryContainer
+        container.removeAllViews()
+        val density = resources.displayMetrics.density
+        val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
+        val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val padH = (12 * density).toInt()
+        val heightPx = (34 * density).toInt()
+        val marginEndPx = (6 * density).toInt()
+
+        for ((key, label) in chips) {
+            val active = selectedLiveTvCategory == key
+            val tv = TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                gravity = android.view.Gravity.CENTER
+                setPadding(padH, 0, padH, 0)
+                setBackgroundResource(if (active) R.drawable.bg_btn_gradient_cyan else R.drawable.bg_icon_btn)
+                setTextColor(if (active) inkDark else primaryText)
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    heightPx
+                ).apply {
+                    marginEnd = marginEndPx
+                }
+                setOnClickListener {
+                    selectedLiveTvCategory = key
+                    renderTab()
+                }
+            }
+            container.addView(tv)
+        }
+
+        val visible = filteredLiveTvChannels()
+        binding.tvSectionCount.text = "${visible.size} ${if (visible.size == 1) "channel" else "channels"}"
+        liveTvAdapter.submitChannels(visible)
+
+        val isEmpty = visible.isEmpty()
+        binding.recyclerMedia.visibility = if (isEmpty) View.GONE else View.VISIBLE
+        binding.emptyContainer.visibility = if (isEmpty && !liveTvLoading) View.VISIBLE else View.GONE
+        if (isEmpty && !liveTvLoading) {
+            binding.btnGrantPermission.visibility = View.VISIBLE
+            binding.btnGrantPermission.text = "Retry Live TV"
+            binding.btnEmptyOpenFile.visibility = View.VISIBLE
+            binding.btnEmptyOpenFile.text = "Set M3U URL"
+            binding.tvEmptyMessage.text = when {
+                !liveTvError.isNullOrBlank() && liveTvChannels.isEmpty() ->
+                    "Could not load Tamil Live TV channels (${liveTvError}).\nCheck your internet connection and tap Retry Live TV."
+                selectedLiveTvCategory == "favorites" ->
+                    "No favorite channels yet.\nTap the ★ icon on any channel to save it here."
+                searchQuery.isNotEmpty() ->
+                    "No channels match \"$searchQuery\"."
+                else ->
+                    "Tap Retry Live TV to fetch Tamil channels from GitHub IPTV."
+            }
+        }
+    }
+
+    private fun showLiveTvCustomUrlDialog() {
+        val currentUrl = AppPreferences.getLiveTvPlaylistUrl(this)
+            .ifBlank { LiveTvRepository.DEFAULT_TAMIL_IPTV_URL }
+        val input = EditText(this).apply {
+            setText(currentUrl)
+            setSelection(currentUrl.length)
+            hint = LiveTvRepository.DEFAULT_TAMIL_IPTV_URL
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Tamil Live TV M3U Source")
+            .setView(input)
+            .setPositiveButton("Load Playlist") { _, _ ->
+                val entered = input.text.toString().trim()
+                if (entered == LiveTvRepository.DEFAULT_TAMIL_IPTV_URL || entered.isEmpty()) {
+                    AppPreferences.setLiveTvPlaylistUrl(this, "")
+                } else {
+                    AppPreferences.setLiveTvPlaylistUrl(this, entered)
+                }
+                loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+            }
+            .setNeutralButton("Reset Default") { _, _ ->
+                AppPreferences.setLiveTvPlaylistUrl(this, "")
+                loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun launchLiveTvPlayer(selected: LiveTvChannel, channelPool: List<LiveTvChannel>) {
+        val fullQueue = if (channelPool.any { it.streamUrl == selected.streamUrl }) {
+            channelPool
+        } else {
+            listOf(selected)
+        }
+        val fullIndex = fullQueue.indexOfFirst { it.streamUrl == selected.streamUrl }.coerceAtLeast(0)
+        val maxWindow = 60
+        val safeQueue: List<LiveTvChannel>
+        val index: Int
+        if (fullQueue.size > maxWindow) {
+            val half = maxWindow / 2
+            val start = (fullIndex - half).coerceIn(0, fullQueue.size - maxWindow)
+            safeQueue = fullQueue.subList(start, start + maxWindow)
+            index = fullIndex - start
+        } else {
+            safeQueue = fullQueue
+            index = fullIndex
+        }
+
+        safeQueue.forEach { ch ->
+            StreamHeadersRegistry.register(ch.streamUrl, ch.referer, ch.userAgent)
+        }
+
+        val intent = Intent(this, PlayerActivity::class.java).apply {
+            data = Uri.parse(selected.streamUrl)
+            putExtra(PlayerActivity.EXTRA_MEDIA_URI, selected.streamUrl)
+            putExtra(PlayerActivity.EXTRA_TITLE, selected.name)
+            putExtra(PlayerActivity.EXTRA_IS_AUDIO, false)
+            putExtra(PlayerActivity.EXTRA_IS_LIVE_TV, true)
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_URIS,
+                ArrayList(safeQueue.map { it.streamUrl })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_TITLES,
+                ArrayList(safeQueue.map { it.name })
+            )
+            putExtra(
+                PlayerActivity.EXTRA_PLAYLIST_IS_AUDIO,
+                BooleanArray(safeQueue.size) { false }
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_REFERERS,
+                ArrayList(safeQueue.map { it.referer ?: "" })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_USER_AGENTS,
+                ArrayList(safeQueue.map { it.userAgent ?: "" })
+            )
+            putExtra(PlayerActivity.EXTRA_PLAYLIST_INDEX, index)
         }
         startActivity(intent)
     }

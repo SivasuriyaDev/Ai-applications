@@ -1332,13 +1332,14 @@ export function resolveTrackDisplayMeta(
   };
 }
 
-export type VideoLoadStage = 'direct-cors' | 'proxy' | 'direct-nocors';
+export type VideoLoadStage = 'direct-cors' | 'proxy' | 'direct-nocors' | 'remux';
 
 export interface VideoPlaybackDiagnostic {
   title: string;
   reason: string;
   suggestion: string;
   canRetryDirect: boolean;
+  canRetryRemux?: boolean;
 }
 
 function isExternalHttpUrl(url?: string): boolean {
@@ -1378,6 +1379,28 @@ export function resolveNextVideoFallbackStage(
 }
 
 /**
+ * Computes the next automatic recovery stage for Live TV channels (HLS / MPEG-DASH / TS / HEVC):
+ * - Direct CORS -> Proxy (adds CORS headers & rewrites HLS manifests) -> FFmpeg Live Remux (H.264/AAC fMP4)
+ * - If preferRemux is true (e.g. browser codec incompatibility such as HEVC hvc1 or unsupported container), jumps straight to FFmpeg remux.
+ */
+export function resolveNextLiveTvFallbackStage(
+  current: VideoLoadStage,
+  sourceUrl?: string,
+  preferRemux = false
+): VideoLoadStage | null {
+  if (!isExternalHttpUrl(sourceUrl)) {
+    return null;
+  }
+  if (preferRemux) {
+    return current === 'remux' ? null : 'remux';
+  }
+  if (current === 'direct-cors') return 'proxy';
+  if (current === 'proxy') return 'remux';
+  if (current === 'direct-nocors') return 'remux';
+  return null;
+}
+
+/**
  * Diagnoses why a video failed to play (or rendered audio-only black screen) and returns actionable advice.
  */
 export function diagnoseVideoPlaybackError(params: {
@@ -1386,12 +1409,26 @@ export function diagnoseVideoPlaybackError(params: {
   sourceUrl?: string;
   videoWidth?: number;
   hasLoadedData?: boolean;
+  isLiveStream?: boolean;
 }): VideoPlaybackDiagnostic {
   const combined = `${params.filename ?? ''} ${params.sourceUrl ?? ''}`.toLowerCase();
   const isHevcOrMkv =
     /\.(mkv|avi|flv|wmv|ts|m2ts|vob|rmvb)(?:[\s?&#]|$)/i.test(combined) ||
     /(hevc|h\.?265|x265|10bit|hi10p|ac3|eac3|dts)/i.test(combined);
   const isExternal = isExternalHttpUrl(params.sourceUrl);
+
+  if (params.isLiveStream) {
+    const isCodecOrFormat = params.mediaErrorCode === 4 || params.mediaErrorCode === 3;
+    return {
+      title: isCodecOrFormat ? 'Channel Format / Codec Issue' : 'Channel Stream Unavailable',
+      reason: isCodecOrFormat
+        ? 'This Live TV channel uses a broadcast codec or stream container that needs compatibility transcoding or may be offline.'
+        : 'The remote Live TV broadcast host timed out, is offline, or is geo-blocked in your region.',
+      suggestion: 'Tap Compatibility Mode to transcode via FFmpeg, or switch to the next Tamil channel.',
+      canRetryDirect: isExternal,
+      canRetryRemux: isExternal,
+    };
+  }
 
   if (params.hasLoadedData && (params.videoWidth ?? 0) === 0) {
     return {

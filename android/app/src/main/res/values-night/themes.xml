@@ -21,4 +21,10 @@
         <item name="android:windowFullscreen">true</item>
         <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
     </style>
+
+    <style name="MXTabText" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textSize">9.5sp</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:singleLine">true</item>
+    </style>
 </resources>

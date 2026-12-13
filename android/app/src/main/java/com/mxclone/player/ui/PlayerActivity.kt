@@ -59,12 +59,18 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.databinding.ActivityPlayerBinding
+import com.mxclone.player.databinding.BottomSheetMusicQueueBinding
 import com.mxclone.player.databinding.DialogAudioStudioBinding
+import com.mxclone.player.databinding.ItemQueueTrackBinding
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.service.PlaybackService
 import java.util.Locale
@@ -79,9 +85,12 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_MEDIA_URI = "extra_media_uri"
         const val EXTRA_IS_AUDIO = "extra_is_audio"
+        const val EXTRA_IS_LIVE_TV = "extra_is_live_tv"
         const val EXTRA_PLAYLIST_URIS = "extra_playlist_uris"
         const val EXTRA_PLAYLIST_TITLES = "extra_playlist_titles"
         const val EXTRA_PLAYLIST_IS_AUDIO = "extra_playlist_is_audio"
+        const val EXTRA_PLAYLIST_REFERERS = "extra_playlist_referers"
+        const val EXTRA_PLAYLIST_USER_AGENTS = "extra_playlist_user_agents"
         const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
         const val EXTRA_RESUME_ACTIVE_SESSION = "extra_resume_active_session"
     }
@@ -94,6 +103,7 @@ class PlayerActivity : AppCompatActivity() {
     private var mediaUri: Uri? = null
     private var mediaTitle: String = "MX Studio Player"
     private var currentIsAudio: Boolean = false
+    private var isLiveTvMode: Boolean = false
     private var playlistUris: List<Uri> = emptyList()
     private var playlistTitles: List<String> = emptyList()
     private var playlistIsAudio: List<Boolean> = emptyList()
@@ -121,6 +131,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private var decoderMode: String = "HW+"
     private var autoFallbackAttemptsForTrack: Int = 0
+    private var liveTvMimeRetryAttemptForTrack: Int = 0
+    private var liveTvDecoderRetryAttemptForTrack: Int = 0
     private var seekStepMs: Long = 10_000L
     private var currentSpeed: Float = 1.0f
     private var currentAspectIndex: Int = 0
@@ -170,41 +182,62 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun isCurrentStreamLive(ctrl: MediaController?): Boolean {
+        if (isLiveTvMode) return true
+        if (ctrl != null && ctrl.isCurrentMediaItemLive) return true
+        val scheme = mediaUri?.scheme
+        val isHttp = scheme.equals("http", ignoreCase = true) || scheme.equals("https", ignoreCase = true)
+        return isHttp && (ctrl == null || ctrl.duration <= 0L)
+    }
+
     private val progressRunnable = object : Runnable {
         override fun run() {
             val ctrl = player
-            if (ctrl != null && ctrl.duration > 0) {
-                val pos = ctrl.currentPosition
-                val dur = ctrl.duration
+            if (ctrl != null) {
+                val live = isCurrentStreamLive(ctrl)
+                if (live) {
+                    binding.seekBar.isEnabled = false
+                    binding.seekBar.max = 100
+                    binding.seekBar.progress = 100
+                    if (lastPositionSec != -99L) {
+                        lastPositionSec = -99L
+                        binding.tvPosition.text = "LIVE"
+                        binding.tvDuration.text = "STREAM"
+                    }
+                } else if (ctrl.duration > 0) {
+                    binding.seekBar.isEnabled = true
+                    val pos = ctrl.currentPosition
+                    val dur = ctrl.duration
 
-                if (!isSeekingByUser) {
-                    if (lastSyncedDurationMs != dur) {
-                        lastSyncedDurationMs = dur
-                        val maxInt = dur.toInt().coerceAtLeast(1)
-                        binding.seekBar.max = maxInt
-                        binding.musicSeekBar.max = maxInt
+                    if (!isSeekingByUser) {
+                        if (lastSyncedDurationMs != dur) {
+                            lastSyncedDurationMs = dur
+                            val maxInt = dur.toInt().coerceAtLeast(1)
+                            binding.seekBar.max = maxInt
+                            binding.musicSeekBar.max = maxInt
+                        }
+                        val posInt = pos.toInt().coerceAtLeast(0)
+                        binding.seekBar.progress = posInt
+                        binding.musicSeekBar.progress = posInt
+                        val posSec = pos / 1000L
+                        if (posSec != lastPositionSec) {
+                            lastPositionSec = posSec
+                            binding.tvPosition.text = MediaFormatter.formatDuration(pos)
+                            binding.tvMusicPosition.text = formatCompactMusicMs(pos)
+                        }
+                        val durSec = dur / 1000L
+                        if (durSec != lastDurationSec) {
+                            lastDurationSec = durSec
+                            binding.tvDuration.text = MediaFormatter.formatDuration(dur)
+                            binding.tvMusicDuration.text = formatCompactMusicMs(dur)
+                        }
                     }
-                    val posInt = pos.toInt().coerceAtLeast(0)
-                    binding.seekBar.progress = posInt
-                    binding.musicSeekBar.progress = posInt
-                    val posSec = pos / 1000L
-                    if (posSec != lastPositionSec) {
-                        lastPositionSec = posSec
-                        binding.tvPosition.text = MediaFormatter.formatDuration(pos)
-                        binding.tvMusicPosition.text = formatCompactMusicMs(pos)
-                    }
-                    val durSec = dur / 1000L
-                    if (durSec != lastDurationSec) {
-                        lastDurationSec = durSec
-                        binding.tvDuration.text = MediaFormatter.formatDuration(dur)
-                        binding.tvMusicDuration.text = formatCompactMusicMs(dur)
-                    }
-                }
 
-                val a = pointAMs
-                val b = pointBMs
-                if (a != null && b != null && b > a && pos >= b) {
-                    ctrl.seekTo(a)
+                    val a = pointAMs
+                    val b = pointBMs
+                    if (a != null && b != null && b > a && pos >= b) {
+                        ctrl.seekTo(a)
+                    }
                 }
             }
             handler.postDelayed(this, 250L)
@@ -237,11 +270,13 @@ class PlayerActivity : AppCompatActivity() {
                     ?: (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
             }
             binding.tvVideoTitle.text = mediaTitle
-            mediaUri?.toString()?.let { uriStr ->
-                if (currentIsAudio) {
-                    AppPreferences.saveLastPlayedAudioUri(this@PlayerActivity, uriStr)
-                } else {
-                    AppPreferences.saveLastPlayedVideoUri(this@PlayerActivity, uriStr)
+            if (!isCurrentStreamLive(ctrl)) {
+                mediaUri?.toString()?.let { uriStr ->
+                    if (currentIsAudio) {
+                        AppPreferences.saveLastPlayedAudioUri(this@PlayerActivity, uriStr)
+                    } else {
+                        AppPreferences.saveLastPlayedVideoUri(this@PlayerActivity, uriStr)
+                    }
                 }
             }
             lastSyncedDurationMs = -1L
@@ -250,6 +285,8 @@ class PlayerActivity : AppCompatActivity() {
             pointAMs = null
             pointBMs = null
             autoFallbackAttemptsForTrack = 0
+            liveTvMimeRetryAttemptForTrack = 0
+            liveTvDecoderRetryAttemptForTrack = 0
             hasAutoRotatedForVideo = false
             applyZoomScale(1.0f, showFeedback = false)
             updateQueueAndModeButtonsUi()
@@ -269,6 +306,87 @@ class PlayerActivity : AppCompatActivity() {
                 showHud("Subtitle unsupported — playing without CC")
                 player?.prepare()
                 player?.playWhenReady = true
+                return
+            }
+
+            if (isLiveTvMode) {
+                val isContainerOrManifestErr =
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+
+                val currentUri = mediaUri
+                val ctrl = player
+                if (isContainerOrManifestErr && currentUri != null && ctrl != null) {
+                    val pathLower = currentUri.toString().substringBefore('?').lowercase(Locale.US)
+                    val isExplicitHls = pathLower.endsWith(".m3u8") || pathLower.endsWith(".m3u")
+                    val isExplicitDash = pathLower.endsWith(".mpd")
+                    val forcedMime: String? = when {
+                        liveTvMimeRetryAttemptForTrack == 0 && !isExplicitHls && !isExplicitDash ->
+                            MimeTypes.APPLICATION_M3U8
+                        liveTvMimeRetryAttemptForTrack <= 1 && !isExplicitDash ->
+                            MimeTypes.APPLICATION_MPD
+                        else -> null
+                    }
+                    if (forcedMime != null) {
+                        liveTvMimeRetryAttemptForTrack++
+                        val idx = ctrl.currentMediaItemIndex.takeIf { it in 0 until ctrl.mediaItemCount } ?: 0
+                        val rebuilt = buildMediaItem(
+                            uri = currentUri,
+                            title = mediaTitle,
+                            isAudio = currentIsAudio,
+                            subUri = subtitleUri,
+                            extAudio = externalAudioUri,
+                            probeSidecar = false,
+                            mimeTypeOverride = forcedMime
+                        )
+                        ctrl.replaceMediaItem(idx, rebuilt)
+                        ctrl.prepare()
+                        ctrl.playWhenReady = true
+                        showHud(
+                            if (forcedMime == MimeTypes.APPLICATION_M3U8) "Retrying stream as HLS..."
+                            else "Retrying stream as DASH..."
+                        )
+                        return
+                    }
+                }
+
+                val isCodecOrDecoderErr =
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+
+                if (isCodecOrDecoderErr && liveTvDecoderRetryAttemptForTrack == 0 && decoderMode != "SW") {
+                    liveTvDecoderRetryAttemptForTrack++
+                    decoderMode = "SW"
+                    binding.btnDecoder.text = "SW"
+                    AppPreferences.setDecoderMode(this@PlayerActivity, "SW")
+                    sendDecoderSwitchCommand("SW", disableSubtitles = false)
+                    showHud("Switched to FFmpeg SW decoder")
+                    updatePlaybackThemeAndAudioStage()
+                    return
+                }
+
+                if (!isFinishing && !isDestroyed) {
+                    val dialog = AlertDialog.Builder(this@PlayerActivity)
+                        .setTitle("Channel Stream Unavailable")
+                        .setMessage("This Live TV channel is offline, geo-blocked, or uses an unreachable broadcast stream.\n\n(${error.errorCodeName})")
+                        .setPositiveButton("Next Channel") { _, _ ->
+                            playNextTrack()
+                        }
+                        .setNegativeButton("Close", null)
+                    if (decoderMode != "SW") {
+                        dialog.setNeutralButton("Try SW Decoder") { _, _ ->
+                            decoderMode = "SW"
+                            binding.btnDecoder.text = "SW"
+                            AppPreferences.setDecoderMode(this@PlayerActivity, "SW")
+                            sendDecoderSwitchCommand("SW", disableSubtitles = false)
+                        }
+                    }
+                    dialog.show()
+                }
                 return
             }
 
@@ -761,7 +879,13 @@ class PlayerActivity : AppCompatActivity() {
         binding.llBrightnessHud.setBackgroundResource(hudBgRes)
         binding.llVolumeHud.setBackgroundResource(hudBgRes)
 
-        binding.tvVideoMeta.text = "$decoderMode · ${currentSpeed}x · Cinema Engine"
+        binding.tvVideoMeta.text = if (isCurrentStreamLive(player)) {
+            val isDash = mediaUri?.toString()?.substringBefore('?')?.endsWith(".mpd", ignoreCase = true) == true
+            val streamKindLabel = if (isDash) "DASH Stream" else "HLS Stream"
+            "LIVE TV · $decoderMode · $streamKindLabel"
+        } else {
+            "$decoderMode · ${currentSpeed}x · Cinema Engine"
+        }
 
         updateQueueAndModeButtonsUi()
         updateSubtitleButtonUi()
@@ -833,6 +957,7 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
 
+        isLiveTvMode = sourceIntent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
         val rawUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
         val rawTitle = sourceIntent.getStringExtra(EXTRA_TITLE)
             ?: rawUri?.lastPathSegment
@@ -842,8 +967,15 @@ class PlayerActivity : AppCompatActivity() {
         val uriStrings = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_URIS)
         val titleList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_TITLES)
         val audioFlags = sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO)
+        val refererList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_REFERERS)
+        val userAgentList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_USER_AGENTS)
 
         if (!uriStrings.isNullOrEmpty()) {
+            uriStrings.forEachIndexed { idx, uriStr ->
+                val ref = refererList?.getOrNull(idx)
+                val ua = userAgentList?.getOrNull(idx)
+                StreamHeadersRegistry.register(uriStr, ref, ua)
+            }
             playlistUris = uriStrings.map { Uri.parse(it) }
             playlistTitles = if (titleList != null && titleList.size == uriStrings.size) {
                 titleList
@@ -975,13 +1107,27 @@ class PlayerActivity : AppCompatActivity() {
         updatePlaybackThemeAndAudioStage()
     }
 
+    private fun inferLiveMimeType(uri: Uri): String? {
+        val cleanPath = uri.toString().substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        return when {
+            cleanPath.endsWith(".m3u8") || cleanPath.contains(".m3u8") || cleanPath.endsWith(".m3u") ->
+                MimeTypes.APPLICATION_M3U8
+            cleanPath.endsWith(".mpd") || cleanPath.contains("manifest.mpd") ->
+                MimeTypes.APPLICATION_MPD
+            cleanPath.endsWith(".ism") || cleanPath.endsWith(".isml") ->
+                MimeTypes.APPLICATION_SS
+            else -> null
+        }
+    }
+
     private fun buildMediaItem(
         uri: Uri,
         title: String,
         isAudio: Boolean,
         subUri: Uri? = null,
         extAudio: Uri? = null,
-        probeSidecar: Boolean = false
+        probeSidecar: Boolean = false,
+        mimeTypeOverride: String? = null
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(PlaybackService.EXTRA_IS_AUDIO, isAudio)
@@ -1004,6 +1150,11 @@ class PlayerActivity : AppCompatActivity() {
             .setMediaId(uri.toString())
             .setUri(uri)
             .setMediaMetadata(metadata)
+
+        val resolvedMimeType = mimeTypeOverride ?: if (isLiveTvMode) inferLiveMimeType(uri) else null
+        if (resolvedMimeType != null) {
+            builder.setMimeType(resolvedMimeType)
+        }
 
         val effectiveSubUri = subUri ?: if (probeSidecar && !isAudio) findSidecarSubtitleUri(uri) else null
         effectiveSubUri?.let { sub ->
@@ -1063,7 +1214,9 @@ class PlayerActivity : AppCompatActivity() {
 
         val activeUri = uris[safeIndex]
         val activeIsAudio = playlistIsAudio.getOrElse(safeIndex) { currentIsAudio }
-        val resumePos = if (!activeIsAudio) {
+        val isHttpStream = activeUri.scheme.equals("http", ignoreCase = true) ||
+            activeUri.scheme.equals("https", ignoreCase = true)
+        val resumePos = if (!activeIsAudio && !isLiveTvMode && !isHttpStream) {
             AppPreferences.getClampedResumePosition(this, activeUri.toString())
         } else {
             0L
@@ -1158,7 +1311,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun exitToLibrary() {
         val ctrl = player
         mediaUri?.let { uri ->
-            if (ctrl != null) {
+            if (ctrl != null && !isCurrentStreamLive(ctrl)) {
                 AppPreferences.saveResumePosition(
                     this,
                     uri.toString(),
@@ -1535,26 +1688,177 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showMusicQueueDialog() {
+        val ctrl = player
         if (playlistTitles.isEmpty()) {
             Toast.makeText(this, "Single track in queue", Toast.LENGTH_SHORT).show()
             return
         }
-        val labels = playlistTitles.mapIndexed { idx, rawTitle ->
-            val prefix = if (idx == currentTrackIndex) "▶ " else "${idx + 1}. "
-            prefix + cleanMusicDisplayTitle(rawTitle)
-        }.toTypedArray()
 
-        AlertDialog.Builder(this)
-            .setTitle("Up Next Queue (${playlistTitles.size})")
-            .setItems(labels) { _, which ->
-                val ctrl = player ?: return@setItems
-                if (which in 0 until ctrl.mediaItemCount) {
-                    ctrl.seekTo(which, 0L)
-                    ctrl.play()
+        val sheetBinding = BottomSheetMusicQueueBinding.inflate(layoutInflater)
+        val dialog = BottomSheetDialog(this)
+        dialog.setContentView(sheetBinding.root)
+        dialog.setOnShowListener {
+            val bottomSheet = dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+            bottomSheet?.setBackgroundColor(Color.TRANSPARENT)
+            if (bottomSheet != null) {
+                BottomSheetBehavior.from(bottomSheet).state = BottomSheetBehavior.STATE_EXPANDED
+            }
+        }
+
+        val emerald = ContextCompat.getColor(this, R.color.mx_emerald)
+        val cyan = ContextCompat.getColor(this, R.color.mx_cyan)
+        val amber = ContextCompat.getColor(this, R.color.mx_amber)
+        val muted = ContextCompat.getColor(this, R.color.mx_text_muted)
+        val primary = ContextCompat.getColor(this, R.color.mx_text_primary)
+        val activeAccent = if (isLiveTvMode) cyan else emerald
+
+        fun refreshSheetHeader() {
+            val unitWord = if (isLiveTvMode) {
+                if (playlistTitles.size == 1) "channel" else "channels"
+            } else {
+                if (playlistTitles.size == 1) "track" else "tracks"
+            }
+            sheetBinding.tvQueueSheetTitle.text = if (isLiveTvMode) "Live TV Channels" else "Up Next Queue"
+            sheetBinding.tvQueueCountBadge.text = "${playlistTitles.size} $unitWord"
+            val nowRaw = playlistTitles.getOrElse(currentTrackIndex) { mediaTitle }
+            sheetBinding.tvQueueNowTitle.text = cleanMusicDisplayTitle(nowRaw)
+            val statusStr = if (ctrl?.isPlaying == true) "Playing" else "Paused"
+            sheetBinding.tvQueueNowMeta.text = "$statusStr · #${currentTrackIndex + 1} of ${playlistTitles.size}"
+            sheetBinding.tvQueueNowLabel.setTextColor(activeAccent)
+            ImageViewCompat.setImageTintList(sheetBinding.ivQueueNowIcon, ColorStateList.valueOf(activeAccent))
+
+            ImageViewCompat.setImageTintList(
+                sheetBinding.btnQueueShuffle,
+                ColorStateList.valueOf(if (shuffleEnabled) activeAccent else muted)
+            )
+            ImageViewCompat.setImageTintList(
+                sheetBinding.btnQueueRepeat,
+                ColorStateList.valueOf(if (repeatMode != "off") amber else muted)
+            )
+        }
+
+        class QueueTrackAdapter(
+            private val onPlayAt: (Int) -> Unit,
+            private val onRemoveAt: (Int) -> Unit
+        ) : RecyclerView.Adapter<QueueTrackAdapter.VH>() {
+
+            inner class VH(val itemBinding: ItemQueueTrackBinding) :
+                RecyclerView.ViewHolder(itemBinding.root)
+
+            override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): VH {
+                val b = ItemQueueTrackBinding.inflate(layoutInflater, parent, false)
+                return VH(b)
+            }
+
+            override fun getItemCount(): Int = playlistTitles.size
+
+            override fun onBindViewHolder(holder: VH, position: Int) {
+                val b = holder.itemBinding
+                val rawTitle = playlistTitles[position]
+                val isCurrent = position == currentTrackIndex
+                val isTrackAudio = playlistIsAudio.getOrElse(position) { currentIsAudio }
+
+                b.tvQueueTrackTitle.text = cleanMusicDisplayTitle(rawTitle)
+                b.tvQueueTrackTitle.setTextColor(if (isCurrent) activeAccent else primary)
+                b.tvQueueTrackSub.text = when {
+                    isCurrent -> "Now Playing"
+                    isLiveTvMode -> "Live Channel #${position + 1}"
+                    isTrackAudio -> "Up Next · Audio Track #${position + 1}"
+                    else -> "Up Next · Video #${position + 1}"
+                }
+
+                if (isCurrent) {
+                    b.tvQueueIndex.visibility = View.GONE
+                    b.ivQueuePlayingBars.visibility = View.VISIBLE
+                    ImageViewCompat.setImageTintList(b.ivQueuePlayingBars, ColorStateList.valueOf(activeAccent))
+                    b.tvQueuePlayingBadge.visibility = View.VISIBLE
+                    b.tvQueuePlayingBadge.setTextColor(activeAccent)
+                } else {
+                    b.tvQueueIndex.visibility = View.VISIBLE
+                    b.tvQueueIndex.text = "${position + 1}"
+                    b.ivQueuePlayingBars.visibility = View.GONE
+                    b.tvQueuePlayingBadge.visibility = View.GONE
+                }
+
+                b.btnQueueRemove.visibility =
+                    if (!isCurrent && playlistTitles.size > 1) View.VISIBLE else View.GONE
+
+                b.queueItemRoot.setOnClickListener {
+                    val adapterPos = holder.bindingAdapterPosition
+                    if (adapterPos != RecyclerView.NO_POSITION) {
+                        onPlayAt(adapterPos)
+                    }
+                }
+                b.btnQueueRemove.setOnClickListener {
+                    val adapterPos = holder.bindingAdapterPosition
+                    if (adapterPos != RecyclerView.NO_POSITION) {
+                        onRemoveAt(adapterPos)
+                    }
                 }
             }
-            .setNegativeButton("Close", null)
-            .show()
+        }
+
+        lateinit var queueAdapter: QueueTrackAdapter
+        queueAdapter = QueueTrackAdapter(
+            onPlayAt = { targetIdx ->
+                val activeCtrl = player
+                if (activeCtrl != null && targetIdx in 0 until activeCtrl.mediaItemCount) {
+                    activeCtrl.seekTo(targetIdx, 0L)
+                    activeCtrl.play()
+                    currentTrackIndex = targetIdx
+                    mediaUri = playlistUris.getOrNull(targetIdx)
+                    mediaTitle = playlistTitles.getOrElse(targetIdx) { mediaTitle }
+                    refreshSheetHeader()
+                    queueAdapter.notifyDataSetChanged()
+                }
+                dialog.dismiss()
+            },
+            onRemoveAt = { removeIdx ->
+                if (removeIdx !in playlistTitles.indices || removeIdx == currentTrackIndex || playlistTitles.size <= 1) {
+                    return@QueueTrackAdapter
+                }
+                val activeCtrl = player
+                if (activeCtrl != null && removeIdx in 0 until activeCtrl.mediaItemCount) {
+                    activeCtrl.removeMediaItem(removeIdx)
+                }
+                val mutableUris = playlistUris.toMutableList()
+                val mutableTitles = playlistTitles.toMutableList()
+                val mutableAudio = playlistIsAudio.toMutableList()
+                if (removeIdx < mutableUris.size) mutableUris.removeAt(removeIdx)
+                if (removeIdx < mutableTitles.size) mutableTitles.removeAt(removeIdx)
+                if (removeIdx < mutableAudio.size) mutableAudio.removeAt(removeIdx)
+                playlistUris = mutableUris
+                playlistTitles = mutableTitles
+                playlistIsAudio = mutableAudio
+                if (removeIdx < currentTrackIndex) {
+                    currentTrackIndex = (currentTrackIndex - 1).coerceAtLeast(0)
+                }
+                updateQueueAndModeButtonsUi()
+                refreshSheetHeader()
+                queueAdapter.notifyDataSetChanged()
+            }
+        )
+
+        sheetBinding.rvMusicQueue.layoutManager = LinearLayoutManager(this)
+        sheetBinding.rvMusicQueue.adapter = queueAdapter
+        if (currentTrackIndex in playlistTitles.indices) {
+            sheetBinding.rvMusicQueue.scrollToPosition(currentTrackIndex)
+        }
+
+        sheetBinding.btnQueueShuffle.setOnClickListener {
+            binding.btnShuffle.performClick()
+            refreshSheetHeader()
+        }
+        sheetBinding.btnQueueRepeat.setOnClickListener {
+            binding.btnRepeatTrack.performClick()
+            refreshSheetHeader()
+        }
+        sheetBinding.btnQueueClose.setOnClickListener {
+            dialog.dismiss()
+        }
+
+        refreshSheetHeader()
+        dialog.show()
     }
 
     private fun showMusicMoreDialog() {
@@ -2499,7 +2803,9 @@ class PlayerActivity : AppCompatActivity() {
         super.onStop()
         val ctrl = player ?: return
         mediaUri?.let { uri ->
-            AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+            if (!isCurrentStreamLive(ctrl)) {
+                AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+            }
         }
         // Only pause when backgrounded if it is a video without Background Play & not in PiP
         if (!exitingViaBack && !isChangingConfigurations && !isInPipMode && !currentIsAudio && !videoBgPlayEnabled) {
@@ -2511,7 +2817,7 @@ class PlayerActivity : AppCompatActivity() {
         super.onDestroy()
         val ctrl = player
         mediaUri?.let { uri ->
-            if (ctrl != null) {
+            if (ctrl != null && !isCurrentStreamLive(ctrl)) {
                 AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
             }
         }

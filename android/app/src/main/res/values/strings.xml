@@ -3,6 +3,7 @@
     <string name="app_name">MX Studio</string>
     <string name="tab_folders">Folders</string>
     <string name="tab_music">Music</string>
+    <string name="tab_live_tv">Live TV</string>
     <string name="tab_vault">Vault</string>
     <string name="action_open_stream">Stream URL</string>
     <string name="action_pick_file">Open File</string>

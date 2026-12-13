@@ -4,7 +4,12 @@ import {
   channelToMediaItem,
   parseM3uPlaylist,
   rewriteHlsManifestUrls,
+  sanitizeM3uHeaderValue,
 } from './liveTv';
+import {
+  diagnoseVideoPlaybackError,
+  resolveNextLiveTvFallbackStage,
+} from './playerState';
 
 test('parses Tamil IPTV M3U playlists with logos, groups, quality tags, and VLC header options', () => {
   const sampleM3u = `#EXTM3U
@@ -16,6 +21,13 @@ https://live.example.com/suntv/index.m3u8
 #EXTINF:-1 tvg-id="PuthiyaThalaimurai.in" tvg-logo="https://cdn.example.com/pt.png" group-title="News",Puthiya Thalaimurai (720p)
 https://live.example.com/pt/playlist.m3u8
 
+#EXTINF:-1 tvg-id="AathavanTV.uk" group-title="Entertainment",Aathavan TV (720p)
+https://cdn.example.com/athavan/manifest.mpd
+
+#EXTINF:-1 tvg-id="MadhimugamTV.in" http-user-agent="#EXTVLCOPT:http-user-agent=Mozilla/5.0 Chrome/147" group-title="News",Madhimugam TV (576p)
+#EXTVLCOPT:http-user-agent=#EXTVLCOPT:http-user-agent=Mozilla/5.0 Chrome/147
+https://cdn.example.com/live/711/master.m3u8
+
 #EXTINF:-1 group-title="General",Duplicate Sun TV
 https://live.example.com/suntv/index.m3u8
 
@@ -24,7 +36,7 @@ http://127.0.0.1:8080/internal.m3u8
 `;
 
   const channels = parseM3uPlaylist(sampleM3u, 'Tamil');
-  assert.equal(channels.length, 2);
+  assert.equal(channels.length, 4);
 
   assert.equal(channels[0].name, 'Sun TV');
   assert.equal(channels[0].quality, '1080p');
@@ -39,12 +51,58 @@ http://127.0.0.1:8080/internal.m3u8
   assert.equal(channels[1].quality, '720p');
   assert.equal(channels[1].group, 'News');
 
+  assert.equal(channels[2].name, 'Aathavan TV');
+  assert.equal(channels[2].format, 'dash');
+  const dashMedia = channelToMediaItem(channels[2]);
+  assert.equal(dashMedia.codec, 'DASH LIVE');
+  assert.equal(dashMedia.filename, 'Aathavan TV.mpd');
+
+  assert.equal(channels[3].name, 'Madhimugam TV');
+  assert.equal(channels[3].userAgent, 'Mozilla/5.0 Chrome/147');
+
   const mediaItem = channelToMediaItem(channels[0]);
   assert.equal(mediaItem.isLiveStream, true);
   assert.equal(mediaItem.kind, 'video');
   assert.equal(mediaItem.codec, 'HLS LIVE');
   assert.equal(mediaItem.streamReferer, 'https://stream.example.com/player');
   assert.equal(mediaItem.streamUserAgent, 'Mozilla/5.0 MXTest');
+});
+
+test('sanitizes nested #EXTVLCOPT header strings and resolves Live TV remux fallbacks', () => {
+  assert.equal(
+    sanitizeM3uHeaderValue('#EXTVLCOPT:http-user-agent=#EXTVLCOPT:http-user-agent=Mozilla/5.0'),
+    'Mozilla/5.0'
+  );
+  assert.equal(
+    sanitizeM3uHeaderValue('"#EXTVLCOPT:http-referrer=https://example.com/player"'),
+    'https://example.com/player'
+  );
+
+  assert.equal(
+    resolveNextLiveTvFallbackStage('direct-cors', 'https://cdn.example.com/live/master.m3u8', false),
+    'proxy'
+  );
+  assert.equal(
+    resolveNextLiveTvFallbackStage('proxy', 'https://cdn.example.com/live/master.m3u8', false),
+    'remux'
+  );
+  assert.equal(
+    resolveNextLiveTvFallbackStage('direct-cors', 'https://cdn.example.com/live/hevc.m3u8', true),
+    'remux'
+  );
+  assert.equal(
+    resolveNextLiveTvFallbackStage('remux', 'https://cdn.example.com/live/hevc.m3u8', true),
+    null
+  );
+
+  const diag = diagnoseVideoPlaybackError({
+    mediaErrorCode: 4,
+    filename: 'Bhagyam TV.m3u8',
+    sourceUrl: 'https://ott.bhagyam.net/hls/bhagyamweb/index.m3u8',
+    isLiveStream: true,
+  });
+  assert.match(diag.title, /Channel Format/i);
+  assert.equal(diag.canRetryRemux, true);
 });
 
 test('rewrites relative and keyed HLS manifest URLs through proxy with referer/ua', () => {

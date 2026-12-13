@@ -63,9 +63,22 @@ function normalizeGroupTitle(rawGroup?: string): string {
   return primary;
 }
 
+export function sanitizeM3uHeaderValue(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  let cleaned = raw.replace(/[\r\n]+/g, ' ').trim().replace(/^["']|["']$/g, '').trim();
+  while (/^#?EXTVLCOPT:http-(?:user-agent|referrer)=/i.test(cleaned)) {
+    cleaned = cleaned
+      .replace(/^#?EXTVLCOPT:http-(?:user-agent|referrer)=/i, '')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .trim();
+  }
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function detectStreamFormat(url: string): 'hls' | 'dash' | 'stream' {
   const lower = url.split('?')[0].toLowerCase();
-  if (lower.endsWith('.m3u8') || lower.includes('.m3u8')) return 'hls';
+  if (lower.endsWith('.m3u8') || lower.includes('.m3u8') || lower.endsWith('.m3u')) return 'hls';
   if (lower.endsWith('.mpd') || lower.includes('manifest.mpd')) return 'dash';
   return 'stream';
 }
@@ -105,17 +118,17 @@ export function parseM3uPlaylist(content: string, language = 'Tamil'): LiveTvCha
     if (line.startsWith('#EXTINF:')) {
       pendingMeta = line;
       const attrs = parseExtInfAttributes(line);
-      pendingReferer = attrs['http-referrer'] || undefined;
-      pendingUserAgent = attrs['http-user-agent'] || undefined;
+      pendingReferer = sanitizeM3uHeaderValue(attrs['http-referrer']);
+      pendingUserAgent = sanitizeM3uHeaderValue(attrs['http-user-agent']);
       continue;
     }
 
     if (line.startsWith('#EXTVLCOPT:')) {
       const opt = line.slice('#EXTVLCOPT:'.length).trim();
       if (opt.toLowerCase().startsWith('http-referrer=')) {
-        pendingReferer = opt.slice('http-referrer='.length).trim() || pendingReferer;
+        pendingReferer = sanitizeM3uHeaderValue(opt.slice('http-referrer='.length)) || pendingReferer;
       } else if (opt.toLowerCase().startsWith('http-user-agent=')) {
-        pendingUserAgent = opt.slice('http-user-agent='.length).trim() || pendingUserAgent;
+        pendingUserAgent = sanitizeM3uHeaderValue(opt.slice('http-user-agent='.length)) || pendingUserAgent;
       }
       continue;
     }
@@ -219,10 +232,11 @@ export function rewriteHlsManifestUrls(
  * Converts a LiveTvChannel into a MediaItem compatible with PlayerModal.
  */
 export function channelToMediaItem(channel: LiveTvChannel): MediaItem {
+  const ext = channel.format === 'dash' ? 'mpd' : channel.format === 'hls' ? 'm3u8' : 'ts';
   return {
     id: channel.id,
     title: channel.name,
-    filename: `${channel.name}.m3u8`,
+    filename: `${channel.name}.${ext}`,
     folder: `Live TV · ${channel.group}`,
     kind: 'video',
     durationSec: 0,
