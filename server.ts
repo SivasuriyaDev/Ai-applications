@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_TAMIL_IPTV_SOURCE,
   parseM3uPlaylist,
+  rewriteDashManifestUrls,
   rewriteHlsManifestUrls,
   sanitizeM3uHeaderValue,
   type LiveTvChannel,
@@ -1140,6 +1141,25 @@ async function startServer() {
           lowerPath.endsWith('.m3u8') ||
           lowerPath.endsWith('.m3u'));
 
+      const explicitDash =
+        upstream.ok &&
+        (upstreamType.toLowerCase().includes('dash+xml') || lowerPath.endsWith('.mpd'));
+
+      if (explicitDash && upstream.body) {
+        const manifestText = (await upstream.text()).slice(0, 2_000_000);
+        const rewritten = rewriteDashManifestUrls(
+          manifestText,
+          finalUpstreamUrl,
+          rawReferer,
+          rawUa
+        );
+        res.status(upstream.status);
+        res.setHeader('Content-Type', 'application/dash+xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(rewritten);
+        return;
+      }
+
       if (explicitHls && upstream.body) {
         const manifestText = (await upstream.text()).slice(0, 2_000_000);
         const rewritten = rewriteHlsManifestUrls(
@@ -1179,7 +1199,7 @@ async function startServer() {
           return;
         }
         const firstChunk = firstRead.value;
-        const headSample = Buffer.from(firstChunk.subarray(0, 256))
+        const headSample = Buffer.from(firstChunk.subarray(0, 512))
           .toString('utf8')
           .replace(/^\uFEFF/, '')
           .trimStart();
@@ -1205,6 +1225,32 @@ async function startServer() {
           );
           res.status(upstream.status);
           res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          res.send(rewritten);
+          return;
+        }
+
+        if (/^<\?xml[\s\S]{0,200}<MPD\b|<MPD\b/i.test(headSample)) {
+          const chunks: Uint8Array[] = [firstChunk];
+          let totalBytes = firstChunk.byteLength;
+          while (totalBytes < 2_000_000) {
+            const next = await reader.read();
+            if (next.done) break;
+            chunks.push(next.value);
+            totalBytes += next.value.byteLength;
+          }
+          await reader.cancel().catch(() => {});
+          const manifestText = Buffer.concat(chunks.map((c) => Buffer.from(c)))
+            .toString('utf8')
+            .slice(0, 2_000_000);
+          const rewritten = rewriteDashManifestUrls(
+            manifestText,
+            finalUpstreamUrl,
+            rawReferer,
+            rawUa
+          );
+          res.status(upstream.status);
+          res.setHeader('Content-Type', 'application/dash+xml; charset=utf-8');
           res.setHeader('Cache-Control', 'no-cache');
           res.send(rewritten);
           return;
@@ -1259,8 +1305,81 @@ async function startServer() {
     }
   });
 
+  // Fast Live TV Stream Probe (detects extensionless HLS/DASH/TS/FLV & upstream HTTP 403/404 status)
+  app.get('/api/live-tv/probe', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    const rawReferer = sanitizeM3uHeaderValue(
+      typeof req.query.referer === 'string' ? req.query.referer : undefined
+    );
+    const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
+    if (!isSafeExternalHttpUrl(rawUrl)) {
+      res.status(400).json({ ok: false, error: 'Invalid stream URL' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    req.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+
+    try {
+      const extraHeaders: Record<string, string> = {};
+      if (rawUa) extraHeaders['User-Agent'] = rawUa;
+      const upstream = await fetchWithRefererFallback(
+        rawUrl,
+        rawReferer,
+        extraHeaders,
+        controller.signal
+      );
+      clearTimeout(timeout);
+
+      const finalUrl = upstream.url || rawUrl;
+      const ct = (upstream.headers.get('content-type') || '').toLowerCase();
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
+        res.json({ ok: false, status: upstream.status, finalUrl, contentType: ct });
+        return;
+      }
+
+      let format: 'hls' | 'dash' | 'native' | 'remux' = 'remux';
+      if (ct.includes('mpegurl') || /\.m3u8?(\?|$)/i.test(finalUrl)) {
+        format = 'hls';
+        await upstream.body?.cancel().catch(() => {});
+      } else if (ct.includes('dash+xml') || /\.mpd(\?|$)/i.test(finalUrl)) {
+        format = 'dash';
+        await upstream.body?.cancel().catch(() => {});
+      } else if (ct.includes('video/mp4') || ct.includes('video/webm')) {
+        format = 'native';
+        await upstream.body?.cancel().catch(() => {});
+      } else if (upstream.body) {
+        const reader = upstream.body.getReader();
+        const first = await reader.read().catch(() => ({ done: true, value: undefined }));
+        await reader.cancel().catch(() => {});
+        const buf = first.value ? Buffer.from(first.value.subarray(0, 512)) : Buffer.alloc(0);
+        const text = buf.toString('utf8').replace(/^\uFEFF/, '').trimStart();
+        if (text.startsWith('#EXTM3U')) {
+          format = 'hls';
+        } else if (/^<\?xml[\s\S]{0,200}<MPD\b|<MPD\b/i.test(text)) {
+          format = 'dash';
+        } else if (/^<!doctype html|^<html/i.test(text)) {
+          res.json({ ok: false, status: 415, finalUrl, contentType: ct });
+          return;
+        } else {
+          format = 'remux';
+        }
+      }
+
+      res.json({ ok: true, format, finalUrl, contentType: ct });
+    } catch (err) {
+      clearTimeout(timeout);
+      const message = err instanceof Error ? err.message : 'Probe failed';
+      res.json({ ok: false, status: 502, error: message });
+    }
+  });
+
   // Live FFmpeg Compatibility Remux/Transcode endpoint for HEVC (hvc1), raw MPEG-TS, AC-3, or DASH streams on Web
-  app.get('/api/live-remux', (req, res) => {
+  app.get('/api/live-remux', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = sanitizeM3uHeaderValue(
       typeof req.query.referer === 'string' ? req.query.referer : undefined
@@ -1272,12 +1391,64 @@ async function startServer() {
       return;
     }
 
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+    });
+
     const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
+    const ffprobeBin = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : 'ffprobe';
     const headerLines = [`User-Agent: ${rawUa || BROWSER_USER_AGENT}`];
     if (rawReferer && isSafeExternalHttpUrl(rawReferer)) {
       headerLines.push(`Referer: ${rawReferer}`);
     }
     const headersArg = `${headerLines.join('\r\n')}\r\n`;
+
+    // Fast codec probe: copy H.264 8-bit video with zero CPU transcoding; transcode only HEVC/MPEG-2/10-bit/4K
+    let canCopyVideo = false;
+    let videoWidth = 0;
+    try {
+      const { stdout } = await execFileAsync(
+        ffprobeBin,
+        [
+          '-v',
+          'error',
+          '-headers',
+          headersArg,
+          '-timeout',
+          '3000000',
+          '-show_entries',
+          'stream=codec_name,codec_type,pix_fmt,width,height',
+          '-of',
+          'json',
+          rawUrl,
+        ],
+        { timeout: 3500, maxBuffer: 1024 * 1024 }
+      );
+      const parsed = JSON.parse(stdout) as {
+        streams?: Array<{
+          codec_type?: string;
+          codec_name?: string;
+          pix_fmt?: string;
+          width?: number;
+        }>;
+      };
+      const primaryVideo = parsed.streams?.find((s) => s.codec_type === 'video');
+      if (primaryVideo) {
+        videoWidth = primaryVideo.width || 0;
+        const pixOk =
+          !primaryVideo.pix_fmt ||
+          primaryVideo.pix_fmt === 'yuv420p' ||
+          primaryVideo.pix_fmt === 'yuvj420p';
+        canCopyVideo = primaryVideo.codec_name === 'h264' && pixOk;
+      }
+    } catch {
+      // Fallback to safe H.264 transcode if probe fails/times out
+    }
+
+    if (clientClosed || res.writableEnded) {
+      return;
+    }
 
     const args = [
       '-hide_banner',
@@ -1287,6 +1458,16 @@ async function startServer() {
       headersArg,
       '-rw_timeout',
       '12000000',
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '4',
+      '-probesize',
+      '5000000',
+      '-analyzeduration',
+      '5000000',
       '-fflags',
       '+genpts+discardcorrupt',
       '-i',
@@ -1295,26 +1476,38 @@ async function startServer() {
       '0:v:0?',
       '-map',
       '0:a:0?',
-      '-c:v',
-      'libx264',
-      '-preset',
-      'ultrafast',
-      '-tune',
-      'zerolatency',
-      '-pix_fmt',
-      'yuv420p',
-      '-profile:v',
-      'main',
-      '-level',
-      '4.0',
-      '-crf',
-      '23',
-      '-maxrate',
-      '3000k',
-      '-bufsize',
-      '6000k',
-      '-g',
-      '50',
+    ];
+
+    if (canCopyVideo) {
+      args.push('-c:v', 'copy');
+    } else {
+      args.push('-c:v', 'libx264', '-preset', 'ultrafast', '-threads', '0');
+      if (videoWidth > 1920) {
+        args.push('-vf', "scale='min(1920,iw)':-2");
+      }
+      args.push(
+        '-pix_fmt',
+        'yuv420p',
+        '-profile:v',
+        'high',
+        '-level',
+        '4.1',
+        '-crf',
+        '22',
+        '-maxrate',
+        '5500k',
+        '-bufsize',
+        '11000k',
+        '-g',
+        '48',
+        '-keyint_min',
+        '48',
+        '-sc_threshold',
+        '0'
+      );
+    }
+
+    args.push(
       '-c:a',
       'aac',
       '-b:a',
@@ -1323,12 +1516,16 @@ async function startServer() {
       '2',
       '-ar',
       '44100',
+      '-avoid_negative_ts',
+      'make_zero',
+      '-max_muxing_queue_size',
+      '1024',
       '-f',
       'mp4',
       '-movflags',
       'frag_keyframe+empty_moov+default_base_moof',
-      'pipe:1',
-    ];
+      'pipe:1'
+    );
 
     const child = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let sentHeaders = false;
@@ -1358,12 +1555,21 @@ async function startServer() {
         sentHeaders = true;
         res.status(200);
         res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Accept-Ranges', 'none');
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
         res.setHeader('Cache-Control', 'no-store');
       }
       if (!res.writableEnded) {
-        res.write(chunk);
+        const canContinue = res.write(chunk);
+        if (!canContinue && !child.stdout.destroyed) {
+          child.stdout.pause();
+          res.once('drain', () => {
+            if (!child.killed && !child.stdout.destroyed && !res.writableEnded) {
+              child.stdout.resume();
+            }
+          });
+        }
       }
     });
 

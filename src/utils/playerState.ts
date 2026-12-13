@@ -1410,6 +1410,7 @@ export function diagnoseVideoPlaybackError(params: {
   videoWidth?: number;
   hasLoadedData?: boolean;
   isLiveStream?: boolean;
+  httpStatus?: number;
 }): VideoPlaybackDiagnostic {
   const combined = `${params.filename ?? ''} ${params.sourceUrl ?? ''}`.toLowerCase();
   const isHevcOrMkv =
@@ -1418,6 +1419,33 @@ export function diagnoseVideoPlaybackError(params: {
   const isExternal = isExternalHttpUrl(params.sourceUrl);
 
   if (params.isLiveStream) {
+    if (params.httpStatus === 401 || params.httpStatus === 403) {
+      return {
+        title: 'Channel Geo-Blocked or Restricted (403)',
+        reason: 'The remote broadcaster rejected access from this server region or requires a dedicated player token.',
+        suggestion: 'Try Retry or switch to another Tamil channel.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
+    if (params.httpStatus === 404 || params.httpStatus === 410) {
+      return {
+        title: 'Channel Stream Offline (404)',
+        reason: 'This broadcast stream link is currently offline or expired on the provider server.',
+        suggestion: 'Switch to the next Tamil channel or refresh the playlist.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
+    if (params.httpStatus === 429) {
+      return {
+        title: 'Channel Rate-Limited (429)',
+        reason: 'Too many requests were sent to this stream host. Please wait a few seconds before retrying.',
+        suggestion: 'Tap Retry shortly or switch to another Tamil channel.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
     const isCodecOrFormat = params.mediaErrorCode === 4 || params.mediaErrorCode === 3;
     return {
       title: isCodecOrFormat ? 'Channel Format / Codec Issue' : 'Channel Stream Unavailable',

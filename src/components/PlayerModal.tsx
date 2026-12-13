@@ -285,6 +285,30 @@ export function PlayerModal({
     }
     return baseStage;
   };
+  const [probedLiveFormat, setProbedLiveFormat] = useState<'hls' | 'dash' | 'native' | 'remux' | null>(null);
+  const [liveProbeHttpStatus, setLiveProbeHttpStatus] = useState<number | null>(null);
+
+  const hasExplicitLiveManifestExt = useMemo(() => {
+    const raw = (item.sourceUrl || '').toLowerCase();
+    return (
+      item.codec === 'HLS LIVE' ||
+      item.codec === 'DASH LIVE' ||
+      raw.includes('.m3u8') ||
+      raw.includes('.m3u') ||
+      raw.includes('.mpd') ||
+      /format=(?:m3u8|mpd)/i.test(raw)
+    );
+  }, [item.sourceUrl, item.codec]);
+
+  const needsLiveFormatProbe = Boolean(
+    item.isLiveStream &&
+      item.sourceUrl &&
+      /^https?:\/\//i.test(item.sourceUrl) &&
+      !hasExplicitLiveManifestExt &&
+      probedLiveFormat === null &&
+      liveProbeHttpStatus === null
+  );
+
   const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
   const [videoLoadStage, setVideoLoadStage] = useState<VideoLoadStage>(() =>
     resolvePreferredInitialStage(item)
@@ -293,6 +317,8 @@ export function PlayerModal({
   const [videoPlaybackError, setVideoPlaybackError] = useState<VideoPlaybackDiagnostic | null>(null);
 
   useEffect(() => {
+    setProbedLiveFormat(null);
+    setLiveProbeHttpStatus(null);
     setVideoLoadStage(resolvePreferredInitialStage(item));
     setVideoPlaybackError(null);
     // Reset per-song adaptive spectral gains cleanly on every track change
@@ -304,8 +330,58 @@ export function PlayerModal({
     adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
   }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent]);
 
+  // Probe extensionless / unknown-container Live TV URLs so HLS/DASH/TS streams route to the right engine immediately
+  useEffect(() => {
+    if (!needsLiveFormatProbe || !item.sourceUrl) return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const params = new URLSearchParams({ url: item.sourceUrl });
+    if (item.streamReferer) params.set('referer', item.streamReferer);
+    if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+
+    fetch(`/api/live-tv/probe?${params.toString()}`, { signal: ctrl.signal })
+      .then((r) => r.json())
+      .then((data: { ok?: boolean; format?: 'hls' | 'dash' | 'native' | 'remux'; status?: number }) => {
+        if (cancelled) return;
+        if (data.ok && data.format) {
+          setProbedLiveFormat(data.format);
+          if (data.format === 'remux') {
+            setVideoLoadStage('remux');
+          }
+        } else {
+          const status = typeof data.status === 'number' ? data.status : undefined;
+          if (status) setLiveProbeHttpStatus(status);
+          setProbedLiveFormat('remux');
+          if (status === 401 || status === 403 || status === 404 || status === 410 || status === 429) {
+            setVideoPlaybackError(
+              diagnoseVideoPlaybackError({
+                mediaErrorCode: 2,
+                filename: item.filename || item.title,
+                sourceUrl: item.sourceUrl,
+                isLiveStream: true,
+                httpStatus: status,
+              })
+            );
+          } else {
+            setVideoLoadStage('remux');
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setProbedLiveFormat('remux');
+          setVideoLoadStage('remux');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [needsLiveFormatProbe, item.sourceUrl, item.streamReferer, item.streamUserAgent, item.filename, item.title]);
+
   const effectiveVideoSrc = useMemo(() => {
-    if (!item.sourceUrl) return undefined;
+    if (!item.sourceUrl || needsLiveFormatProbe) return undefined;
     if (videoLoadStage === 'remux' && /^https?:\/\//i.test(item.sourceUrl)) {
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
@@ -319,28 +395,32 @@ export function PlayerModal({
       return `/api/proxy-stream?${params.toString()}`;
     }
     return item.sourceUrl;
-  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, videoLoadStage]);
+  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, videoLoadStage, needsLiveFormatProbe]);
 
   const isDashSource = useMemo(() => {
     if (!effectiveVideoSrc || videoLoadStage === 'remux') return false;
+    if (probedLiveFormat === 'dash') return true;
     const rawLower = (item.sourceUrl || '').toLowerCase();
     return (
       item.codec === 'DASH LIVE' ||
       rawLower.includes('.mpd') ||
+      /format=mpd/i.test(rawLower) ||
       effectiveVideoSrc.toLowerCase().includes('.mpd')
     );
-  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage]);
+  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, probedLiveFormat]);
 
   const isHlsSource = useMemo(() => {
     if (!effectiveVideoSrc || videoLoadStage === 'remux' || isDashSource) return false;
+    if (probedLiveFormat === 'hls') return true;
     const rawLower = (item.sourceUrl || '').toLowerCase();
     return (
       item.codec === 'HLS LIVE' ||
       rawLower.includes('.m3u8') ||
       rawLower.includes('.m3u') ||
+      /format=m3u8/i.test(rawLower) ||
       effectiveVideoSrc.toLowerCase().includes('.m3u8')
     );
-  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, isDashSource]);
+  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, isDashSource, probedLiveFormat]);
 
   const useHlsJs = Boolean(isRealMediaElement && isHlsSource && Hls.isSupported());
   const useDashJs = Boolean(
@@ -1504,11 +1584,58 @@ export function PlayerModal({
   // Real <video> (plus hls.js / dash.js / FFmpeg live-remux for Live TV) initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
     const videoEl = videoRef.current;
-    if (!isRealMediaElement || !videoEl) return;
+    if (!isRealMediaElement || !videoEl || !effectiveVideoSrc) return;
 
     let hls: Hls | null = null;
     let dashPlayer: dashjs.MediaPlayerClass | null = null;
-    let hlsMediaRecoveryTried = false;
+    let lastHlsMediaRecoveryAt = 0;
+    let stallWatchTimer: number | null = null;
+    let recentStallTimestamps: number[] = [];
+    let disposed = false;
+
+    const reportLiveFailure = (mediaErrorCode: number) => {
+      const baseDiag = diagnoseVideoPlaybackError({
+        mediaErrorCode,
+        filename: item.filename || item.title,
+        sourceUrl: item.sourceUrl,
+        videoWidth: videoEl.videoWidth,
+        hasLoadedData: videoEl.readyState >= 2,
+        isLiveStream: Boolean(item.isLiveStream),
+        httpStatus: liveProbeHttpStatus ?? undefined,
+      });
+      setVideoPlaybackError(baseDiag);
+
+      if (
+        item.isLiveStream &&
+        item.sourceUrl &&
+        /^https?:\/\//i.test(item.sourceUrl) &&
+        liveProbeHttpStatus === null
+      ) {
+        const params = new URLSearchParams({ url: item.sourceUrl });
+        if (item.streamReferer) params.set('referer', item.streamReferer);
+        if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+        fetch(`/api/live-tv/probe?${params.toString()}`)
+          .then((r) => r.json())
+          .then((probe: { ok?: boolean; status?: number }) => {
+            if (disposed) return;
+            if (!probe.ok && typeof probe.status === 'number') {
+              setLiveProbeHttpStatus(probe.status);
+              setVideoPlaybackError(
+                diagnoseVideoPlaybackError({
+                  mediaErrorCode,
+                  filename: item.filename || item.title,
+                  sourceUrl: item.sourceUrl,
+                  videoWidth: videoEl.videoWidth,
+                  hasLoadedData: videoEl.readyState >= 2,
+                  isLiveStream: true,
+                  httpStatus: probe.status,
+                })
+              );
+            }
+          })
+          .catch(() => {});
+      }
+    };
 
     const applyPendingResumeSeek = (): boolean => {
       if (item.isLiveStream) {
@@ -1558,6 +1685,54 @@ export function PlayerModal({
       }
     };
 
+    const clearStallWatch = () => {
+      if (stallWatchTimer !== null) {
+        window.clearTimeout(stallWatchTimer);
+        stallWatchTimer = null;
+      }
+    };
+
+    const handleLiveWaiting = () => {
+      if (!item.isLiveStream || !isPlayingRef.current) return;
+      clearStallWatch();
+      stallWatchTimer = window.setTimeout(() => {
+        if (disposed || !isPlayingRef.current) return;
+        const now = Date.now();
+        recentStallTimestamps = recentStallTimestamps.filter((ts) => now - ts < 16_000);
+        recentStallTimestamps.push(now);
+
+        // Nudge across minor Live TV timestamp holes inside buffered ranges
+        const t = videoEl.currentTime;
+        const buf = videoEl.buffered;
+        for (let i = 0; i < buf.length; i++) {
+          const start = buf.start(i);
+          const end = buf.end(i);
+          if (start > t && start - t < 6.0 && end - start > 0.4) {
+            try {
+              videoEl.currentTime = start + 0.15;
+            } catch {
+              // Ignore seek errors
+            }
+            break;
+          }
+        }
+
+        if (hls) {
+          if (recentStallTimestamps.length >= 2 && hls.levels.length > 1 && hls.currentLevel > 0) {
+            hls.nextLevel = hls.currentLevel - 1;
+          }
+          hls.startLoad();
+        }
+        if (videoEl.paused) {
+          videoEl.play().catch(() => {});
+        }
+      }, 4200);
+    };
+
+    const handleLivePlaying = () => {
+      clearStallWatch();
+    };
+
     const handleLoadedMetadata = () => {
       setVideoPlaybackError(null);
       applyPendingResumeSeek();
@@ -1582,11 +1757,13 @@ export function PlayerModal({
     };
 
     const handleCanPlay = () => {
+      clearStallWatch();
       applyPendingResumeSeek();
       startPlayback();
     };
 
     const handleVideoError = () => {
+      clearStallWatch();
       if (item.isLiveStream) {
         const errCode = videoEl.error?.code;
         const preferRemux = errCode === 4 || errCode === 3;
@@ -1599,12 +1776,13 @@ export function PlayerModal({
           setVideoLoadStage(nextLiveStage);
           return;
         }
-      } else {
-        const nextStage = resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
-        if (nextStage) {
-          setVideoLoadStage(nextStage);
-          return;
-        }
+        reportLiveFailure(errCode ?? 4);
+        return;
+      }
+      const nextStage = resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+      if (nextStage) {
+        setVideoLoadStage(nextStage);
+        return;
       }
       setVideoPlaybackError(
         diagnoseVideoPlaybackError({
@@ -1613,12 +1791,13 @@ export function PlayerModal({
           sourceUrl: item.sourceUrl,
           videoWidth: videoEl.videoWidth,
           hasLoadedData: videoEl.readyState >= 2,
-          isLiveStream: Boolean(item.isLiveStream),
+          isLiveStream: false,
         })
       );
     };
 
     const handleTimeUpdate = () => {
+      clearStallWatch();
       if (pendingResumeSeekRef.current !== null && videoEl.currentTime < 1) {
         if (applyPendingResumeSeek()) return;
       }
@@ -1657,12 +1836,14 @@ export function PlayerModal({
     };
 
     const handlePause = () => {
+      clearStallWatch();
       if (!item.isLiveStream) {
         onProgressUpdateRef.current?.(item.id, videoEl.currentTime, durationRef.current);
       }
     };
 
     const handleEnded = () => {
+      clearStallWatch();
       if (item.isLiveStream) return;
       onProgressUpdateRef.current?.(item.id, durationRef.current, durationRef.current);
       trackEndedRef.current();
@@ -1671,6 +1852,9 @@ export function PlayerModal({
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
     videoEl.addEventListener('loadeddata', handleLoadedData);
     videoEl.addEventListener('canplay', handleCanPlay);
+    videoEl.addEventListener('waiting', handleLiveWaiting);
+    videoEl.addEventListener('stalled', handleLiveWaiting);
+    videoEl.addEventListener('playing', handleLivePlaying);
     videoEl.addEventListener('error', handleVideoError);
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
     videoEl.addEventListener('pause', handlePause);
@@ -1679,8 +1863,26 @@ export function PlayerModal({
     if (useHlsJs && effectiveVideoSrc) {
       hls = new Hls({
         enableWorker: true,
-        lowLatencyMode: Boolean(item.isLiveStream),
-        backBufferLength: item.isLiveStream ? 30 : 90,
+        // Disable LL-HLS aggressive edge chasing so standard 1080p IPTV segments buffer smoothly without stuttering
+        lowLatencyMode: false,
+        backBufferLength: item.isLiveStream ? 20 : 90,
+        maxBufferLength: item.isLiveStream ? 24 : 30,
+        maxMaxBufferLength: item.isLiveStream ? 48 : 60,
+        maxBufferSize: 80 * 1000 * 1000,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 10,
+        maxBufferHole: 0.6,
+        nudgeOffset: 0.2,
+        nudgeMaxRetry: 8,
+        startFragPrefetch: true,
+        abrEwmaDefaultEstimate: 2_500_000,
+        abrBandWidthFactor: 0.85,
+        abrBandWidthUpFactor: 0.65,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 500,
+        fragLoadingMaxRetryTimeout: 12000,
+        manifestLoadingMaxRetry: 4,
+        levelLoadingMaxRetry: 4,
       });
       hls.loadSource(effectiveVideoSrc);
       hls.attachMedia(videoEl);
@@ -1690,14 +1892,24 @@ export function PlayerModal({
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !hlsMediaRecoveryTried) {
-          hlsMediaRecoveryTried = true;
+
+        const isHardCodecError =
+          data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+          data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
+
+        const now = Date.now();
+        if (
+          data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+          !isHardCodecError &&
+          now - lastHlsMediaRecoveryAt > 15_000
+        ) {
+          lastHlsMediaRecoveryAt = now;
           hls?.recoverMediaError();
           return;
         }
+
         const isCodecOrManifestIssue =
-          data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
-          data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+          isHardCodecError ||
           data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR ||
           data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
           data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR;
@@ -1709,25 +1921,36 @@ export function PlayerModal({
           setVideoLoadStage(nextStage);
           return;
         }
-        setVideoPlaybackError(
-          diagnoseVideoPlaybackError({
-            mediaErrorCode:
-              data.type === Hls.ErrorTypes.NETWORK_ERROR && !isCodecOrManifestIssue ? 2 : 4,
-            filename: item.filename || item.title,
-            sourceUrl: item.sourceUrl,
-            videoWidth: videoEl.videoWidth,
-            hasLoadedData: videoEl.readyState >= 2,
-            isLiveStream: Boolean(item.isLiveStream),
-          })
-        );
+        const errCode =
+          data.type === Hls.ErrorTypes.NETWORK_ERROR && !isCodecOrManifestIssue ? 2 : 4;
+        if (item.isLiveStream) {
+          reportLiveFailure(errCode);
+        } else {
+          setVideoPlaybackError(
+            diagnoseVideoPlaybackError({
+              mediaErrorCode: errCode,
+              filename: item.filename || item.title,
+              sourceUrl: item.sourceUrl,
+              videoWidth: videoEl.videoWidth,
+              hasLoadedData: videoEl.readyState >= 2,
+              isLiveStream: false,
+            })
+          );
+        }
       });
     } else if (useDashJs && effectiveVideoSrc) {
       dashPlayer = dashjs.MediaPlayer().create();
       dashPlayer.updateSettings({
         debug: { logLevel: dashjs.Debug.LOG_LEVEL_NONE },
         streaming: {
-          buffer: { fastSwitchEnabled: true },
-          retryAttempts: { MPD: 1, MediaSegment: 2 },
+          buffer: {
+            fastSwitchEnabled: true,
+            bufferTimeAtTopQuality: 20,
+            bufferTimeAtTopQualityLongForm: 20,
+            bufferTimeDefault: 16,
+          },
+          delay: { liveDelay: 12 },
+          retryAttempts: { MPD: 2, MediaSegment: 3 },
         },
       });
       dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
@@ -1738,22 +1961,26 @@ export function PlayerModal({
         const errCode = (ev as { error?: { code?: number; message?: string } })?.error?.code;
         const isMediaOrCodecErr = errCode === 20 || errCode === 22 || errCode === 10;
         const nextStage = item.isLiveStream
-          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, true)
+          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isMediaOrCodecErr)
           : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
         if (nextStage) {
           setVideoLoadStage(nextStage);
           return;
         }
-        setVideoPlaybackError(
-          diagnoseVideoPlaybackError({
-            mediaErrorCode: isMediaOrCodecErr ? 4 : 2,
-            filename: item.filename || item.title,
-            sourceUrl: item.sourceUrl,
-            videoWidth: videoEl.videoWidth,
-            hasLoadedData: videoEl.readyState >= 2,
-            isLiveStream: Boolean(item.isLiveStream),
-          })
-        );
+        if (item.isLiveStream) {
+          reportLiveFailure(isMediaOrCodecErr ? 4 : 2);
+        } else {
+          setVideoPlaybackError(
+            diagnoseVideoPlaybackError({
+              mediaErrorCode: isMediaOrCodecErr ? 4 : 2,
+              filename: item.filename || item.title,
+              sourceUrl: item.sourceUrl,
+              videoWidth: videoEl.videoWidth,
+              hasLoadedData: videoEl.readyState >= 2,
+              isLiveStream: false,
+            })
+          );
+        }
       });
       dashPlayer.initialize(videoEl, effectiveVideoSrc, isPlayingRef.current);
     } else if (videoEl.readyState >= 1) {
@@ -1763,12 +1990,17 @@ export function PlayerModal({
     }
 
     return () => {
+      disposed = true;
+      clearStallWatch();
       if (!item.isLiveStream) {
         onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
       }
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
       videoEl.removeEventListener('loadeddata', handleLoadedData);
       videoEl.removeEventListener('canplay', handleCanPlay);
+      videoEl.removeEventListener('waiting', handleLiveWaiting);
+      videoEl.removeEventListener('stalled', handleLiveWaiting);
+      videoEl.removeEventListener('playing', handleLivePlaying);
       videoEl.removeEventListener('error', handleVideoError);
       videoEl.removeEventListener('timeupdate', handleTimeUpdate);
       videoEl.removeEventListener('pause', handlePause);
@@ -1782,7 +2014,7 @@ export function PlayerModal({
         dashPlayer = null;
       }
     };
-  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, videoLoadStage, videoRetryNonce]);
+  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
 
   // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
   useEffect(() => {

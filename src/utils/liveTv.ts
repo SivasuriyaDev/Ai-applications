@@ -77,9 +77,23 @@ export function sanitizeM3uHeaderValue(raw?: string): string | undefined {
 }
 
 function detectStreamFormat(url: string): 'hls' | 'dash' | 'stream' {
-  const lower = url.split('?')[0].toLowerCase();
-  if (lower.endsWith('.m3u8') || lower.includes('.m3u8') || lower.endsWith('.m3u')) return 'hls';
-  if (lower.endsWith('.mpd') || lower.includes('manifest.mpd')) return 'dash';
+  const fullLower = url.toLowerCase();
+  const pathLower = fullLower.split('?')[0];
+  if (
+    pathLower.endsWith('.m3u8') ||
+    pathLower.includes('.m3u8') ||
+    pathLower.endsWith('.m3u') ||
+    /format=m3u8/i.test(fullLower)
+  ) {
+    return 'hls';
+  }
+  if (
+    pathLower.endsWith('.mpd') ||
+    pathLower.includes('manifest.mpd') ||
+    /format=mpd/i.test(fullLower)
+  ) {
+    return 'dash';
+  }
   return 'stream';
 }
 
@@ -226,6 +240,64 @@ export function rewriteHlsManifestUrls(
       return wrapProxyUrl(trimmed);
     })
     .join('\n');
+}
+
+/**
+ * Rewrites segment templates and BaseURLs inside a DASH (.mpd) manifest so CORS-restricted
+ * MPEG-DASH live channels play natively via dash.js through /api/proxy-stream.
+ */
+export function rewriteDashManifestUrls(
+  manifestText: string,
+  baseManifestUrl: string,
+  referer?: string,
+  userAgent?: string
+): string {
+  let effectiveBase = baseManifestUrl;
+  let cleaned = manifestText.replace(/<BaseURL>([^<]+)<\/BaseURL>/gi, (_m, rawBase: string) => {
+    try {
+      const resolvedBase = new URL(rawBase.trim(), baseManifestUrl).href;
+      if (isSafeExternalHttpUrl(resolvedBase)) {
+        effectiveBase = resolvedBase;
+        return '';
+      }
+    } catch {
+      // Leave intact if invalid
+    }
+    return _m;
+  });
+
+  const wrapDashUrl = (rawTarget: string): string => {
+    try {
+      const unescaped = rawTarget.replace(/&amp;/g, '&').trim();
+      const resolved = new URL(unescaped, effectiveBase).href;
+      if (!isSafeExternalHttpUrl(resolved)) return rawTarget;
+      const params = new URLSearchParams({ url: resolved });
+      if (referer && isSafeExternalHttpUrl(referer)) {
+        params.set('referer', referer);
+      }
+      if (userAgent) {
+        params.set('ua', userAgent);
+      }
+      // Restore literal DASH SegmentTemplate tokens ($RepresentationID$, $Number$, $Time$, $Bandwidth$)
+      const query = params
+        .toString()
+        .replace(/%24(RepresentationID|Number|Time|Bandwidth)([^&]*?)%24/gi, (_m, tok: string, fmt: string) => {
+          return `$${tok}${decodeURIComponent(fmt)}$`;
+        });
+      return `/api/proxy-stream?${query}`.replace(/&/g, '&amp;');
+    } catch {
+      return rawTarget;
+    }
+  };
+
+  cleaned = cleaned.replace(
+    /\b(media|initialization|sourceURL)="([^"]+)"/gi,
+    (_m, attrName: string, attrVal: string) => {
+      return `${attrName}="${wrapDashUrl(attrVal)}"`;
+    }
+  );
+
+  return cleaned;
 }
 
 /**

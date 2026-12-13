@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   channelToMediaItem,
   parseM3uPlaylist,
+  rewriteDashManifestUrls,
   rewriteHlsManifestUrls,
   sanitizeM3uHeaderValue,
 } from './liveTv';
@@ -138,3 +139,43 @@ https://cdn2.example.com/chunks/seg-002.ts
     )
   );
 });
+
+test('rewrites DASH MPD segment templates through proxy while preserving template tokens', () => {
+  const mpd = `<MPD><Period><AdaptationSet><SegmentTemplate media="video_$RepresentationID$_$Number$.mp4?m=1" initialization="video_$RepresentationID$_init.mp4"/></AdaptationSet></Period></MPD>`;
+  const rewritten = rewriteDashManifestUrls(
+    mpd,
+    'https://tglmp01.akamaized.net/out/v1/ch1/manifest.mpd'
+  );
+  assert.ok(
+    rewritten.includes(
+      'media="/api/proxy-stream?url=https%3A%2F%2Ftglmp01.akamaized.net%2Fout%2Fv1%2Fch1%2Fvideo_$RepresentationID$_$Number$.mp4%3Fm%3D1"'
+    )
+  );
+  assert.ok(
+    rewritten.includes(
+      'initialization="/api/proxy-stream?url=https%3A%2F%2Ftglmp01.akamaized.net%2Fout%2Fv1%2Fch1%2Fvideo_$RepresentationID$_init.mp4"'
+    )
+  );
+});
+
+test('diagnoses Live TV HTTP 403/404 errors distinctly from codec format errors', () => {
+  const blocked = diagnoseVideoPlaybackError({
+    mediaErrorCode: 4,
+    filename: 'Travelxp HD.m3u8',
+    sourceUrl: 'https://cdn.example.com/live/travelxp.m3u8',
+    isLiveStream: true,
+    httpStatus: 403,
+  });
+  assert.match(blocked.title, /Geo-Blocked/i);
+  assert.equal(blocked.canRetryRemux, false);
+
+  const offline = diagnoseVideoPlaybackError({
+    mediaErrorCode: 4,
+    filename: 'Marutam TV.m3u8',
+    sourceUrl: 'https://cdn.example.com/live/marutam.m3u8',
+    isLiveStream: true,
+    httpStatus: 404,
+  });
+  assert.match(offline.title, /Offline/i);
+});
+
