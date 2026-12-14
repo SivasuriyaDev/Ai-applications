@@ -7,6 +7,7 @@ import {
   normalizeMovieTitleForMatch,
   parseGoogleDriveConfirmHtml,
   resolveMultiHopDirectUrl,
+  sanitizeMovieDownloadFilename,
   scoreTamilMvTopicMatch,
   unwrapRedirectUrlParams,
   type HopFetcher,
@@ -122,6 +123,44 @@ test('extractDirectLinksFromTopicHtml scopes to topic post body and classifies G
   assert.equal(ouo.isMultiHopAdLink, true);
   assert.equal(ouo.qualityLabel, '720p');
   assert.equal(ouo.sizeLabel, '1.2 GB');
+});
+
+test('extractDirectLinksFromTopicHtml separates 4K, 1080p, and 720p inside a single <p><br> block and prioritizes 1080p over 4K', () => {
+  const html = `
+    <html>
+      <body>
+        <div class="cPost_contentWrap">
+          <p>
+            4K UHD Tamil HEVC (6.8 GB) - <a href="https://drive.google.com/file/d/1FourKFileId000000000000001/view">GDrive Link</a><br />
+            1080p Tamil WEB-DL (2.3 GB) - <a href="https://drive.google.com/file/d/1TenEightyFileId00000000002/view">GDrive Link</a><br />
+            720p Tamil HDRip (1.1 GB) - <a href="https://drive.google.com/file/d/1SevenTwentyFileId00000003/view">GDrive Link</a>
+          </p>
+        </div>
+      </body>
+    </html>
+  `;
+
+  const candidates = extractDirectLinksFromTopicHtml(
+    html,
+    'https://www.1tamilmv.de/index.php?/forums/topic/777-multi-res/'
+  );
+  assert.equal(candidates.length, 3);
+
+  const fourK = candidates.find((c) => c.url.includes('FourKFileId'));
+  const p1080 = candidates.find((c) => c.url.includes('TenEightyFileId'));
+  const p720 = candidates.find((c) => c.url.includes('SevenTwentyFileId'));
+
+  assert.equal(fourK?.qualityLabel, '4K');
+  assert.equal(fourK?.sizeLabel, '6.8 GB');
+  assert.equal(p1080?.qualityLabel, '1080p');
+  assert.equal(p1080?.sizeLabel, '2.3 GB');
+  assert.equal(p720?.qualityLabel, '720p');
+  assert.equal(p720?.sizeLabel, '1.1 GB');
+
+  // 1080p must rank first ahead of 720p and 4K when host priority ties
+  assert.equal(candidates[0]?.qualityLabel, '1080p');
+  assert.ok(p1080!.priorityScore > fourK!.priorityScore);
+  assert.ok(p720!.priorityScore > fourK!.priorityScore);
 });
 
 test('parseGoogleDriveConfirmHtml parses large-file virus scan confirm form and metadata', () => {
@@ -327,4 +366,23 @@ test('resolveMultiHopDirectUrl detects hard CAPTCHA walls and rejects unsafe loc
   assert.equal(captchaResult.ok, false);
   assert.equal(captchaResult.blockedByCaptcha, true);
   assert.equal(captchaResult.fallbackOpenUrl, 'https://shortener.example.org/locked');
+});
+
+test('sanitizeMovieDownloadFilename blocks path traversal, header injection, and unsafe extensions', () => {
+  assert.equal(
+    sanitizeMovieDownloadFilename('../../etc/passwd\r\nX-Evil: 1;filename=pwn.exe', 'video/mp4'),
+    'passwdX-Evil_ 1_filename=pwn.mp4'
+  );
+  assert.equal(
+    sanitizeMovieDownloadFilename('Ghilli.2004.Tamil.1080p.mkv', 'video/x-matroska'),
+    'Ghilli.2004.Tamil.1080p.mkv'
+  );
+  assert.equal(
+    sanitizeMovieDownloadFilename(undefined, 'video/x-matroska', 'Vikram 1080p'),
+    'Vikram 1080p.mkv'
+  );
+  assert.equal(
+    sanitizeMovieDownloadFilename('payload.html', 'video/mp4'),
+    'payload.mp4'
+  );
 });

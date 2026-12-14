@@ -1,8 +1,12 @@
 package com.mxclone.player.movies
 
+import android.app.DownloadManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -800,10 +804,15 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
 
-        val streamAdapter = MoviesStreamAdapter { chosenStream ->
-            runCatching { if (dialog.isShowing) dialog.dismiss() }
-            launchMoviePlayer(currentMovie, chosenStream, allStreams)
-        }
+        val streamAdapter = MoviesStreamAdapter(
+            onStreamDownloadClick = { chosenStream ->
+                startDirectMovieDownload(currentMovie, chosenStream)
+            },
+            onStreamClick = { chosenStream ->
+                runCatching { if (dialog.isShowing) dialog.dismiss() }
+                launchMoviePlayer(currentMovie, chosenStream, allStreams)
+            }
+        )
         val episodeAdapter = MoviesEpisodeAdapter { ep ->
             val epMovie = currentMovie.copy(
                 id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
@@ -1238,6 +1247,77 @@ class MoviesActivity : AppCompatActivity() {
                 "Unable to open player: ${e.message ?: "unexpected error"}",
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    private fun startDirectMovieDownload(
+        movie: MovieCatalogItem,
+        stream: MovieStreamOption
+    ) {
+        if (isFinishing || isDestroyed) return
+        Toast.makeText(
+            this,
+            "Preparing secure download for ${movie.name}...",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        lifecycleScope.launch {
+            val target = try {
+                StremioMoviesRepository.resolveDirectDownloadTarget(movie.name, stream)
+            } catch (_: Exception) {
+                null
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (target == null) {
+                Toast.makeText(
+                    this@MoviesActivity,
+                    "Direct file unavailable or requires browser CAPTCHA. Try another direct source.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+
+            val parsedUri = runCatching { Uri.parse(target.finalUrl) }.getOrNull()
+            val scheme = parsedUri?.scheme?.lowercase(Locale.US)
+            if (parsedUri == null || (scheme != "http" && scheme != "https")) {
+                Toast.makeText(this@MoviesActivity, "Blocked unsafe download link.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            try {
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                if (dm == null) {
+                    Toast.makeText(this@MoviesActivity, "System DownloadManager unavailable.", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val req = DownloadManager.Request(parsedUri)
+                    .setTitle(target.safeFilename)
+                    .setDescription("${movie.name} (${stream.qualityLabel})")
+                    .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, target.safeFilename)
+                    .setAllowedOverMetered(true)
+                    .setAllowedOverRoaming(true)
+                    .addRequestHeader("User-Agent", target.userAgent)
+                target.cookieHeader
+                    ?.takeIf { it.isNotBlank() && !it.contains('\r') && !it.contains('\n') }
+                    ?.let { req.addRequestHeader("Cookie", it) }
+                target.referer
+                    ?.takeIf { it.isNotBlank() && !it.contains('\r') && !it.contains('\n') }
+                    ?.let { req.addRequestHeader("Referer", it) }
+
+                dm.enqueue(req)
+                Toast.makeText(
+                    this@MoviesActivity,
+                    "Downloading ${target.safeFilename} to Downloads",
+                    Toast.LENGTH_LONG
+                ).show()
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@MoviesActivity,
+                    "Download could not start: ${e.message ?: "storage error"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
         }
     }
 

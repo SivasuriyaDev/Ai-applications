@@ -212,6 +212,7 @@ class MoviesCategoryAdapter(
 }
 
 class MoviesStreamAdapter(
+    private val onStreamDownloadClick: ((MovieStreamOption) -> Unit)? = null,
     private val onStreamClick: (MovieStreamOption) -> Unit
 ) : RecyclerView.Adapter<MoviesStreamAdapter.StreamVH>() {
 
@@ -295,6 +296,12 @@ class MoviesStreamAdapter(
             parts.add(stream.sourceAddon)
 
             binding.tvStreamMeta.text = parts.joinToString(" · ")
+            val isDirectDownloadable =
+                !stream.isTorrent && !stream.directUrl.isNullOrBlank() && onStreamDownloadClick != null
+            binding.btnStreamDownload.visibility = if (isDirectDownloadable) View.VISIBLE else View.GONE
+            binding.btnStreamDownload.setOnClickListener {
+                onStreamDownloadClick?.invoke(stream)
+            }
             binding.root.setOnClickListener {
                 onStreamClick(stream)
             }

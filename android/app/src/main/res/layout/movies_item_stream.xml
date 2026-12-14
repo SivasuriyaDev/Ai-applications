@@ -89,6 +89,19 @@
             android:textSize="11sp" />
     </LinearLayout>
 
+    <ImageButton
+        android:id="@+id/btnStreamDownload"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/movies_bg_ott_pill"
+        android:contentDescription="Download Movie"
+        android:padding="7dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_download"
+        android:visibility="gone"
+        app:tint="#34D399" />
+
     <ImageView
         android:layout_width="24dp"
         android:layout_height="24dp"

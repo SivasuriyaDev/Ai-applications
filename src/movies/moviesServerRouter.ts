@@ -47,6 +47,7 @@ import {
   normalizeMovieTitleForMatch,
   parseGoogleDriveConfirmHtml,
   resolveMultiHopDirectUrl,
+  sanitizeMovieDownloadFilename,
   scoreTamilMvTopicMatch,
 } from './tamilMvDirectResolver.ts';
 
@@ -674,26 +675,87 @@ async function fetchTamilMvTopicStreamsAndPoster(
   let idx = 0;
 
   // 1. Parse Direct Download, Google Drive, and Multi-Hop Ad-Wrapped links from topic post body
-  const directCandidates = extractDirectLinksFromTopicHtml(html, resolvedTopicUrl).slice(0, 10);
-  const preResolveTargets = directCandidates.slice(0, 3);
-  const preResolvedResults = await Promise.all(
-    preResolveTargets.map((cand) =>
-      resolveMultiHopDirectUrl(cand.url, {
+  const allDirectCandidates = extractDirectLinksFromTopicHtml(html, resolvedTopicUrl);
+  // Keep quality-diverse direct candidates (ensure 1080p, 720p, and 4K are all included)
+  const pickedUrls = new Set<string>();
+  const directCandidates: typeof allDirectCandidates = [];
+  for (const targetQ of ['1080p', '720p', '4K', 'HD']) {
+    let addedForQ = 0;
+    for (const c of allDirectCandidates) {
+      if (c.qualityLabel === targetQ && !pickedUrls.has(c.url)) {
+        pickedUrls.add(c.url);
+        directCandidates.push(c);
+        addedForQ++;
+        if (addedForQ >= 3) break;
+      }
+    }
+  }
+  for (const c of allDirectCandidates) {
+    if (directCandidates.length >= 16) break;
+    if (!pickedUrls.has(c.url)) {
+      pickedUrls.add(c.url);
+      directCandidates.push(c);
+    }
+  }
+
+  // Pick up to 5 quality-diverse targets to pre-resolve (prioritize 1080p first, plus 720p & 4K)
+  const preResolveUrls = new Set<string>();
+  for (const q of ['1080p', '720p', '4K']) {
+    const match = directCandidates.find((c) => c.qualityLabel === q && !preResolveUrls.has(c.url));
+    if (match) preResolveUrls.add(match.url);
+  }
+  for (const c of directCandidates) {
+    if (preResolveUrls.size >= 5) break;
+    if (!preResolveUrls.has(c.url)) preResolveUrls.add(c.url);
+  }
+
+  const preResolveIndices: number[] = [];
+  directCandidates.forEach((c, idxCand) => {
+    if (preResolveUrls.has(c.url)) preResolveIndices.push(idxCand);
+  });
+  const preResolvedPairs = await Promise.all(
+    preResolveIndices.map(async (candIdx) => {
+      const cand = directCandidates[candIdx];
+      const res = await resolveMultiHopDirectUrl(cand.url, {
         referer: resolvedTopicUrl,
         maxHops: 8,
         timeoutMs: 3200,
-      }).catch(() => null)
-    )
+      }).catch(() => null);
+      return [candIdx, res] as const;
+    })
   );
+  const preResolvedByIndex = new Map(preResolvedPairs);
 
   for (let i = 0; i < directCandidates.length; i++) {
     const cand = directCandidates[i];
     if (seenHashes.has(cand.url)) continue;
     seenHashes.add(cand.url);
 
-    const resolved = i < preResolvedResults.length ? preResolvedResults[i] : null;
+    const resolved = preResolvedByIndex.get(i) ?? null;
     const isResolvedReady = Boolean(resolved?.ok && resolved.streamUrl);
-    const qualityLabel = cand.qualityLabel || 'HD';
+
+    // Refine qualityLabel from actual resolved filename (e.g. GDrive Movie.2025.1080p.mp4) when available
+    const fileResMatch = resolved?.filename
+      ? RESOLUTION_REGEX.exec(resolved.filename)?.[1]?.toUpperCase()
+      : null;
+    const refinedQualityFromFile =
+      fileResMatch === '4K' || fileResMatch === '2160P'
+        ? '4K'
+        : fileResMatch === '1440P'
+        ? '1440p'
+        : fileResMatch === '1080P'
+        ? '1080p'
+        : fileResMatch === '720P'
+        ? '720p'
+        : fileResMatch === '576P'
+        ? '576p'
+        : fileResMatch === '480P'
+        ? '480p'
+        : fileResMatch === '360P'
+        ? '360p'
+        : null;
+
+    const qualityLabel = refinedQualityFromFile || cand.qualityLabel || 'HD';
     const qualityRank =
       qualityLabel === '4K'
         ? 500
@@ -704,6 +766,16 @@ async function fetchTamilMvTopicStreamsAndPoster(
         : qualityLabel === '720p'
         ? 300
         : 220;
+    const defaultPreferenceBoost =
+      qualityLabel === '1080p'
+        ? 340
+        : qualityLabel === '720p'
+        ? 190
+        : qualityLabel === 'HD'
+        ? 140
+        : qualityLabel === '4K'
+        ? 70
+        : 40;
     const isMulti = cand.audioLanguages.length > 1;
     const isPureTamil = cand.audioLanguages.length === 1 && cand.audioLanguages[0] === 'Tamil';
     const usedGDrive = resolved?.usedGDrive || cand.isGoogleDrive;
@@ -752,7 +824,8 @@ async function fetchTamilMvTopicStreamsAndPoster(
       filename: resolved?.filename || `${topicId}.mp4`,
       referer: resolvedTopicUrl,
       sourcesTrackers: [],
-      fastPlayScore: isResolvedReady ? 5400 + qualityRank : usedGDrive ? 1800 + qualityRank : 1300 + qualityRank,
+      fastPlayScore:
+        (isResolvedReady ? 5400 : usedGDrive ? 1800 : 1300) + defaultPreferenceBoost,
     });
   }
 
@@ -2346,10 +2419,12 @@ export function registerMoviesRoutes(app: Express): void {
     // Cross-source 1TamilMV discovery: for ALL movies (MediaFusion/Cinemeta/Continue Watching,
     // or tmv topics that lacked direct/GDrive links), search & score matching 1TamilMV topics
     // so direct download, Google Drive, and multi-hop links are added to the source list!
-    const hasTmvDirectOrPending = tmvStreams.some(
-      (s) => Boolean(s.directUrl || s.pendingResolveUrl)
+    const hasTmv1080pDirect = tmvStreams.some(
+      (s) =>
+        Boolean(s.directUrl || s.pendingResolveUrl) &&
+        s.qualityLabel.toUpperCase() === '1080P'
     );
-    if (titleHint.length >= 2 && (!rawId.startsWith('tmv:') || !hasTmvDirectOrPending)) {
+    if (titleHint.length >= 2 && (!rawId.startsWith('tmv:') || !hasTmv1080pDirect)) {
       try {
         const normalizedQuery = normalizeMovieTitleForMatch(titleHint) || titleHint;
         const cachedTmvCandidates: Array<{
@@ -2392,7 +2467,7 @@ export function registerMoviesRoutes(app: Express): void {
         >();
         for (const cand of combinedTmvCandidates) {
           if (cand.topicId === primaryTopicId) continue;
-          const score = scoreTamilMvTopicMatch(
+          let score = scoreTamilMvTopicMatch(
             titleHint,
             yearHint,
             cand.rawTitle,
@@ -2400,6 +2475,9 @@ export function registerMoviesRoutes(app: Express): void {
             cand.year
           );
           if (score >= 480) {
+            if (/\b(1080p|web[\s._-]*dl|hdrip)\b/i.test(cand.rawTitle)) {
+              score += 120;
+            }
             const prev = scoredMap.get(cand.topicId);
             if (!prev || score > prev.score) {
               scoredMap.set(cand.topicId, {
@@ -2413,7 +2491,7 @@ export function registerMoviesRoutes(app: Express): void {
 
         const topMatches = Array.from(scoredMap.values())
           .sort((a, b) => b.score - a.score)
-          .slice(0, 2);
+          .slice(0, 3);
 
         if (topMatches.length > 0) {
           const extraScraped = await Promise.all(
@@ -3609,7 +3687,11 @@ export function registerMoviesRoutes(app: Express): void {
       return;
     }
 
-    const wantsRemux = String(req.query.remux || '') === '1' && String(req.query.raw || '') !== '1';
+    const wantsDownload = String(req.query.download || '') === '1';
+    const wantsRemux =
+      !wantsDownload &&
+      String(req.query.remux || '') === '1' &&
+      String(req.query.raw || '') !== '1';
     if (wantsRemux) {
       const startSecRaw = Number(req.query.startSec);
       const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.floor(startSecRaw) : 0;
@@ -3728,10 +3810,15 @@ export function registerMoviesRoutes(app: Express): void {
     const ac = new AbortController();
     const connectTimeout = setTimeout(() => ac.abort(), 16_000);
     let nodeStream: Readable | null = null;
+    let upstreamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
 
     const cleanup = () => {
       clearTimeout(connectTimeout);
       ac.abort();
+      if (upstreamReader) {
+        upstreamReader.cancel().catch(() => {});
+        upstreamReader = null;
+      }
       if (nodeStream && !nodeStream.destroyed) {
         nodeStream.destroy();
       }
@@ -3891,6 +3978,14 @@ export function registerMoviesRoutes(app: Express): void {
         return;
       }
 
+      if (!upstream.ok && upstream.status !== 206) {
+        await upstream.body?.cancel?.().catch(() => {});
+        res.status(502).json({
+          error: `Direct media host returned HTTP ${upstream.status}. Try another source.`,
+        });
+        return;
+      }
+
       const upstreamType = upstream.headers.get('content-type') || '';
       const mimeOnly = upstreamType.split(';')[0].trim().toLowerCase();
       const blockedMimes = new Set([
@@ -3911,6 +4006,33 @@ export function registerMoviesRoutes(app: Express): void {
 
       if (!upstream.body) {
         res.status(upstream.status).end();
+        return;
+      }
+
+      // Sniff initial bytes so HTML/JSON error pages served with generic binary MIME types are rejected
+      upstreamReader = upstream.body.getReader();
+      const firstRead = await upstreamReader.read();
+      if (firstRead.done || !firstRead.value || firstRead.value.byteLength === 0) {
+        await upstreamReader.cancel().catch(() => {});
+        upstreamReader = null;
+        res.status(502).json({ error: 'Direct link returned an empty response.' });
+        return;
+      }
+      const firstChunk = firstRead.value;
+      const headSample = Buffer.from(firstChunk.subarray(0, 512))
+        .toString('utf8')
+        .replace(/^\uFEFF/, '')
+        .trimStart();
+      if (
+        /^<!doctype\s+html\b|^<html\b|^<head\b|^<body\b|^<script\b|^<svg\b|^<\?xml\b|^\{\s*"(?:error|message|status)"\s*:/i.test(
+          headSample
+        )
+      ) {
+        await upstreamReader.cancel().catch(() => {});
+        upstreamReader = null;
+        res.status(502).json({
+          error: 'Direct link returned an HTML/error page instead of video bytes. Try another mirror.',
+        });
         return;
       }
 
@@ -3935,6 +4057,19 @@ export function registerMoviesRoutes(app: Express): void {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'");
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      if (wantsDownload) {
+        const titleHint = typeof req.query.title === 'string' ? req.query.title : undefined;
+        const safeFilename = sanitizeMovieDownloadFilename(
+          session.filename,
+          `${effectiveType} ${currentUrl}`,
+          titleHint
+        );
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(safeFilename)}`
+        );
+        res.setHeader('Cache-Control', 'no-store');
+      }
       for (const h of ['content-length', 'content-range', 'accept-ranges']) {
         const v = upstream.headers.get(h);
         if (v) res.setHeader(h, v);
@@ -3943,7 +4078,17 @@ export function registerMoviesRoutes(app: Express): void {
         res.setHeader('Accept-Ranges', 'bytes');
       }
 
-      nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      const activeReader = upstreamReader;
+      nodeStream = Readable.from(
+        (async function* () {
+          yield Buffer.from(firstChunk);
+          while (true) {
+            const next = await activeReader.read();
+            if (next.done) break;
+            yield Buffer.from(next.value);
+          }
+        })()
+      );
       nodeStream.on('error', () => {
         if (!res.writableEnded) res.destroy();
       });

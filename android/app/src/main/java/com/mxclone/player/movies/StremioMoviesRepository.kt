@@ -993,9 +993,11 @@ object StremioMoviesRepository {
         // Cross-source 1TamilMV discovery: for ALL movies (MediaFusion/Cinemeta/Continue Watching,
         // or 1TamilMV topics without direct/GDrive links), find matching 1TamilMV topics and add their
         // direct / Google Drive / multi-hop links into the stream list.
-        val hasTmvDirect = tmvStreams.any { !it.directUrl.isNullOrBlank() }
+        val hasTmv1080pDirect = tmvStreams.any {
+            !it.directUrl.isNullOrBlank() && it.qualityLabel.equals("1080p", ignoreCase = true)
+        }
         val primaryTopicId = if (movieId.startsWith("tmv:")) movieId.removePrefix("tmv:") else null
-        if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmvDirect)) {
+        if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmv1080pDirect)) {
             try {
                 val normalizedQuery = normalizeMatchTitle(movieTitleHint).ifBlank { movieTitleHint.trim() }
                 val cachedCandidates = cachedTmvBundle?.second?.sections
@@ -1016,21 +1018,24 @@ object StremioMoviesRepository {
                         )
                     }
                 val liveSearchCandidates = fetchTamilMvSearchEntries(normalizedQuery)
+                val prefer1080pRx = Regex("""\b(1080p|web-dl|hdrip)\b""", RegexOption.IGNORE_CASE)
                 val scoredMatches = (liveSearchCandidates + cachedCandidates)
                     .filter { it.topicId != primaryTopicId }
                     .map { cand ->
-                        cand to scoreTamilMvTopicMatch(
+                        val baseScore = scoreTamilMvTopicMatch(
                             targetTitle = movieTitleHint,
                             targetYear = releaseYearHint,
                             candRaw = cand.rawTitle,
                             candClean = cand.cleanName,
                             candYear = cand.year
                         )
+                        val boost = if (baseScore >= 480 && prefer1080pRx.containsMatchIn(cand.rawTitle)) 120 else 0
+                        cand to (baseScore + boost)
                     }
                     .filter { it.second >= 480 }
                     .distinctBy { it.first.topicId }
                     .sortedByDescending { it.second }
-                    .take(2)
+                    .take(3)
 
                 if (scoredMatches.isNotEmpty()) {
                     val extraResults = coroutineScope {
@@ -1325,8 +1330,72 @@ object StremioMoviesRepository {
         }.getOrDefault(false)
     }
 
+    data class ResolvedDirectDownload(
+        val finalUrl: String,
+        val safeFilename: String,
+        val cookieHeader: String?,
+        val referer: String?,
+        val userAgent: String
+    )
+
+    private data class ResolvedDirectTargetInternal(
+        val url: String,
+        val cookieHeader: String?,
+        val referer: String?,
+        val suggestedFilename: String?,
+        val contentType: String?
+    )
+
+    private fun parseFilenameFromContentDispositionAndroid(cd: String): String? {
+        val plain = Regex("""filename\s*=\s*["']?([^"';\r\n]+)["']?""", RegexOption.IGNORE_CASE)
+            .find(cd)?.groupValues?.get(1)?.trim()
+        return plain?.takeIf { it.isNotBlank() }
+    }
+
+    private fun sanitizeDownloadFilenameAndroid(
+        rawName: String?,
+        urlOrMimeHint: String?,
+        fallbackTitle: String?
+    ): String {
+        val candidate = (rawName ?: fallbackTitle ?: "movie").trim()
+        val lastSegment = candidate.split('/', '\\').lastOrNull().orEmpty()
+        var cleaned = lastSegment
+            .replace(Regex("""[\u0000-\u001f\u007f]"""), "")
+            .replace(Regex("""\.\.+"""), ".")
+            .replace(Regex("""[<>:"/\\|?*;'`]"""), "_")
+            .replace(Regex("""\s+"""), " ")
+            .trimStart('.')
+            .trim()
+        if (cleaned.isEmpty() || cleaned == ".") cleaned = "movie"
+
+        val extRx = Regex("""\.(mp4|mkv|webm|mov|avi|m4v)$""", RegexOption.IGNORE_CASE)
+        val extMatch = extRx.find(cleaned)
+        val hintLower = urlOrMimeHint.orEmpty().lowercase(Locale.US)
+        val preferredExt = when {
+            hintLower.contains("matroska") || hintLower.contains(".mkv") -> ".mkv"
+            hintLower.contains("webm") -> ".webm"
+            else -> ".mp4"
+        }
+        var stem = if (extMatch != null) cleaned.dropLast(extMatch.value.length) else cleaned
+        if (extMatch == null) {
+            stem = stem.replace(Regex("""\.[a-z0-9]{1,8}$""", RegexOption.IGNORE_CASE), "")
+        }
+        stem = stem.trim().ifEmpty { "movie" }
+        if (stem.length > 110) stem = stem.take(110).trim()
+        val ext = extMatch?.value?.lowercase(Locale.US) ?: preferredExt
+        return "$stem$ext"
+    }
+
     private fun resolveMultiHopDirectUrlSync(initialUrl: String, referer: String?): String? {
+        return resolveMultiHopDirectTargetWithCookiesSync(initialUrl, referer)?.url
+    }
+
+    private fun resolveMultiHopDirectTargetWithCookiesSync(
+        initialUrl: String,
+        referer: String?
+    ): ResolvedDirectTargetInternal? {
         if (!isSafeExternalHttpUrlAndroid(initialUrl)) return null
+        val userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
         val hopClient = MoviesNetworkClient.okHttpClient.newBuilder()
             .followRedirects(false)
@@ -1348,6 +1417,17 @@ object StremioMoviesRepository {
             })
             .build()
 
+        fun scopedCookieHeaderFor(targetUrl: String): String? {
+            val httpUrl = targetUrl.toHttpUrlOrNull() ?: return null
+            val cookies = cookieStore.entries
+                .filter { (host, _) -> httpUrl.host == host || httpUrl.host.endsWith(".$host") }
+                .flatMap { it.value }
+            if (cookies.isEmpty()) return null
+            return cookies.joinToString("; ") { "${it.name}=${it.value}" }
+                .replace("\r", "")
+                .replace("\n", "")
+        }
+
         var currentUrl = initialUrl
         var currentReferer = referer?.takeIf { isSafeExternalHttpUrlAndroid(it) }
         var pendingPost: Pair<String, FormBody>? = null
@@ -1367,7 +1447,14 @@ object StremioMoviesRepository {
 
             val pdId = extractPixeldrainId(currentUrl)
             if (pdId != null && !currentUrl.contains("/api/file/")) {
-                return "https://pixeldrain.com/api/file/$pdId?download"
+                val pdDirect = "https://pixeldrain.com/api/file/$pdId?download"
+                return ResolvedDirectTargetInternal(
+                    url = pdDirect,
+                    cookieHeader = scopedCookieHeaderFor(pdDirect),
+                    referer = currentUrl,
+                    suggestedFilename = null,
+                    contentType = "video/mp4"
+                )
             }
 
             val gdId = extractGoogleDriveId(currentUrl)
@@ -1381,7 +1468,7 @@ object StremioMoviesRepository {
 
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("User-Agent", userAgent)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             if (!currentReferer.isNullOrBlank() && isSafeExternalHttpUrlAndroid(currentReferer)) {
                 reqBuilder.header("Referer", currentReferer)
@@ -1406,16 +1493,23 @@ object StremioMoviesRepository {
                 }
 
                 val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
-                val cd = r.header("Content-Disposition").orEmpty().lowercase(Locale.US)
+                val cd = r.header("Content-Disposition").orEmpty()
+                val cdLower = cd.lowercase(Locale.US)
                 if (r.isSuccessful && (
                         ct.startsWith("video/") ||
                             ct.startsWith("audio/") ||
                             ct.contains("x-matroska") ||
                             (ct.contains("application/octet-stream") && !ct.contains("text/")) ||
-                            (cd.contains("attachment") && !ct.contains("text/html"))
+                            (cdLower.contains("attachment") && !ct.contains("text/html") && !ct.contains("svg"))
                         )
                 ) {
-                    return currentUrl
+                    return ResolvedDirectTargetInternal(
+                        url = currentUrl,
+                        cookieHeader = scopedCookieHeaderFor(currentUrl),
+                        referer = currentReferer,
+                        suggestedFilename = parseFilenameFromContentDispositionAndroid(cd),
+                        contentType = ct
+                    )
                 }
                 if (!r.isSuccessful) return null
 
@@ -1518,6 +1612,29 @@ object StremioMoviesRepository {
         return null
     }
 
+    suspend fun resolveDirectDownloadTarget(
+        movieTitle: String,
+        stream: MovieStreamOption
+    ): ResolvedDirectDownload? = withContext(Dispatchers.IO) {
+        val rawUrl = stream.directUrl?.trim()?.takeIf { it.isNotBlank() } ?: return@withContext null
+        if (!isSafeExternalHttpUrlAndroid(rawUrl)) return@withContext null
+        val target = resolveMultiHopDirectTargetWithCookiesSync(rawUrl, stream.referer) ?: return@withContext null
+        if (!isSafeExternalHttpUrlAndroid(target.url)) return@withContext null
+        val safeName = sanitizeDownloadFilenameAndroid(
+            rawName = target.suggestedFilename ?: stream.filename,
+            urlOrMimeHint = "${target.contentType.orEmpty()} ${target.url}",
+            fallbackTitle = "${movieTitle}_${stream.qualityLabel}"
+        )
+        ResolvedDirectDownload(
+            finalUrl = target.url,
+            safeFilename = safeName,
+            cookieHeader = target.cookieHeader,
+            referer = target.referer?.takeIf { isSafeExternalHttpUrlAndroid(it) },
+            userAgent = stream.userAgent?.takeIf { it.isNotBlank() && !it.contains('\r') && !it.contains('\n') }
+                ?: "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        )
+    }
+
     private suspend fun fetchTamilMvTopicStreams(
         topicId: String,
         preferredTopicUrl: String?
@@ -1569,7 +1686,15 @@ object StremioMoviesRepository {
             ?: minOf(html.length, postScopeStart + 65_000)
         val postBody = html.substring(postScopeStart, postScopeEnd)
 
-        val directCandidates = ArrayList<Triple<String, String, Int>>()
+        data class DirectCandidateInternal(
+            val url: String,
+            val anchorText: String,
+            val lineText: String,
+            val qualityLabel: String,
+            val score: Int
+        )
+
+        val directCandidates = ArrayList<DirectCandidateInternal>()
         val anchorRx = Regex("""<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
         val ignoredHosts = listOf("1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com", "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co", "postimg.cc", "t.me", "telegram.")
         val directHosts = listOf("drive.google.com", "drive.usercontent.google.com", "pixeldrain.", "gofile.io", "buzzheavier.com", "archive.org", "workers.dev", "r2.dev")
@@ -1584,7 +1709,25 @@ object StremioMoviesRepository {
             if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
 
             val text = decodeHtmlEntities(am.groupValues[2].replace(Regex("""<[^>]+>"""), " ")).replace(Regex("""\s+"""), " ").trim()
-            val combined = "$text $lowerHref"
+
+            // Isolate the exact inline line/clause immediately preceding this <a> inside multi-resolution blocks
+            val beforeStart = (am.range.first - 220).coerceAtLeast(0)
+            val beforeHtml = postBody.substring(beforeStart, am.range.first)
+            val beforeLower = beforeHtml.lowercase(Locale.US)
+            val lastBreakIdx = maxOf(
+                beforeLower.lastIndexOf("<br"),
+                beforeLower.lastIndexOf("</a>"),
+                beforeLower.lastIndexOf("</p>"),
+                beforeLower.lastIndexOf("</div>"),
+                beforeLower.lastIndexOf("</li>")
+            )
+            val segmentHtml = if (lastBreakIdx >= 0) beforeHtml.substring(lastBreakIdx) else beforeHtml
+            val immediateLineText = decodeHtmlEntities(segmentHtml.replace(Regex("""<[^>]+>"""), " "))
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+                .takeLast(180)
+
+            val combined = "$text $immediateLineText $lowerHref"
             val isDirectMediaExt = Regex("""\.(mp4|mkv|webm|mov|m4v|m3u8)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)
             val isGDrive = extractGoogleDriveId(rawHref) != null || lowerHref.contains("drive.google.com")
             val isDirectHost = isDirectMediaExt || isGDrive || directHosts.any { lowerHref.contains(it) }
@@ -1592,36 +1735,73 @@ object StremioMoviesRepository {
             val mentionsDirect = Regex("""\b(g[\s._-]*drive|google[\s._-]*drive|direct[\s._-]*link|direct[\s._-]*download|watch[\s._-]*online|1080p|720p|480p|2160p|4k)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
 
             if (!isDirectHost && !isWrapper && !mentionsDirect) continue
-            val score = when {
+
+            val candQuality = extractQualityBadge("$text $rawHref")
+                ?: extractQualityBadge(immediateLineText)
+                ?: "HD"
+            var score = when {
                 isDirectMediaExt -> 500
                 isGDrive -> 420
                 isDirectHost -> 360
                 isWrapper -> 280
                 else -> 200
             }
-            directCandidates.add(Triple(rawHref, text, score))
+            score += when (candQuality) {
+                "1080p" -> 240
+                "720p" -> 140
+                "HD" -> 110
+                "4K" -> 80
+                "480p" -> 40
+                else -> 0
+            }
+            directCandidates.add(DirectCandidateInternal(rawHref, text, immediateLineText, candQuality, score))
         }
 
-        val topDirects = directCandidates.sortedByDescending { it.third }.take(4)
+        val sortedCandidates = directCandidates.sortedByDescending { it.score }
+        val pickedCandidateUrls = HashSet<String>()
+        val topDirects = ArrayList<DirectCandidateInternal>()
+        for (targetQ in listOf("1080p", "720p", "4K", "HD")) {
+            var addedForQ = 0
+            for (cand in sortedCandidates) {
+                if (cand.qualityLabel == targetQ && pickedCandidateUrls.add(cand.url)) {
+                    topDirects.add(cand)
+                    addedForQ++
+                    if (addedForQ >= 2) break
+                }
+            }
+        }
+        for (cand in sortedCandidates) {
+            if (topDirects.size >= 6) break
+            if (pickedCandidateUrls.add(cand.url)) {
+                topDirects.add(cand)
+            }
+        }
+
         val resolvedDirectList = coroutineScope {
-            topDirects.map { (rawUrl, text, _) ->
+            topDirects.map { cand ->
                 async {
-                    val finalUrl = resolveMultiHopDirectUrlSync(rawUrl, resolvedTopicUrl)
-                    Triple(rawUrl, text, finalUrl)
+                    val target = resolveMultiHopDirectTargetWithCookiesSync(cand.url, resolvedTopicUrl)
+                    cand to target
                 }
             }.awaitAll()
         }
 
-        for ((rawUrl, anchorText, finalUrl) in resolvedDirectList) {
-            val playableUrl = finalUrl ?: continue
+        for ((cand, target) in resolvedDirectList) {
+            val playableUrl = target?.url ?: continue
             if (!seenHashes.add(playableUrl)) continue
-            val qualityLabel = extractQualityBadge("$anchorText $rawUrl $playableUrl") ?: "HD"
-            val usedGDrive = extractGoogleDriveId(rawUrl) != null || extractGoogleDriveId(playableUrl) != null || playableUrl.contains("googleusercontent.com")
-            val audioLangs = extractAudioLanguages("$anchorText $rawUrl")
+            val suggestedName = target.suggestedFilename?.takeIf { it.isNotBlank() }
+            val qualityLabel = suggestedName?.let { extractQualityBadge(it) }
+                ?: cand.qualityLabel.takeIf { it != "HD" }
+                ?: extractQualityBadge("${cand.anchorText} ${cand.lineText} ${cand.url} $playableUrl")
+                ?: "HD"
+            val usedGDrive = extractGoogleDriveId(cand.url) != null || extractGoogleDriveId(playableUrl) != null || playableUrl.contains("googleusercontent.com")
+            val audioLangs = extractAudioLanguages("${cand.anchorText} ${cand.lineText} ${cand.url}")
             val finalAudio = if (audioLangs.contains("Tamil")) audioLangs else listOf("Tamil") + audioLangs
             val isMulti = finalAudio.size > 1
-            val sizeLabel = MAGNET_SIZE_REGEX.find(anchorText)?.groupValues?.get(1)?.uppercase(Locale.US)
-            val displayTitle = anchorText.takeIf { it.length > 3 }
+            val sizeLabel = (MAGNET_SIZE_REGEX.find(cand.anchorText) ?: MAGNET_SIZE_REGEX.find(cand.lineText))
+                ?.groupValues?.get(1)?.uppercase(Locale.US)
+            val displayTitle = suggestedName
+                ?: cand.anchorText.takeIf { it.length > 3 }
                 ?: if (usedGDrive) "Google Drive Direct ($qualityLabel)" else "1TamilMV Direct ($qualityLabel)"
 
             streams.add(
@@ -1643,11 +1823,17 @@ object StremioMoviesRepository {
                     directUrl = playableUrl,
                     infoHash = null,
                     fileIdx = null,
-                    filename = "$topicId.mp4",
+                    filename = suggestedName ?: "$topicId.mp4",
                     userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
                     referer = resolvedTopicUrl,
                     sourcesTrackers = emptyList(),
-                    fastPlayScore = 5400 + qualityRankFor(qualityLabel, hasDirectUrl = true),
+                    fastPlayScore = TorrentTrackersConfig.computeSmartStreamScore(
+                        qualityLabel = qualityLabel,
+                        sizeLabel = sizeLabel,
+                        seeders = 99,
+                        isDirect = true,
+                        titleText = displayTitle
+                    ),
                     isFastRecommended = true,
                     topicPageUrl = resolvedTopicUrl
                 )

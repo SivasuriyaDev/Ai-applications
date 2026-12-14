@@ -568,7 +568,34 @@ export function extractDirectLinksFromTopicHtml(
     const blockText = ($block.length > 0 ? $block.text() : anchorText)
       .replace(/\s+/g, ' ')
       .trim()
-      .slice(0, 320);
+      .slice(0, 420);
+
+    // Isolate the exact line/clause immediately preceding this <a> inside the same block
+    // so multi-quality blocks like "4K [GDrive] <br> 1080p [GDrive]" don't mislabel 1080p as 4K!
+    let immediateLineText = '';
+    if ($block.length > 0) {
+      const blockHtml = $block.html() || '';
+      const rawEscapedHref = rawHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const linkPosMatch = new RegExp(`href\\s*=\\s*["']${rawEscapedHref}["']`, 'i').exec(blockHtml);
+      if (linkPosMatch && linkPosMatch.index >= 0) {
+        const beforeLinkHtml = blockHtml.slice(0, linkPosMatch.index);
+        const lastBreakIdx = Math.max(
+          beforeLinkHtml.lastIndexOf('<br'),
+          beforeLinkHtml.lastIndexOf('</a>'),
+          beforeLinkHtml.lastIndexOf('</p>'),
+          beforeLinkHtml.lastIndexOf('</div>'),
+          beforeLinkHtml.lastIndexOf('</li>')
+        );
+        const segmentHtml =
+          lastBreakIdx >= 0 ? beforeLinkHtml.slice(lastBreakIdx) : beforeLinkHtml.slice(-220);
+        immediateLineText = segmentHtml
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/&nbsp;/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(-180);
+      }
+    }
 
     // Only use preceding sibling block as context when it's a heading/label (not another link row)
     const $prevSibling = $el.parent().prev();
@@ -576,8 +603,11 @@ export function extractDirectLinksFromTopicHtml(
     const prevText = prevHasLinks
       ? ''
       : $prevSibling.text().replace(/\s+/g, ' ').trim().slice(0, 140);
-    const contextText = [anchorText, blockText, prevText].filter(Boolean).join(' · ').slice(0, 380);
-    const combinedSignal = `${anchorText} ${blockText} ${lowerUrl}`;
+    const contextText = [anchorText, immediateLineText || blockText, prevText]
+      .filter(Boolean)
+      .join(' · ')
+      .slice(0, 380);
+    const combinedSignal = `${anchorText} ${immediateLineText || blockText} ${lowerUrl}`;
 
     const isDirectMediaExt = VIDEO_EXT_REGEX.test(lowerUrl);
     const isGoogleDrive = Boolean(extractGoogleDriveFileId(absUrl)) || host.includes('drive.google.com') || host.includes('drive.usercontent.google.com');
@@ -589,7 +619,7 @@ export function extractDirectLinksFromTopicHtml(
 
     const mentionsDirectOrDriveInText =
       /\b(g[\s._-]*drive|google[\s._-]*drive|direct[\s._-]*link|direct[\s._-]*download|watch[\s._-]*online|mirror|stream|download[\s._-]*link|server\s*\d+|fast[\s._-]*download|1080p|720p|480p|2160p|4k|mkv|mp4)\b/i.test(
-        combinedSignal
+        `${anchorText} ${blockText} ${lowerUrl}`
       );
 
     if (!isDirectHoster && !isKnownWrapperOrAd && !mentionsDirectOrDriveInText) {
@@ -603,11 +633,21 @@ export function extractDirectLinksFromTopicHtml(
     const anchorQuality = RESOLUTION_REGEX.test(`${anchorText} ${lowerUrl}`)
       ? extractQualityFromText(`${anchorText} ${lowerUrl}`)
       : null;
-    const qualityLabel = anchorQuality || extractQualityFromText(`${blockText} ${prevText}`);
+    const lineQuality =
+      !anchorQuality && immediateLineText && RESOLUTION_REGEX.test(immediateLineText)
+        ? extractQualityFromText(immediateLineText)
+        : null;
+    const qualityLabel =
+      anchorQuality || lineQuality || extractQualityFromText(`${blockText} ${prevText}`);
+
     const sizeMatch =
-      SIZE_REGEX.exec(`${anchorText} ${lowerUrl}`) || SIZE_REGEX.exec(`${blockText} ${prevText}`);
+      SIZE_REGEX.exec(`${anchorText} ${lowerUrl}`) ||
+      (immediateLineText ? SIZE_REGEX.exec(immediateLineText) : null) ||
+      SIZE_REGEX.exec(`${blockText} ${prevText}`);
     const sizeLabel = sizeMatch?.[1]?.toUpperCase();
-    const audioLanguages = extractLanguagesFromText(`${anchorText} ${blockText} ${prevText}`);
+    const audioLanguages = extractLanguagesFromText(
+      `${anchorText} ${immediateLineText || blockText} ${prevText}`
+    );
 
     let priorityScore = 0;
     if (isDirectMediaExt) priorityScore += 500;
@@ -616,9 +656,10 @@ export function extractDirectLinksFromTopicHtml(
     else if (isKnownWrapperOrAd) priorityScore += 280;
     else priorityScore += 200;
 
-    if (qualityLabel === '1080p') priorityScore += 120;
-    else if (qualityLabel === '720p') priorityScore += 90;
-    else if (qualityLabel === '4K') priorityScore += 70;
+    if (qualityLabel === '1080p') priorityScore += 240;
+    else if (qualityLabel === '720p') priorityScore += 140;
+    else if (qualityLabel === 'HD') priorityScore += 110;
+    else if (qualityLabel === '4K') priorityScore += 80;
     else if (qualityLabel === '480p') priorityScore += 40;
 
     if (/\b(g[\s._-]*drive|google[\s._-]*drive|pixeldrain|gdflix|hubcloud|driveleech)\b/i.test(combinedSignal)) {
@@ -935,6 +976,53 @@ function parseFilenameFromContentDisposition(cd: string): string | undefined {
   return plain?.[1]?.trim() || undefined;
 }
 
+const SAFE_DOWNLOAD_EXT_REGEX = /\.(mp4|mkv|webm|mov|avi|m4v)$/i;
+
+/**
+ * Sanitizes an upstream or user-supplied movie filename so Content-Disposition
+ * cannot suffer path traversal, header injection, or dangerous extension spoofing.
+ */
+export function sanitizeMovieDownloadFilename(
+  rawName?: string,
+  mimeOrUrlHint?: string,
+  fallbackTitle?: string
+): string {
+  const candidate = (rawName || fallbackTitle || 'movie').trim();
+  // Take only final path segment if slashes are present
+  const baseSegment = candidate.split(/[/\\]+/).pop() || 'movie';
+  let cleaned = baseSegment
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/\.\.+/g, '.')
+    .replace(/[<>:"/\\|?*;'`]/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/^\.+/, '')
+    .trim();
+
+  if (!cleaned || cleaned === '.') {
+    cleaned = 'movie';
+  }
+
+  const extMatch = SAFE_DOWNLOAD_EXT_REGEX.exec(cleaned);
+  const hintLower = (mimeOrUrlHint || '').toLowerCase();
+  const preferredExt = hintLower.includes('matroska') || hintLower.includes('.mkv')
+    ? '.mkv'
+    : hintLower.includes('webm')
+    ? '.webm'
+    : '.mp4';
+
+  let stem = extMatch ? cleaned.slice(0, -extMatch[0].length) : cleaned;
+  // Strip any trailing untrusted extension (e.g. .html, .exe, .svg, .apk) only when ext was not an allowed media ext
+  if (!extMatch) {
+    stem = stem.replace(/\.[a-z0-9]{1,8}$/i, '');
+  }
+  stem = stem.trim() || 'movie';
+  if (stem.length > 110) {
+    stem = stem.slice(0, 110).trim();
+  }
+  const ext = extMatch ? extMatch[0].toLowerCase() : preferredExt;
+  return `${stem}${ext}`;
+}
+
 /**
  * Multi-hop resolver: crosses 1TamilMV ad/shortener/safelink interstitial pages and
  * unwraps Google Drive (including >100MB virus-scan confirm forms) & Pixeldrain/hoster links
@@ -1088,14 +1176,14 @@ export async function resolveMultiHopDirectUrl(
       }
     }
 
-    // Fast path 1: Pixeldrain /u/<id> -> /api/file/<id>?download
+    // Fast path 1: Pixeldrain /u/<id> -> /api/file/<id>?download (verify headers in hop loop)
     const pdId = extractPixeldrainFileId(currentUrl);
     if (pdId && !currentUrl.includes('/api/file/')) {
       const apiFileUrl = `https://pixeldrain.com/api/file/${pdId}?download`;
       currentReferer = currentUrl;
       currentUrl = apiFileUrl;
       if (!hops.includes('Pixeldrain Direct')) hops.push('Pixeldrain Direct');
-      return finalizeDirectSuccess(apiFileUrl, 'video/mp4');
+      continue;
     }
 
     // Fast path 2: Google Drive file URL -> usercontent direct download endpoint

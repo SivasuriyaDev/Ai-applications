@@ -6,6 +6,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   Film,
   Grid,
   Info,
@@ -244,6 +245,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const [preparingStreamLabel, setPreparingStreamLabel] = useState<string | null>(null);
   const [prepareError, setPrepareError] = useState<string | null>(null);
+  const [downloadingStreamId, setDownloadingStreamId] = useState<string | null>(null);
 
   const searchTimerRef = useRef<number | null>(null);
   const effectiveSearch = (localSearch || globalSearchQuery).trim();
@@ -896,6 +898,181 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       });
     },
     [seriesEpisodesData, startPlaybackWithStream]
+  );
+
+  const handleDownloadDirectStream = useCallback(
+    async (movie: MovieCatalogItem, stream: MovieStreamOption) => {
+      if (downloadingStreamId) return;
+      setPrepareError(null);
+      setDownloadingStreamId(stream.id);
+      try {
+        const resolveFreshStreamPath = async (sourceUrl: string) => {
+          const resolveRes = await fetch('/api/movies/resolve-direct', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: sourceUrl,
+              referer: stream.referer,
+            }),
+          });
+          const resolveData = (await resolveRes.json()) as {
+            ok?: boolean;
+            streamUrl?: string;
+            filename?: string;
+            usedGDrive?: boolean;
+            needsRemux?: boolean;
+            hops?: string[];
+            error?: string;
+          };
+          if (!resolveRes.ok || !resolveData.ok || !resolveData.streamUrl) {
+            throw new Error(
+              resolveData.error || 'Could not unwrap direct download link. Try another direct source.'
+            );
+          }
+          const resolvedPath = resolveData.streamUrl.split('?')[0];
+          const updatedName = resolveData.filename || stream.filename;
+          setStreams((prev) =>
+            prev.map((s) =>
+              s.id === stream.id
+                ? {
+                    ...s,
+                    directUrl: resolveData.streamUrl,
+                    needsResolve: false,
+                    needsRemux: resolveData.needsRemux,
+                    isGoogleDrive: Boolean(resolveData.usedGDrive || s.isGoogleDrive),
+                    sourceHops: resolveData.hops?.length ? resolveData.hops : s.sourceHops,
+                    filename: updatedName,
+                  }
+                : s
+            )
+          );
+          return { baseStreamPath: resolvedPath, resolvedFilename: updatedName };
+        };
+
+        let baseStreamPath: string | null = null;
+        let resolvedFilename = stream.filename;
+
+        if (stream.directUrl && stream.directUrl.startsWith('/api/movies/direct-stream/')) {
+          baseStreamPath = stream.directUrl.split('?')[0];
+        } else {
+          const sourceUrl = stream.pendingResolveUrl || stream.fallbackOpenUrl || stream.directUrl;
+          if (!sourceUrl) {
+            throw new Error('No direct download link found for this source.');
+          }
+          const resolved = await resolveFreshStreamPath(sourceUrl);
+          baseStreamPath = resolved.baseStreamPath;
+          resolvedFilename = resolved.resolvedFilename;
+        }
+
+        if (!baseStreamPath || !baseStreamPath.startsWith('/api/movies/direct-stream/')) {
+          throw new Error('Invalid direct download stream path.');
+        }
+
+        const titleHint = `${movie.name} ${stream.qualityLabel}`.trim();
+        let downloadHref = `${baseStreamPath}?download=1&title=${encodeURIComponent(titleHint)}`;
+
+        // Preflight 1-byte Range check so expired tokens auto-refresh and HTML/JSON errors never download as movie files
+        const runPreflight = async (href: string) => {
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), 14_000);
+          try {
+            return await fetch(href, {
+              headers: { Range: 'bytes=0-0' },
+              credentials: 'same-origin',
+              signal: ctrl.signal,
+            });
+          } finally {
+            window.clearTimeout(timer);
+          }
+        };
+
+        let preflightRes = await runPreflight(downloadHref);
+        if (preflightRes.status === 404) {
+          await preflightRes.body?.cancel?.().catch(() => {});
+          const fallbackSource = stream.pendingResolveUrl || stream.fallbackOpenUrl;
+          if (fallbackSource && /^https?:\/\//i.test(fallbackSource)) {
+            const refreshed = await resolveFreshStreamPath(fallbackSource);
+            baseStreamPath = refreshed.baseStreamPath;
+            resolvedFilename = refreshed.resolvedFilename;
+            downloadHref = `${baseStreamPath}?download=1&title=${encodeURIComponent(titleHint)}`;
+            preflightRes = await runPreflight(downloadHref);
+          }
+        }
+
+        const preflightCt = (preflightRes.headers.get('content-type') || '').toLowerCase();
+        if (!preflightRes.ok || preflightCt.includes('text/html') || preflightCt.includes('application/json')) {
+          let errMsg = 'Direct host did not return a valid video stream. Try another mirror.';
+          if (preflightCt.includes('application/json')) {
+            const errJson = (await preflightRes.json().catch(() => null)) as { error?: string } | null;
+            if (errJson?.error) errMsg = errJson.error;
+          } else {
+            await preflightRes.body?.cancel?.().catch(() => {});
+          }
+          throw new Error(errMsg);
+        }
+
+        const contentRange = preflightRes.headers.get('content-range') || '';
+        const rangeTotalMatch = /\/(\d+)$/.exec(contentRange);
+        const rawLenHeader = preflightRes.headers.get('content-length');
+        const totalBytes = rangeTotalMatch
+          ? Number(rangeTotalMatch[1])
+          : preflightRes.status === 200 && rawLenHeader
+          ? Number(rawLenHeader)
+          : null;
+
+        const dispHeader = preflightRes.headers.get('content-disposition') || '';
+        const dispNameMatch = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i.exec(dispHeader);
+        const headerFilename = dispNameMatch?.[1]
+          ? decodeURIComponent(dispNameMatch[1].replace(/^["']|["']$/g, '').trim())
+          : undefined;
+        const finalFilename = headerFilename || resolvedFilename || `${movie.name}.mp4`;
+
+        await preflightRes.body?.cancel?.().catch(() => {});
+
+        const isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
+        const maxIframeBlobBytes = 450 * 1024 * 1024;
+
+        // Inside AI Studio Preview's cross-origin iframe, native <a download> hits the auth gateway HTML page.
+        // For files <= 450 MB, fetch() inside the iframe preserves session auth and saves the true video Blob!
+        if (isEmbeddedIframe && totalBytes !== null && totalBytes > 0 && totalBytes <= maxIframeBlobBytes) {
+          const fullRes = await fetch(downloadHref, { credentials: 'same-origin' });
+          const fullCt = (fullRes.headers.get('content-type') || '').toLowerCase();
+          if (!fullRes.ok || fullCt.includes('text/html') || fullCt.includes('application/json')) {
+            throw new Error('Download returned non-video response inside preview. Open in new tab to download.');
+          }
+          const blob = await fullRes.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          const linkEl = document.createElement('a');
+          linkEl.href = blobUrl;
+          linkEl.download = finalFilename;
+          document.body.appendChild(linkEl);
+          linkEl.click();
+          linkEl.remove();
+          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+          return;
+        }
+
+        const linkEl = document.createElement('a');
+        linkEl.href = downloadHref;
+        linkEl.download = finalFilename;
+        document.body.appendChild(linkEl);
+        linkEl.click();
+        linkEl.remove();
+
+        if (isEmbeddedIframe && /run\.app$/i.test(window.location.hostname)) {
+          setPrepareError(
+            'Preview iframe sandbox-la Chrome native download Google auth `.html` page-aa save panna chance iruku. Full `.mp4`/`.mkv` download-ku top-right "Open in new tab" icon click panni download pannunga, illana Android APK use pannunga.'
+          );
+        }
+      } catch (err) {
+        setPrepareError(
+          err instanceof Error ? err.message : 'Unable to start direct movie download.'
+        );
+      } finally {
+        setDownloadingStreamId(null);
+      }
+    },
+    [downloadingStreamId]
   );
 
   // Total unique catalog movies count for header summary
@@ -2071,81 +2248,107 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                             ? 'text-cyan-300'
                             : 'text-slate-300';
 
+                        const isDirectDownloadable =
+                          !stream.infoHash &&
+                          (Boolean(stream.directUrl) || Boolean(stream.pendingResolveUrl));
+                        const isDownloadingThis = downloadingStreamId === stream.id;
+
                         return (
-                          <button
+                          <div
                             key={stream.id}
-                            type="button"
-                            onClick={() =>
-                              void startPlaybackWithStream(selectedMovie, stream, {
-                                fallbackStreams: streams,
-                              })
-                            }
-                            className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-3 text-left transition-colors hover:border-rose-400/50 hover:bg-white/[0.09] cursor-pointer"
+                            className="flex w-full items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-3 transition-colors hover:border-rose-400/50 hover:bg-white/[0.08]"
                           >
-                            <div
-                              className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-lg bg-[#161D2F] font-mono text-xs font-extrabold ${qColor}`}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void startPlaybackWithStream(selectedMovie, stream, {
+                                  fallbackStreams: streams,
+                                })
+                              }
+                              className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
                             >
-                              {stream.qualityLabel}
-                            </div>
-
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <p className="line-clamp-1 text-xs font-bold text-white">
-                                {stream.displayTitle}
-                              </p>
-
-                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
-                                {stream.isFastRecommended && (
-                                  <span className="inline-flex items-center gap-0.5 font-bold text-emerald-300">
-                                    <Zap className="h-3 w-3" aria-hidden="true" />
-                                    Fast Smooth
-                                  </span>
-                                )}
-                                <span className="font-semibold text-slate-200">
-                                  {stream.audioLanguages.map((lang, idx) => (
-                                    <span key={`${stream.id}_${lang}`}>
-                                      {idx > 0 && ' + '}
-                                      <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
-                                        {lang}
-                                      </span>
-                                    </span>
-                                  ))}
-                                </span>
-                                {stream.sizeLabel && (
-                                  <span className="text-slate-400">· {stream.sizeLabel}</span>
-                                )}
-                                <span
-                                  className={
-                                    stream.directUrl
-                                      ? 'font-semibold text-emerald-300'
-                                      : stream.pendingResolveUrl
-                                      ? 'font-semibold text-cyan-300'
-                                      : 'text-slate-400'
-                                  }
-                                >
-                                  ·{' '}
-                                  {stream.directUrl
-                                    ? stream.isGoogleDrive
-                                      ? 'GDrive Direct'
-                                      : 'Direct Ready'
-                                    : stream.pendingResolveUrl
-                                    ? stream.isGoogleDrive
-                                      ? 'GDrive (Auto-Unwrap)'
-                                      : stream.isMultiHopAdLink
-                                      ? 'Ad-Cross -> Direct'
-                                      : 'Direct (Auto-Unwrap)'
-                                    : `${stream.seeders} peers`}
-                                </span>
-                                <span className="text-rose-300">· {stream.providerName}</span>
-                                {stream.sourceHops && stream.sourceHops.length > 0 && (
-                                  <span className="truncate text-slate-400">
-                                    · {stream.sourceHops.join(' → ')}
-                                  </span>
-                                )}
+                              <div
+                                className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-lg bg-[#161D2F] font-mono text-xs font-extrabold ${qColor}`}
+                              >
+                                {stream.qualityLabel}
                               </div>
-                            </div>
 
-                            <Play className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
-                          </button>
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <p className="line-clamp-1 text-xs font-bold text-white">
+                                  {stream.displayTitle}
+                                </p>
+
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                                  {stream.isFastRecommended && (
+                                    <span className="inline-flex items-center gap-0.5 font-bold text-emerald-300">
+                                      <Zap className="h-3 w-3" aria-hidden="true" />
+                                      Fast Smooth
+                                    </span>
+                                  )}
+                                  <span className="font-semibold text-slate-200">
+                                    {stream.audioLanguages.map((lang, idx) => (
+                                      <span key={`${stream.id}_${lang}`}>
+                                        {idx > 0 && ' + '}
+                                        <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
+                                          {lang}
+                                        </span>
+                                      </span>
+                                    ))}
+                                  </span>
+                                  {stream.sizeLabel && (
+                                    <span className="text-slate-400">· {stream.sizeLabel}</span>
+                                  )}
+                                  <span
+                                    className={
+                                      stream.directUrl
+                                        ? 'font-semibold text-emerald-300'
+                                        : stream.pendingResolveUrl
+                                        ? 'font-semibold text-cyan-300'
+                                        : 'text-slate-400'
+                                    }
+                                  >
+                                    ·{' '}
+                                    {stream.directUrl
+                                      ? stream.isGoogleDrive
+                                        ? 'GDrive Direct'
+                                        : 'Direct Ready'
+                                      : stream.pendingResolveUrl
+                                      ? stream.isGoogleDrive
+                                        ? 'GDrive (Auto-Unwrap)'
+                                        : stream.isMultiHopAdLink
+                                        ? 'Ad-Cross -> Direct'
+                                        : 'Direct (Auto-Unwrap)'
+                                      : `${stream.seeders} peers`}
+                                  </span>
+                                  <span className="text-rose-300">· {stream.providerName}</span>
+                                  {stream.sourceHops && stream.sourceHops.length > 0 && (
+                                    <span className="truncate text-slate-400">
+                                      · {stream.sourceHops.join(' → ')}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <Play className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
+                            </button>
+
+                            {isDirectDownloadable && (
+                              <button
+                                type="button"
+                                onClick={() => void handleDownloadDirectStream(selectedMovie, stream)}
+                                disabled={Boolean(downloadingStreamId)}
+                                aria-label={`Download ${stream.displayTitle}`}
+                                title="Download movie file"
+                                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                              >
+                                {isDownloadingThis ? (
+                                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                                ) : (
+                                  <Download className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
+                          </div>
                         );
                       })
                     )}
