@@ -764,6 +764,41 @@ object StremioMoviesRepository {
         out
     }
 
+    private data class SearchTarget(
+        val url: String,
+        val label: String,
+        val strictTamil: Boolean,
+        val isSeries: Boolean
+    )
+
+    private suspend fun queryCinemetaCatalog(
+        type: String,
+        cleanTitle: String,
+        year: String?
+    ): JSONObject? {
+        return try {
+            val encoded = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
+            val json = MoviesNetworkClient.getString("$CINEMETA_BASE_URL/catalog/$type/top/search=$encoded.json")
+            val metas = JSONObject(json).optJSONArray("metas") ?: return null
+            val normTarget = cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+            var best: JSONObject? = null
+            for (i in 0 until metas.length()) {
+                val obj = metas.optJSONObject(i) ?: continue
+                val mName = obj.optString("name", "").lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
+                val mYear = obj.optString("releaseInfo", obj.optString("year", ""))
+                val yearOk = year.isNullOrBlank() || mYear.contains(year)
+                if ((mName == normTarget || mName.contains(normTarget)) && yearOk) {
+                    best = obj
+                    break
+                }
+            }
+            if (best == null && metas.length() > 0) best = metas.optJSONObject(0)
+            best
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private suspend fun lookupPosterMetaByTitle(
         cleanTitle: String,
         year: String?,
@@ -772,31 +807,8 @@ object StremioMoviesRepository {
         val key = "$mediaType|${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}"
         posterCache[key]?.let { return it }
 
-        suspend fun queryCatalog(type: String): JSONObject? {
-            return try {
-                val encoded = URLEncoder.encode(cleanTitle, "UTF-8").replace("+", "%20")
-                val json = MoviesNetworkClient.getString("$CINEMETA_BASE_URL/catalog/$type/top/search=$encoded.json")
-                val metas = JSONObject(json).optJSONArray("metas") ?: return null
-                val normTarget = cleanTitle.lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-                var best: JSONObject? = null
-                for (i in 0 until metas.length()) {
-                    val obj = metas.optJSONObject(i) ?: continue
-                    val mName = obj.optString("name", "").lowercase(Locale.US).replace(Regex("[^a-z0-9]"), "")
-                    val mYear = obj.optString("releaseInfo", obj.optString("year", ""))
-                    val yearOk = year.isNullOrBlank() || mYear.contains(year)
-                    if ((mName == normTarget || mName.contains(normTarget)) && yearOk) {
-                        best = obj
-                        break
-                    }
-                }
-                if (best == null && metas.length() > 0) best = metas.optJSONObject(0)
-                best
-            } catch (_: Exception) {
-                null
-            }
-        }
-
-        val best = queryCatalog(mediaType) ?: if (mediaType == "series") queryCatalog("movie") else null
+        val best = queryCinemetaCatalog(mediaType, cleanTitle, year)
+            ?: if (mediaType == "series") queryCinemetaCatalog("movie", cleanTitle, year) else null
         val meta = if (best != null) {
             val idCandidate = best.optString("id", "").ifBlank { best.optString("imdb_id", "") }
             PosterLookupMeta(
@@ -830,7 +842,6 @@ object StremioMoviesRepository {
                 haystack.contains(qLower) || (qTokens.isNotEmpty() && qTokens.all { tok -> haystack.contains(tok) })
             }
 
-        data class SearchTarget(val url: String, val label: String, val strictTamil: Boolean, val isSeries: Boolean)
         val searchTargets = listOf(
             SearchTarget("$MEDIAFUSION_BASE_URL/catalog/movie/tamil_hdrip/search=$encoded.json", "Tamil HD", true, false),
             SearchTarget("$MEDIAFUSION_BASE_URL/catalog/movie/tamil_tcrip/search=$encoded.json", "New Tamil", true, false),
@@ -977,8 +988,9 @@ object StremioMoviesRepository {
         }
 
         val hasEpisodeSpec = season != null && season > 0 && episode != null && episode > 0
-        val stremioAll = if (!resolvedImdbId.isNullOrBlank() && resolvedImdbId.startsWith("tt")) {
-            val targetId = if (hasEpisodeSpec) "$resolvedImdbId:$season:$episode" else resolvedImdbId
+        val finalImdbId = resolvedImdbId
+        val stremioAll = if (!finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")) {
+            val targetId = if (hasEpisodeSpec) "$finalImdbId:$season:$episode" else finalImdbId
             val encodedId = URLEncoder.encode(targetId, "UTF-8")
             val streamPath = if (hasEpisodeSpec) "series" else "movie"
             val mfToken = MoviesPreferences.getMediaFusionToken(context)

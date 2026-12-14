@@ -972,7 +972,7 @@ class MoviesActivity : AppCompatActivity() {
             return tv
         }
 
-        lateinit var fetchSeriesEpisodes: (String) -> Unit
+        var fetchSeriesEpisodes: ((String) -> Unit)? = null
 
         fun renderSeriesEpisodesUi() {
             val res = seriesResult
@@ -1015,7 +1015,7 @@ class MoviesActivity : AppCompatActivity() {
                         createSmallPillChip(label, isSelected) {
                             if (!q.equals(res.selectedQuality, ignoreCase = true)) {
                                 requestedSeriesQuality = q
-                                fetchSeriesEpisodes(q)
+                                fetchSeriesEpisodes?.invoke(q)
                             }
                         }
                     )
@@ -1108,7 +1108,7 @@ class MoviesActivity : AppCompatActivity() {
                 }
             } else {
                 if (seriesResult == null) {
-                    fetchSeriesEpisodes(requestedSeriesQuality)
+                    fetchSeriesEpisodes?.invoke(requestedSeriesQuality)
                 } else {
                     renderSeriesEpisodesUi()
                 }
@@ -1146,7 +1146,7 @@ class MoviesActivity : AppCompatActivity() {
         }
         sheetBinding.btnRetryStreams.setOnClickListener {
             if (isSeries && !showRawSourcesMode) {
-                fetchSeriesEpisodes(requestedSeriesQuality)
+                fetchSeriesEpisodes?.invoke(requestedSeriesQuality)
             } else {
                 activeFilter = "all"
                 fetchStreams()
@@ -1166,7 +1166,7 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
         if (isSeries) {
-            fetchSeriesEpisodes("1080p")
+            fetchSeriesEpisodes?.invoke("1080p")
         } else {
             fetchStreams()
         }
