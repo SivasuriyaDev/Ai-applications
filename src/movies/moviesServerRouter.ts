@@ -1,0 +1,3046 @@
+import type { Express, Request, Response } from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import dns from 'dns';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'util';
+import torrentStream, {
+  type TorrentStreamEngine,
+  type TorrentStreamFile,
+} from 'torrent-stream';
+import type {
+  MovieAudioTrackInfo,
+  MovieCatalogItem,
+  MovieCategorySection,
+  MovieStreamOption,
+  MoviesHomeResponse,
+  SeriesEpisodeOption,
+  SeriesEpisodesResponse,
+} from './moviesTypes.ts';
+
+import {
+  isSafeExternalHttpUrl,
+  isSafeExternalTrackerUrl,
+} from '../utils/videoExtractor.ts';
+
+const execFileAsync = promisify(execFile);
+
+const MEDIAFUSION_BASE = 'https://mediafusion.elfhosted.com';
+const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
+const TORRENTSDB_BASE = 'https://torrentsdb.com';
+const TORRENTIO_BASE = 'https://torrentio.strem.fun';
+const TAMILMV_MIRRORS = ['https://www.1tamilmv.de', 'https://www.1tamilmv.fi'];
+const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
+
+function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !isSafeExternalHttpUrl(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return undefined;
+    const host = parsed.hostname.toLowerCase();
+    const isTrustedHost =
+      TAMILMV_TRUSTED_ORIGINS.has(parsed.origin) ||
+      /^(www\.)?1tamilmv\.[a-z]{2,6}$/i.test(host);
+    if (!isTrustedHost) return undefined;
+    const fullPath = `${parsed.pathname}${parsed.search}`;
+    if (!fullPath.includes('/forums/topic/') && !fullPath.includes('attachment.php')) {
+      return undefined;
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeTrackersList(rawTrackers: string[]): string[] {
+  const out: string[] = [];
+  for (const t of rawTrackers) {
+    const cleaned = t.replace(/^tracker:/i, '').trim();
+    if (cleaned && isSafeExternalTrackerUrl(cleaned)) {
+      out.push(cleaned);
+      if (out.length >= 30) break;
+    }
+  }
+  return out;
+}
+
+const BROWSER_UA =
+  'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
+
+const DEFAULT_PUBLIC_TRACKERS = [
+  'udp://tracker.opentrackr.org:1337/announce',
+  'udp://open.stealth.si:80/announce',
+  'udp://tracker.torrent.eu.org:451/announce',
+  'udp://exodus.desync.com:6969/announce',
+  'udp://tracker.tiny-vps.com:6969/announce',
+  'udp://open.demonii.com:1337/announce',
+  'udp://tracker.openbittorrent.com:80/announce',
+  'http://tracker.openbittorrent.com:80/announce',
+  'udp://tracker.moeking.me:6969/announce',
+  'udp://explodie.org:6969/announce',
+  'udp://tracker1.bt.moack.co.kr:80/announce',
+  'udp://tracker.theoks.net:6969/announce',
+  'udp://uploads.android.com:6969/announce',
+  'udp://tracker.dump.cl:6969/announce',
+  'udp://tracker.dler.org:6969/announce',
+  'udp://p4p.arenabg.com:1337/announce',
+  'udp://9.rarbg.com:2810/announce',
+  'udp://tracker.bittor.pw:1337/announce',
+  'udp://movies.zsw.ca:6969/announce',
+  'udp://tracker.tryhackx.org:6969/announce',
+  'https://tracker.tamersunion.org:443/announce',
+  'https://tracker.gbitt.info:443/announce',
+  'wss://tracker.openwebtorrent.com',
+  'wss://tracker.btorrent.xyz',
+];
+
+const torrentAttachmentUrlMap = new Map<string, { attachmentUrl: string; referer: string }>();
+
+const TAMIL_ONLY_REGEX = /\b(tamil|tam)\b|தமிழ்/i;
+const MULTI_AUDIO_REGEX = /\b(multi[\s._-]*audio|dual[\s._-]*audio)\b|\+/i;
+const RESOLUTION_REGEX = /\b(4k|2160p|1440p|1080p|720p|576p|480p|360p)\b/i;
+const SEEDERS_REGEX = /👤\s*(\d+)/;
+const SIZE_REGEX = /💾\s*([\d.]+\s*(?:GB|MB|GiB|MiB))/i;
+const ENGINE_REGEX = /⚙️\s*([^\n\r]+)/;
+const SERIES_EPISODE_REGEX = /\b(s\d{1,3}\s*ep|ep\s*\(\d+|bigg\s*boss|season\s*\d+)\b/i;
+const NON_MOVIE_ENTRY_REGEX =
+  /\b(flac|alac|mp3\s*songs?|video\s*song|audio\s*launch|music\s*video\s*album|yt-dl|soundtrack|bgm|teaser|trailer|glimpse|promo)\b/i;
+const NON_TAMIL_ONLY_TITLE_REGEX =
+  /\b(telugu|malayalam|hindi|kannada|english|bengali|marathi|punjabi|korean)\b/i;
+
+function parseSizeGb(sizeLabel?: string): number {
+  if (!sizeLabel) return 2.2;
+  const m = /([\d.]+)\s*(GB|GIB|MB|MIB)/i.exec(sizeLabel);
+  if (!m) return 2.2;
+  const n = Number(m[1]) || 0;
+  return /M/i.test(m[2]) ? n / 1024 : n;
+}
+
+function computeFastPlayScore(
+  qualityLabel: string,
+  sizeLabel: string | undefined,
+  seeders: number,
+  isDirect: boolean,
+  titleText: string
+): number {
+  if (isDirect) return 5000 + (qualityLabel === '1080p' ? 200 : 100);
+  const sizeGb = parseSizeGb(sizeLabel);
+  const isHevcOr10Bit = /\b(x265|hevc|h\.?265|10[\s-]?bit|remux)\b/i.test(titleText);
+  const isAvc = /\b(x264|avc|h\.?264|aac)\b/i.test(titleText);
+  let score = 0;
+  // Smooth HD playback sweet spot: 720p/1080p H.264 <= 3.5 GB
+  if (qualityLabel === '1080p') score += 320;
+  else if (qualityLabel === '720p') score += 310;
+  else if (qualityLabel === 'HD' || qualityLabel === 'WEB-DL') score += 260;
+  else if (qualityLabel === '4K' || qualityLabel === '1440p') score += 160;
+  else score += 180;
+
+  if (sizeGb <= 1.8) score += 220;
+  else if (sizeGb <= 3.6) score += 160;
+  else if (sizeGb <= 6.5) score += 40;
+  else score -= Math.min(240, Math.round((sizeGb - 6) * 20));
+
+  if (isAvc) score += 120;
+  if (isHevcOr10Bit) score -= 90;
+  score += Math.min(300, seeders * 6);
+  return score;
+}
+
+const dohResolver = new dns.Resolver();
+try {
+  dohResolver.setServers(['1.1.1.1', '1.0.0.1']);
+} catch {
+  // Ignore if unsupported
+}
+
+async function fetchTextWithTimeout(url: string, timeoutMs = 9000): Promise<string> {
+  if (!isSafeExternalHttpUrl(url)) {
+    throw new Error('Blocked unsafe upstream URL');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'manual',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': BROWSER_UA,
+        Accept: 'text/html,application/json,*/*',
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      await res.body?.cancel().catch(() => {});
+      if (loc) {
+        const nextUrl = new URL(loc, url).toString();
+        if (isSafeExternalHttpUrl(nextUrl)) {
+          const hopRes = await fetch(nextUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: {
+              'User-Agent': BROWSER_UA,
+              Accept: 'text/html,application/json,*/*',
+            },
+          });
+          if (!hopRes.ok) {
+            throw new Error(`HTTP ${hopRes.status}`);
+          }
+          return await hopRes.text();
+        }
+      }
+      throw new Error('Blocked unsafe redirect');
+    }
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    return await res.text();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 11_000): Promise<T> {
+  const text = await fetchTextWithTimeout(url, timeoutMs);
+  return JSON.parse(text) as T;
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/gi, '&')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractAudioLanguages(text: string): string[] {
+  const langs: Array<[RegExp, string]> = [
+    [/\b(tamil|tam)\b|தமிழ்/i, 'Tamil'],
+    [/\b(telugu|tel)\b/i, 'Telugu'],
+    [/\b(hindi|hin)\b/i, 'Hindi'],
+    [/\b(malayalam|mal)\b/i, 'Malayalam'],
+    [/\b(kannada|kan)\b/i, 'Kannada'],
+    [/\b(english|eng)\b/i, 'English'],
+    [/\b(korean|kor)\b/i, 'Korean'],
+    [/\b(japanese|jap)\b/i, 'Japanese'],
+    [/\b(chinese|chi)\b/i, 'Chinese'],
+    [/\b(spanish|spa)\b/i, 'Spanish'],
+  ];
+  const found: string[] = [];
+  for (const [rx, label] of langs) {
+    if (rx.test(text) && !found.includes(label)) {
+      found.push(label);
+    }
+  }
+  return found;
+}
+
+function extractQualityBadge(text: string): string | undefined {
+  const m = RESOLUTION_REGEX.exec(text)?.[1]?.toUpperCase();
+  if (!m) return undefined;
+  if (m === '2160P' || m === '4K') return '4K';
+  return m.replace('P', 'p');
+}
+
+interface RawStremioMeta {
+  id?: string;
+  imdb_id?: string;
+  name?: string;
+  poster?: string;
+  background?: string;
+  releaseInfo?: string;
+  year?: string | number;
+  description?: string;
+  imdbRating?: string | number;
+  runtime?: string;
+  genre?: string[];
+  genres?: string[];
+  language?: string;
+}
+
+// Lightweight in-memory cache for Cinemeta title lookups (for 1TamilMV poster/IMDb enrichment)
+const posterLookupCache = new Map<
+  string,
+  { posterUrl?: string; backgroundUrl?: string; imdbId?: string; imdbRating?: string; description?: string }
+>();
+
+async function lookupPosterMetaByTitle(
+  cleanTitle: string,
+  year?: string,
+  mediaType: 'movie' | 'series' = 'movie'
+): Promise<{
+  posterUrl?: string;
+  backgroundUrl?: string;
+  imdbId?: string;
+  imdbRating?: string;
+  description?: string;
+}> {
+  const key = `${mediaType}|${cleanTitle.toLowerCase()}|${year || ''}`;
+  const cached = posterLookupCache.get(key);
+  if (cached) return cached;
+
+  const tryCatalog = async (type: 'movie' | 'series') => {
+    const data = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(
+      `${CINEMETA_BASE}/catalog/${type}/top/search=${encodeURIComponent(cleanTitle)}.json`,
+      4500
+    );
+    const list = Array.isArray(data.metas) ? data.metas : [];
+    const normalizedTitle = cleanTitle.toLowerCase().replace(/[^a-z0-9]/g, '');
+    return (
+      list.find((m) => {
+        const mn = (m.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const yrOk = !year || String(m.releaseInfo || m.year || '').includes(year);
+        return (mn === normalizedTitle || mn.includes(normalizedTitle)) && yrOk;
+      }) ||
+      list.find((m) => (m.name || '').toLowerCase().includes(cleanTitle.toLowerCase())) ||
+      list[0]
+    );
+  };
+
+  try {
+    let best = await tryCatalog(mediaType).catch(() => undefined);
+    if (!best && mediaType === 'series') {
+      best = await tryCatalog('movie').catch(() => undefined);
+    }
+
+    const result = best
+      ? {
+          posterUrl: typeof best.poster === 'string' && best.poster.startsWith('http') ? best.poster : undefined,
+          backgroundUrl:
+            typeof best.background === 'string' && best.background.startsWith('http')
+              ? best.background
+              : undefined,
+          imdbId: (best.id || best.imdb_id || '').startsWith('tt') ? best.id || best.imdb_id : undefined,
+          imdbRating: best.imdbRating ? String(best.imdbRating) : undefined,
+          description: best.description?.trim() || undefined,
+        }
+      : {};
+    if (posterLookupCache.size > 1500) {
+      posterLookupCache.clear();
+    }
+    posterLookupCache.set(key, result);
+    return result;
+  } catch {
+    const empty = {};
+    posterLookupCache.set(key, empty);
+    return empty;
+  }
+}
+
+function cleanTamilMvTitle(rawHeading: string): {
+  title: string;
+  year?: string;
+  isSeries: boolean;
+} {
+  const decoded = decodeHtmlEntities(rawHeading);
+  const isSeries = SERIES_EPISODE_REGEX.test(decoded);
+  const yearMatch = /\((19\d{2}|20\d{2})\)/.exec(decoded);
+  const year = yearMatch?.[1];
+  let title = decoded;
+  if (yearMatch) {
+    title = decoded.slice(0, yearMatch.index).trim();
+  }
+  title = title
+    .replace(/\.-+\./g, ' ')
+    .replace(/(?<=\w)\.(?=\w)/g, ' ')
+    .replace(/\(\s*S\d+\s*\)/gi, '')
+    .replace(/\(\s*Season\s*\d+\s*\)/gi, '')
+    .replace(
+      /\b(Tamil|Telugu|Hindi|Malayalam|Kannada|English|Multi[\s._-]*Audio|TRUE|HQ|WEB-DL|HDRip|PreDVD|UHD|HD|ESub|HC-ESub|Complete\s*Season|Season\s*\d+|S\d+|EP.*)\b.*$/i,
+      ''
+    )
+    .replace(/[-–:\[\]\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!title) {
+    title = decoded.split(/\(\d{4}\)/)[0]?.trim() || decoded;
+  }
+  return { title, year, isSeries };
+}
+
+interface TamilMvParsedEntry {
+  topicId: string;
+  topicUrl: string;
+  rawTitle: string;
+  specText: string;
+  cleanName: string;
+  year?: string;
+  audioLanguages: string[];
+  qualityBadge?: string;
+}
+
+function parseTopicsFromHtml(
+  html: string,
+  options: { allowSeries?: boolean; requireTamil?: boolean } = {}
+): TamilMvParsedEntry[] {
+  const { allowSeries = false, requireTamil = true } = options;
+  const entries: TamilMvParsedEntry[] = [];
+  const seenTopicIds = new Set<string>();
+  const topicRegex =
+    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([a-z0-9-]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = topicRegex.exec(html)) !== null) {
+    const topicUrl = match[1].split('#')[0];
+    const topicId = match[2];
+    const slug = match[3];
+    if (topicId === '183' || seenTopicIds.has(topicId)) continue;
+
+    const innerText = decodeHtmlEntities(match[4].replace(/<[^>]+>/g, ' '));
+    if (innerText.length < 12 || /^(go to|page|last|view|reply|started by)/i.test(innerText)) {
+      continue;
+    }
+
+    const combinedText = `${innerText} ${slug.replace(/-/g, ' ')}`;
+    if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
+    if (requireTamil && !TAMIL_ONLY_REGEX.test(combinedText)) continue;
+
+    const { title: cleanName, year, isSeries } = cleanTamilMvTitle(innerText);
+    if (!allowSeries && isSeries) continue;
+    if (cleanName.length < 2) continue;
+
+    const audioLanguages = extractAudioLanguages(combinedText);
+    if (requireTamil && !audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
+
+    seenTopicIds.add(topicId);
+    entries.push({
+      topicId,
+      topicUrl,
+      rawTitle: innerText,
+      specText: innerText,
+      cleanName,
+      year,
+      audioLanguages: audioLanguages.length > 0 ? audioLanguages : ['Tamil'],
+      qualityBadge: extractQualityBadge(combinedText) || 'HD',
+    });
+  }
+  return entries;
+}
+
+async function fetchTamilMvForumEntries(
+  forumPath: string,
+  pages = 2,
+  allowSeries = false
+): Promise<{ entries: TamilMvParsedEntry[]; mirrorUsed: string | null }> {
+  const cleanBasePath = forumPath.endsWith('/') ? forumPath : `${forumPath}/`;
+  const pageUrls = Array.from({ length: Math.max(1, pages) }, (_, i) =>
+    i === 0 ? cleanBasePath : `${cleanBasePath}page/${i + 1}/`
+  );
+
+  for (const base of TAMILMV_MIRRORS) {
+    try {
+      const htmls = await Promise.all(
+        pageUrls.map((p) => fetchTextWithTimeout(`${base}${p}`, 8500).catch(() => ''))
+      );
+      const merged: TamilMvParsedEntry[] = [];
+      const seen = new Set<string>();
+      for (const html of htmls) {
+        if (!html || !html.includes('/forums/topic/')) continue;
+        for (const item of parseTopicsFromHtml(html, { allowSeries, requireTamil: true })) {
+          if (!seen.has(item.topicId)) {
+            seen.add(item.topicId);
+            merged.push(item);
+          }
+        }
+      }
+      if (merged.length > 0) {
+        return { entries: merged, mirrorUsed: base };
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+  return { entries: [], mirrorUsed: null };
+}
+
+async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEntry[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  for (const base of TAMILMV_MIRRORS) {
+    try {
+      const html = await fetchTextWithTimeout(
+        `${base}/index.php?/search/&q=${encodeURIComponent(q)}&type=forums_topic&sortby=newest`,
+        7500
+      );
+      if (!html.includes('/forums/topic/')) continue;
+      const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
+      if (entries.length > 0) return entries;
+    } catch {
+      // Try next mirror
+    }
+  }
+  return [];
+}
+
+async function fetchTamilMvHomeStructuredEntries(): Promise<{
+  entries: TamilMvParsedEntry[];
+  mirrorUsed: string | null;
+}> {
+  for (const base of TAMILMV_MIRRORS) {
+    try {
+      const html = await fetchTextWithTimeout(`${base}/`, 8500);
+      if (!html.includes('/forums/topic/')) continue;
+
+      const entries: TamilMvParsedEntry[] = [];
+      const seenTopicIds = new Set<string>();
+      const rowRegex =
+        /<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+      let match: RegExpExecArray | null;
+      while ((match = rowRegex.exec(html)) !== null) {
+        const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
+        const topicUrl = match[2].split('#')[0];
+        const topicId = match[3];
+        const slug = match[4];
+        const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
+
+        if (topicId === '183' || seenTopicIds.has(topicId)) continue;
+
+        const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
+        if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
+        // Strict Tamil Audio filter
+        if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
+
+        const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
+        if (isSeries || cleanName.length < 2) continue;
+
+        const audioLanguages = extractAudioLanguages(combinedText);
+        if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
+
+        seenTopicIds.add(topicId);
+        entries.push({
+          topicId,
+          topicUrl,
+          rawTitle: headingText,
+          specText,
+          cleanName,
+          year,
+          audioLanguages,
+          qualityBadge: extractQualityBadge(combinedText) || 'HD',
+        });
+      }
+
+      if (entries.length > 0) {
+        return { entries, mirrorUsed: base };
+      }
+    } catch {
+      // Try next mirror
+    }
+  }
+  return { entries: [], mirrorUsed: null };
+}
+
+async function enrichTamilMvEntriesToMovies(
+  entries: TamilMvParsedEntry[],
+  catalogSource: string,
+  limit = 50,
+  maxPosterLookups = 32,
+  mediaType: 'movie' | 'series' = 'movie'
+): Promise<MovieCatalogItem[]> {
+  const slice = entries.slice(0, limit);
+  const out: MovieCatalogItem[] = new Array(slice.length);
+  const BATCH_SIZE = 10;
+
+  for (let start = 0; start < slice.length; start += BATCH_SIZE) {
+    const batch = slice.slice(start, start + BATCH_SIZE);
+    const resolved = await Promise.all(
+      batch.map(async (entry, offset): Promise<MovieCatalogItem> => {
+        const idx = start + offset;
+        const key = `${mediaType}|${entry.cleanName.toLowerCase()}|${entry.year || ''}`;
+        const meta =
+          posterLookupCache.get(key) ??
+          (idx < maxPosterLookups
+            ? await lookupPosterMetaByTitle(entry.cleanName, entry.year, mediaType)
+            : {});
+
+        const isMulti = entry.audioLanguages.length > 1;
+        const audioBadge = isMulti ? `TAM+${entry.audioLanguages.length - 1}` : 'TAMIL';
+        return {
+          id: `tmv:${entry.topicId}`,
+          imdbId: meta.imdbId,
+          topicUrl: entry.topicUrl,
+          name: entry.cleanName,
+          posterUrl: meta.posterUrl,
+          backgroundUrl: meta.backgroundUrl || meta.posterUrl,
+          releaseYear: entry.year,
+          description:
+            meta.description ||
+            `${entry.rawTitle} · Audio: ${entry.audioLanguages.join(' + ')}`,
+          imdbRating: meta.imdbRating,
+          catalogSource,
+          qualityBadge: entry.qualityBadge,
+          audioBadge,
+          isMultiAudio: isMulti,
+          hasTamilAudio: entry.audioLanguages.includes('Tamil') || TAMIL_ONLY_REGEX.test(entry.rawTitle),
+          isSeries: mediaType === 'series' || SERIES_EPISODE_REGEX.test(entry.rawTitle),
+        };
+      })
+    );
+    for (let j = 0; j < resolved.length; j++) {
+      out[start + j] = resolved[j];
+    }
+  }
+  return out;
+}
+
+// Topic cache for fast stream scraping on click
+const topicHtmlCache = new Map<string, { html: string; fetchedAt: number }>();
+
+async function fetchTamilMvTopicStreamsAndPoster(
+  topicId: string,
+  preferredTopicUrl?: string
+): Promise<{
+  streams: MovieStreamOption[];
+  posterUrl?: string;
+  imdbId?: string;
+}> {
+  if (!/^\d{1,12}$/.test(topicId)) {
+    return { streams: [] };
+  }
+  const safePreferredUrl = sanitizeTrustedTamilMvUrl(preferredTopicUrl);
+
+  let html: string | null = null;
+  const cached = topicHtmlCache.get(topicId);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+    html = cached.html;
+  }
+
+  if (!html) {
+    const candidateUrls = [
+      ...(safePreferredUrl ? [safePreferredUrl] : []),
+      ...TAMILMV_MIRRORS.map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
+    ];
+    for (const u of candidateUrls) {
+      try {
+        const resHtml = await fetchTextWithTimeout(u, 9000);
+        if (resHtml.includes('magnet:?xt=')) {
+          html = resHtml;
+          if (topicHtmlCache.size > 120) topicHtmlCache.clear();
+          topicHtmlCache.set(topicId, { html: resHtml, fetchedAt: Date.now() });
+          break;
+        }
+      } catch {
+        // Try next mirror
+      }
+    }
+  }
+
+  if (!html) return { streams: [] };
+
+  const imdbId = /imdb\.com\/title\/(tt\d+)/i.exec(html)?.[1];
+  const imgMatches = Array.from(
+    html.matchAll(/<img[^>]+src=["'](https?:\/\/[^"']+)["']/gi)
+  )
+    .map((m) => m[1])
+    .filter((u) => !/1tamilmv|emoji|reaction|gravatar|smilies|\.svg$/i.test(u));
+  const posterUrl = imgMatches[0];
+
+  const streams: MovieStreamOption[] = [];
+  const seenHashes = new Set<string>();
+  const magnetRegex =
+    /href=["'](magnet:\?xt=urn:btih:([a-fA-F0-9]{32,40})[^"']*)["']/gi;
+
+  let m: RegExpExecArray | null;
+  let idx = 0;
+  while ((m = magnetRegex.exec(html)) !== null) {
+    const rawMagnet = decodeHtmlEntities(m[1]);
+    const infoHash = m[2].toLowerCase();
+    if (seenHashes.has(infoHash)) continue;
+    seenHashes.add(infoHash);
+
+    // Cache matching .torrent attachment URL so torrent-prepare skips slow DHT metadata wait!
+    const beforeSlice = html.slice(Math.max(0, m.index - 700), m.index);
+    const attMatches = Array.from(
+      beforeSlice.matchAll(/href=["'](https?:\/\/[^"']*attachment\.php[^"']*)["']/gi)
+    );
+    if (attMatches.length > 0) {
+      const attachmentUrl = sanitizeTrustedTamilMvUrl(
+        decodeHtmlEntities(attMatches[attMatches.length - 1][1])
+      );
+      if (attachmentUrl) {
+        if (torrentAttachmentUrlMap.size > 400) torrentAttachmentUrlMap.clear();
+        torrentAttachmentUrlMap.set(infoHash, {
+          attachmentUrl,
+          referer: safePreferredUrl || TAMILMV_MIRRORS[0],
+        });
+      }
+    }
+
+    const dnMatch = /[?&]dn=([^&]+)/i.exec(rawMagnet);
+    let displayTitle = dnMatch ? decodeURIComponent(dnMatch[1].replace(/\+/g, ' ')) : '';
+    displayTitle = displayTitle.replace(/^www\.1TamilMV\.[a-z]+\s*-\s*/i, '').trim();
+    if (!displayTitle) displayTitle = `1TamilMV Stream #${idx + 1}`;
+
+    const trackers = Array.from(
+      rawMagnet.matchAll(/[?&]tr=([^&]+)/gi),
+      (tr) => decodeURIComponent(tr[1])
+    );
+
+    const audioLanguages = extractAudioLanguages(displayTitle);
+    const hasTamil = audioLanguages.includes('Tamil') || TAMIL_ONLY_REGEX.test(displayTitle);
+    if (!hasTamil) audioLanguages.unshift('Tamil');
+
+    const resMatch = RESOLUTION_REGEX.exec(displayTitle)?.[1]?.toUpperCase();
+    const qualityLabel =
+      resMatch === '4K' || resMatch === '2160P'
+        ? '4K'
+        : resMatch === '1440P'
+        ? '1440p'
+        : resMatch === '1080P'
+        ? '1080p'
+        : resMatch === '720P'
+        ? '720p'
+        : resMatch === '480P'
+        ? '480p'
+        : 'HD';
+
+    const qualityRank =
+      qualityLabel === '4K'
+        ? 500
+        : qualityLabel === '1080p'
+        ? 400
+        : qualityLabel === '720p'
+        ? 300
+        : 200;
+
+    const sizeMatch = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i.exec(displayTitle);
+    const sizeLabel = sizeMatch?.[1]?.toUpperCase();
+    const isMulti = audioLanguages.length > 1;
+    const isPureTamil = audioLanguages.length === 1 && audioLanguages[0] === 'Tamil';
+    const fastPlayScore = computeFastPlayScore(qualityLabel, sizeLabel, 25, false, displayTitle);
+
+    streams.push({
+      id: `tmv_${topicId}_${infoHash}_${idx++}`,
+      title: displayTitle,
+      displayTitle,
+      sourceAddon: '1TamilMV Direct',
+      providerName: '1TamilMV',
+      qualityLabel,
+      qualityRank,
+      audioLabel: isMulti ? audioLanguages.join(' + ') : 'Tamil',
+      audioLanguages,
+      isTamilOrDual: true,
+      isPureTamil,
+      isMultiAudio: isMulti,
+      sizeLabel,
+      seeders: 25,
+      infoHash,
+      filename: displayTitle,
+      sourcesTrackers: trackers,
+      fastPlayScore,
+    });
+  }
+
+  streams.sort((a, b) => (b.fastPlayScore ?? 0) - (a.fastPlayScore ?? 0));
+  return { streams, posterUrl, imdbId };
+}
+
+function parseMetasStrictTamil(
+  metas: RawStremioMeta[] | undefined,
+  catalogSource: string,
+  requireTamilStrict: boolean,
+  isSeriesCatalog = false
+): MovieCatalogItem[] {
+  if (!Array.isArray(metas)) return [];
+  const out: MovieCatalogItem[] = [];
+  for (const m of metas) {
+    const id = (m.id || m.imdb_id || '').trim();
+    const name = (m.name || '').trim();
+    if (!id || !name) continue;
+    const desc = typeof m.description === 'string' && m.description.trim() ? m.description.trim() : undefined;
+    const combinedText = `${name} ${desc || ''} ${m.language || ''}`;
+
+    if (requireTamilStrict && !isSeriesCatalog) {
+      const mentionsOtherRegionalWithoutTamil =
+        NON_TAMIL_ONLY_TITLE_REGEX.test(combinedText) && !TAMIL_ONLY_REGEX.test(combinedText);
+      if (mentionsOtherRegionalWithoutTamil) continue;
+    }
+
+    const posterUrl = typeof m.poster === 'string' && m.poster.startsWith('http') ? m.poster : undefined;
+    const backgroundUrl =
+      typeof m.background === 'string' && m.background.startsWith('http') ? m.background : undefined;
+    const rawYear = m.releaseInfo || (m.year !== undefined ? String(m.year) : '');
+    const releaseYear = rawYear ? String(rawYear).trim() : undefined;
+    const imdbRating =
+      m.imdbRating !== undefined && String(m.imdbRating).trim() !== ''
+        ? String(m.imdbRating).trim()
+        : undefined;
+
+    out.push({
+      id,
+      imdbId: id.startsWith('tt') ? id : undefined,
+      name,
+      posterUrl,
+      backgroundUrl,
+      releaseYear,
+      description: desc,
+      imdbRating,
+      catalogSource,
+      audioBadge: catalogSource.toLowerCase().includes('dubbed')
+        ? 'TAM DUB'
+        : isSeriesCatalog
+        ? 'TAM SERIES'
+        : 'TAMIL',
+      hasTamilAudio: true,
+      isSeries: isSeriesCatalog || undefined,
+    });
+  }
+  return out;
+}
+
+interface RawStremioStream {
+  name?: string;
+  title?: string;
+  description?: string;
+  url?: string;
+  infoHash?: string;
+  fileIdx?: number;
+  sources?: string[];
+  behaviorHints?: {
+    filename?: string;
+    proxyHeaders?: {
+      request?: Record<string, string>;
+    };
+  };
+}
+
+function parseStreams(streams: RawStremioStream[] | undefined, addonName: string): MovieStreamOption[] {
+  if (!Array.isArray(streams)) return [];
+  const out: MovieStreamOption[] = [];
+
+  for (let i = 0; i < streams.length; i++) {
+    const s = streams[i];
+    const directUrl =
+      typeof s.url === 'string' && /^https?:\/\//i.test(s.url.trim()) ? s.url.trim() : undefined;
+    const infoHash =
+      typeof s.infoHash === 'string' && s.infoHash.trim() ? s.infoHash.trim() : undefined;
+    if (!directUrl && !infoHash) continue;
+
+    const rawName = (s.name || addonName).trim();
+    const rawTitle = (s.title || s.description || '').trim();
+    const combined = `${rawName} ${rawTitle}`;
+
+    const filename =
+      typeof s.behaviorHints?.filename === 'string' && s.behaviorHints.filename.trim()
+        ? s.behaviorHints.filename.trim()
+        : undefined;
+    const reqHeaders = s.behaviorHints?.proxyHeaders?.request;
+    const userAgent = reqHeaders?.['User-Agent'] || reqHeaders?.['user-agent'];
+    const referer = reqHeaders?.Referer || reqHeaders?.referer;
+
+    const resMatch = RESOLUTION_REGEX.exec(combined)?.[1]?.toUpperCase();
+    const qualityLabel =
+      resMatch === '4K' || resMatch === '2160P'
+        ? '4K'
+        : resMatch === '1440P'
+        ? '1440p'
+        : resMatch === '1080P'
+        ? '1080p'
+        : resMatch === '720P'
+        ? '720p'
+        : resMatch === '576P'
+        ? '576p'
+        : resMatch === '480P'
+        ? '480p'
+        : resMatch === '360P'
+        ? '360p'
+        : directUrl
+        ? 'HD'
+        : 'WEB-DL';
+
+    const qualityRank =
+      qualityLabel === '4K'
+        ? 500
+        : qualityLabel === '1440p'
+        ? 450
+        : qualityLabel === '1080p'
+        ? 400
+        : qualityLabel === '720p'
+        ? 300
+        : qualityLabel === 'HD'
+        ? 280
+        : qualityLabel === '576p'
+        ? 200
+        : qualityLabel === '480p'
+        ? 150
+        : 100;
+
+    const seeders = Number(SEEDERS_REGEX.exec(rawTitle)?.[1] || 0) || 0;
+    const sizeLabel = SIZE_REGEX.exec(rawTitle)?.[1]?.trim();
+    const providerName =
+      ENGINE_REGEX.exec(rawTitle)?.[1]?.trim() || (directUrl ? 'Direct Stream' : addonName);
+
+    const audioLanguages = extractAudioLanguages(combined);
+    const hasTamil = TAMIL_ONLY_REGEX.test(combined) || audioLanguages.includes('Tamil');
+    const isMultiAudio =
+      audioLanguages.length > 1 || MULTI_AUDIO_REGEX.test(combined);
+    const isPureTamil = hasTamil && !isMultiAudio && audioLanguages.length <= 1;
+
+    const audioLabel =
+      audioLanguages.length > 0
+        ? audioLanguages.join(' + ')
+        : isMultiAudio
+        ? 'Multi Audio'
+        : directUrl
+        ? 'Direct'
+        : 'Original';
+
+    const firstLine =
+      rawTitle.split(/\r?\n/)[0]?.trim() || filename || `${qualityLabel} Stream`;
+    const fastPlayScore = computeFastPlayScore(
+      qualityLabel,
+      sizeLabel,
+      seeders,
+      Boolean(directUrl),
+      `${firstLine} ${filename || ''}`
+    );
+
+    out.push({
+      id: `${addonName}_${infoHash || i}_${i}`,
+      title: rawTitle,
+      displayTitle: firstLine,
+      sourceAddon: addonName,
+      providerName,
+      qualityLabel,
+      qualityRank,
+      audioLabel,
+      audioLanguages,
+      isTamilOrDual: hasTamil,
+      isPureTamil,
+      isMultiAudio,
+      sizeLabel,
+      seeders,
+      directUrl,
+      infoHash,
+      fileIdx: typeof s.fileIdx === 'number' ? s.fileIdx : undefined,
+      filename,
+      userAgent,
+      referer,
+      sourcesTrackers: Array.isArray(s.sources) ? s.sources : [],
+      fastPlayScore,
+    });
+  }
+
+  return out;
+}
+
+// Cached .torrent buffers downloaded from 1TamilMV attachments for instant zero-DHT playback & episode listing
+const cachedTorrentFileBuffers = new Map<string, Buffer>();
+
+function decodeBencode(buf: Buffer): unknown {
+  let pos = 0;
+  const decode = (): unknown => {
+    if (pos >= buf.length) return null;
+    const c = buf[pos];
+    if (c === 0x69) {
+      // integer: i<num>e
+      const e = buf.indexOf(0x65, pos + 1);
+      if (e < 0) throw new Error('Invalid bencode int');
+      const n = Number(buf.subarray(pos + 1, e).toString('ascii'));
+      pos = e + 1;
+      return n;
+    }
+    if (c === 0x6c) {
+      // list: l...e
+      pos++;
+      const arr: unknown[] = [];
+      while (pos < buf.length && buf[pos] !== 0x65) {
+        arr.push(decode());
+      }
+      pos++;
+      return arr;
+    }
+    if (c === 0x64) {
+      // dict: d...e
+      pos++;
+      const obj: Record<string, unknown> = {};
+      while (pos < buf.length && buf[pos] !== 0x65) {
+        const keyRaw = decode();
+        const key = Buffer.isBuffer(keyRaw) ? keyRaw.toString('utf8') : String(keyRaw ?? '');
+        obj[key] = decode();
+      }
+      pos++;
+      return obj;
+    }
+    // byte string: <len>:<bytes>
+    const colon = buf.indexOf(0x3a, pos);
+    if (colon < 0) throw new Error('Invalid bencode string');
+    const len = Number(buf.subarray(pos, colon).toString('ascii'));
+    if (!Number.isFinite(len) || len < 0) throw new Error('Invalid bencode len');
+    const start = colon + 1;
+    const slice = buf.subarray(start, start + len);
+    pos = start + len;
+    return slice;
+  };
+  return decode();
+}
+
+interface ParsedTorrentVideoFile {
+  fileIdx: number;
+  name: string;
+  length: number;
+}
+
+function extractVideoFilesFromTorrentBuffer(buf: Buffer): ParsedTorrentVideoFile[] {
+  try {
+    const parsed = decodeBencode(buf) as Record<string, unknown> | null;
+    const info = parsed?.info as Record<string, unknown> | undefined;
+    if (!info) return [];
+
+    const videoExtRegex = /\.(mkv|mp4|m4v|avi|mov|webm|ts)$/i;
+    const out: ParsedTorrentVideoFile[] = [];
+
+    if (Array.isArray(info.files)) {
+      for (let i = 0; i < info.files.length; i++) {
+        const f = info.files[i] as Record<string, unknown> | undefined;
+        if (!f) continue;
+        const length = typeof f.length === 'number' ? f.length : 0;
+        const pathParts = Array.isArray(f.path)
+          ? f.path.map((p) => (Buffer.isBuffer(p) ? p.toString('utf8') : String(p)))
+          : [];
+        const fullPath = pathParts.join('/');
+        if (!fullPath || fullPath.includes('.pad/') || fullPath.startsWith('.pad')) continue;
+        const baseName = pathParts[pathParts.length - 1] || fullPath;
+        if (!videoExtRegex.test(baseName) || length < 5 * 1024 * 1024) continue;
+        out.push({ fileIdx: i, name: baseName, length });
+      }
+    } else if (typeof info.length === 'number') {
+      const name = Buffer.isBuffer(info.name) ? info.name.toString('utf8') : 'Episode 1.mkv';
+      if (videoExtRegex.test(name)) {
+        out.push({ fileIdx: 0, name, length: info.length });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function formatBytesToSizeLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(2)} GB`;
+  const mb = Math.round(bytes / (1024 * 1024));
+  return `${mb} MB`;
+}
+
+function parseEpisodeMetaFromFilename(
+  filename: string,
+  fallbackIndex: number
+): { season: number; episode: number; episodeTitle?: string } {
+  const cleanFile = filename
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/^www\.1TamilMV\.[a-z]+\s*[-–]\s*/i, '')
+    .trim();
+
+  let season = 1;
+  let episode = fallbackIndex + 1;
+
+  const sXeY = /\bS(\d{1,2})\s*[-._ ]?\s*(?:E|EP)\s*(\d{1,3})\b/i.exec(cleanFile);
+  if (sXeY) {
+    season = Number(sXeY[1]) || 1;
+    episode = Number(sXeY[2]) || episode;
+  } else {
+    const sOnly = /\b(?:S|Season\s*)(\d{1,2})\b/i.exec(cleanFile);
+    if (sOnly) season = Number(sOnly[1]) || 1;
+    const epOnly = /\b(?:EP|Episode|E)\s*[-._ ]?(\d{1,3})\b/i.exec(cleanFile);
+    if (epOnly) episode = Number(epOnly[1]) || episode;
+  }
+
+  let epTitle: string | undefined;
+  if (sXeY) {
+    const after = cleanFile.slice(sXeY.index + sXeY[0].length);
+    const cleaned = after
+      .replace(/^[\s._\-–:]+/, '')
+      .replace(
+        /\b(1080p|720p|480p|2160p|4K|TRUE|WEB-DL|WEBRip|HDRip|AVC|HEVC|x264|x265|H\.?264|H\.?265|DDP?\s*5\.1|AAC|ESub|Multi|Tamil|Telugu|Hindi|Malayalam|Kannada|English|Tam|Tel|Hin|Mal|Kan|Eng|Kor|MSD4K)\b.*$/i,
+        ''
+      )
+      .replace(/[.\-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length >= 2 && cleaned.length <= 64) {
+      epTitle = cleaned;
+    }
+  }
+
+  return { season, episode, episodeTitle: epTitle };
+}
+
+async function fetchTorrentAttachmentBuffer(
+  infoHash: string,
+  attachmentUrl?: string,
+  referer?: string
+): Promise<Buffer | null> {
+  const key = infoHash.toLowerCase();
+  const cached = cachedTorrentFileBuffers.get(key);
+  if (cached) return cached;
+
+  const safeAttachmentUrl = sanitizeTrustedTamilMvUrl(attachmentUrl);
+  const safeReferer = sanitizeTrustedTamilMvUrl(referer) || 'https://www.1tamilmv.de/';
+  if (safeAttachmentUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6500);
+    try {
+      const res = await fetch(safeAttachmentUrl, {
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BROWSER_UA,
+          Referer: safeReferer,
+        },
+      });
+      if (res.ok) {
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (buf.length > 100 && buf.length <= 8 * 1024 * 1024 && buf[0] === 0x64) {
+          if (cachedTorrentFileBuffers.size > 60) cachedTorrentFileBuffers.clear();
+          cachedTorrentFileBuffers.set(key, buf);
+          return buf;
+        }
+      }
+    } catch {
+      // Fallback to public torrent cache mirrors below
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const fromPublic = await tryFetchCachedTorrentBuffer(key);
+  if (fromPublic) {
+    cachedTorrentFileBuffers.set(key, fromPublic);
+  }
+  return fromPublic;
+}
+
+interface ActiveTorrentEntry {
+  infoHash: string;
+  engine: TorrentStreamEngine;
+  selectedFile: TorrentStreamFile | null;
+  ready: boolean;
+  lastTouchedAt: number;
+  initPromise: Promise<TorrentStreamFile>;
+  tracksCache?: MovieAudioTrackInfo[];
+  videoProbeCache?: { canCopyVideo: boolean; codec?: string };
+  fileProbeMap: Map<
+    number,
+    { tracks?: MovieAudioTrackInfo[]; videoProbe?: { canCopyVideo: boolean; codec?: string } }
+  >;
+}
+
+const activeTorrents = new Map<string, ActiveTorrentEntry>();
+const TORRENT_TMP_ROOT = path.join(os.tmpdir(), 'mx_movies_torrents');
+
+function selectBestVideoFile(
+  files: TorrentStreamFile[],
+  requestedFileIdx?: number
+): TorrentStreamFile | null {
+  if (!files || files.length === 0) return null;
+  if (
+    typeof requestedFileIdx === 'number' &&
+    requestedFileIdx >= 0 &&
+    requestedFileIdx < files.length
+  ) {
+    return files[requestedFileIdx];
+  }
+  const videoRegex = /\.(mkv|mp4|m4v|avi|mov|webm|ts)$/i;
+  const videoFiles = files.filter((f) => videoRegex.test(f.name) && !f.name.includes('.pad'));
+  const pool = videoFiles.length > 0 ? videoFiles : files;
+  return pool.reduce((best, cur) => (cur.length > best.length ? cur : best), pool[0]);
+}
+
+function resolveTorrentFileForEntry(
+  entry: ActiveTorrentEntry,
+  requestedFileIdx?: number
+): TorrentStreamFile | null {
+  const files = entry.engine.files || [];
+  if (
+    typeof requestedFileIdx === 'number' &&
+    requestedFileIdx >= 0 &&
+    requestedFileIdx < files.length
+  ) {
+    return files[requestedFileIdx];
+  }
+  return entry.selectedFile || selectBestVideoFile(files);
+}
+
+async function tryFetchCachedTorrentBuffer(infoHash: string): Promise<Buffer | null> {
+  const lower = infoHash.toLowerCase();
+  const localCached = cachedTorrentFileBuffers.get(lower);
+  if (localCached) return localCached;
+
+  // Prefer direct 1TamilMV .torrent attachment when known (instant metadata without DHT!)
+  const attInfo = torrentAttachmentUrlMap.get(lower);
+  if (attInfo) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3200);
+      try {
+        const res = await fetch(attInfo.attachmentUrl, {
+          signal: controller.signal,
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Referer: attInfo.referer,
+          },
+        });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 100 && buf[0] === 0x64) {
+            cachedTorrentFileBuffers.set(lower, buf);
+            return buf;
+          }
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Fall through to public torrent caches
+    }
+  }
+
+  const upper = infoHash.toUpperCase();
+  const candidates = [
+    `https://itorrents.org/torrent/${upper}.torrent`,
+    `https://torrage.info/torrent.php?h=${upper}`,
+    `https://btcache.me/torrent/${upper}`,
+  ];
+  try {
+    const buf = await Promise.any(
+      candidates.map(async (url) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2200);
+        try {
+          const res = await fetch(url, {
+            signal: controller.signal,
+            headers: { 'User-Agent': BROWSER_UA },
+          });
+          if (!res.ok) throw new Error('miss');
+          const b = Buffer.from(await res.arrayBuffer());
+          if (b.length > 100 && b[0] === 0x64) {
+            return b;
+          }
+          throw new Error('invalid');
+        } finally {
+          clearTimeout(timer);
+        }
+      })
+    );
+    if (buf) cachedTorrentFileBuffers.set(lower, buf);
+    return buf;
+  } catch {
+    return null;
+  }
+}
+
+function prewarmTorrentHead(file: TorrentStreamFile): void {
+  try {
+    if (file.length <= 0) return;
+    // Warm first 3 MB for instant sequential playback start
+    const headEnd = Math.min(file.length - 1, 3 * 1024 * 1024);
+    if (headEnd > 0) {
+      const warmHead = file.createReadStream({ start: 0, end: headEnd });
+      warmHead.on('data', () => {});
+      warmHead.on('error', () => {});
+    }
+    // Also warm last 512 KB so MP4 moov atoms & MKV Cues seek tables resolve immediately
+    if (file.length > 4 * 1024 * 1024) {
+      const tailStart = Math.max(0, file.length - 512 * 1024);
+      const warmTail = file.createReadStream({ start: tailStart, end: file.length - 1 });
+      warmTail.on('data', () => {});
+      warmTail.on('error', () => {});
+    }
+  } catch {
+    // Best effort P2P warm-up
+  }
+}
+
+async function getOrStartTorrent(
+  rawInfoHash: string,
+  opts: { fileIdx?: number; dn?: string; trackers?: string[] }
+): Promise<ActiveTorrentEntry> {
+  const infoHash = rawInfoHash.trim().toLowerCase();
+  const existing = activeTorrents.get(infoHash);
+  if (existing) {
+    existing.lastTouchedAt = Date.now();
+    if (existing.ready && typeof opts.fileIdx === 'number') {
+      const target = resolveTorrentFileForEntry(existing, opts.fileIdx);
+      if (target && target !== existing.selectedFile) {
+        try {
+          existing.selectedFile?.deselect?.();
+        } catch {
+          // Ignore
+        }
+        target.select();
+        prewarmTorrentHead(target);
+        existing.selectedFile = target;
+      }
+    }
+    return existing;
+  }
+
+  // Bound concurrent active torrent engines to prevent memory/socket exhaustion
+  const MAX_ACTIVE_TORRENTS = 6;
+  if (activeTorrents.size >= MAX_ACTIVE_TORRENTS) {
+    let oldestKey: string | null = null;
+    let oldestTs = Infinity;
+    for (const [k, v] of activeTorrents.entries()) {
+      if (v.lastTouchedAt < oldestTs) {
+        oldestTs = v.lastTouchedAt;
+        oldestKey = k;
+      }
+    }
+    if (oldestKey) {
+      const stale = activeTorrents.get(oldestKey);
+      activeTorrents.delete(oldestKey);
+      try {
+        stale?.engine.destroy();
+      } catch {
+        // Ignore cleanup
+      }
+    }
+  }
+
+  fs.mkdirSync(TORRENT_TMP_ROOT, { recursive: true });
+  const trackers = Array.from(
+    new Set([
+      ...sanitizeTrackersList(opts.trackers || []),
+      ...DEFAULT_PUBLIC_TRACKERS,
+    ])
+  );
+
+  const cachedBuf = await tryFetchCachedTorrentBuffer(infoHash);
+  const dn = encodeURIComponent(opts.dn || infoHash);
+  const trackerParams = trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
+  const magnet = `magnet:?xt=urn:btih:${infoHash}&dn=${dn}${trackerParams}`;
+
+  const engine = torrentStream(cachedBuf || magnet, {
+    tmp: TORRENT_TMP_ROOT,
+    name: 'mx-movies',
+    connections: 200,
+    uploads: 2,
+    dht: true,
+    tracker: true,
+    verify: false,
+    trackers,
+  });
+
+  const entry: ActiveTorrentEntry = {
+    infoHash,
+    engine,
+    selectedFile: null,
+    ready: false,
+    lastTouchedAt: Date.now(),
+    fileProbeMap: new Map(),
+    initPromise: new Promise<TorrentStreamFile>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        if (!entry.ready) {
+          reject(new Error('Timed out waiting for torrent metadata/peers'));
+        }
+      }, 18_000);
+
+      engine.on('ready', () => {
+        clearTimeout(timeout);
+        const chosen = selectBestVideoFile(engine.files, opts.fileIdx);
+        if (!chosen) {
+          reject(new Error('No video files found inside torrent'));
+          return;
+        }
+        chosen.select();
+        prewarmTorrentHead(chosen);
+        entry.selectedFile = chosen;
+        entry.ready = true;
+        resolve(chosen);
+      });
+    }),
+  };
+
+  activeTorrents.set(infoHash, entry);
+  return entry;
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const [hash, entry] of activeTorrents.entries()) {
+    if (now - entry.lastTouchedAt > 10 * 60 * 1000) {
+      activeTorrents.delete(hash);
+      try {
+        entry.engine.destroy();
+      } catch {
+        // Ignore cleanup
+      }
+    }
+  }
+}, 120_000).unref();
+
+function detectVideoMime(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.mp4') || lower.endsWith('.m4v')) return 'video/mp4';
+  if (lower.endsWith('.webm')) return 'video/webm';
+  if (lower.endsWith('.avi')) return 'video/x-msvideo';
+  if (lower.endsWith('.ts')) return 'video/mp2t';
+  return 'video/x-matroska';
+}
+
+function friendlyAudioLangName(rawLang?: string, rawTitle?: string): string {
+  const code = (rawLang || '').trim().toLowerCase();
+  const title = (rawTitle || '').trim();
+  const map: Record<string, string> = {
+    ta: 'Tamil',
+    tam: 'Tamil',
+    te: 'Telugu',
+    tel: 'Telugu',
+    hi: 'Hindi',
+    hin: 'Hindi',
+    ml: 'Malayalam',
+    mal: 'Malayalam',
+    kn: 'Kannada',
+    kan: 'Kannada',
+    en: 'English',
+    eng: 'English',
+    ko: 'Korean',
+    kor: 'Korean',
+    ja: 'Japanese',
+    jpn: 'Japanese',
+  };
+  if (map[code]) return map[code];
+  if (title) {
+    const inferred = extractAudioLanguages(title)[0];
+    if (inferred) return inferred;
+    return title;
+  }
+  return code ? code.toUpperCase() : 'Track';
+}
+
+function inferCanCopyVideoFromName(fileName: string): boolean {
+  return !/\b(x265|hevc|h\.?265|10[\s-]?bit|av1|vp9|mpeg4|xvid|divx)\b/i.test(fileName);
+}
+
+async function probeTorrentMediaInfo(
+  localStreamUrl: string,
+  fileName: string
+): Promise<{
+  audioTracks: MovieAudioTrackInfo[];
+  videoProbe: { canCopyVideo: boolean; codec?: string };
+}> {
+  const ffprobeBin = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : 'ffprobe';
+  try {
+    const { stdout } = await execFileAsync(
+      ffprobeBin,
+      [
+        '-v',
+        'error',
+        '-probesize',
+        '1200000',
+        '-analyzeduration',
+        '1200000',
+        '-show_entries',
+        'stream=index,codec_type,codec_name,pix_fmt,channels:stream_tags=language,title',
+        '-of',
+        'json',
+        localStreamUrl,
+      ],
+      { timeout: 4200, maxBuffer: 1024 * 1024 }
+    );
+    const parsed = JSON.parse(stdout) as {
+      streams?: Array<{
+        index?: number;
+        codec_type?: string;
+        codec_name?: string;
+        pix_fmt?: string;
+        channels?: number;
+        tags?: { language?: string; title?: string };
+      }>;
+    };
+    const streams = parsed.streams || [];
+    const v = streams.find((s) => s.codec_type === 'video');
+    const canCopyVideo = v
+      ? v.codec_name === 'h264' &&
+        (!v.pix_fmt || v.pix_fmt === 'yuv420p' || v.pix_fmt === 'yuvj420p')
+      : inferCanCopyVideoFromName(fileName);
+
+    const audioStreams = streams.filter((s) => s.codec_type === 'audio');
+    const audioTracks = audioStreams.map((s, order) => {
+      const lang = friendlyAudioLangName(s.tags?.language, s.tags?.title);
+      const codec = (s.codec_name || 'AAC').toUpperCase();
+      const ch = s.channels === 6 ? '5.1' : s.channels === 8 ? '7.1' : `${s.channels || 2}ch`;
+      const extraTitle =
+        s.tags?.title && !s.tags.title.toLowerCase().includes(lang.toLowerCase())
+          ? ` · ${s.tags.title}`
+          : '';
+      return {
+        streamIndex: s.index ?? order,
+        audioOrder: order,
+        language: lang,
+        label: `${lang}${extraTitle} (${codec} ${ch})`,
+        codec,
+        channels: s.channels || 2,
+      };
+    });
+    return { audioTracks, videoProbe: { canCopyVideo, codec: v?.codec_name } };
+  } catch {
+    return {
+      audioTracks: [],
+      videoProbe: { canCopyVideo: inferCanCopyVideoFromName(fileName) },
+    };
+  }
+}
+
+// Live 1TamilMV cache (90 seconds TTL) for instant navigation + fast auto-update when 1TamilMV posts new movies
+let cachedTamilMvHome: {
+  expiresAt: number;
+  syncedAt: number;
+  signature: string;
+  tamil: MovieCatalogItem[];
+  hollywood: MovieCatalogItem[];
+  dubbed: MovieCatalogItem[];
+  sections: MovieCategorySection[];
+  mirrorUsed: string | null;
+} | null = null;
+
+const DUBBED_ORIGIN_REGEX =
+  /\b(hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|spanish|japanese|dubbed|original\s*audios|multi[\s._-]*audios?)\b/i;
+
+function dedupeEntries(lists: TamilMvParsedEntry[][]): TamilMvParsedEntry[] {
+  const seen = new Set<string>();
+  const out: TamilMvParsedEntry[] = [];
+  for (const list of lists) {
+    for (const item of list) {
+      if (!seen.has(item.topicId)) {
+        seen.add(item.topicId);
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
+async function fetchLiveTamilMvBundle(forceRefresh = false) {
+  if (!forceRefresh && cachedTamilMvHome && cachedTamilMvHome.expiresAt > Date.now()) {
+    return cachedTamilMvHome;
+  }
+
+  const [
+    homeRes,
+    webHdRes,
+    hollywoodRes,
+    hdRipsRes,
+    preDvdRes,
+    hdtvRes,
+    dvd9Res,
+    seriesRes,
+    engSeriesRes,
+    hinSeriesRes,
+    telSeriesRes,
+    malSeriesRes,
+  ] = await Promise.all([
+    fetchTamilMvHomeStructuredEntries(),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/', 4),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/', 4),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/', 4),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/10-predvd-dvdscr-cam-tc/', 3),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/', 2),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/13-dvd9-dvd5/', 2),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/19-web-series-tv-shows/', 4, true),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/55-web-series-tv-shows/', 3, true),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/66-web-series-tv-shows/', 3, true),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/33-web-series-tv-shows/', 2, true),
+    fetchTamilMvForumEntries('/index.php?/forums/forum/44-web-series-tv-shows/', 2, true),
+  ]);
+
+  const hollywoodIds = new Set(hollywoodRes.entries.map((e) => e.topicId));
+
+  // Category 1: Latest Tamil Movies (Home + WebHD + PreDVD + HDRips Tamil Originals)
+  const rawTamilEntries = dedupeEntries([
+    homeRes.entries,
+    webHdRes.entries,
+    preDvdRes.entries,
+    hdRipsRes.entries,
+  ]).filter((e) => !hollywoodIds.has(e.topicId) && !/\benglish\b/i.test(e.rawTitle));
+
+  // Category 2: Hollywood Tamil (Forum 17 pages 1-4)
+  const rawHollywoodEntries = dedupeEntries([hollywoodRes.entries]);
+
+  // Category 3: Tamil Dubbed (Forum 12 + HDTV + Multi-Audio dubbed items)
+  const rawDubbedEntries = dedupeEntries([
+    hdRipsRes.entries.filter(
+      (e) =>
+        !hollywoodIds.has(e.topicId) &&
+        (e.audioLanguages.length > 1 || DUBBED_ORIGIN_REGEX.test(`${e.rawTitle} ${e.specText}`))
+    ),
+    dedupeEntries([webHdRes.entries, preDvdRes.entries, homeRes.entries]).filter(
+      (e) =>
+        !hollywoodIds.has(e.topicId) &&
+        (e.audioLanguages.length > 1 || /\bdubbed\b/i.test(`${e.rawTitle} ${e.specText}`))
+    ),
+  ]);
+
+  const rawClassicsEntries = dedupeEntries([hdtvRes.entries, dvd9Res.entries]).filter(
+    (e) => !hollywoodIds.has(e.topicId)
+  );
+
+  // Category 8: Tamil Dubbed Web Series (Multi-Audio K-Drama/Hollywood/Hindi/Telugu/Malayalam series)
+  const dubbedSeriesRegex =
+    /\b(eng|english|kor|korean|jap|japanese|chi|chinese|spanish|hindi|hin|telugu|tel|malayalam|mal|kannada|kan|dubbed|multi[\s._-]*audio)\b/i;
+  const rawDubbedSeriesEntries = dedupeEntries([
+    seriesRes.entries.filter(
+      (e) =>
+        e.audioLanguages.length > 1 || dubbedSeriesRegex.test(`${e.rawTitle} ${e.specText}`)
+    ),
+    engSeriesRes.entries,
+    hinSeriesRes.entries,
+    telSeriesRes.entries,
+    malSeriesRes.entries,
+  ]);
+
+  const [
+    tamilMovies,
+    hollywoodMovies,
+    dubbedMovies,
+    webHdMovies,
+    preDvdMovies,
+    classicsMovies,
+    dubbedSeriesItems,
+    seriesItems,
+  ] = await Promise.all([
+    enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 130, 36, 'movie'),
+    enrichTamilMvEntriesToMovies(rawHollywoodEntries, '1TamilMV · Hollywood', 110, 30, 'movie'),
+    enrichTamilMvEntriesToMovies(rawDubbedEntries, '1TamilMV · Dubbed', 120, 30, 'movie'),
+    enrichTamilMvEntriesToMovies(webHdRes.entries, '1TamilMV · WEB-HD', 120, 28, 'movie'),
+    enrichTamilMvEntriesToMovies(preDvdRes.entries, '1TamilMV · PreDVD', 85, 24, 'movie'),
+    enrichTamilMvEntriesToMovies(rawClassicsEntries, '1TamilMV · HDTV & DVD', 80, 20, 'movie'),
+    enrichTamilMvEntriesToMovies(rawDubbedSeriesEntries, '1TamilMV · Dubbed Series', 130, 38, 'series'),
+    enrichTamilMvEntriesToMovies(seriesRes.entries, '1TamilMV · Series', 95, 28, 'series'),
+  ]);
+
+  const built: MovieCategorySection[] = [];
+  if (tamilMovies.length > 0) {
+    built.push({
+      id: 'tmv_tamil',
+      title: '1TamilMV · Latest Tamil Movies',
+      subtitle: `${tamilMovies.length} Tamil Audio`,
+      sourceTag: '1TamilMV',
+      movies: tamilMovies,
+    });
+  }
+  if (hollywoodMovies.length > 0) {
+    built.push({
+      id: 'tmv_hollywood',
+      title: '1TamilMV · Hollywood Tamil',
+      subtitle: `${hollywoodMovies.length} Multi-Audio`,
+      sourceTag: '1TamilMV',
+      movies: hollywoodMovies,
+    });
+  }
+  if (dubbedMovies.length > 0) {
+    built.push({
+      id: 'tmv_dubbed',
+      title: '1TamilMV · Tamil Dubbed',
+      subtitle: `${dubbedMovies.length} Dubbed HD`,
+      sourceTag: '1TamilMV',
+      movies: dubbedMovies,
+    });
+  }
+  if (dubbedSeriesItems.length > 0) {
+    built.push({
+      id: 'tmv_dubbed_series',
+      title: '1TamilMV · Tamil Dubbed Web Series',
+      subtitle: `${dubbedSeriesItems.length} Dubbed & Multi-Audio Shows`,
+      sourceTag: '1TamilMV',
+      movies: dubbedSeriesItems,
+    });
+  }
+  if (webHdMovies.length > 0) {
+    built.push({
+      id: 'tmv_webhd',
+      title: '1TamilMV · 4K UHD & WEB-HD Tamil',
+      subtitle: `${webHdMovies.length} HD releases`,
+      sourceTag: '1TamilMV',
+      movies: webHdMovies,
+    });
+  }
+  if (preDvdMovies.length > 0) {
+    built.push({
+      id: 'tmv_predvd',
+      title: '1TamilMV · Theater / PreDVD',
+      subtitle: `${preDvdMovies.length} releases`,
+      sourceTag: '1TamilMV',
+      movies: preDvdMovies,
+    });
+  }
+  if (classicsMovies.length > 0) {
+    built.push({
+      id: 'tmv_classics',
+      title: '1TamilMV · HDTV & DVD Classics',
+      subtitle: `${classicsMovies.length} hits`,
+      sourceTag: '1TamilMV',
+      movies: classicsMovies,
+    });
+  }
+  if (seriesItems.length > 0) {
+    built.push({
+      id: 'tmv_series',
+      title: '1TamilMV · Tamil Web Series',
+      subtitle: `${seriesItems.length} shows`,
+      sourceTag: '1TamilMV',
+      movies: seriesItems,
+    });
+  }
+
+  const mirrorUsed =
+    homeRes.mirrorUsed ||
+    hollywoodRes.mirrorUsed ||
+    hdRipsRes.mirrorUsed ||
+    webHdRes.mirrorUsed ||
+    preDvdRes.mirrorUsed ||
+    hdtvRes.mirrorUsed ||
+    seriesRes.mirrorUsed;
+  const syncedAt = Date.now();
+  const signature = [
+    ...tamilMovies.slice(0, 10),
+    ...hollywoodMovies.slice(0, 10),
+    ...dubbedMovies.slice(0, 10),
+  ]
+    .map((m) => m.id)
+    .join(',');
+
+  const bundle = {
+    expiresAt: syncedAt + 90 * 1000,
+    syncedAt,
+    signature,
+    tamil: tamilMovies,
+    hollywood: hollywoodMovies,
+    dubbed: dubbedMovies,
+    sections: built,
+    mirrorUsed,
+  };
+  if (built.length > 0) {
+    cachedTamilMvHome = bundle;
+  }
+  return bundle;
+}
+
+let cachedMediaFusionSections: { sections: MovieCategorySection[]; fetchedAt: number } | null = null;
+
+async function fetchMediaFusionPagedCatalog(
+  mediaType: 'movie' | 'series',
+  catalogId: string,
+  skips: number[],
+  sourceLabel: string,
+  isSeriesCatalog: boolean
+): Promise<MovieCatalogItem[]> {
+  const pages = await Promise.all(
+    skips.map(async (skip) => {
+      try {
+        const url =
+          skip > 0
+            ? `${MEDIAFUSION_BASE}/catalog/${mediaType}/${catalogId}/skip=${skip}.json`
+            : `${MEDIAFUSION_BASE}/catalog/${mediaType}/${catalogId}.json`;
+        const payload = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(url, 10_500);
+        return parseMetasStrictTamil(payload.metas, sourceLabel, true, isSeriesCatalog);
+      } catch {
+        return [] as MovieCatalogItem[];
+      }
+    })
+  );
+  const seen = new Set<string>();
+  const merged: MovieCatalogItem[] = [];
+  for (const list of pages) {
+    for (const item of list) {
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+async function fetchMediaFusionDeepSections(forceRefresh = false): Promise<MovieCategorySection[]> {
+  if (
+    !forceRefresh &&
+    cachedMediaFusionSections &&
+    Date.now() - cachedMediaFusionSections.fetchedAt < 5 * 60 * 1000 &&
+    cachedMediaFusionSections.sections.length > 0
+  ) {
+    return cachedMediaFusionSections.sections;
+  }
+
+  const [
+    hdripMovies,
+    tcripMovies,
+    dubbedMovies,
+    oldMovies,
+    tamilSeries,
+    dubbedSeriesRaw,
+    hdSeriesRaw,
+  ] = await Promise.all([
+    fetchMediaFusionPagedCatalog('movie', 'tamil_hdrip', [0, 100, 200], 'MediaFusion · Latest Tamil HD', false),
+    fetchMediaFusionPagedCatalog('movie', 'tamil_tcrip', [0, 100], 'MediaFusion · Tamil New Releases', false),
+    fetchMediaFusionPagedCatalog('movie', 'tamil_dubbed', [0, 100, 200], 'MediaFusion · Tamil Dubbed', false),
+    fetchMediaFusionPagedCatalog('movie', 'tamil_old', [0, 100], 'MediaFusion · Classic Tamil Hits', false),
+    fetchMediaFusionPagedCatalog('series', 'tamil_series', [0, 100], 'MediaFusion · Tamil Web Series', true),
+    fetchMediaFusionPagedCatalog('series', 'tamil_dubbed', [0], 'MediaFusion · Tamil Dubbed Series', true),
+    fetchMediaFusionPagedCatalog('series', 'tamil_hdrip', [0], 'MediaFusion · Tamil HD Series', true),
+  ]);
+
+  const dubbedSeriesSeen = new Set<string>();
+  const dubbedAndHdSeries: MovieCatalogItem[] = [];
+  for (const item of [...dubbedSeriesRaw, ...hdSeriesRaw]) {
+    if (dubbedSeriesSeen.has(item.id)) continue;
+    dubbedSeriesSeen.add(item.id);
+    dubbedAndHdSeries.push(item);
+  }
+
+  const sections: MovieCategorySection[] = [];
+  if (tamilSeries.length > 0) {
+    sections.push({
+      id: 'mf_tamil_series',
+      title: 'MediaFusion · Tamil Web Series',
+      subtitle: `${tamilSeries.length} web series · Episode-wise streaming`,
+      sourceTag: 'MediaFusion',
+      movies: tamilSeries,
+    });
+  }
+  if (dubbedAndHdSeries.length > 0) {
+    sections.push({
+      id: 'mf_dubbed_series',
+      title: 'MediaFusion · Tamil Dubbed & HD Series',
+      subtitle: `${dubbedAndHdSeries.length} series · Multi-Audio Tamil`,
+      sourceTag: 'MediaFusion',
+      movies: dubbedAndHdSeries,
+    });
+  }
+  if (hdripMovies.length > 0) {
+    sections.push({
+      id: 'tamil_hdrip',
+      title: 'MediaFusion · Latest Tamil HD',
+      subtitle: `${hdripMovies.length} movies · MediaFusion Deep Library`,
+      sourceTag: 'MediaFusion',
+      movies: hdripMovies,
+    });
+  }
+  if (tcripMovies.length > 0) {
+    sections.push({
+      id: 'tamil_tcrip',
+      title: 'MediaFusion · Tamil New Releases',
+      subtitle: `${tcripMovies.length} movies · MediaFusion`,
+      sourceTag: 'MediaFusion',
+      movies: tcripMovies,
+    });
+  }
+  if (dubbedMovies.length > 0) {
+    sections.push({
+      id: 'tamil_dubbed',
+      title: 'MediaFusion · Tamil Dubbed',
+      subtitle: `${dubbedMovies.length} movies · MediaFusion Deep Library`,
+      sourceTag: 'MediaFusion',
+      movies: dubbedMovies,
+    });
+  }
+  if (oldMovies.length > 0) {
+    sections.push({
+      id: 'tamil_old',
+      title: 'MediaFusion · Classic Tamil Hits',
+      subtitle: `${oldMovies.length} movies · MediaFusion`,
+      sourceTag: 'MediaFusion',
+      movies: oldMovies,
+    });
+  }
+
+  if (sections.length > 0) {
+    cachedMediaFusionSections = { sections, fetchedAt: Date.now() };
+  }
+  return sections;
+}
+
+export function registerMoviesRoutes(app: Express): void {
+  // 0. Live 1TamilMV 3-Category Auto-Update Endpoint (Tamil, Hollywood, Tamil Dubbed)
+  app.get('/api/movies/tamilmv-latest', async (req: Request, res: Response) => {
+    const forceRefresh = String(req.query.refresh || '') === '1';
+    try {
+      const bundle = await fetchLiveTamilMvBundle(forceRefresh);
+      res.json({
+        tamil: bundle.tamil,
+        hollywood: bundle.hollywood,
+        dubbed: bundle.dubbed,
+        sections: bundle.sections,
+        signature: bundle.signature,
+        syncedAt: bundle.syncedAt,
+        mirrorUsed: bundle.mirrorUsed || undefined,
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to sync 1TamilMV updates.',
+      });
+    }
+  });
+
+  // 1. Home Catalogs: Deep 1TamilMV Live Feeds + Paginated MediaFusion Movies & Web Series + Cinemeta fallback
+  app.get('/api/movies/home', async (req: Request, res: Response) => {
+    const forceRefresh = String(req.query.refresh || '') === '1';
+    try {
+      const [tmvResult, mfSections] = await Promise.all([
+        fetchLiveTamilMvBundle(forceRefresh),
+        fetchMediaFusionDeepSections(forceRefresh),
+      ]);
+      const combined = [...tmvResult.sections, ...mfSections];
+
+      if (combined.length > 0) {
+        res.json({
+          sections: combined,
+          activeSourceSummary: tmvResult.mirrorUsed
+            ? '1TamilMV + MediaFusion + TorrentsDB + Torrentio'
+            : 'MediaFusion + TorrentsDB + Torrentio',
+          usedFallbackOnly: false,
+          tamilmvActiveMirror: tmvResult.mirrorUsed || undefined,
+          tamilmvSignature: tmvResult.signature,
+          tamilmvSyncedAt: tmvResult.syncedAt,
+        } satisfies MoviesHomeResponse);
+        return;
+      }
+
+      // Silent Cinemeta fallback
+      const fallback = await Promise.all(
+        [
+          { id: 'top', title: 'Popular Movies (Cinemeta)', subtitle: 'Trending worldwide' },
+          { id: 'year', title: 'New Releases (Cinemeta)', subtitle: 'Latest hits' },
+        ].map(async (c): Promise<MovieCategorySection | null> => {
+          try {
+            const payload = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(
+              `${CINEMETA_BASE}/catalog/movie/${c.id}.json`
+            );
+            const movies = parseMetasStrictTamil(payload.metas, 'Cinemeta', false);
+            return movies.length > 0
+              ? { id: `cinemeta_${c.id}`, title: c.title, subtitle: c.subtitle, movies }
+              : null;
+          } catch {
+            return null;
+          }
+        })
+      );
+
+      const fallbackSections = fallback.filter((s): s is MovieCategorySection => s !== null);
+      if (fallbackSections.length === 0) {
+        res.status(503).json({ error: 'Unable to fetch movie catalogs right now.' });
+        return;
+      }
+
+      res.json({
+        sections: fallbackSections,
+        activeSourceSummary: 'Cinemeta Fallback + TorrentsDB + Torrentio',
+        usedFallbackOnly: true,
+      } satisfies MoviesHomeResponse);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to load movies catalog.',
+      });
+    }
+  });
+
+  // 2. Enhanced Multi-Source Search: Live 1TamilMV Forum Search + Cached 1TamilMV + MediaFusion Tamil + Cinemeta
+  app.get('/api/movies/search', async (req: Request, res: Response) => {
+    const query = String(req.query.q || '').trim();
+    if (!query) {
+      res.json({ metas: [] });
+      return;
+    }
+    const qLower = query.toLowerCase();
+    const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+    const encoded = encodeURIComponent(query);
+
+    const cachedLibraryMatches = [
+      ...(cachedTamilMvHome?.sections || []),
+      ...(cachedMediaFusionSections?.sections || []),
+    ]
+      .flatMap((s) => s.movies)
+      .filter((m) => {
+        const hay = `${m.name} ${m.description || ''} ${m.releaseYear || ''} ${m.catalogSource || ''}`.toLowerCase();
+        return hay.includes(qLower) || (qTokens.length > 1 && qTokens.every((tok) => hay.includes(tok)));
+      });
+
+    const liveTmvSearchPromise = fetchTamilMvSearchEntries(query)
+      .then((entries) => enrichTamilMvEntriesToMovies(entries, '1TamilMV Search', 28, 18))
+      .catch(() => [] as MovieCatalogItem[]);
+
+    const targets = [
+      { url: `${MEDIAFUSION_BASE}/catalog/movie/tamil_hdrip/search=${encoded}.json`, label: 'Tamil HD', isSeries: false },
+      { url: `${MEDIAFUSION_BASE}/catalog/movie/tamil_tcrip/search=${encoded}.json`, label: 'New Tamil', isSeries: false },
+      { url: `${MEDIAFUSION_BASE}/catalog/movie/tamil_dubbed/search=${encoded}.json`, label: 'Tamil Dubbed', isSeries: false },
+      { url: `${MEDIAFUSION_BASE}/catalog/movie/tamil_old/search=${encoded}.json`, label: 'Classic Tamil', isSeries: false },
+      { url: `${MEDIAFUSION_BASE}/catalog/series/tamil_series/search=${encoded}.json`, label: 'Tamil Web Series', isSeries: true },
+      { url: `${MEDIAFUSION_BASE}/catalog/series/tamil_dubbed/search=${encoded}.json`, label: 'Tamil Dubbed Series', isSeries: true },
+      { url: `${CINEMETA_BASE}/catalog/movie/top/search=${encoded}.json`, label: 'Global Search', isSeries: false },
+      { url: `${CINEMETA_BASE}/catalog/series/top/search=${encoded}.json`, label: 'Global Series', isSeries: true },
+    ];
+
+    const stremioPromise = Promise.all(
+      targets.map(async (t) => {
+        try {
+          const payload = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(t.url, 9500);
+          return parseMetasStrictTamil(
+            payload.metas,
+            t.label,
+            t.label !== 'Global Search' && t.label !== 'Global Series',
+            t.isSeries
+          );
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    const [liveTmvResults, stremioResults] = await Promise.all([
+      liveTmvSearchPromise,
+      stremioPromise,
+    ]);
+
+    const seen = new Map<string, MovieCatalogItem>();
+    for (const item of [...liveTmvResults, ...cachedLibraryMatches]) {
+      if (!seen.has(item.id)) seen.set(item.id, item);
+    }
+    for (const list of stremioResults) {
+      for (const item of list) {
+        const key = item.id || item.name.toLowerCase();
+        if (!seen.has(key)) seen.set(key, item);
+      }
+    }
+
+    const scoreMatch = (m: MovieCatalogItem): number => {
+      const nameLower = m.name.toLowerCase().trim();
+      let s = 0;
+      if (nameLower === qLower) s += 1000;
+      else if (nameLower.startsWith(qLower)) s += 600;
+      else if (nameLower.includes(qLower)) s += 300;
+      else if (qTokens.every((t) => nameLower.includes(t))) s += 180;
+      if (m.id.startsWith('tmv:')) s += 220;
+      if (m.hasTamilAudio !== false) s += 120;
+      if (m.posterUrl) s += 40;
+      return s;
+    };
+
+    const ranked = Array.from(seen.values()).sort((a, b) => scoreMatch(b) - scoreMatch(a));
+    res.json({ metas: ranked });
+  });
+
+  // 3. Movie & Series Meta Enrichment (supports tt... IMDb IDs and tmv:... 1TamilMV topics)
+  app.get('/api/movies/meta/:id', async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const imdbParam = String(req.query.imdbId || '').trim();
+    const isSeriesReq = String(req.query.type || '').trim().toLowerCase() === 'series';
+    const targetImdb = id.startsWith('tt') ? id : imdbParam.startsWith('tt') ? imdbParam : '';
+
+    if (!targetImdb) {
+      res.json({ meta: null });
+      return;
+    }
+    try {
+      const typesToTry = isSeriesReq ? ['series', 'movie'] : ['movie', 'series'];
+      let m: RawStremioMeta | undefined;
+      for (const metaType of typesToTry) {
+        try {
+          const payload = await fetchJsonWithTimeout<{ meta?: RawStremioMeta }>(
+            `${CINEMETA_BASE}/meta/${metaType}/${encodeURIComponent(targetImdb)}.json`,
+            7500
+          );
+          if (payload.meta) {
+            m = payload.meta;
+            break;
+          }
+        } catch {
+          // Try next type
+        }
+      }
+      if (!m) {
+        res.json({ meta: null });
+        return;
+      }
+      res.json({
+        meta: {
+          id,
+          imdbId: targetImdb,
+          name: m.name,
+          posterUrl: m.poster,
+          backgroundUrl: m.background || m.poster,
+          releaseYear: m.releaseInfo || (m.year ? String(m.year) : undefined),
+          description: m.description,
+          imdbRating: m.imdbRating ? String(m.imdbRating) : undefined,
+          runtime: m.runtime,
+          genres: Array.isArray(m.genre) ? m.genre : Array.isArray(m.genres) ? m.genres : [],
+        },
+      });
+    } catch {
+      res.json({ meta: null });
+    }
+  });
+
+  // 4. Multi-Source Streams: 1TamilMV Topic Magnets + TorrentsDB + Torrentio + MediaFusion (Movies & Series Episodes!)
+  app.get('/api/movies/streams/:id', async (req: Request, res: Response) => {
+    const rawId = String(req.params.id || '').trim();
+    const rawTopicUrl = String(req.query.topicUrl || '').trim();
+    if (rawTopicUrl && !sanitizeTrustedTamilMvUrl(rawTopicUrl)) {
+      res.status(400).json({ error: 'Invalid topicUrl parameter' });
+      return;
+    }
+    const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
+    const rawImdbHint = String(req.query.imdbId || '').trim();
+    const imdbHint = /^tt\d{5,12}$/.test(rawImdbHint) ? rawImdbHint : undefined;
+    const tamilOnly = String(req.query.tamilOnly ?? '1') !== '0';
+    const mediaType = String(req.query.type || '').trim().toLowerCase() === 'series' ? 'series' : 'movie';
+    const seasonNum = Number(req.query.season);
+    const episodeNum = Number(req.query.episode);
+    const hasEpisodeSpec =
+      mediaType === 'series' &&
+      Number.isInteger(seasonNum) &&
+      seasonNum > 0 &&
+      Number.isInteger(episodeNum) &&
+      episodeNum > 0;
+
+    let tmvStreams: MovieStreamOption[] = [];
+    let resolvedImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
+
+    if (rawId.startsWith('tmv:')) {
+      const topicId = rawId.slice(4);
+      if (!/^\d{1,12}$/.test(topicId)) {
+        res.status(400).json({ error: 'Invalid movie identifier' });
+        return;
+      }
+      const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
+      tmvStreams = scraped.streams;
+      if (!resolvedImdbId && scraped.imdbId) {
+        resolvedImdbId = scraped.imdbId;
+      }
+    }
+
+    const stremioAll: MovieStreamOption[] = [];
+    if (resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId)) {
+      const stremioTarget = hasEpisodeSpec
+        ? `${resolvedImdbId}:${seasonNum}:${episodeNum}`
+        : resolvedImdbId;
+      const encodedId = encodeURIComponent(stremioTarget);
+      const streamPath = hasEpisodeSpec ? 'series' : 'movie';
+      const endpoints = [
+        { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
+      ];
+
+      const fetched = await Promise.all(
+        endpoints.map(async (ep) => {
+          try {
+            const data = await fetchJsonWithTimeout<{ streams?: RawStremioStream[] }>(ep.url, 8_500);
+            return parseStreams(data.streams, ep.addon);
+          } catch {
+            return [];
+          }
+        })
+      );
+      stremioAll.push(...fetched.flat());
+    }
+
+    const combined = [...tmvStreams, ...stremioAll];
+    const deduped = new Map<string, MovieStreamOption>();
+
+    for (const st of combined) {
+      if (tamilOnly && !st.isTamilOrDual) continue;
+
+      const key = st.infoHash
+        ? `ih:${st.infoHash.toLowerCase()}:${st.fileIdx ?? -1}`
+        : `url:${st.directUrl}`;
+      const prev = deduped.get(key);
+      if (!prev) {
+        deduped.set(key, st);
+      } else {
+        deduped.set(key, {
+          ...prev,
+          sourceAddon: prev.sourceAddon.includes(st.sourceAddon)
+            ? prev.sourceAddon
+            : `${prev.sourceAddon}+${st.sourceAddon}`,
+          seeders: Math.max(prev.seeders, st.seeders),
+          audioLanguages: Array.from(new Set([...prev.audioLanguages, ...st.audioLanguages])),
+          isTamilOrDual: prev.isTamilOrDual || st.isTamilOrDual,
+          isPureTamil: prev.isPureTamil || st.isPureTamil,
+          isMultiAudio: prev.isMultiAudio || st.isMultiAudio,
+          fileIdx: prev.fileIdx ?? st.fileIdx,
+          filename: prev.filename ?? st.filename,
+          sourcesTrackers: Array.from(new Set([...prev.sourcesTrackers, ...st.sourcesTrackers])),
+        });
+      }
+    }
+
+    const dedupedList = Array.from(deduped.values());
+    const healthyOnly = dedupedList.filter((s) => Boolean(s.directUrl) || s.seeders > 0);
+    const activePool = healthyOnly.length >= 2 ? healthyOnly : dedupedList;
+
+    const sorted = activePool.sort((a, b) => {
+      const aDirect = a.directUrl ? 1 : 0;
+      const bDirect = b.directUrl ? 1 : 0;
+      if (aDirect !== bDirect) return bDirect - aDirect;
+      if (a.isTamilOrDual !== b.isTamilOrDual) return a.isTamilOrDual ? -1 : 1;
+      const aScore =
+        a.fastPlayScore ??
+        computeFastPlayScore(a.qualityLabel, a.sizeLabel, a.seeders, Boolean(a.directUrl), a.displayTitle);
+      const bScore =
+        b.fastPlayScore ??
+        computeFastPlayScore(b.qualityLabel, b.sizeLabel, b.seeders, Boolean(b.directUrl), b.displayTitle);
+      if (bScore !== aScore) return bScore - aScore;
+      return b.qualityRank - a.qualityRank;
+    });
+
+    const marked = sorted.map((st, idx) => ({
+      ...st,
+      isFastRecommended:
+        idx < 3 &&
+        (Boolean(st.directUrl) || (parseSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
+    }));
+
+    res.json({
+      streams: marked,
+      totalBeforeTamilFilter: combined.length,
+    });
+  });
+
+  // 4b. Series Episodes Endpoint: Fixes 1080p by default, falls back to other qualities if 1080p unavailable, returns Episode 1, Episode 2...
+  app.get('/api/movies/series-episodes/:id', async (req: Request, res: Response) => {
+    const rawId = String(req.params.id || '').trim();
+    const rawTopicUrl = String(req.query.topicUrl || '').trim();
+    if (rawTopicUrl && !sanitizeTrustedTamilMvUrl(rawTopicUrl)) {
+      res.status(400).json({ error: 'Invalid topicUrl parameter' });
+      return;
+    }
+    const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
+    const requestedQuality = String(req.query.quality || '1080p').trim();
+    const preferredQuality = '1080p';
+
+    try {
+      // IMDb / MediaFusion Web Series: fetch season & episode guide from Cinemeta!
+      if (/^tt\d{5,12}$/.test(rawId)) {
+        const metaPayload = await fetchJsonWithTimeout<{
+          meta?: {
+            name?: string;
+            videos?: Array<{
+              id?: string;
+              season?: number;
+              episode?: number;
+              number?: number;
+              title?: string;
+              name?: string;
+              thumbnail?: string;
+            }>;
+          };
+        }>(`${CINEMETA_BASE}/meta/series/${encodeURIComponent(rawId)}.json`, 9000);
+
+        const rawVideos = Array.isArray(metaPayload.meta?.videos) ? metaPayload.meta.videos : [];
+        const selectedQuality = requestedQuality || preferredQuality;
+        const episodes: SeriesEpisodeOption[] = [];
+        const seenEp = new Set<string>();
+
+        for (const v of rawVideos) {
+          const season = Number(v.season ?? 0);
+          const episode = Number(v.episode ?? v.number ?? 0);
+          if (!Number.isInteger(season) || season <= 0 || !Number.isInteger(episode) || episode <= 0) {
+            continue;
+          }
+          const key = `${season}:${episode}`;
+          if (seenEp.has(key)) continue;
+          seenEp.add(key);
+
+          const epTitle = (v.title || v.name || '').trim() || undefined;
+          episodes.push({
+            id: `${rawId}_s${season}_e${episode}`,
+            season,
+            episode,
+            label: `Episode ${episode}`,
+            episodeTitle: epTitle,
+            thumbnailUrl: v.thumbnail || undefined,
+            qualityLabel: selectedQuality,
+            audioLabel: 'Tamil · Multi',
+            audioLanguages: ['Tamil'],
+            infoHash: '',
+            filename: `${metaPayload.meta?.name || rawId} S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`,
+            resolveOnPlay: true,
+            stream: {
+              id: `ep_${rawId}_s${season}_e${episode}`,
+              title: `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')}`,
+              displayTitle: `Episode ${episode}${epTitle ? ` · ${epTitle}` : ''}`,
+              sourceAddon: 'MediaFusion + TorrentsDB',
+              providerName: 'MediaFusion',
+              qualityLabel: selectedQuality,
+              qualityRank: selectedQuality === '4K' ? 500 : selectedQuality === '1080p' ? 400 : 300,
+              audioLabel: 'Tamil · Multi',
+              audioLanguages: ['Tamil'],
+              isTamilOrDual: true,
+              isPureTamil: false,
+              isMultiAudio: true,
+              seeders: 20,
+              sourcesTrackers: [],
+              fastPlayScore: 85,
+              isFastRecommended: true,
+            },
+          });
+        }
+
+        episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
+        const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
+
+        res.json({
+          seriesId: rawId,
+          selectedQuality,
+          preferredQuality,
+          usedFallbackQuality: false,
+          availableQualities: ['1080p', '720p', '480p'],
+          seasons: seasons.length > 0 ? seasons : [1],
+          episodes,
+        } satisfies SeriesEpisodesResponse);
+        return;
+      }
+
+      let html: string | null = null;
+      const topicId = rawId.startsWith('tmv:') ? rawId.slice(4) : '';
+      if (topicId && /^\d{1,12}$/.test(topicId)) {
+        const cached = topicHtmlCache.get(topicId);
+        if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
+          html = cached.html;
+        }
+        if (!html) {
+          const candidateUrls = [
+            ...(topicUrl ? [topicUrl] : []),
+            ...TAMILMV_MIRRORS.map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
+          ];
+          for (const u of candidateUrls) {
+            try {
+              const fetched = await fetchTextWithTimeout(u, 9000);
+              if (fetched.includes('magnet:?xt=')) {
+                html = fetched;
+                if (topicHtmlCache.size > 120) topicHtmlCache.clear();
+                topicHtmlCache.set(topicId, { html: fetched, fetchedAt: Date.now() });
+                break;
+              }
+            } catch {
+              // Try next mirror
+            }
+          }
+        }
+      }
+
+      if (!html) {
+        res.json({
+          seriesId: rawId,
+          selectedQuality: requestedQuality,
+          preferredQuality,
+          usedFallbackQuality: false,
+          availableQualities: [],
+          seasons: [1],
+          episodes: [],
+        } satisfies SeriesEpisodesResponse);
+        return;
+      }
+
+      interface TopicPackCandidate {
+        infoHash: string;
+        displayTitle: string;
+        qualityLabel: string;
+        sizeLabel?: string;
+        audioLanguages: string[];
+        trackers: string[];
+        attachmentUrl?: string;
+        isAvc: boolean;
+      }
+
+      const packs: TopicPackCandidate[] = [];
+      const seenHashes = new Set<string>();
+      const magnetRegex = /href=["'](magnet:\?xt=urn:btih:([a-fA-F0-9]{32,40})[^"']*)["']/gi;
+      let match: RegExpExecArray | null;
+      let mIdx = 0;
+
+      while ((match = magnetRegex.exec(html)) !== null) {
+        const rawMagnet = decodeHtmlEntities(match[1]);
+        const infoHash = match[2].toLowerCase();
+        if (seenHashes.has(infoHash)) continue;
+        seenHashes.add(infoHash);
+
+        // Look immediately before the magnet link (within ~700 chars) for the matching .torrent attachment URL & label
+        const beforeSlice = html.slice(Math.max(0, match.index - 700), match.index);
+        const attMatches = Array.from(
+          beforeSlice.matchAll(/href=["'](https?:\/\/[^"']*attachment\.php[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi)
+        );
+        const nearestAtt = attMatches.length > 0 ? attMatches[attMatches.length - 1] : null;
+        const attachmentUrl = nearestAtt ? decodeHtmlEntities(nearestAtt[1]) : undefined;
+        const attText = nearestAtt
+          ? decodeHtmlEntities(nearestAtt[2].replace(/<[^>]+>/g, ' '))
+          : '';
+
+        const dnMatch = /[?&]dn=([^&]+)/i.exec(rawMagnet);
+        let displayTitle = dnMatch
+          ? decodeURIComponent(dnMatch[1].replace(/\+/g, ' '))
+          : attText;
+        displayTitle = displayTitle
+          .replace(/^www\.1TamilMV\.[a-z]+\s*-\s*/i, '')
+          .replace(/\.torrent$/i, '')
+          .trim();
+        if (!displayTitle) displayTitle = `Series Pack #${mIdx + 1}`;
+
+        const trackers = Array.from(
+          rawMagnet.matchAll(/[?&]tr=([^&]+)/gi),
+          (tr) => decodeURIComponent(tr[1])
+        );
+
+        const combinedLabel = `${displayTitle} ${attText}`;
+        const resMatch = RESOLUTION_REGEX.exec(combinedLabel)?.[1]?.toUpperCase();
+        const qualityLabel =
+          resMatch === '4K' || resMatch === '2160P'
+            ? '4K'
+            : resMatch === '1440P'
+            ? '1440p'
+            : resMatch === '1080P'
+            ? '1080p'
+            : resMatch === '720P'
+            ? '720p'
+            : resMatch === '576P'
+            ? '576p'
+            : resMatch === '480P'
+            ? '480p'
+            : 'HD';
+
+        const audioLanguages = extractAudioLanguages(combinedLabel);
+        if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
+        const sizeMatch = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i.exec(combinedLabel);
+        const isAvc = /\b(avc|x264|h\.?264)\b/i.test(combinedLabel);
+
+        if (attachmentUrl) {
+          torrentAttachmentUrlMap.set(infoHash, {
+            attachmentUrl,
+            referer: topicUrl || TAMILMV_MIRRORS[0],
+          });
+        }
+
+        packs.push({
+          infoHash,
+          displayTitle,
+          qualityLabel,
+          sizeLabel: sizeMatch?.[1]?.toUpperCase(),
+          audioLanguages,
+          trackers,
+          attachmentUrl,
+          isAvc,
+        });
+        mIdx++;
+      }
+
+      if (packs.length === 0) {
+        res.json({
+          seriesId: rawId,
+          selectedQuality: requestedQuality,
+          preferredQuality,
+          usedFallbackQuality: false,
+          availableQualities: [],
+          seasons: [1],
+          episodes: [],
+        } satisfies SeriesEpisodesResponse);
+        return;
+      }
+
+      // Quality preference order: 1080p FIRST, then 720p, 4K, 1440p, HD, 576p, 480p
+      const qualityPriority = ['1080p', '720p', '4K', '1440p', 'HD', '576p', '480p'];
+      const availableSet = new Set(packs.map((p) => p.qualityLabel));
+      const availableQualities = qualityPriority.filter((q) => availableSet.has(q));
+      for (const q of availableSet) {
+        if (!availableQualities.includes(q)) availableQualities.push(q);
+      }
+
+      let selectedQuality = availableQualities.find(
+        (q) => q.toLowerCase() === requestedQuality.toLowerCase()
+      );
+      let usedFallbackQuality = false;
+      if (!selectedQuality) {
+        selectedQuality = availableQualities[0];
+        usedFallbackQuality = requestedQuality.toLowerCase() === '1080p' && selectedQuality !== '1080p';
+      }
+
+      const qualityPacks = packs
+        .filter((p) => p.qualityLabel === selectedQuality)
+        .sort((a, b) => {
+          if (a.isAvc !== b.isAvc) return a.isAvc ? -1 : 1;
+          return parseSizeGb(a.sizeLabel) - parseSizeGb(b.sizeLabel);
+        });
+
+      const episodes: SeriesEpisodeOption[] = [];
+      const seenEpisodeKeys = new Set<string>();
+
+      // Check if multiple packs for the same quality represent separate episodes or if top pack is a multi-episode season pack
+      const packsToInspect = qualityPacks.slice(0, 12);
+      const primaryPack = packsToInspect[0];
+      const primaryBuf = await fetchTorrentAttachmentBuffer(
+        primaryPack.infoHash,
+        primaryPack.attachmentUrl,
+        topicUrl
+      );
+      const primaryFiles = primaryBuf ? extractVideoFilesFromTorrentBuffer(primaryBuf) : [];
+
+      if (primaryFiles.length > 1) {
+        // Multi-episode season pack! Build Episode 1, Episode 2, Episode 3... directly from torrent file list
+        primaryFiles.forEach((f, idx) => {
+          const meta = parseEpisodeMetaFromFilename(f.name, idx);
+          const epKey = `${meta.season}:${meta.episode}:${f.fileIdx}`;
+          if (seenEpisodeKeys.has(epKey)) return;
+          seenEpisodeKeys.add(epKey);
+
+          const sizeLabel = formatBytesToSizeLabel(f.length);
+          const isMulti = primaryPack.audioLanguages.length > 1;
+          const audioLabel = isMulti ? primaryPack.audioLanguages.join(' + ') : 'Tamil';
+          const qualityRank =
+            selectedQuality === '4K' ? 500 : selectedQuality === '1080p' ? 400 : selectedQuality === '720p' ? 300 : 200;
+
+          const stream: MovieStreamOption = {
+            id: `ep_${primaryPack.infoHash}_${f.fileIdx}`,
+            title: f.name,
+            displayTitle: `Episode ${meta.episode}${meta.episodeTitle ? ` · ${meta.episodeTitle}` : ''}`,
+            sourceAddon: '1TamilMV Series',
+            providerName: '1TamilMV',
+            qualityLabel: selectedQuality!,
+            qualityRank,
+            audioLabel,
+            audioLanguages: primaryPack.audioLanguages,
+            isTamilOrDual: true,
+            isPureTamil: !isMulti,
+            isMultiAudio: isMulti,
+            sizeLabel,
+            seeders: 25,
+            infoHash: primaryPack.infoHash,
+            fileIdx: f.fileIdx,
+            filename: f.name,
+            sourcesTrackers: primaryPack.trackers,
+            fastPlayScore: computeFastPlayScore(selectedQuality!, sizeLabel, 25, false, f.name),
+            isFastRecommended: true,
+          };
+
+          episodes.push({
+            id: `${rawId}_s${meta.season}_e${meta.episode}_${f.fileIdx}`,
+            season: meta.season,
+            episode: meta.episode,
+            label: `Episode ${meta.episode}`,
+            episodeTitle: meta.episodeTitle,
+            sizeLabel,
+            qualityLabel: selectedQuality!,
+            audioLabel,
+            audioLanguages: primaryPack.audioLanguages,
+            infoHash: primaryPack.infoHash,
+            fileIdx: f.fileIdx,
+            filename: f.name,
+            stream,
+          });
+        });
+      } else {
+        // Single-file or per-episode magnets on topic page
+        for (let i = 0; i < packsToInspect.length; i++) {
+          const pk = packsToInspect[i];
+          const buf =
+            i === 0
+              ? primaryBuf
+              : await fetchTorrentAttachmentBuffer(pk.infoHash, pk.attachmentUrl, topicUrl);
+          const files = buf ? extractVideoFilesFromTorrentBuffer(buf) : [];
+
+          if (files.length > 1) {
+            files.forEach((f, idx) => {
+              const meta = parseEpisodeMetaFromFilename(f.name, idx);
+              const epKey = `${meta.season}:${meta.episode}:${f.fileIdx}`;
+              if (seenEpisodeKeys.has(epKey)) return;
+              seenEpisodeKeys.add(epKey);
+              const sizeLabel = formatBytesToSizeLabel(f.length);
+              const isMulti = pk.audioLanguages.length > 1;
+              const audioLabel = isMulti ? pk.audioLanguages.join(' + ') : 'Tamil';
+              const qualityRank =
+                selectedQuality === '4K' ? 500 : selectedQuality === '1080p' ? 400 : selectedQuality === '720p' ? 300 : 200;
+              episodes.push({
+                id: `${rawId}_s${meta.season}_e${meta.episode}_${f.fileIdx}`,
+                season: meta.season,
+                episode: meta.episode,
+                label: `Episode ${meta.episode}`,
+                episodeTitle: meta.episodeTitle,
+                sizeLabel,
+                qualityLabel: selectedQuality!,
+                audioLabel,
+                audioLanguages: pk.audioLanguages,
+                infoHash: pk.infoHash,
+                fileIdx: f.fileIdx,
+                filename: f.name,
+                stream: {
+                  id: `ep_${pk.infoHash}_${f.fileIdx}`,
+                  title: f.name,
+                  displayTitle: `Episode ${meta.episode}${meta.episodeTitle ? ` · ${meta.episodeTitle}` : ''}`,
+                  sourceAddon: '1TamilMV Series',
+                  providerName: '1TamilMV',
+                  qualityLabel: selectedQuality!,
+                  qualityRank,
+                  audioLabel,
+                  audioLanguages: pk.audioLanguages,
+                  isTamilOrDual: true,
+                  isPureTamil: !isMulti,
+                  isMultiAudio: isMulti,
+                  sizeLabel,
+                  seeders: 25,
+                  infoHash: pk.infoHash,
+                  fileIdx: f.fileIdx,
+                  filename: f.name,
+                  sourcesTrackers: pk.trackers,
+                  fastPlayScore: computeFastPlayScore(selectedQuality!, sizeLabel, 25, false, f.name),
+                  isFastRecommended: true,
+                },
+              });
+            });
+          } else {
+            const singleFile = files[0];
+            const fname = singleFile?.name || pk.displayTitle;
+            const meta = parseEpisodeMetaFromFilename(fname, episodes.length);
+            const sizeLabel = singleFile
+              ? formatBytesToSizeLabel(singleFile.length)
+              : pk.sizeLabel;
+            const isMulti = pk.audioLanguages.length > 1;
+            const audioLabel = isMulti ? pk.audioLanguages.join(' + ') : 'Tamil';
+            const qualityRank =
+              selectedQuality === '4K' ? 500 : selectedQuality === '1080p' ? 400 : selectedQuality === '720p' ? 300 : 200;
+
+            episodes.push({
+              id: `${rawId}_s${meta.season}_e${meta.episode}_${pk.infoHash.slice(0, 6)}`,
+              season: meta.season,
+              episode: meta.episode,
+              label: `Episode ${meta.episode}`,
+              episodeTitle: meta.episodeTitle,
+              sizeLabel,
+              qualityLabel: selectedQuality!,
+              audioLabel,
+              audioLanguages: pk.audioLanguages,
+              infoHash: pk.infoHash,
+              fileIdx: singleFile?.fileIdx,
+              filename: fname,
+              stream: {
+                id: `ep_${pk.infoHash}_${singleFile?.fileIdx ?? i}`,
+                title: fname,
+                displayTitle: `Episode ${meta.episode}${meta.episodeTitle ? ` · ${meta.episodeTitle}` : ''}`,
+                sourceAddon: '1TamilMV Series',
+                providerName: '1TamilMV',
+                qualityLabel: selectedQuality!,
+                qualityRank,
+                audioLabel,
+                audioLanguages: pk.audioLanguages,
+                isTamilOrDual: true,
+                isPureTamil: !isMulti,
+                isMultiAudio: isMulti,
+                sizeLabel,
+                seeders: 25,
+                infoHash: pk.infoHash,
+                fileIdx: singleFile?.fileIdx,
+                filename: fname,
+                sourcesTrackers: pk.trackers,
+                fastPlayScore: computeFastPlayScore(selectedQuality!, sizeLabel, 25, false, fname),
+                isFastRecommended: true,
+              },
+            });
+          }
+        }
+      }
+
+      episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
+      const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
+
+      res.json({
+        seriesId: rawId,
+        selectedQuality: selectedQuality!,
+        preferredQuality,
+        usedFallbackQuality,
+        fallbackMessage: usedFallbackQuality
+          ? `1080p not available — showing ${selectedQuality} episodes`
+          : undefined,
+        availableQualities,
+        seasons: seasons.length > 0 ? seasons : [1],
+        episodes,
+      } satisfies SeriesEpisodesResponse);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to load series episodes.',
+      });
+    }
+  });
+
+  // 4c. Speculative Background Pre-Warm: Starts swarm + buffers head 3MB & tail 512KB + background ffprobe
+  app.get('/api/movies/torrent-prewarm', async (req: Request, res: Response) => {
+    const infoHash = String(req.query.infoHash || '').trim().toLowerCase();
+    if (!/^[a-fA-F0-9]{32,40}$/.test(infoHash)) {
+      res.json({ warming: false });
+      return;
+    }
+    const fileIdxRaw = Number(req.query.fileIdx);
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const dn = String(req.query.dn || '').trim() || undefined;
+    const trackers = String(req.query.trackers || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const localPort = req.socket.localPort || 3000;
+
+    void (async () => {
+      try {
+        const entry = await getOrStartTorrent(infoHash, { fileIdx, dn, trackers });
+        await entry.initPromise;
+        const file = resolveTorrentFileForEntry(entry, fileIdx);
+        if (!file) return;
+        prewarmTorrentHead(file);
+        const resolvedFileIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
+        if (!entry.fileProbeMap.has(resolvedFileIdx)) {
+          const fileIdxQuery = fileIdx !== undefined ? `?fileIdx=${fileIdx}` : '';
+          const localStreamUrl = `http://127.0.0.1:${localPort}/api/movies/torrent-stream/${entry.infoHash}${fileIdxQuery}`;
+          const probed = await probeTorrentMediaInfo(localStreamUrl, file.name);
+          entry.fileProbeMap.set(resolvedFileIdx, {
+            tracks: probed.audioTracks,
+            videoProbe: probed.videoProbe,
+          });
+          entry.tracksCache = probed.audioTracks;
+          entry.videoProbeCache = probed.videoProbe;
+        }
+      } catch {
+        // Silent speculative warmup failure
+      }
+    })();
+
+    res.json({ warming: true, infoHash });
+  });
+
+  // 5. Instant Non-Blocking Prepare P2P torrent (no blocking ffprobe stall; probes in background!)
+  app.get('/api/movies/torrent-prepare', async (req: Request, res: Response) => {
+    const infoHash = String(req.query.infoHash || '').trim();
+    if (!/^[a-fA-F0-9]{32,40}$/.test(infoHash)) {
+      res.status(400).json({ error: 'Invalid torrent infoHash' });
+      return;
+    }
+    const fileIdxRaw = Number(req.query.fileIdx);
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const dn = String(req.query.dn || '').trim() || undefined;
+    const trackers = String(req.query.trackers || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    try {
+      const entry = await getOrStartTorrent(infoHash, { fileIdx, dn, trackers });
+      await entry.initPromise;
+      const file = resolveTorrentFileForEntry(entry, fileIdx) || (await entry.initPromise);
+      prewarmTorrentHead(file);
+      const resolvedFileIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
+      const fileIdxQuery = fileIdx !== undefined ? `?fileIdx=${fileIdx}` : '';
+      const fileIdxAmp = fileIdx !== undefined ? `&fileIdx=${fileIdx}` : '';
+
+      const localPort = req.socket.localPort || 3000;
+      const localStreamUrl = `http://127.0.0.1:${localPort}/api/movies/torrent-stream/${entry.infoHash}${fileIdxQuery}`;
+
+      // Use cached probe immediately if prewarm already finished; otherwise probe asynchronously!
+      const probeEntry = entry.fileProbeMap.get(resolvedFileIdx);
+      if (!probeEntry || !probeEntry.tracks || !probeEntry.videoProbe) {
+        void probeTorrentMediaInfo(localStreamUrl, file.name)
+          .then((probed) => {
+            entry.fileProbeMap.set(resolvedFileIdx, {
+              tracks: probed.audioTracks,
+              videoProbe: probed.videoProbe,
+            });
+            entry.tracksCache = probed.audioTracks;
+            entry.videoProbeCache = probed.videoProbe;
+          })
+          .catch(() => {
+            // Silent background probe failure
+          });
+      }
+
+      const tracks = probeEntry?.tracks || [];
+      const tamilTrack =
+        tracks.find((t) => t.language.toLowerCase().includes('tamil')) ?? tracks[0];
+      const defaultAudioIdx = tamilTrack ? tamilTrack.audioOrder : 0;
+
+      const ext = path.extname(file.name).toLowerCase();
+      const canCopyFast =
+        probeEntry?.videoProbe?.canCopyVideo ?? inferCanCopyVideoFromName(file.name);
+      const looksSingleAudio =
+        tracks.length > 0
+          ? tracks.length <= 1
+          : !/\b(multi|dual|tam\s*\+\s*tel|tam\s*\+\s*hin|tam\s*\+\s*eng)\b/i.test(file.name);
+      const browserDirectSafe =
+        (ext === '.mp4' || ext === '.m4v' || ext === '.webm') &&
+        canCopyFast &&
+        looksSingleAudio;
+
+      const streamUrl = `/api/movies/torrent-stream/${entry.infoHash}${fileIdxQuery}`;
+      const remuxUrl = `/api/movies/torrent-remux/${entry.infoHash}?audioIdx=${defaultAudioIdx}${fileIdxAmp}`;
+
+      res.json({
+        ready: true,
+        infoHash: entry.infoHash,
+        fileIdx: fileIdx !== undefined ? fileIdx : resolvedFileIdx,
+        fileName: file.name,
+        fileLength: file.length,
+        peers: entry.engine.swarm?.wires?.length || 0,
+        downloadSpeedKb: Math.round((entry.engine.swarm?.downloadSpeed?.() || 0) / 1024),
+        playUrl: browserDirectSafe ? streamUrl : remuxUrl,
+        directRangeUrl: streamUrl,
+        remuxUrl,
+        audioTracks: tracks,
+        defaultAudioIdx,
+      });
+    } catch (err) {
+      res.status(504).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Unable to find torrent peers in time. Try another stream.',
+      });
+    }
+  });
+
+  // 6. Query embedded audio tracks for active torrent
+  app.get('/api/movies/torrent-tracks/:infoHash', async (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    const fileIdxRaw = Number(req.query.fileIdx);
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const entry = activeTorrents.get(infoHash);
+    if (!entry) {
+      res.status(404).json({ tracks: [] });
+      return;
+    }
+    const file = resolveTorrentFileForEntry(entry, fileIdx);
+    const resolvedIdx = file ? Math.max(0, (entry.engine.files || []).indexOf(file)) : 0;
+    const cachedProbe = entry.fileProbeMap.get(resolvedIdx);
+    if (cachedProbe?.tracks && cachedProbe.tracks.length > 0) {
+      res.json({ tracks: cachedProbe.tracks });
+      return;
+    }
+    const localPort = req.socket.localPort || 3000;
+    const probed = await probeTorrentMediaInfo(
+      `http://127.0.0.1:${localPort}/api/movies/torrent-stream/${infoHash}${
+        fileIdx !== undefined ? `?fileIdx=${fileIdx}` : ''
+      }`,
+      file?.name || ''
+    );
+    entry.fileProbeMap.set(resolvedIdx, {
+      tracks: probed.audioTracks,
+      videoProbe: probed.videoProbe,
+    });
+    res.json({ tracks: probed.audioTracks || [] });
+  });
+
+  // 7. Sequential HTTP Range endpoint for torrent video file (supports per-episode fileIdx)
+  app.get('/api/movies/torrent-stream/:infoHash', async (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    const fileIdxRaw = Number(req.query.fileIdx);
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const entry = activeTorrents.get(infoHash);
+    if (!entry) {
+      res.status(404).json({ error: 'Torrent session not initialized.' });
+      return;
+    }
+    entry.lastTouchedAt = Date.now();
+
+    let file: TorrentStreamFile;
+    try {
+      await entry.initPromise;
+      const target = resolveTorrentFileForEntry(entry, fileIdx);
+      if (!target) {
+        res.status(404).json({ error: 'Episode file not found in torrent.' });
+        return;
+      }
+      file = target;
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Torrent unavailable' });
+      return;
+    }
+
+    const total = file.length;
+    const rangeHeader = req.headers.range;
+    let start = 0;
+    let end = Math.max(0, total - 1);
+    let isPartial = false;
+
+    if (rangeHeader && rangeHeader.startsWith('bytes=')) {
+      const [sStr, eStr] = rangeHeader.replace('bytes=', '').split(',')[0].split('-');
+      if (sStr !== '') {
+        start = Number(sStr) || 0;
+        end = eStr ? Math.min(total - 1, Number(eStr) || total - 1) : total - 1;
+        isPartial = true;
+      } else if (eStr) {
+        const suffix = Number(eStr) || 0;
+        start = Math.max(0, total - suffix);
+        end = total - 1;
+        isPartial = true;
+      }
+    }
+
+    if (total <= 0 || start >= total || start > end) {
+      res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+      return;
+    }
+
+    const contentLength = end - start + 1;
+    res.status(isPartial ? 206 : 200);
+    if (isPartial) {
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+    }
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Length', String(contentLength));
+    res.setHeader('Content-Type', detectVideoMime(file.name));
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+
+    const stream = file.createReadStream({ start, end });
+    req.on('close', () => {
+      try {
+        (stream as { destroy?: () => void }).destroy?.();
+      } catch {
+        // Ignore
+      }
+    });
+    stream.on('error', () => {
+      if (!res.writableEnded) res.end();
+    });
+    stream.pipe(res);
+  });
+
+  // 8. Zero-Delay Low-Latency Fragmented MP4 Remux/Transcode (supports per-episode fileIdx!)
+  app.get('/api/movies/torrent-remux/:infoHash', async (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    const fileIdxRaw = Number(req.query.fileIdx);
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const entry = activeTorrents.get(infoHash);
+    if (!entry) {
+      res.status(404).json({ error: 'Torrent session not initialized.' });
+      return;
+    }
+    entry.lastTouchedAt = Date.now();
+
+    let file: TorrentStreamFile;
+    try {
+      await entry.initPromise;
+      const target = resolveTorrentFileForEntry(entry, fileIdx);
+      if (!target) {
+        res.status(404).json({ error: 'Episode file not found in torrent.' });
+        return;
+      }
+      file = target;
+    } catch (err) {
+      res.status(503).json({ error: err instanceof Error ? err.message : 'Torrent unavailable' });
+      return;
+    }
+
+    const resolvedIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
+    const audioIdxRaw = Number(req.query.audioIdx);
+    const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 ? audioIdxRaw : 0;
+    const startSecRaw = Number(req.query.startSec);
+    const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.floor(startSecRaw) : 0;
+
+    const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
+    const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/torrent-stream/${infoHash}${
+      fileIdx !== undefined ? `?fileIdx=${fileIdx}` : ''
+    }`;
+
+    const cachedProbe = entry.fileProbeMap.get(resolvedIdx);
+    const canCopyVideo =
+      cachedProbe?.videoProbe?.canCopyVideo ??
+      entry.videoProbeCache?.canCopyVideo ??
+      inferCanCopyVideoFromName(file.name);
+
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-protocol_whitelist',
+      'http,tcp',
+      '-fflags',
+      '+nobuffer+genpts+discardcorrupt',
+      '-flags',
+      'low_delay',
+      '-probesize',
+      '500000',
+      '-analyzeduration',
+      '500000',
+      '-flush_packets',
+      '1',
+    ];
+    if (startSec > 0) {
+      args.push('-ss', String(startSec));
+    }
+    args.push('-i', localInputUrl, '-map', '0:v:0?', '-map', `0:a:${audioIdx}?`);
+    if (canCopyVideo) {
+      args.push('-c:v', 'copy');
+    } else {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-vf',
+        "scale='min(1280,iw)':-2",
+        '-threads',
+        '0',
+        '-pix_fmt',
+        'yuv420p',
+        '-crf',
+        '24',
+        '-g',
+        '48'
+      );
+    }
+    args.push(
+      '-c:a',
+      'aac',
+      '-b:a',
+      '128k',
+      '-ac',
+      '2',
+      '-ar',
+      '44100',
+      '-movflags',
+      'frag_keyframe+empty_moov+default_base_moof',
+      '-f',
+      'mp4',
+      'pipe:1'
+    );
+
+    const ff = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let headersSent = false;
+    const cleanup = () => {
+      if (!ff.killed) ff.kill('SIGKILL');
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    ff.stdout.on('data', (chunk: Buffer) => {
+      entry.lastTouchedAt = Date.now();
+      if (!headersSent) {
+        headersSent = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      if (!res.writableEnded) {
+        const ok = res.write(chunk);
+        if (!ok && !ff.stdout.destroyed) {
+          ff.stdout.pause();
+          res.once('drain', () => {
+            if (!ff.killed && !ff.stdout.destroyed && !res.writableEnded) {
+              ff.stdout.resume();
+            }
+          });
+        }
+      }
+    });
+
+    ff.on('close', () => {
+      if (!res.writableEnded) {
+        if (!headersSent) res.status(502);
+        res.end();
+      }
+    });
+  });
+}

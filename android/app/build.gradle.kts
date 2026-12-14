@@ -145,5 +145,13 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.8.0")
     implementation("androidx.media3:media3-session:1.8.0")
     implementation("androidx.media3:media3-transformer:1.8.0")
+    implementation("androidx.media3:media3-datasource-okhttp:1.8.0")
     implementation("io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0")
+
+    // Isolated Movies OTT streaming stack (Cloudflare DoH 1.1.1.1, Coil posters, Shimmer, embedded libtorrent4j)
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    implementation("io.coil-kt:coil:2.7.0")
+    implementation("com.facebook.shimmer:shimmer:0.5.0")
+    implementation("com.github.TorrentStream:TorrentStream-Android:3.0.0")
 }

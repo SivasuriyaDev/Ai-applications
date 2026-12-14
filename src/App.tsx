@@ -99,6 +99,9 @@ import { QuickCommandBar } from './components/QuickCommandBar';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
 import { LiveTvView } from './components/LiveTvView';
+import { MoviesOttView } from './movies/MoviesOttView';
+import { saveMoviePlaybackProgress } from './movies/moviesStorage';
+import type { MovieCatalogItem, MovieTorrentPlaybackSession } from './movies/moviesTypes';
 import { AudioStudioModal } from './components/audio/AudioStudioModal';
 import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
 import { channelToMediaItem, type LiveTvChannel } from './utils/liveTv';
@@ -108,10 +111,14 @@ import {
   matchesSmartLibraryFilter,
   type SmartLibraryFilter,
 } from './utils/cinemaStudio';
+import {
+  loadOrMigrateVaultPinHash,
+  saveNewVaultPin,
+  verifyVaultPinHash,
+} from './utils/vaultSecurity';
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
-const STORAGE_VAULT_PIN_KEY = 'mx_studio_vault_pin_v1';
 const STORAGE_SETTINGS_KEY = 'mx_studio_settings_v1';
 const STORAGE_SEEDED_KEY = 'mx_studio_seeded_v1';
 const STORAGE_PLAYLISTS_KEY = 'mx_studio_playlists_v1';
@@ -363,14 +370,9 @@ export default function App() {
   const [isScanning, setIsScanning] = useState(false);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
-  // Vault state & modals
-  const [vaultPin, setVaultPin] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_VAULT_PIN_KEY) || '1234';
-    } catch {
-      return '1234';
-    }
-  });
+  // Vault state & modals (PIN stored only as salted PBKDF2-SHA256 hash)
+  const [vaultPinHash, setVaultPinHash] = useState<string>('');
+  const [isDefaultVaultPin, setIsDefaultVaultPin] = useState<boolean>(true);
   const [isVaultUnlocked, setIsVaultUnlocked] = useState(false);
   const [showChangePinModal, setShowChangePinModal] = useState(false);
   const [showVaultLibraryPicker, setShowVaultLibraryPicker] = useState(false);
@@ -443,6 +445,14 @@ export default function App() {
     }
   });
   const [liveTvSessionItems, setLiveTvSessionItems] = useState<MediaItem[]>([]);
+  const activeMovieMetaRef = useRef<MovieCatalogItem | null>(null);
+  const activeMovieStreamContextRef = useRef<{
+    infoHash?: string;
+    fileIdx?: number;
+    startOffsetSec: number;
+    activeAudioIdx: number;
+  }>({ startOffsetSec: 0, activeAudioIdx: 0 });
+  const [activeMovieAudioIdx, setActiveMovieAudioIdx] = useState<number>(0);
 
   useEffect(() => {
     try {
@@ -691,12 +701,48 @@ export default function App() {
   }, [flushMediaPersistence]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_VAULT_PIN_KEY, vaultPin);
-    } catch {
-      // Ignore
-    }
-  }, [vaultPin]);
+    let active = true;
+    void loadOrMigrateVaultPinHash().then(({ hash, isDefaultPin }) => {
+      if (!active) return;
+      setVaultPinHash(hash);
+      setIsDefaultVaultPin(isDefaultPin);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Automatically re-lock Private Vault whenever browser tab/window becomes hidden
+  useEffect(() => {
+    if (!isVaultUnlocked) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setIsVaultUnlocked(false);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [isVaultUnlocked]);
+
+  const handleVerifyVaultPin = useCallback(
+    async (candidatePin: string): Promise<boolean> => {
+      let currentHash = vaultPinHash;
+      if (!currentHash) {
+        const loaded = await loadOrMigrateVaultPinHash();
+        currentHash = loaded.hash;
+        setVaultPinHash(loaded.hash);
+        setIsDefaultVaultPin(loaded.isDefaultPin);
+      }
+      return verifyVaultPinHash(candidatePin, currentHash);
+    },
+    [vaultPinHash]
+  );
+
+  const handleUpdateVaultPin = useCallback(async (newPin: string): Promise<void> => {
+    const saved = await saveNewVaultPin(newPin);
+    setVaultPinHash(saved.hash);
+    setIsDefaultVaultPin(saved.isDefaultPin);
+  }, []);
 
   useEffect(() => {
     try {
@@ -1572,6 +1618,57 @@ export default function App() {
     []
   );
 
+  const handlePlayMovieOtt = useCallback(
+    (
+      mediaItem: MediaItem,
+      movieMeta: MovieCatalogItem,
+      torrentSession?: MovieTorrentPlaybackSession
+    ) => {
+      activeMovieMetaRef.current = movieMeta;
+      const initialIdx = torrentSession?.defaultAudioIdx ?? 0;
+      activeMovieStreamContextRef.current = {
+        infoHash: torrentSession?.infoHash,
+        fileIdx: torrentSession?.fileIdx,
+        startOffsetSec: 0,
+        activeAudioIdx: initialIdx,
+      };
+      setActiveMovieAudioIdx(initialIdx);
+      setQueueIds([mediaItem.id]);
+      setPlayHistoryIds([]);
+      setActivePlayerId(mediaItem.id);
+      setActivePlayerFallback(mediaItem);
+      setPlayerMinimized(false);
+    },
+    []
+  );
+
+  const handleSwitchMovieAudioTrack = useCallback(
+    (trackIndex: number, _label: string, currentSec: number) => {
+      const ctx = activeMovieStreamContextRef.current;
+      setActiveMovieAudioIdx(trackIndex);
+      ctx.activeAudioIdx = trackIndex;
+      if (!ctx.infoHash) return;
+
+      const seekTarget = Math.max(0, Math.floor(ctx.startOffsetSec + (Number.isFinite(currentSec) ? currentSec : 0)));
+      ctx.startOffsetSec = seekTarget;
+      const fileIdxParam = ctx.fileIdx !== undefined ? `&fileIdx=${ctx.fileIdx}` : '';
+      const nextUrl = `/api/movies/torrent-remux/${ctx.infoHash}?audioIdx=${trackIndex}${fileIdxParam}${
+        seekTarget > 0 ? `&startSec=${seekTarget}` : ''
+      }`;
+      setActivePlayerFallback((prev) =>
+        prev
+          ? {
+              ...prev,
+              sourceUrl: nextUrl,
+              resumeSec: 0,
+              lastPlayedAt: Date.now(),
+            }
+          : prev
+      );
+    },
+    []
+  );
+
   const handleSwitchTrack = (
     direction: 'next' | 'prev',
     isAutoAdvance: boolean,
@@ -1678,6 +1775,18 @@ export default function App() {
   const handlePlayerProgressUpdate = useCallback(
     (itemId: string, currentSec: number, realDurationSec?: number) => {
       if (itemId.startsWith('livetv-')) return;
+      if (itemId.startsWith('movie:')) {
+        const meta = activeMovieMetaRef.current;
+        if (meta && `movie:${meta.id}` === itemId) {
+          const offsetSec = activeMovieStreamContextRef.current.startOffsetSec || 0;
+          saveMoviePlaybackProgress(
+            meta,
+            offsetSec + currentSec,
+            realDurationSec ?? meta.durationSec ?? 0
+          );
+        }
+        return;
+      }
       const updatedAt = Date.now();
       setMediaList((prev) =>
         prev.map((item) => {
@@ -1705,7 +1814,20 @@ export default function App() {
   );
 
   const handleClosePlayer = (resumeSec: number, realDurationSec?: number) => {
-    if (activePlayerId && !activePlayerItem?.isLiveStream) {
+    if (activePlayerId && activePlayerId.startsWith('movie:')) {
+      const meta = activeMovieMetaRef.current;
+      if (meta && `movie:${meta.id}` === activePlayerId) {
+        const offsetSec = activeMovieStreamContextRef.current.startOffsetSec || 0;
+        saveMoviePlaybackProgress(
+          meta,
+          offsetSec + resumeSec,
+          realDurationSec ?? meta.durationSec ?? 0
+        );
+      }
+      activeMovieMetaRef.current = null;
+      activeMovieStreamContextRef.current = { startOffsetSec: 0, activeAudioIdx: 0 };
+      setActiveMovieAudioIdx(0);
+    } else if (activePlayerId && !activePlayerItem?.isLiveStream) {
       const targetId = activePlayerId;
       const closedAt = Date.now();
       setMediaList((prev) =>
@@ -1955,6 +2077,11 @@ export default function App() {
         return {
           title: strings.navLiveTv,
           count: 'Tamil IPTV · GitHub',
+        };
+      case 'movies':
+        return {
+          title: strings.navMovies,
+          count: 'Tamil OTT · Multi-Source',
         };
       case 'vault':
         return {
@@ -2911,11 +3038,20 @@ export default function App() {
           />
         )}
 
+        {/* Tab 4: Isolated Tamil & Global Movies OTT */}
+        {activeTab === 'movies' && (
+          <MoviesOttView
+            globalSearchQuery={searchQuery}
+            activeMovieId={activePlayerId}
+            onPlayMovie={handlePlayMovieOtt}
+          />
+        )}
+
         {/* Tab 4: Usable Private Vault */}
         {activeTab === 'vault' && (
           <section aria-label="Private Vault">
             <VaultGate
-              expectedPin={vaultPin}
+              isDefaultPin={isDefaultVaultPin}
               isUnlocked={isVaultUnlocked}
               itemCount={vaultItems.length}
               videoCount={vaultVideoCount}
@@ -2927,8 +3063,9 @@ export default function App() {
               onCloseChangePinModal={() => setShowChangePinModal(false)}
               onCloseLibraryPickerModal={() => setShowVaultLibraryPicker(false)}
               onAddLibraryItemsToVault={handleAddLibraryItemsToVault}
+              onVerifyPin={handleVerifyVaultPin}
               onUnlock={() => setIsVaultUnlocked(true)}
-              onUpdatePin={setVaultPin}
+              onUpdatePin={handleUpdateVaultPin}
             >
               {vaultItems.length === 0 ? (
                 <div className="glass-panel rounded-3xl px-6 py-12 text-center">
@@ -3475,6 +3612,12 @@ export default function App() {
           onAnalyserReady={setPlaybackAnalyser}
           onToggleTheme={() =>
             updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
+          }
+          activeAudioTrackIndex={
+            activePlayerId?.startsWith('movie:') ? activeMovieAudioIdx : undefined
+          }
+          onSwitchBuiltInAudioTrack={
+            activePlayerId?.startsWith('movie:') ? handleSwitchMovieAudioTrack : undefined
           }
           onClose={handleClosePlayer}
         />

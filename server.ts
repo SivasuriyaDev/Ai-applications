@@ -1,4 +1,5 @@
 import express from 'express';
+import dns from 'dns';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -13,7 +14,9 @@ import {
   extractYouTubeVideoId,
   inferQualityFromUrl,
   inferStreamFormat,
+  isPrivateOrReservedIp,
   isSafeExternalHttpUrl,
+  isValidYtDlpFormatId,
   parseDownloaderInput,
   sanitizeDownloadFilenameForMode,
   type DownloadFormatMode,
@@ -33,6 +36,7 @@ import {
   sanitizeM3uHeaderValue,
   type LiveTvChannel,
 } from './src/utils/liveTv.ts';
+import { registerMoviesRoutes } from './src/movies/moviesServerRouter.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -109,6 +113,67 @@ function buildFfmpegHeadersArg(
   return `${lines.join('\r\n')}\r\n`;
 }
 
+const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
+
+async function assertSafeExternalUrl(rawUrl: string): Promise<boolean> {
+  if (!isSafeExternalHttpUrl(rawUrl)) return false;
+  let host: string;
+  try {
+    host = new URL(rawUrl.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  } catch {
+    return false;
+  }
+  const now = Date.now();
+  const cached = dnsSafetyCache.get(host);
+  if (cached && cached.expiresAt > now) {
+    return cached.safe;
+  }
+  try {
+    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
+    const safe =
+      records.length > 0 && records.every((rec) => !isPrivateOrReservedIp(rec.address));
+    if (dnsSafetyCache.size > 600) {
+      dnsSafetyCache.clear();
+    }
+    dnsSafetyCache.set(host, { safe, expiresAt: now + 60_000 });
+    return safe;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchSafeExternal(
+  initialUrl: string,
+  headers: Record<string, string>,
+  signal?: AbortSignal,
+  maxRedirects = 5
+): Promise<Response> {
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const safe = await assertSafeExternalUrl(currentUrl);
+    if (!safe) {
+      throw new Error('Blocked unsafe destination URL.');
+    }
+    const res = await fetch(currentUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      signal,
+      headers,
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location');
+      await res.body?.cancel().catch(() => {});
+      if (!location || hop === maxRedirects) {
+        throw new Error('Too many or invalid redirects.');
+      }
+      currentUrl = new URL(location, currentUrl).toString();
+      continue;
+    }
+    return res;
+  }
+  throw new Error('Too many redirects.');
+}
+
 async function fetchWithRefererFallback(
   url: string,
   referer?: string,
@@ -121,23 +186,17 @@ async function fetchWithRefererFallback(
     ...buildUpstreamHeaders(url, referer, cookieHeader, authHeader),
     ...extraHeaders,
   };
-  const firstRes = await fetch(url, {
-    method: 'GET',
-    redirect: 'follow',
-    signal,
-    headers: firstHeaders,
-  });
+  const firstRes = await fetchSafeExternal(url, firstHeaders, signal);
   if ((firstRes.status === 401 || firstRes.status === 403) && firstHeaders.Referer) {
     await firstRes.body?.cancel();
-    return fetch(url, {
-      method: 'GET',
-      redirect: 'follow',
-      signal,
-      headers: {
+    return fetchSafeExternal(
+      url,
+      {
         ...buildUpstreamHeaders(url, undefined, cookieHeader, authHeader),
         ...extraHeaders,
       },
-    });
+      signal
+    );
   }
   return firstRes;
 }
@@ -238,7 +297,7 @@ async function extractWithYtDlp(
   if (cookieHeader) {
     args.push('--add-header', `Cookie: ${cookieHeader}`);
   }
-  args.push(targetUrl);
+  args.push('--', targetUrl);
 
   try {
     const { stdout } = await execFileAsync(ytDlpBin, args, {
@@ -471,6 +530,8 @@ function runFfmpegToResponse(
   const args: string[] = [
     '-loglevel',
     'error',
+    '-protocol_whitelist',
+    'http,https,tcp,tls,crypto',
     '-headers',
     headersArg,
     '-i',
@@ -612,16 +673,17 @@ async function runYtDlpDownloadToResponse(
     args.push('--add-header', `Cookie: ${cookieHeader}`);
   }
 
+  const safeFormatId = formatId && isValidYtDlpFormatId(formatId) ? formatId.trim() : undefined;
   if (mode === 'audio-mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
   } else if (mode === 'audio-m4a') {
     args.push('-x', '--audio-format', 'm4a', '--audio-quality', '0');
   } else if (mode === 'video-mkv') {
-    args.push('-f', formatId || 'bestvideo+bestaudio/best', '--merge-output-format', 'mkv');
+    args.push('-f', safeFormatId || 'bestvideo+bestaudio/best', '--merge-output-format', 'mkv');
   } else {
-    args.push('-f', formatId || 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best', '--merge-output-format', 'mp4');
+    args.push('-f', safeFormatId || 'bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best', '--merge-output-format', 'mp4');
   }
-  args.push(pageUrl);
+  args.push('--', pageUrl);
 
   const cleanup = () => {
     fs.rm(tmpDir, { recursive: true, force: true }, () => {});
@@ -656,11 +718,10 @@ async function runYtDlpDownloadToResponse(
       }
     });
     stream.pipe(res);
-  } catch (err) {
+  } catch {
     cleanup();
-    const message = (err as { stderr?: string; message?: string })?.stderr || (err as Error)?.message || 'Download failed';
     if (!res.headersSent) {
-      res.status(502).json({ error: message.slice(0, 240) });
+      res.status(502).json({ error: 'Unable to download this media source right now.' });
     }
   }
 }
@@ -681,7 +742,7 @@ async function handleDownloadRequest(
 ) {
   const { rawUrl, rawTitle, rawReferer, sourcePageUrl, formatId, mode, cookieHeader, authHeader } = params;
 
-  if (!isSafeExternalHttpUrl(rawUrl)) {
+  if (!(await assertSafeExternalUrl(rawUrl))) {
     res.status(400).json({ error: 'Invalid or restricted video URL.' });
     return;
   }
@@ -690,7 +751,13 @@ async function handleDownloadRequest(
   const filename = sanitizeDownloadFilenameForMode(rawTitle, mode, format.kind);
 
   // If this stream needs yt-dlp + FFmpeg multi-track merging (e.g., adaptive 1080p YouTube)
-  if (formatId && sourcePageUrl && isSafeExternalHttpUrl(sourcePageUrl) && (formatId.includes('+') || format.kind === 'ytdlp')) {
+  if (
+    formatId &&
+    isValidYtDlpFormatId(formatId) &&
+    sourcePageUrl &&
+    (await assertSafeExternalUrl(sourcePageUrl)) &&
+    (formatId.includes('+') || format.kind === 'ytdlp')
+  ) {
     await runYtDlpDownloadToResponse(res, req, sourcePageUrl, filename, mode, formatId, cookieHeader);
     return;
   }
@@ -756,9 +823,57 @@ async function handleDownloadRequest(
   }
 }
 
+function createRateLimiter(maxRequests: number, windowMs: number) {
+  const hits = new Map<string, { count: number; resetAt: number }>();
+  return (req: express.Request, res: express.Response, next: express.NextFunction) => {
+    const ip = req.ip || req.socket.remoteAddress || 'unknown';
+    const now = Date.now();
+    const record = hits.get(ip);
+    if (!record || record.resetAt <= now) {
+      if (hits.size > 2000) hits.clear();
+      hits.set(ip, { count: 1, resetAt: now + windowMs });
+      next();
+      return;
+    }
+    record.count += 1;
+    if (record.count > maxRequests) {
+      const retrySec = Math.max(1, Math.ceil((record.resetAt - now) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
+      return;
+    }
+    next();
+  };
+}
+
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  // Baseline HTTP security headers (iframe-compatible for embedded preview)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader(
+      'Permissions-Policy',
+      'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+    );
+    next();
+  });
+
+  app.use(express.json({ limit: '512kb' }));
+
+  // Per-route abuse & resource-exhaustion rate limits
+  app.use('/api/extract-video', createRateLimiter(30, 60_000));
+  app.use('/api/download-video', createRateLimiter(20, 60_000));
+  app.use('/api/live-tv/probe', createRateLimiter(90, 60_000));
+  app.use('/api/live-remux', createRateLimiter(30, 60_000));
+  app.use('/api/proxy-stream', createRateLimiter(360, 60_000));
+  app.use('/api/movies/torrent-prepare', createRateLimiter(30, 60_000));
+  app.use('/api/movies/torrent-remux', createRateLimiter(45, 60_000));
+  app.use('/api/movies/search', createRateLimiter(60, 60_000));
 
   // Inbuilt Video, YouTube, Multi-Site & Embedded Link Extractor
   app.post('/api/extract-video', async (req, res) => {
@@ -768,7 +883,7 @@ async function startServer() {
       const authHeader = sanitizeHeaderValue(req.body?.authHeader);
 
       const { targetUrl, wasEmbedSnippet } = parseDownloaderInput(rawInput);
-      if (!targetUrl) {
+      if (!targetUrl || !(await assertSafeExternalUrl(targetUrl))) {
         res.status(400).json({
           error: 'Enter a valid http(s) YouTube/video link, webpage URL, or <iframe> embed code.',
         });
@@ -1272,15 +1387,14 @@ async function startServer() {
         return;
       }
 
-      const upstream = await fetch(requestedUrl, {
-        method: 'GET',
-        redirect: 'follow',
-        signal: controller.signal,
-        headers: {
+      const upstream = await fetchSafeExternal(
+        requestedUrl,
+        {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
         },
-      });
+        controller.signal
+      );
       clearTimeout(timeout);
 
       if (!upstream.ok) {
@@ -1345,7 +1459,7 @@ async function startServer() {
       typeof req.query.referer === 'string' ? req.query.referer : undefined
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
-    if (!isSafeExternalHttpUrl(rawUrl)) {
+    if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).end();
       return;
     }
@@ -1377,8 +1491,7 @@ async function startServer() {
       );
       clearTimeout(connectTimeout);
 
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
 
       const finalUpstreamUrl = upstream.url || rawUrl;
       let upstreamType = upstream.headers.get('content-type') || '';
@@ -1575,7 +1688,7 @@ async function startServer() {
       typeof req.query.referer === 'string' ? req.query.referer : undefined
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
-    if (!isSafeExternalHttpUrl(rawUrl)) {
+    if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).json({ ok: false, error: 'Invalid stream URL' });
       return;
     }
@@ -1649,7 +1762,7 @@ async function startServer() {
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
 
-    if (!isSafeExternalHttpUrl(rawUrl)) {
+    if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).json({ error: 'Invalid stream URL' });
       return;
     }
@@ -1676,6 +1789,8 @@ async function startServer() {
         [
           '-v',
           'error',
+          '-protocol_whitelist',
+          'http,https,tcp,tls,crypto',
           '-headers',
           headersArg,
           '-timeout',
@@ -1717,6 +1832,8 @@ async function startServer() {
       '-hide_banner',
       '-loglevel',
       'error',
+      '-protocol_whitelist',
+      'http,https,tcp,tls,crypto',
       '-headers',
       headersArg,
       '-rw_timeout',
@@ -1819,8 +1936,7 @@ async function startServer() {
         res.status(200);
         res.setHeader('Content-Type', 'video/mp4');
         res.setHeader('Accept-Ranges', 'none');
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
         res.setHeader('Cache-Control', 'no-store');
       }
       if (!res.writableEnded) {
@@ -1862,6 +1978,8 @@ async function startServer() {
       }
     });
   });
+
+  registerMoviesRoutes(app);
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');

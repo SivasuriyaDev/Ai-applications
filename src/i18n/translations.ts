@@ -18,6 +18,7 @@ export interface TranslationStrings {
   navFolders: string;
   navMusic: string;
   navLiveTv: string;
+  navMovies: string;
   navVault: string;
   navSettings: string;
   scanFolderCta: string;
@@ -44,6 +45,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'Folders',
     navMusic: 'Music',
     navLiveTv: 'Live TV',
+    navMovies: 'Movies',
     navVault: 'Vault',
     navSettings: 'Settings',
     scanFolderCta: 'Scan Storage',
@@ -70,6 +72,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'கோப்புறை',
     navMusic: 'இசை',
     navLiveTv: 'லைவ் டிவி',
+    navMovies: 'படங்கள்',
     navVault: 'ரகசியம்',
     navSettings: 'அமைப்புகள்',
     scanFolderCta: 'ஸ்டோரேஜ் ஸ்கேன்',
@@ -96,6 +99,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'फ़ोल्डर',
     navMusic: 'संगीत',
     navLiveTv: 'लाइव टीवी',
+    navMovies: 'फ़िल्में',
     navVault: 'वॉल्ट',
     navSettings: 'सेटिंग्स',
     scanFolderCta: 'स्टोरेज स्कैन',
@@ -122,6 +126,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'Carpetas',
     navMusic: 'Música',
     navLiveTv: 'TV Vivo',
+    navMovies: 'Películas',
     navVault: 'Bóveda',
     navSettings: 'Ajustes',
     scanFolderCta: 'Escanear',
@@ -148,6 +153,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
     navFolders: 'フォルダ',
     navMusic: '音楽',
     navLiveTv: 'ライブTV',
+    navMovies: '映画',
     navVault: '金庫',
     navSettings: '設定',
     scanFolderCta: 'スキャン',

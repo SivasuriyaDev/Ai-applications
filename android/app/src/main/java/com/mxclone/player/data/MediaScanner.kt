@@ -15,6 +15,10 @@ import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaItemModel
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 sealed class DeleteOutcome {
     object Deleted : DeleteOutcome()
@@ -30,7 +34,15 @@ sealed class RenameOutcome {
 
 object MediaScanner {
     private const val PREFS_NAME = "mx_clone_prefs"
-    private const val KEY_VAULT_PIN = "vault_pin"
+    private const val KEY_VAULT_PIN_LEGACY = "vault_pin"
+    private const val KEY_VAULT_PIN_HASH = "vault_pin_hash_v2"
+    private const val KEY_VAULT_FAILED_ATTEMPTS = "vault_failed_attempts"
+    private const val KEY_VAULT_LOCKOUT_COUNT = "vault_lockout_count"
+    private const val KEY_VAULT_LOCKED_UNTIL = "vault_locked_until_ms"
+    private const val DEFAULT_VAULT_PIN = "1234"
+    private const val MAX_VAULT_ATTEMPTS = 5
+    private const val BASE_LOCKOUT_MS = 30_000L
+    private const val MAX_LOCKOUT_MS = 120_000L
     private const val KEY_PRIVATE_URIS = "private_uris"
     private const val KEY_VAULT_IMPORTED_URIS = "vault_imported_uris"
     private const val KEY_CUSTOM_TITLES = "custom_titles_json"
@@ -48,15 +60,129 @@ object MediaScanner {
         "caf", "3ga", "tta", "dsf", "dff", "mid", "midi"
     )
 
-    fun getVaultPin(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        return prefs.getString(KEY_VAULT_PIN, "1234") ?: "1234"
+    private fun bytesToHex(bytes: ByteArray): String {
+        val sb = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
+            sb.append(String.format("%02x", b.toInt() and 0xff))
+        }
+        return sb.toString()
     }
 
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        val len = clean.length / 2
+        val out = ByteArray(len)
+        for (i in 0 until len) {
+            out[i] = clean.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+        }
+        return out
+    }
+
+    private fun derivePinHashBytes(pin: String, salt: ByteArray): ByteArray {
+        return try {
+            val spec = PBEKeySpec(pin.toCharArray(), salt, 65_536, 256)
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } catch (_: Throwable) {
+            val md = MessageDigest.getInstance("SHA-256")
+            md.update(salt)
+            md.update(pin.toByteArray(Charsets.UTF_8))
+            md.digest()
+        }
+    }
+
+    private fun hashPinRecord(pin: String): String {
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        val digest = derivePinHashBytes(pin, salt)
+        return "v2:${bytesToHex(salt)}:${bytesToHex(digest)}"
+    }
+
+    private fun ensureHashedVaultPin(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_VAULT_PIN_HASH, null)
+        if (!existing.isNullOrBlank() && existing.startsWith("v2:")) {
+            if (prefs.contains(KEY_VAULT_PIN_LEGACY)) {
+                prefs.edit().remove(KEY_VAULT_PIN_LEGACY).apply()
+            }
+            return existing
+        }
+        val legacyPlain = prefs.getString(KEY_VAULT_PIN_LEGACY, null)
+        val pinToMigrate =
+            if (!legacyPlain.isNullOrBlank() && legacyPlain.length == 4 && legacyPlain.all { it.isDigit() }) {
+                legacyPlain
+            } else {
+                DEFAULT_VAULT_PIN
+            }
+        val hashed = hashPinRecord(pinToMigrate)
+        prefs.edit()
+            .putString(KEY_VAULT_PIN_HASH, hashed)
+            .remove(KEY_VAULT_PIN_LEGACY)
+            .apply()
+        return hashed
+    }
+
+    fun verifyVaultPin(context: Context, candidatePin: String): Boolean {
+        if (candidatePin.length != 4 || !candidatePin.all { it.isDigit() }) return false
+        val record = ensureHashedVaultPin(context)
+        val parts = record.split(':')
+        if (parts.size != 3 || parts[0] != "v2") return false
+        val salt = hexToBytes(parts[1])
+        val expected = hexToBytes(parts[2])
+        val actual = derivePinHashBytes(candidatePin, salt)
+        return MessageDigest.isEqual(actual, expected)
+    }
+
+    fun isDefaultVaultPin(context: Context): Boolean = verifyVaultPin(context, DEFAULT_VAULT_PIN)
+
     fun setVaultPin(context: Context, pin: String) {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) return
+        val hashed = hashPinRecord(pin)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_VAULT_PIN, pin)
+            .putString(KEY_VAULT_PIN_HASH, hashed)
+            .remove(KEY_VAULT_PIN_LEGACY)
+            .remove(KEY_VAULT_FAILED_ATTEMPTS)
+            .remove(KEY_VAULT_LOCKOUT_COUNT)
+            .remove(KEY_VAULT_LOCKED_UNTIL)
+            .apply()
+    }
+
+    fun getVaultLockoutRemainingMs(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lockedUntil = prefs.getLong(KEY_VAULT_LOCKED_UNTIL, 0L)
+        val remaining = lockedUntil - System.currentTimeMillis()
+        return if (remaining > 0L) remaining else 0L
+    }
+
+    fun recordFailedVaultAttempt(context: Context): Pair<Int, Long> {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val failed = prefs.getInt(KEY_VAULT_FAILED_ATTEMPTS, 0) + 1
+        var lockCount = prefs.getInt(KEY_VAULT_LOCKOUT_COUNT, 0)
+        return if (failed >= MAX_VAULT_ATTEMPTS) {
+            lockCount += 1
+            val shift = (lockCount - 1).coerceIn(0, 3)
+            val penalty = (BASE_LOCKOUT_MS shl shift).coerceAtMost(MAX_LOCKOUT_MS)
+            prefs.edit()
+                .putInt(KEY_VAULT_FAILED_ATTEMPTS, 0)
+                .putInt(KEY_VAULT_LOCKOUT_COUNT, lockCount)
+                .putLong(KEY_VAULT_LOCKED_UNTIL, now + penalty)
+                .apply()
+            0 to penalty
+        } else {
+            prefs.edit()
+                .putInt(KEY_VAULT_FAILED_ATTEMPTS, failed)
+                .apply()
+            (MAX_VAULT_ATTEMPTS - failed) to 0L
+        }
+    }
+
+    fun clearVaultLockout(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_VAULT_FAILED_ATTEMPTS)
+            .remove(KEY_VAULT_LOCKOUT_COUNT)
+            .remove(KEY_VAULT_LOCKED_UNTIL)
             .apply()
     }
 

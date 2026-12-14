@@ -166,6 +166,8 @@ interface PlayerModalProps {
   onOpenAudioStudio?: () => void;
   onAnalyserReady?: (analyser: AnalyserNode | null) => void;
   onToggleTheme?: () => void;
+  activeAudioTrackIndex?: number;
+  onSwitchBuiltInAudioTrack?: (trackIndex: number, label: string, currentSec: number) => void;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
@@ -209,6 +211,8 @@ export function PlayerModal({
   onOpenAudioStudio,
   onAnalyserReady,
   onToggleTheme,
+  activeAudioTrackIndex,
+  onSwitchBuiltInAudioTrack,
   onClose,
 }: PlayerModalProps) {
   const isLight = settings.theme === 'light';
@@ -324,6 +328,10 @@ export function PlayerModal({
     setLiveProbeHttpStatus(null);
     setVideoLoadStage(resolvePreferredInitialStage(item));
     setVideoPlaybackError(null);
+    pendingResumeSeekRef.current =
+      item.resumeSec > 0
+        ? resolveInitialResumeSec(item.resumeSec, item.durationSec, settings.resumePlayback)
+        : null;
     // Reset per-song adaptive spectral gains cleanly on every track change
     const ctx = audioCtxRef.current;
     const now = ctx?.currentTime ?? 0;
@@ -513,14 +521,25 @@ export function PlayerModal({
   );
 
   const preferredTrackId = useMemo(() => {
+    if (typeof activeAudioTrackIndex === 'number' && activeAudioTrackIndex >= 0) {
+      return `builtin-${activeAudioTrackIndex}`;
+    }
     const match = builtInTracks.find((t) =>
       t.label.toLowerCase().includes(settings.preferredAudioLanguage.toLowerCase())
     );
     return match?.id ?? builtInTracks[0]?.id ?? 'builtin-0';
-  }, [builtInTracks, settings.preferredAudioLanguage]);
+  }, [builtInTracks, settings.preferredAudioLanguage, activeAudioTrackIndex]);
 
   const [activeAudioTrackId, setActiveAudioTrackId] = useState<string>(preferredTrackId);
   const [audioSyncOffsetMs, setAudioSyncOffsetMs] = useState(0);
+
+  useEffect(() => {
+    if (typeof activeAudioTrackIndex === 'number' && activeAudioTrackIndex >= 0) {
+      setActiveAudioTrackId(`builtin-${activeAudioTrackIndex}`);
+    } else {
+      setActiveAudioTrackId(preferredTrackId);
+    }
+  }, [activeAudioTrackIndex, preferredTrackId, item.id]);
 
   const selectedAudioTrack = useMemo(
     () => allAudioTracks.find((t) => t.id === activeAudioTrackId) ?? allAudioTracks[0],
@@ -1709,7 +1728,10 @@ export function PlayerModal({
     };
 
     const handleLiveWaiting = () => {
-      if (!item.isLiveStream || !isPlayingRef.current) return;
+      const isNetworkMedia =
+        item.isLiveStream ||
+        Boolean(item.sourceUrl && /^(\/|https?:\/\/)/i.test(item.sourceUrl));
+      if (!isNetworkMedia || !isPlayingRef.current) return;
       clearStallWatch();
       stallWatchTimer = window.setTimeout(() => {
         if (disposed || !isPlayingRef.current) return;
@@ -1717,15 +1739,15 @@ export function PlayerModal({
         recentStallTimestamps = recentStallTimestamps.filter((ts) => now - ts < 16_000);
         recentStallTimestamps.push(now);
 
-        // Nudge across minor Live TV timestamp holes inside buffered ranges
+        // Nudge across minor timestamp/mux holes inside buffered ranges
         const t = videoEl.currentTime;
         const buf = videoEl.buffered;
         for (let i = 0; i < buf.length; i++) {
           const start = buf.start(i);
           const end = buf.end(i);
-          if (start > t && start - t < 6.0 && end - start > 0.4) {
+          if (start > t && start - t < 6.0 && end - start > 0.35) {
             try {
-              videoEl.currentTime = start + 0.15;
+              videoEl.currentTime = start + 0.12;
             } catch {
               // Ignore seek errors
             }
@@ -1742,7 +1764,7 @@ export function PlayerModal({
         if (videoEl.paused) {
           videoEl.play().catch(() => {});
         }
-      }, 4200);
+      }, item.isLiveStream ? 4200 : 3200);
     };
 
     const handleLivePlaying = () => {
@@ -3910,6 +3932,18 @@ export function PlayerModal({
                         onClick={() => {
                           setActiveAudioTrackId(track.id);
                           showTempHud('Audio Track', track.label);
+                          if (!track.isExternalFile && track.id.startsWith('builtin-') && onSwitchBuiltInAudioTrack) {
+                            const idx = Number(track.id.slice('builtin-'.length));
+                            if (Number.isInteger(idx) && idx >= 0) {
+                              setIsPlaying(true);
+                              isPlayingRef.current = true;
+                              onSwitchBuiltInAudioTrack(
+                                idx,
+                                track.label,
+                                videoRef.current?.currentTime ?? currentTimeRef.current
+                              );
+                            }
+                          }
                         }}
                         className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
                           activeAudioTrackId === track.id
@@ -5071,7 +5105,11 @@ export function PlayerModal({
                       }`}
                     >
                       <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="hidden sm:inline">Audio</span>
+                      <span className="hidden sm:inline">
+                        {builtInTracks.length > 1 && selectedAudioTrack
+                          ? `Audio · ${selectedAudioTrack.language}`
+                          : 'Audio'}
+                      </span>
                     </button>
 
                     <button
@@ -5344,7 +5382,11 @@ export function PlayerModal({
                         }`}
                       >
                         <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>Audio</span>
+                        <span>
+                          {builtInTracks.length > 1 && selectedAudioTrack
+                            ? `Audio · ${selectedAudioTrack.language}`
+                            : 'Audio'}
+                        </span>
                       </button>
 
                       <button

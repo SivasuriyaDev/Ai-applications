@@ -14,10 +14,15 @@ import {
 } from 'lucide-react';
 import type { MediaItem } from '../types/media';
 import { validatePinCode } from '../utils/playerState';
+import {
+  clearVaultLockoutState,
+  readVaultLockoutState,
+  recordVaultFailedAttempt,
+} from '../utils/vaultSecurity';
 import { formatDuration, formatFileSize } from '../utils/subtitles';
 
 interface VaultGateProps {
-  expectedPin: string;
+  isDefaultPin: boolean;
   isUnlocked: boolean;
   itemCount?: number;
   videoCount?: number;
@@ -29,13 +34,14 @@ interface VaultGateProps {
   onCloseChangePinModal: () => void;
   onCloseLibraryPickerModal: () => void;
   onAddLibraryItemsToVault: (ids: string[]) => void;
+  onVerifyPin: (candidatePin: string) => Promise<boolean>;
   onUnlock: () => void;
-  onUpdatePin: (newPin: string) => void;
+  onUpdatePin: (newPin: string) => Promise<void> | void;
   children: React.ReactNode;
 }
 
 export function VaultGate({
-  expectedPin,
+  isDefaultPin,
   isUnlocked,
   itemCount = 0,
   videoCount = 0,
@@ -47,6 +53,7 @@ export function VaultGate({
   onCloseChangePinModal,
   onCloseLibraryPickerModal,
   onAddLibraryItemsToVault,
+  onVerifyPin,
   onUnlock,
   onUpdatePin,
   children,
@@ -55,6 +62,13 @@ export function VaultGate({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [shakeTick, setShakeTick] = useState(0);
   const [confirmResetPin, setConfirmResetPin] = useState(false);
+  const [isVerifying, setIsVerifying] = useState(false);
+  const [lockoutSecondsLeft, setLockoutSecondsLeft] = useState<number>(() => {
+    const st = readVaultLockoutState();
+    return st.lockedUntilMs > Date.now()
+      ? Math.ceil((st.lockedUntilMs - Date.now()) / 1000)
+      : 0;
+  });
 
   const [newPinInput, setNewPinInput] = useState('');
   const [showNewPin, setShowNewPin] = useState(false);
@@ -71,6 +85,22 @@ export function VaultGate({
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (lockoutSecondsLeft <= 0) return;
+    const timer = window.setInterval(() => {
+      const st = readVaultLockoutState();
+      const left =
+        st.lockedUntilMs > Date.now()
+          ? Math.ceil((st.lockedUntilMs - Date.now()) / 1000)
+          : 0;
+      setLockoutSecondsLeft(left);
+      if (left <= 0) {
+        setErrorMsg(null);
+      }
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [lockoutSecondsLeft]);
 
   useEffect(() => {
     if (!showChangePinModal) return;
@@ -105,44 +135,74 @@ export function VaultGate({
     setShakeTick((prev) => prev + 1);
   };
 
-  const evaluateCompletePin = (candidate: string) => {
-    if (candidate === expectedPin) {
-      setErrorMsg(null);
-      setPinInput('');
-      setConfirmResetPin(false);
-      onUnlock();
-    } else {
-      triggerPinError(
-        expectedPin === '1234'
-          ? 'Incorrect PIN. Default PIN is 1234.'
-          : 'Incorrect PIN. Try again or reset to 1234 below.'
-      );
+  const evaluateCompletePin = async (candidate: string) => {
+    if (isVerifying) return;
+    const lockState = readVaultLockoutState();
+    if (lockState.lockedUntilMs > Date.now()) {
+      const sec = Math.ceil((lockState.lockedUntilMs - Date.now()) / 1000);
+      setLockoutSecondsLeft(sec);
+      triggerPinError(`Too many attempts. Try again in ${sec}s.`);
+      return;
+    }
+
+    setIsVerifying(true);
+    try {
+      const matched = await onVerifyPin(candidate);
+      if (matched) {
+        clearVaultLockoutState();
+        setLockoutSecondsLeft(0);
+        setErrorMsg(null);
+        setPinInput('');
+        setConfirmResetPin(false);
+        onUnlock();
+      } else {
+        const res = recordVaultFailedAttempt();
+        if (res.lockedNow) {
+          const sec = Math.ceil((res.state.lockedUntilMs - Date.now()) / 1000);
+          setLockoutSecondsLeft(sec);
+          triggerPinError(`Too many wrong PINs. Locked for ${sec}s.`);
+        } else {
+          triggerPinError(
+            isDefaultPin
+              ? `Incorrect PIN (${res.remainingBeforeLock} tries left). Default PIN is 1234.`
+              : `Incorrect PIN (${res.remainingBeforeLock} tries left).`
+          );
+        }
+      }
+    } finally {
+      setIsVerifying(false);
     }
   };
 
   const handleDigit = (digit: string) => {
+    if (lockoutSecondsLeft > 0 || isVerifying) return;
     setErrorMsg(null);
     if (pinInput.length < 4) {
       const next = pinInput + digit;
       setPinInput(next);
       if (next.length === 4) {
-        evaluateCompletePin(next);
+        void evaluateCompletePin(next);
       }
     }
   };
 
   const handleBackspace = () => {
+    if (lockoutSecondsLeft > 0 || isVerifying) return;
     setErrorMsg(null);
     setPinInput((prev) => prev.slice(0, -1));
   };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (lockoutSecondsLeft > 0) {
+      triggerPinError(`Vault locked. Wait ${lockoutSecondsLeft}s.`);
+      return;
+    }
     if (!validatePinCode(pinInput)) {
       triggerPinError('Enter your 4-digit PIN.');
       return;
     }
-    evaluateCompletePin(pinInput);
+    void evaluateCompletePin(pinInput);
   };
 
   const closePinModal = () => {
@@ -152,17 +212,17 @@ export function VaultGate({
     onCloseChangePinModal();
   };
 
-  const handleChangePinSubmit = (e: React.FormEvent) => {
+  const handleChangePinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!validatePinCode(newPinInput)) {
       setPinModalError('New PIN must be exactly 4 digits.');
       return;
     }
-    onUpdatePin(newPinInput);
+    await onUpdatePin(newPinInput);
     setPinModalError(null);
     setNewPinInput('');
     setShowNewPin(false);
-    setPinSavedMsg('Vault PIN updated.');
+    setPinSavedMsg('Vault PIN securely updated.');
     if (pinSavedTimerRef.current !== null) {
       window.clearTimeout(pinSavedTimerRef.current);
     }
@@ -203,7 +263,7 @@ export function VaultGate({
                   </span>
                 </div>
                 <p className="mt-0.5 text-xs text-slate-300">
-                  {videoCount} videos · {audioCount} audio tracks hidden from public libraries and persisted locally.
+                  {videoCount} videos · {audioCount} audio tracks · Salted PIN protection &amp; auto-locks when app is hidden.
                 </p>
               </div>
             </div>
@@ -440,7 +500,8 @@ export function VaultGate({
             Private Vault
           </h2>
           <p className="mt-1 text-xs text-slate-300">
-            {itemCount} hidden {itemCount === 1 ? 'file' : 'files'} · Default PIN: 1234
+            {itemCount} hidden {itemCount === 1 ? 'file' : 'files'}
+            {isDefaultPin ? ' · Default PIN: 1234' : ' · PIN Protected'}
           </p>
         </div>
 
@@ -479,26 +540,32 @@ export function VaultGate({
               type="password"
               inputMode="numeric"
               maxLength={4}
+              disabled={lockoutSecondsLeft > 0 || isVerifying}
               value={pinInput}
               onChange={(e) => {
+                if (lockoutSecondsLeft > 0 || isVerifying) return;
                 setErrorMsg(null);
                 const digits = e.target.value.replace(/\D/g, '').slice(0, 4);
                 setPinInput(digits);
                 if (digits.length === 4) {
-                  evaluateCompletePin(digits);
+                  void evaluateCompletePin(digits);
                 }
               }}
-              placeholder="Type or tap 4 digits"
-              className="glass-input h-10 w-full rounded-xl text-center font-mono text-sm tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none"
+              placeholder={lockoutSecondsLeft > 0 ? `Locked (${lockoutSecondsLeft}s)` : 'Type or tap 4 digits'}
+              className="glass-input h-10 w-full rounded-xl text-center font-mono text-sm tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
             />
           </div>
 
           <div className="mt-2 min-h-[18px] text-center">
-            {errorMsg && (
+            {lockoutSecondsLeft > 0 ? (
+              <p className="text-xs font-medium text-amber-300" role="alert">
+                Too many failed attempts. Try again in {lockoutSecondsLeft}s.
+              </p>
+            ) : errorMsg ? (
               <p className="text-xs font-medium text-rose-300" role="alert">
                 {errorMsg}
               </p>
-            )}
+            ) : null}
           </div>
 
           {/* Anodized Obsidian Keypad */}
@@ -507,8 +574,9 @@ export function VaultGate({
               <button
                 key={digit}
                 type="button"
+                disabled={lockoutSecondsLeft > 0 || isVerifying}
                 onClick={() => handleDigit(digit)}
-                className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] cursor-pointer tabular-nums"
+                className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
               >
                 {digit}
               </button>
@@ -516,28 +584,31 @@ export function VaultGate({
 
             <button
               type="button"
+              disabled={lockoutSecondsLeft > 0 || isVerifying}
               onClick={() => {
                 setPinInput('');
                 setErrorMsg(null);
               }}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
             >
               Clear
             </button>
 
             <button
               type="button"
+              disabled={lockoutSecondsLeft > 0 || isVerifying}
               onClick={() => handleDigit('0')}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] cursor-pointer tabular-nums"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
             >
               0
             </button>
 
             <button
               type="button"
+              disabled={lockoutSecondsLeft > 0 || isVerifying}
               onClick={handleBackspace}
               aria-label="Backspace PIN digit"
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
             >
               <Delete className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -545,22 +616,24 @@ export function VaultGate({
 
           <button
             type="submit"
-            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-all duration-150 hover:bg-rose-500 active:scale-[0.98] cursor-pointer"
+            disabled={lockoutSecondsLeft > 0 || isVerifying}
+            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-all duration-150 hover:bg-rose-500 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
           >
             <LockOpen className="h-4 w-4" aria-hidden="true" />
-            Unlock Vault
+            {lockoutSecondsLeft > 0 ? `Locked (${lockoutSecondsLeft}s)` : 'Unlock Vault'}
           </button>
 
-          {expectedPin !== '1234' && (
+          {!isDefaultPin && (
             <div className="mt-3 text-center">
               {confirmResetPin ? (
                 <div className="flex items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => {
-                      onUpdatePin('1234');
+                      void onUpdatePin('1234');
                       setPinInput('');
                       setErrorMsg(null);
+                      setLockoutSecondsLeft(0);
                       setConfirmResetPin(false);
                     }}
                     className="inline-flex items-center gap-1 rounded-xl border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30 cursor-pointer"

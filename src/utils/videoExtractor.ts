@@ -37,24 +37,158 @@ export interface VideoExtractionResult {
   note?: string;
 }
 
-const PRIVATE_HOST_REGEX =
-  /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.0\.0\.0|\[?::1\]?|\[?fe80:|\[?fc00:|\[?fd)/i;
+const BLOCKED_HOSTNAMES = new Set([
+  'localhost',
+  'localhost.localdomain',
+  'ip6-localhost',
+  'ip6-loopback',
+  'metadata.google.internal',
+  'metadata',
+  'instance-data',
+]);
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) return null;
+    nums.push(n);
+  }
+  return [nums[0], nums[1], nums[2], nums[3]];
+}
+
+function isPrivateIpv4Octets(a: number, b: number, c: number, d: number): boolean {
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 127) return true; // 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF / TEST-NET-1
+  if (a === 198 && (b === 18 || b === 19)) return true; // Benchmark
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // Multicast & reserved (224.0.0.0/4 - 255.255.255.255)
+  if (a === 255 && b === 255 && c === 255 && d === 255) return true;
+  return false;
+}
+
+export function isPrivateOrReservedIp(rawIp: string): boolean {
+  const cleaned = rawIp.trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+  if (!cleaned) return true;
+
+  const v4 = parseIpv4Octets(cleaned);
+  if (v4) {
+    return isPrivateIpv4Octets(v4[0], v4[1], v4[2], v4[3]);
+  }
+
+  // Handle IPv6 addresses
+  if (cleaned.includes(':')) {
+    if (cleaned === '::' || cleaned === '::1' || cleaned === '0:0:0:0:0:0:0:0' || cleaned === '0:0:0:0:0:0:0:1') {
+      return true;
+    }
+    // IPv4-mapped IPv6 in dotted form (e.g. ::ffff:127.0.0.1)
+    const mappedDotted = /^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i.exec(cleaned);
+    if (mappedDotted) {
+      const octets = parseIpv4Octets(mappedDotted[1]);
+      return octets ? isPrivateIpv4Octets(octets[0], octets[1], octets[2], octets[3]) : true;
+    }
+    // IPv4-mapped IPv6 in hex form (e.g. ::ffff:7f00:1 or ::ffff:a9fe:a9fe)
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(cleaned);
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16);
+      const lo = parseInt(mappedHex[2], 16);
+      return isPrivateIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+    }
+    // Unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8), unspecified/loopback
+    const firstHextet = cleaned.split(':')[0];
+    if (/^(fc|fd)[0-9a-f]{2}$/i.test(firstHextet)) return true;
+    if (/^fe[89ab][0-9a-f]$/i.test(firstHextet)) return true;
+    if (/^ff[0-9a-f]{2}$/i.test(firstHextet)) return true;
+    if (cleaned.startsWith('::ffff:')) return true;
+    if (/^2001:db8:/i.test(cleaned)) return true;
+    return false;
+  }
+
+  // Reject single-integer / octal / hex numeric IPv4 aliases like http://2130706433 or 0x7f000001
+  if (/^(0x[0-9a-f]+|0[0-7]+|\d+)$/i.test(cleaned)) {
+    return true;
+  }
+
+  return false;
+}
 
 export function isSafeExternalHttpUrl(raw: string): boolean {
   try {
-    const parsed = new URL(raw.trim());
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 4096 || /[\r\n\0]/.test(trimmed)) {
+      return false;
+    }
+    const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return false;
     }
-    const host = parsed.hostname.toLowerCase();
-    if (!host || PRIVATE_HOST_REGEX.test(host)) {
+    if (parsed.username || parsed.password) {
       return false;
     }
-    if (host.startsWith('172.')) {
-      const secondOctet = Number(host.split('.')[1]);
-      if (secondOctet >= 16 && secondOctet <= 31) {
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (!host) return false;
+    if (
+      BLOCKED_HOSTNAMES.has(host) ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.home.arpa')
+    ) {
+      return false;
+    }
+    if (isPrivateOrReservedIp(host)) {
+      return false;
+    }
+    // Reject obscure dotted octal/hex IPv4 hostnames (e.g. 0177.0.0.1, 0x7f.0.0.1)
+    const dotParts = host.split('.');
+    if (dotParts.length >= 2 && dotParts.every((p) => /^(0x[0-9a-f]+|\d+)$/i.test(p))) {
+      if (dotParts.length !== 4 || dotParts.some((p) => p.startsWith('0x') || (p.length > 1 && p.startsWith('0')))) {
         return false;
       }
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isValidYtDlpFormatId(formatId: string | undefined): boolean {
+  if (!formatId) return true;
+  const trimmed = formatId.trim();
+  if (!trimmed || trimmed.length > 120) return false;
+  if (trimmed.startsWith('-')) return false;
+  return /^[a-zA-Z0-9_+[\]=./-]+$/.test(trimmed);
+}
+
+export function isSafeExternalTrackerUrl(raw: string): boolean {
+  try {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 512 || /[\r\n\0\s]/.test(trimmed)) return false;
+    const parsed = new URL(trimmed);
+    if (!['udp:', 'http:', 'https:', 'wss:'].includes(parsed.protocol)) {
+      return false;
+    }
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+    if (
+      !host ||
+      BLOCKED_HOSTNAMES.has(host) ||
+      host.endsWith('.localhost') ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      isPrivateOrReservedIp(host)
+    ) {
+      return false;
     }
     return true;
   } catch {

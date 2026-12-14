@@ -1418,6 +1418,12 @@
                 <com.google.android.material.tabs.TabItem
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:icon="@drawable/movies_ic_film"
+                    android:text="Movies" />
+
+                <com.google.android.material.tabs.TabItem
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
                     android:icon="@drawable/ic_lock"
                     android:text="@string/tab_vault" />
 

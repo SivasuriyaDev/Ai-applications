@@ -73,8 +73,9 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_FOLDERS = 0
         private const val TAB_MUSIC = 1
         private const val TAB_LIVE_TV = 2
-        private const val TAB_VAULT = 3
-        private const val TAB_SETTINGS = 4
+        private const val TAB_MOVIES = 3
+        private const val TAB_VAULT = 4
+        private const val TAB_SETTINGS = 5
     }
 
     private lateinit var binding: ActivityMainBinding
@@ -439,6 +440,20 @@ class MainActivity : AppCompatActivity() {
 
         binding.tabLayout.addOnTabSelectedListener(object : TabLayout.OnTabSelectedListener {
             override fun onTabSelected(tab: TabLayout.Tab) {
+                if (tab.position == TAB_MOVIES) {
+                    closeDrawers()
+                    val previousTab = currentTabIndex.coerceIn(TAB_FOLDERS, TAB_VAULT)
+                    binding.tabLayout.post {
+                        binding.tabLayout.getTabAt(previousTab)?.select()
+                    }
+                    startActivity(
+                        Intent(
+                            this@MainActivity,
+                            com.mxclone.player.movies.MoviesActivity::class.java
+                        )
+                    )
+                    return
+                }
                 if (tab.position == TAB_SETTINGS) {
                     closeDrawers()
                     val previousTab = currentTabIndex.coerceIn(TAB_FOLDERS, TAB_VAULT)
@@ -464,6 +479,16 @@ class MainActivity : AppCompatActivity() {
 
             override fun onTabUnselected(tab: TabLayout.Tab) {}
             override fun onTabReselected(tab: TabLayout.Tab) {
+                if (tab.position == TAB_MOVIES) {
+                    closeDrawers()
+                    startActivity(
+                        Intent(
+                            this@MainActivity,
+                            com.mxclone.player.movies.MoviesActivity::class.java
+                        )
+                    )
+                    return
+                }
                 if (tab.position == TAB_SETTINGS) {
                     closeDrawers()
                     startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
@@ -871,6 +896,7 @@ class MainActivity : AppCompatActivity() {
             ContextCompat.getColor(this, R.color.mx_emerald),
             ContextCompat.getColor(this, R.color.mx_cyan),
             ContextCompat.getColor(this, R.color.mx_rose),
+            ContextCompat.getColor(this, R.color.mx_violet),
             ContextCompat.getColor(this, R.color.mx_primary_light)
         )
         val mutedColor = ContextCompat.getColor(this, R.color.mx_text_muted)
@@ -911,9 +937,15 @@ class MainActivity : AppCompatActivity() {
         binding.liveTvFilterBar.visibility = if (isLiveTvTab) View.VISIBLE else View.GONE
         binding.liveTvLoadingRow.visibility = if (isLiveTvTab && liveTvLoading) View.VISIBLE else View.GONE
 
+        if (isVaultTab && vaultUnlocked) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
         if (isLockedVault) {
             binding.btnResetVaultPin.visibility =
-                if (MediaScanner.getVaultPin(this) != "1234") View.VISIBLE else View.GONE
+                if (!MediaScanner.isDefaultVaultPin(this)) View.VISIBLE else View.GONE
         }
 
         // Update read-only top header typography
@@ -1155,13 +1187,33 @@ class MainActivity : AppCompatActivity() {
         binding.btnVaultAddLib.setOnClickListener { showAddLibraryToVaultDialog() }
     }
 
+    override fun onStop() {
+        super.onStop()
+        if (vaultUnlocked) {
+            vaultUnlocked = false
+            vaultPinBuffer = ""
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (currentTabIndex == TAB_VAULT) {
+                renderTab()
+            }
+        }
+    }
+
     private fun appendVaultDigit(digit: String) {
         if (vaultPinBuffer.length >= 4) return
+        val lockedMs = MediaScanner.getVaultLockoutRemainingMs(this)
+        if (lockedMs > 0L) {
+            val sec = ((lockedMs + 999L) / 1000L).coerceAtLeast(1L)
+            binding.tvVaultPinError.text = "Too many wrong PINs · Try again in ${sec}s"
+            binding.tvVaultPinError.visibility = View.VISIBLE
+            return
+        }
         binding.tvVaultPinError.visibility = View.INVISIBLE
         vaultPinBuffer += digit
         updatePinDots()
         if (vaultPinBuffer.length == 4) {
-            if (vaultPinBuffer == MediaScanner.getVaultPin(this)) {
+            if (MediaScanner.verifyVaultPin(this, vaultPinBuffer)) {
+                MediaScanner.clearVaultLockout(this)
                 vaultPinBuffer = ""
                 vaultUnlocked = true
                 updatePinDots()
@@ -1169,7 +1221,15 @@ class MainActivity : AppCompatActivity() {
             } else {
                 vaultPinBuffer = ""
                 updatePinDots()
-                binding.tvVaultPinError.text = "Incorrect PIN · Default 1234"
+                val (remainingTries, lockoutMs) = MediaScanner.recordFailedVaultAttempt(this)
+                binding.tvVaultPinError.text = if (lockoutMs > 0L) {
+                    val sec = ((lockoutMs + 999L) / 1000L).coerceAtLeast(1L)
+                    "Too many wrong PINs · Locked for ${sec}s"
+                } else if (MediaScanner.isDefaultVaultPin(this)) {
+                    "Incorrect PIN ($remainingTries tries left) · Default 1234"
+                } else {
+                    "Incorrect PIN ($remainingTries tries left)"
+                }
                 binding.tvVaultPinError.visibility = View.VISIBLE
                 ObjectAnimator.ofFloat(
                     binding.vaultDotsRow,

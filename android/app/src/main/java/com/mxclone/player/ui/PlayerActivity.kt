@@ -962,6 +962,34 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun isSafePlayableUri(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme !in setOf("content", "http", "https", "file", "rtsp", "rtmp")) {
+            return false
+        }
+        if (scheme == "file") {
+            val rawPath = uri.path ?: return false
+            val canonical = try {
+                java.io.File(rawPath).canonicalPath
+            } catch (_: Throwable) {
+                return false
+            }
+            val pkg = packageName
+            val blockedPrefixes = listOf(
+                "/data/data/$pkg",
+                "/data/user/",
+                "/proc/",
+                "/sys/",
+                applicationInfo.dataDir
+            )
+            if (blockedPrefixes.any { prefix -> prefix.isNotBlank() && canonical.startsWith(prefix) }) {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun loadIntentTrackAndQueue(sourceIntent: Intent) {
         resumeActiveSession = sourceIntent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false)
         if (resumeActiveSession && sourceIntent.getStringExtra(EXTRA_MEDIA_URI) == null && sourceIntent.data == null) {
@@ -969,7 +997,13 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         isLiveTvMode = sourceIntent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
-        val rawUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
+        val candidateUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
+        val rawUri = if (isSafePlayableUri(candidateUri)) candidateUri else null
+        if (candidateUri != null && rawUri == null) {
+            Toast.makeText(this, "Blocked unsupported or restricted media path.", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
         val rawTitle = sourceIntent.getStringExtra(EXTRA_TITLE)
             ?: rawUri?.lastPathSegment
             ?: "Media Playback"
@@ -984,7 +1018,16 @@ class PlayerActivity : AppCompatActivity() {
         val clearKeyKeyList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KEYS)
 
         if (!uriStrings.isNullOrEmpty()) {
-            uriStrings.forEachIndexed { idx, uriStr ->
+            val safeIndices = uriStrings.indices.filter { idx ->
+                isSafePlayableUri(Uri.parse(uriStrings[idx]))
+            }
+            if (safeIndices.isEmpty()) {
+                Toast.makeText(this, "No playable media URIs found.", Toast.LENGTH_SHORT).show()
+                finish()
+                return
+            }
+            safeIndices.forEach { idx ->
+                val uriStr = uriStrings[idx]
                 val ref = refererList?.getOrNull(idx)
                 val ua = userAgentList?.getOrNull(idx)
                 StreamHeadersRegistry.register(uriStr, ref, ua)
@@ -994,19 +1037,16 @@ class PlayerActivity : AppCompatActivity() {
                     StreamClearKeyRegistry.register(uriStr, LiveTvClearKey(kid = kid, key = key))
                 }
             }
-            playlistUris = uriStrings.map { Uri.parse(it) }
-            playlistTitles = if (titleList != null && titleList.size == uriStrings.size) {
-                titleList
-            } else {
-                playlistUris.map { it.lastPathSegment ?: "Track" }
+            playlistUris = safeIndices.map { Uri.parse(uriStrings[it]) }
+            playlistTitles = safeIndices.map { idx ->
+                titleList?.getOrNull(idx) ?: Uri.parse(uriStrings[idx]).lastPathSegment ?: "Track"
             }
-            playlistIsAudio = if (audioFlags != null && audioFlags.size == uriStrings.size) {
-                audioFlags.toList()
-            } else {
-                List(uriStrings.size) { rawIsAudio }
+            playlistIsAudio = safeIndices.map { idx ->
+                audioFlags?.getOrNull(idx) ?: rawIsAudio
             }
-            currentTrackIndex = sourceIntent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0)
-                .coerceIn(0, (playlistUris.size - 1).coerceAtLeast(0))
+            val requestedIndex = sourceIntent.getIntExtra(EXTRA_PLAYLIST_INDEX, 0)
+            val mappedIdx = safeIndices.indexOf(requestedIndex).takeIf { it >= 0 } ?: 0
+            currentTrackIndex = mappedIdx.coerceIn(0, (playlistUris.size - 1).coerceAtLeast(0))
             mediaUri = playlistUris[currentTrackIndex]
             mediaTitle = playlistTitles[currentTrackIndex]
             currentIsAudio = playlistIsAudio[currentTrackIndex]

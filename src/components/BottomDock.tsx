@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Clapperboard,
   Disc3,
+  Film,
   Folder,
   FolderOpen,
   FolderSearch,
@@ -100,6 +101,11 @@ const TAB_ACCENTS: Record<
     activeText: 'text-cyan-300',
     hairline: 'bg-cyan-400',
   },
+  movies: {
+    activeBg: 'bg-rose-500/12 border-rose-400/35',
+    activeText: 'text-rose-300',
+    hairline: 'bg-rose-400',
+  },
   vault: {
     activeBg: 'bg-rose-500/12 border-rose-400/35',
     activeText: 'text-rose-300',
@@ -170,6 +176,7 @@ export function BottomDock({
     { id: 'folders', label: strings.navFolders, icon: FolderOpen },
     { id: 'music', label: strings.navMusic, icon: Disc3 },
     { id: 'livetv', label: strings.navLiveTv, icon: Tv },
+    { id: 'movies', label: strings.navMovies, icon: Film },
     {
       id: 'vault',
       label: strings.navVault,
@@ -711,8 +718,8 @@ export function BottomDock({
           aria-label="Bottom navigation dock"
           className="glass-dock flex items-center justify-between gap-1 rounded-2xl px-1 py-1 sm:gap-2 sm:rounded-3xl sm:px-3 sm:py-2"
         >
-          {/* 5 Primary Tabs */}
-          <div className="grid flex-1 grid-cols-5 gap-0.5 sm:gap-1.5">
+          {/* 6 Primary Tabs */}
+          <div className="grid flex-1 grid-cols-6 gap-0.5 sm:gap-1.5">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
