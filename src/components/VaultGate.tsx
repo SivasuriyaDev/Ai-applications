@@ -245,8 +245,8 @@ export function VaultGate({
   if (isUnlocked) {
     return (
       <div className="mx-panel-enter space-y-5">
-        {/* Read-Only Smoked Obsidian Vault Summary (Zero buttons at top) */}
-        <div className="glass-panel rounded-2xl border-rose-500/20 px-5 py-4 sm:px-6">
+        {/* Unlocked OLED Carbon Vault Summary */}
+        <div className="rounded-3xl border border-rose-500/20 bg-[#0B0D13] px-5 py-4 sm:px-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5">
               <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-rose-500/35 bg-rose-500/12 text-rose-300">
@@ -262,7 +262,7 @@ export function VaultGate({
                     {totalSizeBytes > 0 ? ` · ${formatFileSize(totalSizeBytes)}` : ''}
                   </span>
                 </div>
-                <p className="mt-0.5 text-xs text-slate-300">
+                <p className="mt-0.5 text-xs text-slate-400">
                   {videoCount} videos · {audioCount} audio tracks · Salted PIN protection &amp; auto-locks when app is hidden.
                 </p>
               </div>
@@ -284,7 +284,7 @@ export function VaultGate({
             role="dialog"
             aria-modal="true"
             aria-label="Change Vault PIN"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-md sm:items-center sm:p-4"
             onClick={closePinModal}
           >
             <div
@@ -375,7 +375,7 @@ export function VaultGate({
             role="dialog"
             aria-modal="true"
             aria-label="Add files from library to Vault"
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-md sm:items-center sm:p-4"
             onClick={() => {
               setPickedIds(new Set());
               onCloseLibraryPickerModal();
@@ -391,7 +391,7 @@ export function VaultGate({
                   <h3 className="font-display text-base font-bold text-white">
                     Move Library Files to Vault
                   </h3>
-                  <p className="mt-0.5 text-xs text-slate-300">
+                  <p className="mt-0.5 text-xs text-slate-400">
                     Select videos or audio tracks to lock inside your Private Vault.
                   </p>
                 </div>
@@ -410,7 +410,7 @@ export function VaultGate({
 
               <div className="mt-4 flex-1 space-y-2 overflow-y-auto pr-1">
                 {publicLibraryItems.length === 0 ? (
-                  <div className="rounded-2xl border border-white/10 bg-black/30 px-4 py-8 text-center text-xs text-slate-300">
+                  <div className="rounded-2xl border border-white/10 bg-black/30 px-4 py-8 text-center text-xs text-slate-400">
                     No public library files available to move. Use &quot;Import to Vault&quot; in the bottom bar to add files directly from your device.
                   </div>
                 ) : (
@@ -425,7 +425,7 @@ export function VaultGate({
                         className={`flex w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
                           checked
                             ? 'border-rose-400/60 bg-rose-500/15'
-                            : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
+                            : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.08]'
                         }`}
                       >
                         <span
@@ -442,7 +442,7 @@ export function VaultGate({
                           <div className="truncate text-xs font-semibold text-white">
                             {item.title}
                           </div>
-                          <div className="truncate text-[11px] text-slate-300 tabular-nums">
+                          <div className="truncate text-[11px] text-slate-400 tabular-nums">
                             {item.folder} · {formatFileSize(item.sizeBytes)} · {formatDuration(item.durationSec)}
                           </div>
                         </div>
@@ -486,10 +486,10 @@ export function VaultGate({
 
   return (
     <div className="mx-panel-enter mx-auto max-w-sm py-2 sm:py-6">
-      <div className="glass-panel relative overflow-hidden rounded-3xl border-rose-500/20 px-5 py-6 sm:px-8 sm:py-8">
+      <div className="relative overflow-hidden rounded-3xl border border-rose-500/20 bg-[#0B0D13] px-5 py-6 shadow-2xl sm:px-8 sm:py-8">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.18),transparent_70%)]"
+          className="pointer-events-none absolute inset-x-0 -top-24 h-44 bg-[radial-gradient(circle_at_center,rgba(244,63,94,0.16),transparent_70%)]"
         />
 
         <div className="relative flex flex-col items-center text-center">
@@ -499,7 +499,7 @@ export function VaultGate({
           <h2 className="mt-3.5 font-display text-xl font-bold text-white">
             Private Vault
           </h2>
-          <p className="mt-1 text-xs text-slate-300">
+          <p className="mt-1 text-xs text-slate-400">
             {itemCount} hidden {itemCount === 1 ? 'file' : 'files'}
             {isDefaultPin ? ' · Default PIN: 1234' : ' · PIN Protected'}
           </p>
@@ -552,7 +552,7 @@ export function VaultGate({
                 }
               }}
               placeholder={lockoutSecondsLeft > 0 ? `Locked (${lockoutSecondsLeft}s)` : 'Type or tap 4 digits'}
-              className="glass-input h-10 w-full rounded-xl text-center font-mono text-sm tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-slate-400 focus:outline-none disabled:opacity-50"
+              className="glass-input h-10 w-full rounded-xl text-center font-mono text-sm tracking-[0.4em] text-white placeholder:tracking-normal placeholder:text-slate-500 focus:outline-none disabled:opacity-50"
             />
           </div>
 
@@ -568,7 +568,7 @@ export function VaultGate({
             ) : null}
           </div>
 
-          {/* Anodized Obsidian Keypad */}
+          {/* Anodized Carbon Keypad */}
           <div className="mt-2 grid grid-cols-3 gap-2 sm:mt-3 sm:gap-2.5">
             {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map((digit) => (
               <button
@@ -576,7 +576,7 @@ export function VaultGate({
                 type="button"
                 disabled={lockoutSecondsLeft > 0 || isVerifying}
                 onClick={() => handleDigit(digit)}
-                className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
+                className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.09] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
               >
                 {digit}
               </button>
@@ -589,7 +589,7 @@ export function VaultGate({
                 setPinInput('');
                 setErrorMsg(null);
               }}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.08] bg-black/40 text-xs font-medium text-slate-300 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
             >
               Clear
             </button>
@@ -598,7 +598,7 @@ export function VaultGate({
               type="button"
               disabled={lockoutSecondsLeft > 0 || isVerifying}
               onClick={() => handleDigit('0')}
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/12 bg-white/[0.05] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.10] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] font-display text-lg font-semibold text-white transition-all duration-150 hover:border-rose-400/45 hover:bg-white/[0.09] active:scale-[0.94] disabled:opacity-40 cursor-pointer tabular-nums"
             >
               0
             </button>
@@ -608,7 +608,7 @@ export function VaultGate({
               disabled={lockoutSecondsLeft > 0 || isVerifying}
               onClick={handleBackspace}
               aria-label="Backspace PIN digit"
-              className="flex h-12 items-center justify-center rounded-2xl border border-white/10 bg-black/35 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
+              className="flex h-12 items-center justify-center rounded-2xl border border-white/[0.08] bg-black/40 text-slate-200 transition-all duration-150 hover:bg-white/10 hover:text-white active:scale-[0.95] disabled:opacity-40 cursor-pointer"
             >
               <Delete className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -617,7 +617,7 @@ export function VaultGate({
           <button
             type="submit"
             disabled={lockoutSecondsLeft > 0 || isVerifying}
-            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-2xl bg-rose-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-all duration-150 hover:bg-rose-500 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
+            className="mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full bg-rose-600 text-xs font-semibold text-white shadow-lg shadow-rose-600/20 transition-all duration-150 hover:bg-rose-500 active:scale-[0.98] disabled:opacity-45 cursor-pointer"
           >
             <LockOpen className="h-4 w-4" aria-hidden="true" />
             {lockoutSecondsLeft > 0 ? `Locked (${lockoutSecondsLeft}s)` : 'Unlock Vault'}

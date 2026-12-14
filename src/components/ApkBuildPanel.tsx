@@ -105,8 +105,8 @@ export function ApkBuildPanel() {
 
   return (
     <div className="space-y-5">
-      <section className="glass-panel rounded-2xl">
-        <div className="flex flex-col gap-4 border-b border-white/[0.08] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
+      <section className="rounded-3xl border border-white/[0.08] bg-[#0B0D13]">
+        <div className="flex flex-col gap-4 border-b border-white/[0.07] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-lg font-bold text-white">
               Native Android APK &amp; CI Build Pipeline
@@ -126,7 +126,7 @@ export function ApkBuildPanel() {
           </div>
         </div>
 
-        <div className="grid divide-y divide-white/[0.08] md:grid-cols-3 md:divide-x md:divide-y-0">
+        <div className="grid divide-y divide-white/[0.07] md:grid-cols-3 md:divide-x md:divide-y-0">
           <div className="p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
               <GitBranch className="h-4 w-4" aria-hidden="true" />
@@ -159,14 +159,14 @@ export function ApkBuildPanel() {
       </section>
 
       <div className="grid gap-5 lg:grid-cols-12">
-        <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-5">
+        <section className="rounded-3xl border border-white/[0.08] bg-[#0B0D13] p-5 sm:p-6 lg:col-span-5">
           <h3 className="font-display text-sm font-semibold text-white">
             Included Android &amp; CI Source Files
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-300">
             Native Media3 ExoPlayer with 2.0x Hold Speed Boost, Scene Bookmarks, Color Profiles, Favorites, Equalizer, 200% Boost, Kids Lock, PiP, and PIN Vault.
           </p>
-          <ul className="mt-4 divide-y divide-white/[0.08]">
+          <ul className="mt-4 divide-y divide-white/[0.07]">
             {ANDROID_FILES.map((filePath) => (
               <li
                 key={filePath}
@@ -178,15 +178,15 @@ export function ApkBuildPanel() {
           </ul>
         </section>
 
-        <section className="glass-panel rounded-2xl p-5 sm:p-6 lg:col-span-7">
+        <section className="rounded-3xl border border-white/[0.08] bg-[#0B0D13] p-5 sm:p-6 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-black/40 p-1">
+            <div className="flex items-center gap-1 rounded-full border border-white/[0.08] bg-[#050608] p-1">
               <button
                 type="button"
                 onClick={() => setSelectedSnippet('workflow')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   selectedSnippet === 'workflow'
-                    ? 'bg-amber-400 text-slate-950'
+                    ? 'bg-white text-slate-950'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -195,9 +195,9 @@ export function ApkBuildPanel() {
               <button
                 type="button"
                 onClick={() => setSelectedSnippet('gradle')}
-                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                   selectedSnippet === 'gradle'
-                    ? 'bg-amber-400 text-slate-950'
+                    ? 'bg-white text-slate-950'
                     : 'text-slate-300 hover:text-white'
                 }`}
               >
@@ -208,7 +208,7 @@ export function ApkBuildPanel() {
             <button
               type="button"
               onClick={handleCopy}
-              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.12] cursor-pointer"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-3.5 text-xs font-medium text-slate-100 transition-colors hover:bg-white/[0.12] cursor-pointer"
             >
               {copied ? (
                 <>
@@ -224,7 +224,7 @@ export function ApkBuildPanel() {
             </button>
           </div>
 
-          <pre className="mt-4 max-h-80 overflow-auto rounded-xl border border-white/10 bg-[#050609] p-4 font-mono text-xs leading-relaxed text-slate-200">
+          <pre className="mt-4 max-h-80 overflow-auto rounded-2xl border border-white/[0.08] bg-[#050608] p-4 font-mono text-xs leading-relaxed text-slate-200">
             <code>{activeText}</code>
           </pre>
         </section>

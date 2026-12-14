@@ -304,11 +304,11 @@ export function AudioStudioModal({
       onClick={onClose}
     >
       <div
-        className="mx-sheet-enter flex h-full w-full max-w-5xl flex-col overflow-hidden border border-white/15 bg-[#0B0E14] shadow-2xl sm:max-h-[92vh] sm:rounded-2xl"
+        className="mx-sheet-enter flex h-full w-full max-w-5xl flex-col overflow-hidden border border-white/[0.09] bg-[#0B0D13] shadow-2xl sm:max-h-[92vh] sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Studio Hardware Header */}
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#0F172A]/85 px-4 py-3 sm:px-5">
+        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.07] bg-[#050608]/90 px-4 py-3 sm:px-5">
           <div className="min-w-0">
             <div className="flex items-center gap-2.5">
               <h2 className="font-display text-base font-bold text-white sm:text-lg">
@@ -325,13 +325,13 @@ export function AudioStudioModal({
 
           <div className="flex flex-wrap items-center gap-2">
             {/* Output Target */}
-            <div className="flex items-center rounded-lg border border-white/10 bg-[#07090E] p-0.5" role="group" aria-label="Acoustic output target">
+            <div className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D13] p-0.5" role="group" aria-label="Acoustic output target">
               {(['auto', 'headphones', 'speakers'] as const).map((target) => (
                 <button
                   key={target}
                   type="button"
                   onClick={() => onChangeDspState((prev) => ({ ...prev, outputTarget: target }))}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`rounded-full px-3 py-1 text-[11px] font-semibold capitalize transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     dspState.outputTarget === target
                       ? 'bg-cyan-400 text-slate-950'
                       : 'text-slate-300 hover:text-white'
@@ -348,7 +348,7 @@ export function AudioStudioModal({
               role="switch"
               aria-checked={!dspState.masterBypass}
               onClick={() => onChangeDspState((prev) => ({ ...prev, masterBypass: !prev.masterBypass }))}
-              className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 font-mono text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 font-mono text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 dspState.masterBypass
                   ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
                   : 'border-emerald-400/45 bg-emerald-500/18 text-emerald-300'
@@ -362,7 +362,7 @@ export function AudioStudioModal({
               type="button"
               onClick={() => onChangeDspState(() => createDefaultDspState())}
               aria-label="Reset DSP engine to default SoundAlive+ settings"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.05] px-2.5 text-xs font-medium text-slate-200 hover:bg-white/[0.1] whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-3 text-xs font-medium text-slate-200 hover:bg-white/[0.1] whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
               Reset
@@ -372,7 +372,7 @@ export function AudioStudioModal({
               type="button"
               onClick={onClose}
               aria-label="Close Audio DSP Studio"
-              className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/12 bg-white/[0.05] text-slate-300 hover:text-white cursor-pointer"
+              className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/[0.05] text-slate-300 hover:text-white cursor-pointer"
             >
               <X className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -389,7 +389,7 @@ export function AudioStudioModal({
           />
 
           {/* Input / Output Gain Staging Strip */}
-          <div className="grid gap-3 rounded-xl border border-white/10 bg-[#0F172A]/50 px-3 py-2 sm:grid-cols-2">
+          <div className="grid gap-3 rounded-2xl border border-white/[0.08] bg-[#050608] px-3.5 py-2.5 sm:grid-cols-2">
             <div>
               <div className="flex items-center justify-between text-xs text-slate-300">
                 <label htmlFor="dsp-input-gain">Input Drive Trim</label>

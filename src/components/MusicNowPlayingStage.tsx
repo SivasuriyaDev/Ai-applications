@@ -8,7 +8,6 @@ import {
   Gauge,
   Heart,
   ListMusic,
-  Moon,
   MoreVertical,
   Pause,
   Play,
@@ -19,7 +18,6 @@ import {
   SkipBack,
   SkipForward,
   Sliders,
-  Sun,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -35,7 +33,6 @@ import {
 
 export interface MusicNowPlayingStageProps {
   item: MediaItem;
-  isLight: boolean;
   isPlaying: boolean;
   currentTimeSec: number;
   durationSec: number;
@@ -54,7 +51,6 @@ export interface MusicNowPlayingStageProps {
   queueCount: number;
   bookmarksCount: number;
   onExit: () => void;
-  onToggleTheme?: () => void;
   onTogglePlay: () => void;
   onSeek: (sec: number) => void;
   onPrevTrack?: () => void;
@@ -95,7 +91,6 @@ const SoundAliveBarsIcon: React.FC<{ className?: string }> = ({ className = 'h-5
 
 export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   item,
-  isLight,
   isPlaying,
   currentTimeSec,
   durationSec,
@@ -114,7 +109,6 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   queueCount,
   bookmarksCount,
   onExit,
-  onToggleTheme,
   onTogglePlay,
   onSeek,
   onPrevTrack,
@@ -261,7 +255,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
 
       const gap = 4;
       const barW = Math.max(3, (w - gap * (barCount - 1)) / barCount);
-      ctx.fillStyle = isLight ? 'rgba(15, 23, 42, 0.42)' : 'rgba(255, 255, 255, 0.56)';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.62)';
 
       for (let i = 0; i < barCount; i++) {
         let energy: number;
@@ -303,11 +297,11 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
     }
 
     return () => cancelAnimationFrame(rafId);
-  }, [showVisualizer, isPlaying, isLight, analyserNode]);
+  }, [showVisualizer, isPlaying, analyserNode]);
 
   const palette = useMemo(
-    () => computeAmbientMusicPalette(sampledRgb, isLight ? 'light' : 'dark'),
-    [sampledRgb, isLight],
+    () => computeAmbientMusicPalette(sampledRgb, 'dark'),
+    [sampledRgb],
   );
 
   const trackDisplay = useMemo(() => resolveMusicTrackDisplay(item), [item]);
@@ -326,12 +320,11 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   const progressRatio = Math.max(0, Math.min(1, currentTimeSec / safeDuration));
   const progressPercent = progressRatio * 100;
 
-  const primaryInk = isLight ? 'text-slate-900' : 'text-white';
-  const secondaryInk = isLight ? 'text-slate-600' : 'text-white/65';
-  const iconHover = isLight ? 'hover:bg-slate-900/8' : 'hover:bg-white/10';
-  const popoverSurface = isLight
-    ? 'border-slate-900/12 bg-white/95 text-slate-900 shadow-[0_20px_50px_-14px_rgba(15,23,42,0.22)]'
-    : 'border-white/14 bg-[#121714]/95 text-white shadow-[0_24px_60px_-12px_rgba(0,0,0,0.82)]';
+  const primaryInk = 'text-white';
+  const secondaryInk = 'text-white/65';
+  const iconHover = 'hover:bg-white/10';
+  const popoverSurface =
+    'border-white/[0.12] bg-[#0B0D13]/95 text-white shadow-[0_24px_60px_-12px_rgba(0,0,0,0.86)]';
 
   const abStatusLabel =
     pointASec !== null && pointBSec !== null
@@ -349,18 +342,16 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
       className="absolute inset-0 z-20 flex flex-col items-center overflow-hidden select-none transition-[background] duration-500"
       style={{ background: palette.backgroundCss }}
     >
-      {/* Subtle full-bleed ambient artwork bloom behind lower half for Samsung Music depth */}
+      {/* Subtle full-bleed ambient artwork bloom behind lower half for OLED Studio depth */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0"
         style={{
-          background: isLight
-            ? `radial-gradient(ellipse 85% 55% at 50% 68%, ${palette.midBg}CC 0%, transparent 72%)`
-            : `radial-gradient(ellipse 88% 52% at 50% 72%, ${palette.midBg}E6 0%, transparent 74%)`,
+          background: `radial-gradient(ellipse 88% 52% at 50% 72%, ${palette.midBg}E6 0%, transparent 74%)`,
         }}
       />
 
-      {/* Centered Responsive Samsung Music Column (Full-bleed on Mobile, Harmoniously Balanced on Desktop) */}
+      {/* Centered Responsive Music Stage Column */}
       <div className="relative z-10 flex h-full w-full max-w-[460px] flex-col justify-between px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-7 sm:pb-8 sm:pt-5">
         {/* 1. Boxless Minimal Top Bar */}
         <header
@@ -379,23 +370,6 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
           </button>
 
           <div className="flex items-center gap-0.5 sm:gap-1">
-            {onToggleTheme && (
-              <button
-                type="button"
-                data-testid="player-theme-toggle"
-                onClick={onToggleTheme}
-                aria-label={`Switch player to ${isLight ? 'Dark' : 'Light'} theme`}
-                title={isLight ? 'Switch to Dark Theme' : 'Switch to Light Theme'}
-                className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors cursor-pointer ${primaryInk} ${iconHover}`}
-              >
-                {isLight ? (
-                  <Moon className="h-[21px] w-[21px]" strokeWidth={1.8} aria-hidden="true" />
-                ) : (
-                  <Sun className="h-[21px] w-[21px]" strokeWidth={1.8} aria-hidden="true" />
-                )}
-              </button>
-            )}
-
             {/* Volume & 200% Boost Control */}
             <div ref={volumePopoverRef} className="relative">
               <button
@@ -409,11 +383,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                 aria-expanded={volumeOpen}
                 title={`Volume ${volumePercent}%`}
                 className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors cursor-pointer ${
-                  volumeOpen
-                    ? isLight
-                      ? 'bg-slate-900/12 text-slate-950'
-                      : 'bg-white/15 text-white'
-                    : `${primaryInk} ${iconHover}`
+                  volumeOpen ? 'bg-white/15 text-white' : `${primaryInk} ${iconHover}`
                 }`}
               >
                 {volumePercent === 0 ? (
@@ -433,11 +403,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                     <span
                       data-testid="player-volume-readout"
                       className={`font-mono tabular-nums ${
-                        volumePercent > 100
-                          ? isLight
-                            ? 'text-amber-600'
-                            : 'text-amber-300'
-                          : secondaryInk
+                        volumePercent > 100 ? 'text-amber-300' : secondaryInk
                       }`}
                     >
                       {volumePercent}%
@@ -451,9 +417,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                     step={5}
                     value={volumePercent}
                     onChange={(e) => onVolumeChange(Number(e.target.value))}
-                    className={`h-1.5 w-full cursor-pointer rounded-full ${
-                      isLight ? 'accent-slate-900' : 'accent-white'
-                    }`}
+                    className="h-1.5 w-full cursor-pointer rounded-full accent-white"
                   />
                   <div className={`mt-1.5 flex justify-between font-mono text-[10px] ${secondaryInk}`}>
                     <span>0%</span>
@@ -478,9 +442,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               title="SoundAlive & Dolby Atmos"
               className={`relative inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors cursor-pointer ${
                 activeDrawer === 'audio'
-                  ? isLight
-                    ? 'bg-slate-900/12 text-slate-950'
-                    : 'bg-white/15 text-white'
+                  ? 'bg-white/15 text-white'
                   : `${primaryInk} ${iconHover}`
               }`}
             >
@@ -488,9 +450,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               {atmosActive && (
                 <span
                   aria-hidden="true"
-                  className={`absolute right-2 top-2 h-1.5 w-1.5 rounded-full ${
-                    isLight ? 'bg-emerald-600' : 'bg-emerald-400'
-                  }`}
+                  className="absolute right-2 top-2 h-1.5 w-1.5 rounded-full bg-emerald-400"
                 />
               )}
             </button>
@@ -509,9 +469,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                 title="More options"
                 className={`inline-flex h-11 w-11 -mr-2 items-center justify-center rounded-full transition-colors cursor-pointer ${
                   moreMenuOpen
-                    ? isLight
-                      ? 'bg-slate-900/12 text-slate-950'
-                      : 'bg-white/15 text-white'
+                    ? 'bg-white/15 text-white'
                     : `${primaryInk} ${iconHover}`
                 }`}
               >
@@ -537,14 +495,10 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                           key={spd}
                           type="button"
                           onClick={() => onSpeedChange(spd)}
-                          className={`rounded-lg py-1.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                          className={`rounded-full py-1.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
                             Math.abs(playbackSpeed - spd) < 0.01
-                              ? isLight
-                                ? 'mx-keep-dark bg-slate-900 text-white'
-                                : 'bg-white text-slate-950'
-                              : isLight
-                              ? 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                              : 'bg-white/8 text-white/80 hover:bg-white/15'
+                              ? 'bg-white text-slate-950'
+                              : 'bg-white/[0.08] text-white/80 hover:bg-white/15'
                           }`}
                         >
                           {spd}x
@@ -553,7 +507,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                     </div>
                   </div>
 
-                  <div className={`my-1 h-px ${isLight ? 'bg-slate-900/8' : 'bg-white/10'}`} />
+                  <div className="my-1 h-px bg-white/10" />
 
                   <button
                     type="button"
@@ -656,11 +610,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
         <section className="mt-2 flex flex-col items-center sm:mt-4">
           <div
             data-testid="music-album-art"
-            className={`relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[24px] transition-transform duration-500 sm:w-[min(70vw,344px)] ${
-              isLight
-                ? 'shadow-[0_24px_56px_-16px_rgba(15,23,42,0.22)] ring-1 ring-slate-900/6'
-                : 'shadow-[0_28px_72px_-16px_rgba(0,0,0,0.72)]'
-            }`}
+            className="relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[24px] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.78)] ring-1 ring-white/[0.08] transition-transform duration-500 sm:w-[min(70vw,344px)]"
           >
             {effectiveArtUrl ? (
               <img
@@ -674,9 +624,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               <div
                 className="flex h-full w-full items-center justify-center"
                 style={{
-                  background: isLight
-                    ? `linear-gradient(135deg, ${palette.midBg}, ${palette.bottomBg})`
-                    : `linear-gradient(135deg, ${palette.midBg}, #0D1410)`,
+                  background: `linear-gradient(135deg, ${palette.midBg}, #050608)`,
                 }}
               >
                 <Disc3
@@ -748,19 +696,13 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               title={`Up Next Queue (${queueCount})`}
               className={`relative inline-flex h-11 min-w-[44px] items-center justify-center gap-1 rounded-full px-2 transition-colors cursor-pointer ${
                 activeDrawer === 'queue'
-                  ? isLight
-                    ? 'bg-slate-900/12 text-slate-950'
-                    : 'bg-white/15 text-white'
+                  ? 'bg-white/15 text-white'
                   : `${primaryInk} opacity-90 hover:opacity-100 ${iconHover}`
               }`}
             >
               <ListMusic className="h-[22px] w-[22px]" strokeWidth={1.85} aria-hidden="true" />
               {queueCount > 1 && (
-                <span
-                  className={`font-mono text-[10px] font-bold tabular-nums ${
-                    isLight ? 'text-slate-700' : 'text-white/80'
-                  }`}
-                >
+                <span className="font-mono text-[10px] font-bold tabular-nums text-white/80">
                   {queueCount}
                 </span>
               )}
@@ -795,9 +737,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               title="Add Bookmark"
               className={`inline-flex h-11 w-11 items-center justify-center rounded-full transition-colors cursor-pointer ${
                 activeDrawer === 'bookmarks'
-                  ? isLight
-                    ? 'bg-slate-900/12 text-slate-950'
-                    : 'bg-white/15 text-white'
+                  ? 'bg-white/15 text-white'
                   : `${primaryInk} opacity-90 hover:opacity-100 ${iconHover}`
               }`}
             >
@@ -809,24 +749,16 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
           <div data-testid="music-seekbar-block" className="px-1">
             <div className="relative flex h-7 items-center">
               {/* Inactive Track */}
-              <div
-                className={`pointer-events-none h-[3px] w-full rounded-full ${
-                  isLight ? 'bg-slate-900/18' : 'bg-white/24'
-                }`}
-              />
+              <div className="pointer-events-none h-[3px] w-full rounded-full bg-white/24" />
               {/* Active Progress Fill */}
               <div
-                className={`pointer-events-none absolute left-0 h-[3px] rounded-full ${
-                  isLight ? 'bg-slate-900' : 'bg-white'
-                }`}
+                className="pointer-events-none absolute left-0 h-[3px] rounded-full bg-white"
                 style={{ width: `${progressPercent}%` }}
               />
               {/* Crisp Circular Thumb */}
               <div
                 aria-hidden="true"
-                className={`pointer-events-none absolute h-[14px] w-[14px] -translate-x-1/2 rounded-full shadow-md transition-transform ${
-                  isLight ? 'bg-slate-900' : 'bg-white'
-                }`}
+                className="pointer-events-none absolute h-[14px] w-[14px] -translate-x-1/2 rounded-full bg-white shadow-md transition-transform"
                 style={{ left: `${progressPercent}%` }}
               />
               {/* Accessible Native Range Overlay */}
@@ -873,9 +805,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               {shuffleEnabled && (
                 <span
                   aria-hidden="true"
-                  className={`absolute bottom-1.5 h-1 w-1 rounded-full ${
-                    isLight ? 'bg-slate-900' : 'bg-white'
-                  }`}
+                  className="absolute bottom-1.5 h-1 w-1 rounded-full bg-white"
                 />
               )}
             </button>
@@ -936,9 +866,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
               {repeatMode !== 'off' && (
                 <span
                   aria-hidden="true"
-                  className={`absolute bottom-1.5 h-1 w-1 rounded-full ${
-                    isLight ? 'bg-slate-900' : 'bg-white'
-                  }`}
+                  className="absolute bottom-1.5 h-1 w-1 rounded-full bg-white"
                 />
               )}
             </button>

@@ -211,7 +211,7 @@ export default function App() {
   const [settings, setSettings] = useState<PlayerSettings>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || 'null');
-      return saved ? { ...DEFAULT_SETTINGS, ...saved } : DEFAULT_SETTINGS;
+      return saved ? { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' } : DEFAULT_SETTINGS;
     } catch {
       return DEFAULT_SETTINGS;
     }
@@ -601,20 +601,14 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify(settings));
+      localStorage.setItem(STORAGE_SETTINGS_KEY, JSON.stringify({ ...settings, theme: 'dark' }));
     } catch {
       // Ignore
     }
     const root = document.documentElement;
-    if (settings.theme === 'light') {
-      root.classList.remove('dark');
-      root.classList.add('light');
-      root.setAttribute('data-theme', 'light');
-    } else {
-      root.classList.remove('light');
-      root.classList.add('dark');
-      root.setAttribute('data-theme', 'dark');
-    }
+    root.classList.remove('light');
+    root.classList.add('dark');
+    root.setAttribute('data-theme', 'dark');
   }, [settings]);
 
   useEffect(() => {
@@ -837,7 +831,7 @@ export default function App() {
   }, []);
 
   const updateSettings = (patch: Partial<PlayerSettings>) => {
-    setSettings((prev) => ({ ...prev, ...patch }));
+    setSettings((prev) => ({ ...prev, ...patch, theme: 'dark' }));
   };
 
   const handleSelectTab = (tab: ActiveTab) => {
@@ -2338,19 +2332,17 @@ export default function App() {
         setIsDraggingFile(false);
         void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
-      className={`mx-app-shell relative min-h-screen overflow-x-hidden bg-[#08090D] text-slate-100 ${
+      className={`mx-app-shell relative min-h-screen overflow-x-hidden bg-[#050608] text-slate-100 ${
         activePlayerItem && playerMinimized ? 'pb-56 sm:pb-44' : 'pb-40'
       }`}
     >
-      {/* Subtle Screening Room Projection Vignette */}
+      {/* Restrained OLED Studio Ambient Glow */}
       <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
         <div
-          className="absolute inset-x-0 top-0 h-[420px]"
+          className="absolute inset-x-0 top-0 h-[440px]"
           style={{
             background:
-              settings.theme === 'light'
-                ? 'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.10), rgba(14, 165, 233, 0.06) 45%, transparent 78%)'
-                : 'radial-gradient(ellipse 70% 55% at 22% 0%, rgba(245, 158, 11, 0.08), rgba(34, 211, 238, 0.04) 45%, transparent 78%)',
+              'radial-gradient(ellipse 72% 52% at 18% 0%, rgba(245, 158, 11, 0.065), rgba(244, 63, 94, 0.035) 45%, transparent 78%)',
           }}
         />
       </div>
@@ -2404,21 +2396,24 @@ export default function App() {
         </div>
       )}
 
-      <main className="relative mx-auto max-w-7xl px-3.5 pt-6 sm:px-6 sm:pt-8">
-        {/* Editorial Top Header */}
-        <header className="mb-5 flex flex-wrap items-end justify-between gap-2 px-0.5">
+      <main className="relative mx-auto max-w-[1380px] px-3.5 pt-5 sm:px-6 sm:pt-7">
+        {/* Editorial Studio Masthead */}
+        <header className="mb-6 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06] pb-4 px-0.5">
           <div className="min-w-0">
-            <p className="font-mono text-[11px] font-bold uppercase tracking-[0.22em] text-amber-400">
-              MX Studio
-            </p>
-            <h1 className="mt-0.5 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
+            <div className="flex items-center gap-2">
+              <span className="inline-block h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
+                MX Studio
+              </p>
+            </div>
+            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
               {topTitleInfo.title}
             </h1>
           </div>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-slate-300 tabular-nums">
-            <span>{topTitleInfo.count}</span>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
+            <span className="text-slate-200">{topTitleInfo.count}</span>
             {activeTab !== 'settings' && libraryOverviewStats.totalSizeBytes > 0 && (
-              <span className="hidden text-slate-400 sm:inline">
+              <span className="hidden sm:inline">
                 · {formatFileSize(libraryOverviewStats.totalSizeBytes)}
               </span>
             )}
@@ -2428,14 +2423,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* Upgraded Quick Command Bar: Instant Search (/ & Ctrl+K), Sort, View, DSP Studio, Theme & Smart Filters */}
+        {/* Studio Quick Command Bar */}
         {showCollectionStrip && (
           <QuickCommandBar
             searchQuery={searchQuery}
             searchPlaceholder={strings.searchPlaceholder}
             sortField={sortField}
             viewMode={viewMode}
-            theme={settings.theme}
             libraryFilter={libraryFilter}
             playlists={playlists}
             stats={libraryOverviewStats}
@@ -2443,7 +2437,6 @@ export default function App() {
             onSearchChange={setSearchQuery}
             onSortChange={setSortField}
             onViewModeChange={setViewMode}
-            onThemeChange={(theme) => updateSettings({ theme })}
             onFilterChange={(nextFilter) => {
               setLibraryFilter(nextFilter);
               if (nextFilter !== 'all' && activeTab === 'folders') {
@@ -2456,156 +2449,163 @@ export default function App() {
 
         {/* Tab 1: Auto-Detected Folders & Continue Watching Spotlight */}
         {activeTab === 'folders' && (
-          <section aria-label="Folders library" className="space-y-6">
+          <section aria-label="Folders library" className="space-y-7">
             {selectedFolder === null &&
               libraryFilter === 'all' &&
               queryLower === '' &&
               spotlightLead && (
                 <div
                   aria-label="Continue Watching Spotlight"
-                  className="glass-panel overflow-hidden rounded-3xl border-amber-400/20 p-4 sm:p-5"
+                  className="grid gap-4 lg:grid-cols-[1.6fr_1fr] lg:items-stretch"
                 >
-                  <div className="mb-3 flex items-center justify-between">
-                    <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.18em] text-amber-400">
-                      Continue Watching
-                    </span>
-                    <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                      {spotlightLead.resolution} · {spotlightLead.codec}
-                    </span>
-                  </div>
-
-                  <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr] lg:items-start">
-                    {/* Primary Resume Hero */}
-                    <div className="mx-keep-dark group relative min-w-0 overflow-hidden rounded-2xl border border-white/10 bg-[#0A0C12]">
-                      <div className="relative flex min-h-[216px] w-full flex-col justify-end sm:min-h-[224px]">
-                        {spotlightLead.thumbnailUrl ? (
-                          <img
-                            src={spotlightLead.thumbnailUrl}
-                            alt={spotlightLead.title}
-                            className="absolute inset-0 h-full w-full object-cover opacity-80 transition-transform duration-300 group-hover:scale-[1.03]"
-                          />
-                        ) : (
-                          <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#171E2E] to-[#0B0D13]">
-                            <span className="flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/14 text-amber-300 shadow-lg">
-                              <Clapperboard className="h-7 w-7" aria-hidden="true" />
-                            </span>
-                          </div>
-                        )}
-                        <div className="absolute inset-0 bg-gradient-to-t from-[#08090D] via-[#08090D]/55 to-transparent" />
-
-                        <div className="relative z-10 min-w-0 p-3.5 sm:p-4">
-                          <h2 className="font-display text-base font-bold text-white line-clamp-2 sm:truncate sm:text-lg">
-                            {spotlightLead.title}
-                          </h2>
-                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2">
-                            <p className="font-mono text-xs text-slate-300 tabular-nums">
-                              {formatRemainingTime(spotlightLead.resumeSec, spotlightLead.durationSec)} ·{' '}
-                              {Math.max(
-                                1,
-                                Math.round(
-                                  (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
-                                )
-                              )}
-                              % {spotlightLead.kind === 'audio' ? 'played' : 'watched'}
-                            </p>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                data-testid="spotlight-info-btn"
-                                onClick={() => setMediaInfoItemId(spotlightLead.id)}
-                                aria-label={`Media info for ${spotlightLead.title}`}
-                                title="Media Info & Technical Specs"
-                                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/55 text-slate-200 backdrop-blur-md transition-colors hover:border-cyan-400/60 hover:text-cyan-300 cursor-pointer"
-                              >
-                                <Info className="h-4 w-4" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handlePlayItem(spotlightLead)}
-                                aria-label={`Resume ${spotlightLead.title}`}
-                                title={`Resume ${spotlightLead.title}`}
-                                className="group/btn relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
-                              >
-                                {(() => {
-                                  const pct = computeResumePercent(
-                                    spotlightLead.resumeSec,
-                                    spotlightLead.durationSec
-                                  );
-                                  const r = 21;
-                                  const circ = 2 * Math.PI * r;
-                                  const offset = circ - (pct / 100) * circ;
-                                  return (
-                                    <svg
-                                      viewBox="0 0 48 48"
-                                      className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
-                                      aria-hidden="true"
-                                    >
-                                      <circle
-                                        cx="24"
-                                        cy="24"
-                                        r={r}
-                                        fill="none"
-                                        stroke="rgba(255,255,255,0.16)"
-                                        strokeWidth="2.5"
-                                      />
-                                      <circle
-                                        cx="24"
-                                        cy="24"
-                                        r={r}
-                                        fill="none"
-                                        stroke="#F59E0B"
-                                        strokeWidth="2.5"
-                                        strokeLinecap="round"
-                                        strokeDasharray={circ}
-                                        strokeDashoffset={offset}
-                                      />
-                                    </svg>
-                                  );
-                                })()}
-                                <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/30 transition-colors group-hover/btn:bg-amber-300">
-                                  <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                                </span>
-                              </button>
-                            </div>
-                          </div>
-
-                          {spotlightLead.bookmarks && spotlightLead.bookmarks.length > 0 && (
-                            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                              {spotlightLead.bookmarks.slice(0, 3).map((bm) => (
-                                <button
-                                  key={bm.id}
-                                  type="button"
-                                  onClick={() => handlePlayItem(spotlightLead, bm.timeSec)}
-                                  className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-lg border border-white/15 bg-black/65 px-2 py-1 font-mono text-[10px] text-amber-200 transition-colors hover:border-amber-400/50 hover:bg-amber-500/20 cursor-pointer"
-                                >
-                                  <Bookmark className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
-                                  <span className="truncate">
-                                    {formatDuration(bm.timeSec)} · {bm.label}
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                          )}
+                  {/* Full-Bleed Widescreen Cinema Hero */}
+                  <div className="group relative min-w-0 overflow-hidden rounded-3xl border border-white/[0.08] bg-[#0B0D13] shadow-2xl">
+                    <div className="relative flex min-h-[240px] w-full flex-col justify-between sm:min-h-[270px]">
+                      {spotlightLead.thumbnailUrl ? (
+                        <img
+                          src={spotlightLead.thumbnailUrl}
+                          alt={spotlightLead.title}
+                          className="absolute inset-0 h-full w-full object-cover opacity-75 transition-transform duration-500 group-hover:scale-[1.03]"
+                        />
+                      ) : (
+                        <div className="absolute inset-0 flex items-center justify-center bg-gradient-to-br from-[#151A26] to-[#07090E]">
+                          <Clapperboard className="h-12 w-12 text-amber-400/50" aria-hidden="true" />
                         </div>
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#050608] via-[#050608]/55 to-black/20" />
+                      <div className="absolute inset-0 bg-gradient-to-r from-[#050608]/85 via-transparent to-transparent" />
+
+                      <div className="relative z-10 flex items-center justify-between px-4 pt-4 sm:px-6 sm:pt-5">
+                        <span className="rounded-full border border-white/15 bg-black/55 px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-300 backdrop-blur-md">
+                          Continue Watching
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                          {spotlightLead.resolution} · {spotlightLead.codec}
+                        </span>
                       </div>
-                      <div className="h-1 w-full bg-white/10">
-                        <div
-                          className="h-full bg-amber-400"
-                          style={{
-                            width: `${Math.min(
-                              100,
+
+                      <div className="relative z-10 min-w-0 p-4 sm:p-6">
+                        <h2 className="font-display text-lg font-bold tracking-tight text-white line-clamp-2 sm:truncate sm:text-2xl">
+                          {spotlightLead.title}
+                        </h2>
+                        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+                          <p className="font-mono text-xs text-slate-300 tabular-nums">
+                            {formatRemainingTime(spotlightLead.resumeSec, spotlightLead.durationSec)} ·{' '}
+                            {Math.max(
+                              1,
                               Math.round(
                                 (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
                               )
-                            )}%`,
-                          }}
-                        />
+                            )}
+                            % {spotlightLead.kind === 'audio' ? 'played' : 'watched'}
+                          </p>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="spotlight-info-btn"
+                              onClick={() => setMediaInfoItemId(spotlightLead.id)}
+                              aria-label={`Media info for ${spotlightLead.title}`}
+                              title="Media Info & Technical Specs"
+                              className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/20 bg-black/55 text-slate-200 backdrop-blur-md transition-colors hover:border-cyan-400/60 hover:text-cyan-300 cursor-pointer"
+                            >
+                              <Info className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePlayItem(spotlightLead)}
+                              aria-label={`Resume ${spotlightLead.title}`}
+                              title={`Resume ${spotlightLead.title}`}
+                              className="group/btn relative inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                            >
+                              {(() => {
+                                const pct = computeResumePercent(
+                                  spotlightLead.resumeSec,
+                                  spotlightLead.durationSec
+                                );
+                                const r = 21;
+                                const circ = 2 * Math.PI * r;
+                                const offset = circ - (pct / 100) * circ;
+                                return (
+                                  <svg
+                                    viewBox="0 0 48 48"
+                                    className="pointer-events-none absolute inset-0 h-full w-full -rotate-90"
+                                    aria-hidden="true"
+                                  >
+                                    <circle
+                                      cx="24"
+                                      cy="24"
+                                      r={r}
+                                      fill="none"
+                                      stroke="rgba(255,255,255,0.18)"
+                                      strokeWidth="2.5"
+                                    />
+                                    <circle
+                                      cx="24"
+                                      cy="24"
+                                      r={r}
+                                      fill="none"
+                                      stroke="#F59E0B"
+                                      strokeWidth="2.5"
+                                      strokeLinecap="round"
+                                      strokeDasharray={circ}
+                                      strokeDashoffset={offset}
+                                    />
+                                  </svg>
+                                );
+                              })()}
+                              <span className="flex h-9 w-9 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/30 transition-colors group-hover/btn:bg-amber-300">
+                                <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {spotlightLead.bookmarks && spotlightLead.bookmarks.length > 0 && (
+                          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                            {spotlightLead.bookmarks.slice(0, 3).map((bm) => (
+                              <button
+                                key={bm.id}
+                                type="button"
+                                onClick={() => handlePlayItem(spotlightLead, bm.timeSec)}
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 py-1 font-mono text-[10px] text-amber-200 backdrop-blur-sm transition-colors hover:border-amber-400/50 hover:bg-amber-500/20 cursor-pointer"
+                              >
+                                <Bookmark className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
+                                <span className="truncate">
+                                  {formatDuration(bm.timeSec)} · {bm.label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
+                    <div className="h-1 w-full bg-white/[0.08]">
+                      <div
+                        className="h-full bg-amber-400"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (spotlightLead.resumeSec / Math.max(1, spotlightLead.durationSec)) * 100
+                            )
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
 
-                    {/* Secondary Resume Queue */}
-                    {spotlightRest.length > 0 && (
-                      <div className="flex min-w-0 flex-col gap-3">
+                  {/* Clean Vertical Resume Rail */}
+                  {spotlightRest.length > 0 && (
+                    <div className="flex min-w-0 flex-col justify-between rounded-3xl border border-white/[0.08] bg-[#0B0D13] p-3.5 sm:p-4">
+                      <div className="mb-2 flex items-center justify-between px-1">
+                        <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
+                          Up Next
+                        </span>
+                        <span className="font-mono text-[11px] text-slate-500 tabular-nums">
+                          {spotlightRest.length} queued
+                        </span>
+                      </div>
+                      <div className="flex flex-1 flex-col justify-center divide-y divide-white/[0.06]">
                         {spotlightRest.map((item) => {
                           const pct =
                             item.durationSec > 0
@@ -2616,9 +2616,9 @@ export default function App() {
                               key={item.id}
                               type="button"
                               onClick={() => handlePlayItem(item)}
-                              className="glass-card group flex w-full min-w-0 items-center gap-3 rounded-2xl p-3 text-left transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 cursor-pointer"
+                              className="group flex w-full min-w-0 items-center gap-3 py-2.5 px-1.5 text-left transition-colors hover:bg-white/[0.04] rounded-xl cursor-pointer"
                             >
-                              <div className="mx-keep-dark relative h-16 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0A0C12] sm:w-24">
+                              <div className="relative h-14 w-20 shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#06070A] sm:w-24">
                                 {item.thumbnailUrl ? (
                                   <img
                                     src={item.thumbnailUrl}
@@ -2642,15 +2642,15 @@ export default function App() {
                                   {formatRemainingTime(item.resumeSec, item.durationSec)} · {pct}% · {item.codec}
                                 </div>
                               </div>
-                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-300 transition-colors group-hover:bg-amber-500 group-hover:text-slate-950">
+                              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/[0.06] text-slate-200 transition-colors group-hover:bg-amber-400 group-hover:text-slate-950">
                                 <Play className="ml-0.5 h-3.5 w-3.5 fill-current" aria-hidden="true" />
                               </span>
                             </button>
                           );
                         })}
                       </div>
-                    )}
-                  </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -2718,7 +2718,7 @@ export default function App() {
                           clearFolderLongPress();
                           setOpenFolderMenuKey(folderMenuKey);
                         }}
-                        className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-amber-400/45 sm:p-4 ${
+                        className={`group relative flex items-center gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-white/20 hover:bg-[#10131C] sm:p-4 ${
                           isMenuOpen ? 'z-30' : ''
                         }`}
                       >
@@ -2863,11 +2863,11 @@ export default function App() {
                 </div>
 
                 {/* Bottom-placed Folder Navigation & Edit Controls */}
-                <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-4 py-3">
                   <button
                     type="button"
                     onClick={() => setSelectedFolder(null)}
-                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
+                    className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3.5 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
                     All Folders
@@ -2895,7 +2895,7 @@ export default function App() {
           <section aria-label="Music library" className="space-y-5">
               <div className="space-y-4">
                 {/* Music Hide & Cleanup Filter Bar */}
-                <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 sm:px-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-3.5 py-2.5 sm:px-4">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -3020,7 +3020,7 @@ export default function App() {
                             clearFolderLongPress();
                             setOpenFolderMenuKey(folderMenuKey);
                           }}
-                          className={`glass-card group relative flex items-center gap-2 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 hover:-translate-y-0.5 hover:border-emerald-400/45 sm:p-4 ${
+                          className={`group relative flex items-center gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] p-3.5 transition-all duration-150 hover:-translate-y-0.5 hover:border-emerald-400/35 hover:bg-[#10131C] sm:p-4 ${
                             isMenuOpen ? 'z-30' : ''
                           }`}
                         >
@@ -3341,7 +3341,6 @@ export default function App() {
         sortField={sortField}
         viewMode={viewMode}
         language={settings.language}
-        theme={settings.theme}
         selectionMode={selectionMode}
         selectedCount={selectedIds.size}
         canSelectInCurrentView={canSelectInCurrentView}
@@ -3356,7 +3355,6 @@ export default function App() {
         onSortChange={setSortField}
         onViewModeChange={setViewMode}
         onLanguageChange={(lang) => updateSettings({ language: lang })}
-        onThemeChange={(theme) => updateSettings({ theme })}
         onToggleSelectionMode={() => {
           setSelectionMode((prev) => !prev);
           setSelectedIds(new Set());
@@ -3410,17 +3408,9 @@ export default function App() {
           const strokeOffset = circumference - (pct / 100) * circumference;
           const resumeKindLabel = isMusicPage ? 'Resume Song' : 'Resume Video';
 
-          const isLightUi = settings.theme === 'light';
-
           return (
             <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6">
-              <div
-                className={`pointer-events-none hidden max-w-[220px] flex-col rounded-2xl border px-3.5 py-2 text-right shadow-xl backdrop-blur-xl lg:group-hover:flex ${
-                  isLightUi
-                    ? 'border-slate-900/12 bg-white/95 text-slate-900'
-                    : 'border-white/15 bg-[#111520]/95 text-white'
-                }`}
-              >
+              <div className="pointer-events-none hidden max-w-[220px] flex-col rounded-2xl border border-white/12 bg-[#0B0D13]/95 px-3.5 py-2 text-right text-white shadow-2xl backdrop-blur-xl lg:group-hover:flex">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {resumeKindLabel}
                 </span>
@@ -3447,19 +3437,13 @@ export default function App() {
                     ? ` (${formatDuration(contextualResumeItem.resumeSec)})`
                     : ''
                 }`}
-                className={`relative flex h-14 w-14 items-center justify-center rounded-full border backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer ${
-                  isLightUi
-                    ? 'border-slate-900/12 bg-white/95 shadow-[0_14px_34px_-8px_rgba(15,23,42,0.28)]'
-                    : 'mx-keep-dark border-white/15 bg-[#111520]/95 shadow-2xl shadow-black/50'
-                }`}
+                className="relative flex h-14 w-14 items-center justify-center rounded-full border border-white/15 bg-[#0B0D13]/95 shadow-2xl shadow-black/60 backdrop-blur-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer"
               >
                 {contextualResumeItem.thumbnailUrl && (
                   <img
                     src={contextualResumeItem.thumbnailUrl}
                     alt=""
-                    className={`pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover ${
-                      isLightUi ? 'opacity-20' : 'opacity-35'
-                    }`}
+                    className="pointer-events-none absolute inset-1.5 h-[calc(100%-0.75rem)] w-[calc(100%-0.75rem)] rounded-full object-cover opacity-35"
                   />
                 )}
                 <svg
@@ -3472,7 +3456,7 @@ export default function App() {
                     cy="28"
                     r={radius}
                     fill="none"
-                    stroke={isLightUi ? 'rgba(15,23,42,0.12)' : 'rgba(255,255,255,0.14)'}
+                    stroke="rgba(255,255,255,0.14)"
                     strokeWidth="3"
                   />
                   <circle
@@ -3498,9 +3482,7 @@ export default function App() {
                 </span>
                 <span
                   aria-hidden="true"
-                  className={`absolute -bottom-1 right-0 flex h-5 w-5 items-center justify-center rounded-full border shadow ${
-                    isLightUi ? 'border-white' : 'border-[#08090D]'
-                  } ${
+                  className={`absolute -bottom-1 right-0 flex h-5 w-5 items-center justify-center rounded-full border border-[#050608] shadow ${
                     isMusicPage ? 'bg-emerald-500 text-slate-950' : 'bg-amber-500 text-slate-950'
                   }`}
                 >
@@ -3798,9 +3780,6 @@ export default function App() {
           onDspStateChange={setDspState}
           onOpenAudioStudio={() => setShowAudioStudio(true)}
           onAnalyserReady={setPlaybackAnalyser}
-          onToggleTheme={() =>
-            updateSettings({ theme: settings.theme === 'dark' ? 'light' : 'dark' })
-          }
           activeAudioTrackIndex={
             activePlayerId?.startsWith('movie:') ? activeMovieAudioIdx : undefined
           }

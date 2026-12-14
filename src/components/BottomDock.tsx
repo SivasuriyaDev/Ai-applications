@@ -15,7 +15,6 @@ import {
   ListMusic,
   Lock,
   LockOpen,
-  Moon,
   Pencil,
   Plus,
   RefreshCw,
@@ -23,14 +22,13 @@ import {
   Settings,
   SlidersHorizontal,
   Star,
-  Sun,
   Trash2,
   Tv,
   Upload,
   X,
 } from 'lucide-react';
 import { APP_LANGUAGES, type TranslationStrings } from '../i18n/translations';
-import type { ActiveTab, AppLanguage, AppTheme, MediaPlaylist, SortField } from '../types/media';
+import type { ActiveTab, AppLanguage, MediaPlaylist, SortField } from '../types/media';
 
 interface BottomDockProps {
   activeTab: ActiveTab;
@@ -39,7 +37,6 @@ interface BottomDockProps {
   sortField: SortField;
   viewMode: 'grid' | 'list';
   language: AppLanguage;
-  theme: AppTheme;
   selectionMode: boolean;
   selectedCount: number;
   canSelectInCurrentView: boolean;
@@ -54,7 +51,6 @@ interface BottomDockProps {
   onSortChange: (sort: SortField) => void;
   onViewModeChange: (mode: 'grid' | 'list') => void;
   onLanguageChange: (lang: AppLanguage) => void;
-  onThemeChange: (theme: AppTheme) => void;
   onToggleSelectionMode: () => void;
   onLibraryFilterChange: (filter: 'all' | 'favorites' | string) => void;
   onCreatePlaylist: (name: string) => void;
@@ -84,37 +80,37 @@ interface BottomDockProps {
 
 const TAB_ACCENTS: Record<
   ActiveTab,
-  { activeBg: string; activeText: string; hairline: string }
+  { activeBg: string; activeText: string; dot: string }
 > = {
   folders: {
-    activeBg: 'bg-amber-500/12 border-amber-400/35',
-    activeText: 'text-amber-300',
-    hairline: 'bg-amber-400',
+    activeBg: 'bg-white text-slate-950 shadow-sm',
+    activeText: 'text-slate-950',
+    dot: 'bg-amber-400',
   },
   music: {
-    activeBg: 'bg-emerald-500/12 border-emerald-400/35',
-    activeText: 'text-emerald-300',
-    hairline: 'bg-emerald-400',
+    activeBg: 'bg-emerald-400 text-slate-950 shadow-sm shadow-emerald-400/20',
+    activeText: 'text-slate-950',
+    dot: 'bg-emerald-400',
   },
   livetv: {
-    activeBg: 'bg-cyan-500/12 border-cyan-400/35',
-    activeText: 'text-cyan-300',
-    hairline: 'bg-cyan-400',
+    activeBg: 'bg-cyan-400 text-slate-950 shadow-sm shadow-cyan-400/20',
+    activeText: 'text-slate-950',
+    dot: 'bg-cyan-400',
   },
   movies: {
-    activeBg: 'bg-rose-500/12 border-rose-400/35',
-    activeText: 'text-rose-300',
-    hairline: 'bg-rose-400',
+    activeBg: 'bg-rose-500 text-white shadow-sm shadow-rose-500/25',
+    activeText: 'text-white',
+    dot: 'bg-rose-500',
   },
   vault: {
-    activeBg: 'bg-rose-500/12 border-rose-400/35',
-    activeText: 'text-rose-300',
-    hairline: 'bg-rose-400',
+    activeBg: 'bg-rose-500 text-white shadow-sm shadow-rose-500/25',
+    activeText: 'text-white',
+    dot: 'bg-rose-500',
   },
   settings: {
-    activeBg: 'bg-amber-500/12 border-amber-400/35',
-    activeText: 'text-amber-300',
-    hairline: 'bg-amber-400',
+    activeBg: 'bg-white text-slate-950 shadow-sm',
+    activeText: 'text-slate-950',
+    dot: 'bg-amber-400',
   },
 };
 
@@ -125,7 +121,6 @@ export function BottomDock({
   sortField,
   viewMode,
   language,
-  theme,
   selectionMode,
   selectedCount,
   canSelectInCurrentView,
@@ -140,7 +135,6 @@ export function BottomDock({
   onSortChange,
   onViewModeChange,
   onLanguageChange,
-  onThemeChange,
   onToggleSelectionMode,
   onLibraryFilterChange,
   onCreatePlaylist,
@@ -201,14 +195,14 @@ export function BottomDock({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex flex-col items-center px-2 pb-2 sm:px-4 sm:pb-4">
-      <div className="pointer-events-auto w-full max-w-6xl space-y-2">
-        {/* Bottom-Floating Status Toast */}
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-40 flex flex-col items-center px-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:px-4 sm:pb-4">
+      <div className="pointer-events-auto w-full max-w-4xl space-y-2">
+        {/* Floating Status Toast */}
         {notice && (
           <div className="flex justify-center">
             <div
               role="status"
-              className="mx-sheet-enter glass-dock flex max-w-xl items-center gap-3 rounded-2xl border-amber-400/35 px-3.5 py-2 text-xs font-medium text-amber-200 shadow-lg"
+              className="mx-sheet-enter glass-dock flex max-w-xl items-center gap-3 rounded-full border-amber-400/30 px-4 py-2 text-xs font-medium text-amber-200 shadow-lg"
             >
               <span className="truncate">{notice}</span>
               {onDismissNotice && (
@@ -216,7 +210,7 @@ export function BottomDock({
                   type="button"
                   onClick={onDismissNotice}
                   aria-label="Dismiss notification"
-                  className="shrink-0 rounded-lg border border-white/12 bg-white/10 px-2 py-0.5 text-[11px] text-white hover:bg-white/20 cursor-pointer"
+                  className="shrink-0 rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] text-white hover:bg-white/20 cursor-pointer"
                 >
                   Dismiss
                 </button>
@@ -230,7 +224,7 @@ export function BottomDock({
           <div
             role="region"
             aria-label="Batch file actions"
-            className="mx-sheet-enter glass-dock no-scrollbar flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto rounded-2xl px-2.5 py-1.5 sm:flex-wrap sm:gap-2 sm:px-4 sm:py-2.5"
+            className="mx-sheet-enter glass-dock no-scrollbar flex flex-nowrap items-center justify-between gap-1.5 overflow-x-auto rounded-2xl px-3 py-2 sm:flex-wrap sm:gap-2 sm:px-4"
           >
             <div className="flex shrink-0 items-center gap-2">
               <span className="font-mono text-xs font-semibold text-amber-300 tabular-nums whitespace-nowrap">
@@ -387,37 +381,18 @@ export function BottomDock({
           </div>
         )}
 
-        {/* Expandable Bottom Tools, Collections & Filter Smoked Hardware Sheet */}
+        {/* Expandable Bottom Tools, Collections & Filter Sheet */}
         {drawerOpen === 'tools' && (
           <div
             role="dialog"
             aria-label="Search, sort, playlists, view and language options"
-            className="mx-sheet-enter glass-dock max-h-[65vh] overflow-y-auto rounded-2xl p-4"
+            className="mx-sheet-enter glass-dock max-h-[65vh] overflow-y-auto rounded-3xl p-4 sm:p-5"
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <span className="font-display text-xs font-bold uppercase tracking-widest text-amber-300">
                 Library Controls &amp; Playlists
               </span>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="quick-theme-toggle"
-                  onClick={() => onThemeChange(theme === 'dark' ? 'light' : 'dark')}
-                  aria-label={`Switch to ${theme === 'dark' ? 'Light' : 'Dark'} theme`}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/25 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  {theme === 'dark' ? (
-                    <>
-                      <Sun className="h-3.5 w-3.5" aria-hidden="true" />
-                      Light
-                    </>
-                  ) : (
-                    <>
-                      <Moon className="h-3.5 w-3.5" aria-hidden="true" />
-                      Dark
-                    </>
-                  )}
-                </button>
                 {onOpenAudioStudio && (
                   <button
                     type="button"
@@ -425,7 +400,7 @@ export function BottomDock({
                       setDrawerOpen('none');
                       onOpenAudioStudio();
                     }}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-400/35 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
                     Audio DSP Studio
@@ -530,7 +505,7 @@ export function BottomDock({
                     aria-pressed={viewMode === 'grid'}
                     className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
                       viewMode === 'grid'
-                        ? 'bg-amber-400 text-slate-950'
+                        ? 'bg-white text-slate-950'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -543,7 +518,7 @@ export function BottomDock({
                     aria-pressed={viewMode === 'list'}
                     className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors cursor-pointer ${
                       viewMode === 'list'
-                        ? 'bg-amber-400 text-slate-950'
+                        ? 'bg-white text-slate-950'
                         : 'text-slate-400 hover:text-white'
                     }`}
                   >
@@ -559,9 +534,9 @@ export function BottomDock({
                 <button
                   type="button"
                   onClick={() => onLibraryFilterChange('all')}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                     libraryFilter === 'all'
-                      ? 'border-amber-400/60 bg-amber-400 text-slate-950'
+                      ? 'border-white bg-white text-slate-950'
                       : 'border-white/12 bg-white/[0.04] text-slate-300 hover:text-white'
                   }`}
                 >
@@ -570,9 +545,9 @@ export function BottomDock({
                 <button
                   type="button"
                   onClick={() => onLibraryFilterChange('favorites')}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                     libraryFilter === 'favorites'
-                      ? 'border-amber-400/60 bg-amber-400 text-slate-950'
+                      ? 'border-amber-400 bg-amber-400 text-slate-950'
                       : 'border-white/12 bg-white/[0.04] text-slate-300 hover:text-amber-300'
                   }`}
                 >
@@ -587,9 +562,9 @@ export function BottomDock({
                       <button
                         type="button"
                         onClick={() => onLibraryFilterChange(pl.id)}
-                        className={`inline-flex h-8 items-center gap-1.5 rounded-l-lg border px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        className={`inline-flex h-8 items-center gap-1.5 rounded-l-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                           active
-                            ? 'border-cyan-400/60 bg-cyan-400 text-slate-950'
+                            ? 'border-cyan-400 bg-cyan-400 text-slate-950'
                             : 'border-white/12 bg-white/[0.04] text-slate-300 hover:text-white'
                         }`}
                       >
@@ -600,7 +575,7 @@ export function BottomDock({
                         type="button"
                         onClick={() => onDeletePlaylist(pl.id)}
                         aria-label={`Delete playlist ${pl.name}`}
-                        className="inline-flex h-8 items-center justify-center rounded-r-lg border border-l-0 border-white/12 bg-white/[0.04] px-2 text-slate-400 hover:text-rose-300 cursor-pointer"
+                        className="inline-flex h-8 items-center justify-center rounded-r-full border border-l-0 border-white/12 bg-white/[0.04] px-2 text-slate-400 hover:text-rose-300 cursor-pointer"
                       >
                         <X className="h-3 w-3" aria-hidden="true" />
                       </button>
@@ -638,7 +613,7 @@ export function BottomDock({
           <div
             role="dialog"
             aria-label="Import media and scan storage"
-            className="mx-sheet-enter glass-dock rounded-2xl p-4"
+            className="mx-sheet-enter glass-dock rounded-3xl p-4 sm:p-5"
           >
             <div className="mb-3 flex items-center justify-between">
               <span className="font-display text-xs font-bold uppercase tracking-widest text-amber-300">
@@ -662,7 +637,7 @@ export function BottomDock({
                   onScanStorage();
                 }}
                 disabled={isScanning}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-amber-400 px-3.5 text-xs font-bold text-slate-950 shadow-md shadow-amber-500/20 transition-all hover:bg-amber-300 whitespace-nowrap cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl bg-white px-3.5 text-xs font-bold text-slate-950 shadow-md transition-all hover:bg-slate-200 whitespace-nowrap cursor-pointer"
               >
                 <FolderSearch className="h-4 w-4 shrink-0" aria-hidden="true" />
                 {strings.scanFolderCta}
@@ -713,13 +688,13 @@ export function BottomDock({
           </div>
         )}
 
-        {/* Main Obsidian Smoked Glass Bottom Navigation & Hardware Dock */}
+        {/* Trending Floating Obsidian Capsule Dock */}
         <nav
           aria-label="Bottom navigation dock"
-          className="glass-dock flex items-center justify-between gap-1 rounded-2xl px-1 py-1 sm:gap-2 sm:rounded-3xl sm:px-3 sm:py-2"
+          className="glass-dock flex items-center justify-between gap-1 rounded-[22px] px-1.5 py-1.5 sm:gap-2 sm:rounded-full sm:px-2.5 sm:py-1.5"
         >
           {/* 6 Primary Tabs */}
-          <div className="grid flex-1 grid-cols-6 gap-0.5 sm:gap-1.5">
+          <div className="grid flex-1 grid-cols-6 gap-0.5 sm:gap-1">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = activeTab === item.id;
@@ -734,22 +709,16 @@ export function BottomDock({
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   aria-label={item.label}
-                  className={`relative flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-xl border px-0.5 py-1 text-[9px] leading-none font-semibold tracking-tight transition-all duration-150 cursor-pointer active:scale-95 sm:flex-row sm:gap-2 sm:rounded-2xl sm:px-2.5 sm:text-xs sm:tracking-normal ${
+                  className={`relative flex min-h-[44px] min-w-0 flex-col items-center justify-center gap-0.5 overflow-hidden rounded-2xl px-0.5 py-1 text-[9px] leading-none font-semibold tracking-tight transition-all duration-150 cursor-pointer active:scale-95 sm:flex-row sm:gap-1.5 sm:rounded-full sm:px-3 sm:text-xs sm:tracking-normal ${
                     isActive
                       ? `${accent.activeBg} ${accent.activeText}`
-                      : 'border-transparent text-slate-300 hover:bg-white/[0.05] hover:text-white'
+                      : 'text-slate-400 hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className={`absolute inset-x-3 top-0 h-[2px] rounded-full ${accent.hairline}`}
-                    />
-                  )}
                   <Icon className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" aria-hidden="true" />
                   <span className="whitespace-nowrap">{item.label}</span>
                   {item.id === 'vault' && vaultItemCount > 0 && (
-                    <span className="hidden font-mono text-[10px] opacity-80 tabular-nums lg:inline">
+                    <span className="hidden font-mono text-[10px] opacity-75 tabular-nums lg:inline">
                       ({vaultItemCount})
                     </span>
                   )}
@@ -758,17 +727,17 @@ export function BottomDock({
             })}
           </div>
 
-          {/* Bottom Dock Action Triggers (Tools + Add) */}
-          <div className="flex shrink-0 items-center gap-1 border-l border-white/12 pl-1 sm:gap-1.5 sm:pl-2">
+          {/* Dock Utility Triggers (Tools + Add) */}
+          <div className="flex shrink-0 items-center gap-1 border-l border-white/10 pl-1.5 sm:gap-1.5 sm:pl-2">
             <button
               type="button"
               onClick={() => toggleDrawer('tools')}
               aria-label="Search, sort, playlists and display controls"
               aria-expanded={drawerOpen === 'tools'}
-              className={`relative flex min-h-[42px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl border px-2 text-xs font-semibold transition-all duration-150 cursor-pointer sm:min-h-[44px] sm:min-w-[44px] sm:rounded-2xl sm:px-3 ${
+              className={`relative flex min-h-[44px] min-w-[40px] items-center justify-center gap-1.5 rounded-2xl border px-2 text-xs font-semibold transition-all duration-150 cursor-pointer sm:rounded-full sm:px-3 ${
                 drawerOpen === 'tools' || hasActiveFilters
                   ? 'border-amber-400/50 bg-amber-500/18 text-amber-200'
-                  : 'border-white/10 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1] hover:text-white'
+                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/[0.1] hover:text-white'
               }`}
             >
               <SlidersHorizontal className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -780,7 +749,7 @@ export function BottomDock({
               onClick={() => toggleDrawer('add')}
               aria-label="Add media, scan storage or open stream URL"
               aria-expanded={drawerOpen === 'add'}
-              className={`flex min-h-[42px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold shadow-md transition-all duration-150 active:scale-95 cursor-pointer sm:min-h-[44px] sm:min-w-[44px] sm:rounded-2xl sm:px-3.5 ${
+              className={`flex min-h-[44px] min-w-[42px] items-center justify-center gap-1.5 rounded-2xl px-2.5 text-xs font-bold shadow-md transition-all duration-150 active:scale-95 cursor-pointer sm:rounded-full sm:px-4 ${
                 drawerOpen === 'add'
                   ? 'bg-rose-500 text-white shadow-rose-500/25'
                   : 'bg-amber-400 text-slate-950 shadow-amber-500/20 hover:bg-amber-300'

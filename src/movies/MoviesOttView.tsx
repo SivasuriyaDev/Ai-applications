@@ -108,13 +108,13 @@ function MoviePosterCard({
     <button
       type="button"
       onClick={() => onClick(movie)}
-      className={`group flex flex-col text-left transition-transform duration-150 hover:scale-[1.025] active:scale-[0.98] cursor-pointer ${
+      className={`group flex flex-col text-left transition-transform duration-150 hover:scale-[1.02] active:scale-[0.98] cursor-pointer ${
         gridMode ? 'w-full' : 'w-[144px] shrink-0 sm:w-[162px]'
       }`}
     >
-      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-xl border border-white/10 bg-[#111726] shadow-lg shadow-black/50 transition-colors group-hover:border-rose-400/50">
+      <div className="relative aspect-[2/3] w-full overflow-hidden rounded-2xl border border-white/[0.08] bg-[#10131C] shadow-lg shadow-black/60 transition-colors group-hover:border-rose-400/50">
         {!poster || imgFailed ? (
-          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#192238] via-[#111728] to-[#080B12] p-3 text-center">
+          <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#161B28] via-[#0B0D13] to-[#050608] p-3 text-center">
             <Film className="h-7 w-7 text-rose-400/75" aria-hidden="true" />
             <span className="line-clamp-3 text-xs font-bold leading-snug text-slate-100">
               {movie.name}
@@ -140,15 +140,15 @@ function MoviePosterCard({
         {/* Scrim & center hover play trigger */}
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent opacity-85 transition-opacity group-hover:opacity-100" />
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-rose-600 text-white shadow-xl shadow-rose-600/40 ring-2 ring-white/30">
-            <Play className="ml-0.5 h-5 w-5 fill-white" aria-hidden="true" />
+          <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-950 shadow-xl">
+            <Play className="ml-0.5 h-5 w-5 fill-slate-950" aria-hidden="true" />
           </div>
         </div>
 
         {/* Single clean corner indicator (no double-pill clutter) */}
         {isContinueWatching && (movie.progressPercent ?? 0) > 0 ? (
           <>
-            <span className="absolute right-2 top-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-cyan-300">
+            <span className="absolute right-2 top-2 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300 backdrop-blur-md">
               RESUME
             </span>
             <div className="absolute inset-x-0 bottom-0 h-1 bg-black/75">
@@ -159,7 +159,7 @@ function MoviePosterCard({
             </div>
           </>
         ) : movie.qualityBadge ? (
-          <span className="absolute right-2 top-2 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+          <span className="absolute right-2 top-2 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300 backdrop-blur-md">
             {movie.qualityBadge}
           </span>
         ) : null}
@@ -170,7 +170,7 @@ function MoviePosterCard({
         </span>
       </div>
 
-      <h3 className="mt-2.5 line-clamp-2 text-[13px] font-bold leading-snug text-slate-100 transition-colors group-hover:text-rose-300">
+      <h3 className="mt-2.5 line-clamp-2 text-[13px] font-bold leading-snug text-slate-100 transition-colors group-hover:text-white">
         {movie.name}
       </h3>
       <p className="mt-0.5 truncate text-[11px] text-slate-400 tabular-nums">
@@ -1304,7 +1304,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   return (
     <section
       aria-label="Tamil Cinema OTT"
-      className="mx-keep-dark space-y-6 rounded-3xl bg-[#07090F] p-4 text-white shadow-2xl sm:p-7"
+      className="space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7"
     >
       {/* Clean Editorial Header + Search + Controls */}
       <div className="flex flex-col gap-4 border-b border-white/[0.07] pb-5 lg:flex-row lg:items-center lg:justify-between">
@@ -1338,14 +1338,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
               placeholder="Search movies across 1TamilMV & catalogs..."
-              className="h-11 w-full rounded-xl border border-white/12 bg-[#0E1422] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+              className="h-11 w-full rounded-full border border-white/[0.09] bg-[#050608] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
             />
             {localSearch && (
               <button
                 type="button"
                 onClick={() => setLocalSearch('')}
                 aria-label="Clear movie search"
-                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
+                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1356,10 +1356,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             type="button"
             onClick={() => setTamilAudioOnly((v) => !v)}
             title="Filter strictly to movies with Tamil audio"
-            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
               tamilAudioOnly
                 ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                : 'border-white/12 bg-[#0E1422] text-slate-300 hover:bg-white/10'
+                : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
             }`}
           >
             <Languages className="h-4 w-4" aria-hidden="true" />
@@ -1373,7 +1373,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               onClick={() => setViewMode((m) => (m === 'rows' ? 'grid' : 'rows'))}
               aria-label={viewMode === 'rows' ? 'Switch to grid view' : 'Switch to row view'}
               title={viewMode === 'rows' ? 'Grid view' : 'Carousel rows view'}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#0E1422] text-slate-300 hover:text-white cursor-pointer"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white cursor-pointer"
             >
               {viewMode === 'rows' ? (
                 <Grid className="h-4 w-4" aria-hidden="true" />
@@ -1388,7 +1388,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             onClick={() => void loadHome(true)}
             aria-label="Refresh movies catalog"
             title="Sync latest 1TamilMV releases"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/12 bg-[#0E1422] text-slate-300 hover:text-white cursor-pointer"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white cursor-pointer"
           >
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
           </button>
@@ -1397,7 +1397,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       {/* Live Auto-Update Notification */}
       {autoUpdateBanner && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-400/35 bg-emerald-950/45 px-4 py-2.5 text-xs font-semibold text-emerald-200">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-emerald-400/35 bg-emerald-950/45 px-4 py-2.5 text-xs font-semibold text-emerald-200">
           <span>{autoUpdateBanner}</span>
           <button
             type="button"
@@ -1438,10 +1438,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                   else if (tab.id === 'tmv_dubbed') setSlideTab('dubbed');
                   else if (tab.id === '1tamilmv' || tab.id === 'all') setSlideTab('tamil');
                 }}
-                className={`h-10 shrink-0 whitespace-nowrap rounded-xl px-4 text-xs font-bold transition-colors cursor-pointer ${
+                className={`h-10 shrink-0 whitespace-nowrap rounded-full px-4 text-xs font-bold transition-colors cursor-pointer ${
                   active
-                    ? 'bg-rose-600 text-white shadow-md shadow-rose-600/25'
-                    : 'border border-white/10 bg-[#0F1524] text-slate-300 hover:bg-white/10 hover:text-white'
+                    ? 'bg-white text-slate-950 shadow-sm'
+                    : 'border border-white/[0.08] bg-[#050608] text-slate-300 hover:bg-white/[0.08] hover:text-white'
                 }`}
               >
                 {tab.label}
@@ -1453,7 +1453,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       {/* P2P Fast Stream Connection Banner */}
       {preparingStreamLabel && (
-        <div className="flex items-center gap-3 rounded-2xl border border-rose-500/40 bg-[#121829] px-4 py-3.5 shadow-lg">
+        <div className="flex items-center gap-3 rounded-2xl border border-rose-500/40 bg-[#10131C] px-4 py-3.5 shadow-lg">
           <Loader2 className="h-5 w-5 shrink-0 animate-spin text-rose-400" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-white">Starting Fast Multi-Audio Stream...</p>
@@ -1468,7 +1468,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           <button
             type="button"
             onClick={() => setPrepareError(null)}
-            className="h-8 shrink-0 rounded-lg bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+            className="h-8 shrink-0 rounded-full bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
           >
             Dismiss
           </button>
@@ -1477,7 +1477,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       {/* Search Results Grid */}
       {effectiveSearch && (
-        <div className="space-y-4 rounded-2xl border border-white/10 bg-[#0C111E] p-4 sm:p-5">
+        <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:p-5">
           <div className="flex items-center justify-between">
             <div>
               <h3 className="font-display text-base font-bold text-white sm:text-lg">
@@ -1515,15 +1515,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       {/* Loading Skeleton */}
       {loading && (
         <div className="space-y-6 animate-pulse">
-          <div className="h-80 w-full rounded-2xl bg-[#12192A]" />
+          <div className="h-80 w-full rounded-3xl bg-[#10131C]" />
           {[0, 1].map((row) => (
             <div key={row} className="space-y-3">
-              <div className="h-5 w-56 rounded-lg bg-[#12192A]" />
+              <div className="h-5 w-56 rounded-lg bg-[#10131C]" />
               <div className="flex gap-4 overflow-hidden">
                 {[0, 1, 2, 3, 4, 5].map((col) => (
                   <div key={col} className="w-[144px] shrink-0 space-y-2 sm:w-[162px]">
-                    <div className="aspect-[2/3] w-full rounded-xl bg-[#12192A]" />
-                    <div className="h-3.5 w-28 rounded bg-[#12192A]" />
+                    <div className="aspect-[2/3] w-full rounded-2xl bg-[#10131C]" />
+                    <div className="h-3.5 w-28 rounded bg-[#10131C]" />
                   </div>
                 ))}
               </div>
@@ -1534,7 +1534,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       {/* Offline / Error Retry */}
       {!loading && errorMsg && (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/10 bg-[#0D1322] px-6 py-16 text-center">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#050608] px-6 py-16 text-center">
           <AlertTriangle className="h-10 w-10 text-rose-400" aria-hidden="true" />
           <h3 className="mt-3 font-display text-lg font-bold text-white">
             Catalog Temporarily Unavailable
@@ -1543,7 +1543,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           <button
             type="button"
             onClick={() => void loadHome(true)}
-            className="mt-5 inline-flex h-11 items-center gap-2 rounded-xl bg-rose-600 px-6 text-xs font-bold text-white shadow-lg shadow-rose-600/30 hover:bg-rose-500 cursor-pointer"
+            className="mt-5 inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-xs font-bold text-slate-950 shadow-lg hover:bg-slate-100 cursor-pointer"
           >
             <RotateCcw className="h-4 w-4" aria-hidden="true" />
             Retry
@@ -1554,12 +1554,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       {/* Full Expanded Category Grid View (opened when clicking ">" arrow) */}
       {!loading && !errorMsg && expandedSection && (
         <div className="space-y-5">
-          <div className="flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0D1322] p-4 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setExpandedSectionId(null)}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/15 bg-white/5 px-3.5 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 Back
@@ -1575,7 +1575,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center rounded-xl border border-white/10 bg-[#080C15] p-1">
+              <div className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D13] p-1">
                 {(
                   [
                     { id: 'default', label: 'Latest' },
@@ -1587,9 +1587,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => setExpandedSort(s.id)}
-                    className={`h-8 rounded-lg px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
                       expandedSort === s.id
-                        ? 'bg-rose-600 text-white'
+                        ? 'bg-white text-slate-950'
                         : 'text-slate-300 hover:text-white'
                     }`}
                   >
@@ -1605,14 +1605,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                   value={categoryInternalFilter}
                   onChange={(e) => setCategoryInternalFilter(e.target.value)}
                   placeholder="Filter inside category..."
-                  className="h-10 w-full rounded-xl border border-white/12 bg-[#07090F] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+                  className="h-10 w-full rounded-full border border-white/[0.09] bg-[#0B0D13] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
                 />
               </div>
             </div>
           </div>
 
           {expandedSection.movies.length === 0 ? (
-            <div className="rounded-2xl border border-white/10 bg-[#0C111E] py-14 text-center text-xs text-slate-400">
+            <div className="rounded-2xl border border-white/[0.08] bg-[#050608] py-14 text-center text-xs text-slate-400">
               No movies match "{categoryInternalFilter}" in this category.
             </div>
           ) : (
@@ -1638,10 +1638,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             <div
               onMouseEnter={() => setSlidePaused(true)}
               onMouseLeave={() => setSlidePaused(false)}
-              className="relative overflow-hidden rounded-2xl border border-white/12 bg-[#0C1220] shadow-2xl"
+              className="relative overflow-hidden rounded-3xl border border-white/[0.09] bg-[#050608] shadow-2xl"
             >
               {/* 3-Category Switcher Toolbar */}
-              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#090D18]/90 px-4 py-2.5 backdrop-blur-md">
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050608]/85 px-4 py-2.5 backdrop-blur-md">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="mr-2 text-[11px] font-bold tracking-wide text-rose-400">
                     1TamilMV Spotlight
@@ -1659,9 +1659,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                         key={st.id}
                         type="button"
                         onClick={() => setSlideTab(st.id)}
-                        className={`h-8 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
+                        className={`h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
                           active
-                            ? 'bg-rose-600 text-white'
+                            ? 'bg-white text-slate-950'
                             : 'bg-white/[0.06] text-slate-300 hover:bg-white/15 hover:text-white'
                         }`}
                       >
@@ -1683,7 +1683,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                       )
                     }
                     aria-label="Previous slide"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white hover:bg-white/15 cursor-pointer"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/5 text-white hover:bg-white/15 cursor-pointer"
                   >
                     <ChevronLeft className="h-4 w-4" />
                   </button>
@@ -1698,7 +1698,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                       )
                     }
                     aria-label="Next slide"
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-white/5 text-white hover:bg-white/15 cursor-pointer"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/5 text-white hover:bg-white/15 cursor-pointer"
                   >
                     <ChevronRight className="h-4 w-4" />
                   </button>
@@ -1713,11 +1713,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     src={currentSlideMovie.backgroundUrl || currentSlideMovie.posterUrl}
                     alt={currentSlideMovie.name}
                     referrerPolicy="no-referrer"
-                    className="absolute inset-0 h-full w-full object-cover opacity-55 transition-opacity duration-500"
+                    className="absolute inset-0 h-full w-full object-cover opacity-50 transition-opacity duration-500"
                   />
                 )}
-                <div className="absolute inset-0 bg-gradient-to-t from-[#07090F] via-[#07090F]/80 to-[#07090F]/30" />
-                <div className="absolute inset-0 bg-gradient-to-r from-[#07090F] via-[#07090F]/80 to-transparent" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#050608] via-[#050608]/80 to-[#050608]/30" />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#050608] via-[#050608]/80 to-transparent" />
 
                 <div className="relative flex min-h-[290px] items-end justify-between gap-8 p-5 sm:min-h-[340px] sm:p-8">
                   <div className="max-w-2xl flex-1">
@@ -1750,15 +1750,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                       <button
                         type="button"
                         onClick={() => void handleQuickPlayMovie(currentSlideMovie)}
-                        className="inline-flex h-11 items-center gap-2 rounded-xl bg-rose-600 px-6 text-xs font-bold text-white shadow-lg shadow-rose-600/35 transition-colors hover:bg-rose-500 cursor-pointer"
+                        className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-xs font-bold text-slate-950 shadow-lg transition-colors hover:bg-slate-100 cursor-pointer"
                       >
-                        <Play className="h-4 w-4 fill-white" aria-hidden="true" />
+                        <Play className="h-4 w-4 fill-slate-950" aria-hidden="true" />
                         Fast Play HD
                       </button>
                       <button
                         type="button"
                         onClick={() => void openMovieDetails(currentSlideMovie)}
-                        className="inline-flex h-11 items-center gap-2 rounded-xl border border-white/15 bg-white/10 px-5 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/20 cursor-pointer"
+                        className="inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-5 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/20 cursor-pointer"
                       >
                         <Info className="h-4 w-4" aria-hidden="true" />
                         Sources &amp; Audio Tracks
@@ -1776,7 +1776,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                             aria-label={`Show slide ${idx + 1}: ${item.name}`}
                             className={`h-1.5 rounded-full transition-all cursor-pointer ${
                               idx === slideIndex
-                                ? 'w-7 bg-rose-500'
+                                ? 'w-7 bg-white'
                                 : 'w-2 bg-white/30 hover:bg-white/60'
                             }`}
                           />
@@ -1790,7 +1790,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void openMovieDetails(currentSlideMovie)}
-                      className="hidden h-56 w-40 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-[#121827] shadow-2xl transition-transform hover:scale-[1.03] md:block cursor-pointer"
+                      className="hidden h-56 w-40 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-[#0B0D13] shadow-2xl transition-transform hover:scale-[1.03] md:block cursor-pointer"
                     >
                       <img
                         src={currentSlideMovie.posterUrl || currentSlideMovie.backgroundUrl}
@@ -1849,7 +1849,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openCategoryGrid(section.id)}
-                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs font-semibold text-slate-300 hover:border-rose-400/50 hover:text-white cursor-pointer tabular-nums"
+                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.04] px-3.5 text-xs font-semibold text-slate-300 hover:border-white/25 hover:text-white cursor-pointer tabular-nums"
                     >
                       <span>See All ({section.movies.length})</span>
                       <ChevronRight className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
@@ -1890,11 +1890,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           >
             <div
               onClick={(e) => e.stopPropagation()}
-              className="mx-sheet-enter flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-white/12 bg-[#0F1422] text-white shadow-2xl sm:rounded-3xl"
+              className="mx-sheet-enter flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-t-3xl border border-white/[0.1] bg-[#0B0D13] text-white shadow-2xl sm:rounded-3xl"
             >
               {/* Sheet Header */}
-              <div className="flex gap-4 border-b border-white/10 p-5">
-                <div className="h-32 w-[88px] shrink-0 overflow-hidden rounded-xl border border-white/12 bg-[#161D2F]">
+              <div className="flex gap-4 border-b border-white/[0.07] p-5">
+                <div className="h-32 w-[88px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#10131C]">
                   {selectedMovie.posterUrl || selectedMovie.backgroundUrl ? (
                     <img
                       src={selectedMovie.posterUrl || selectedMovie.backgroundUrl}
@@ -2177,10 +2177,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                           key={chip.id}
                           type="button"
                           onClick={() => setStreamFilter(chip.id)}
-                          className={`h-8 whitespace-nowrap rounded-lg px-2.5 text-xs font-bold transition-colors cursor-pointer ${
+                          className={`h-8 whitespace-nowrap rounded-full px-3 text-xs font-bold transition-colors cursor-pointer ${
                             active
-                              ? 'bg-rose-600 text-white'
-                              : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                              ? 'bg-white text-slate-950'
+                              : 'border border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10'
                           }`}
                         >
                           {chip.label}
@@ -2191,10 +2191,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     <button
                       type="button"
                       onClick={() => void fetchStreamsForSelected(!showNonTamilStreams)}
-                      className={`ml-auto inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-semibold cursor-pointer ${
+                      className={`ml-auto inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-3 text-[11px] font-semibold cursor-pointer ${
                         showNonTamilStreams
                           ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                          : 'border-white/12 bg-white/[0.04] text-slate-300 hover:text-white'
+                          : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white'
                       }`}
                     >
                       <AudioLines className="h-3.5 w-3.5" />
@@ -2205,7 +2205,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                       type="button"
                       onClick={() => void fetchStreamsForSelected(showNonTamilStreams)}
                       aria-label="Refresh streams"
-                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/12 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
+                      className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
                     >
                       <RefreshCw className={`h-3.5 w-3.5 ${streamsLoading ? 'animate-spin' : ''}`} />
                     </button>
@@ -2231,7 +2231,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                           <button
                             type="button"
                             onClick={() => void fetchStreamsForSelected(true)}
-                            className="rounded-lg border border-cyan-400/40 bg-cyan-500/15 px-3 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                            className="rounded-full border border-cyan-400/40 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
                           >
                             Show All {totalStreamsBeforeFilter} Available Streams
                           </button>
@@ -2256,7 +2256,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                         return (
                           <div
                             key={stream.id}
-                            className="flex w-full items-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-3 transition-colors hover:border-rose-400/50 hover:bg-white/[0.08]"
+                            className="flex w-full items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#050608] px-3.5 py-3 transition-colors hover:border-rose-400/45 hover:bg-white/[0.05]"
                           >
                             <button
                               type="button"
@@ -2268,7 +2268,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                               className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
                             >
                               <div
-                                className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-lg bg-[#161D2F] font-mono text-xs font-extrabold ${qColor}`}
+                                className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-xl bg-[#10131C] font-mono text-xs font-extrabold ${qColor}`}
                               >
                                 {stream.qualityLabel}
                               </div>

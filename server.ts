@@ -23,6 +23,7 @@ import {
   type ExtractedVideoStream,
 } from './src/utils/videoExtractor.ts';
 import {
+  BUILT_IN_SUN_ZEE_CHANNELS,
   DEFAULT_TAMIL_IPTV_SOURCE,
   LIVE_TV_PRESET_FHD_ONLY_URL,
   LIVE_TV_PRESET_MULTI_FHD_URL,
@@ -1345,7 +1346,7 @@ async function startServer() {
         }
 
         const merged = mergeAndPrioritizeTamilChannels(
-          primaryList,
+          [...BUILT_IN_SUN_ZEE_CHANNELS, ...primaryList],
           supplementalList,
           catalogList,
           { maxMirrorsPerChannel: 3 }

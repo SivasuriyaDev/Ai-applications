@@ -28,7 +28,6 @@ export interface UpNextQueuePanelProps {
   currentItem: MediaItem;
   queueItems: MediaItem[];
   isPlaying: boolean;
-  isLight: boolean;
   shuffleEnabled: boolean;
   repeatMode: RepeatMode;
   onTogglePlay: () => void;
@@ -45,10 +44,9 @@ interface QueueArtworkProps {
   item: MediaItem;
   isCurrent: boolean;
   isPlaying: boolean;
-  isLight: boolean;
 }
 
-function QueueArtwork({ item, isCurrent, isPlaying, isLight }: QueueArtworkProps) {
+function QueueArtwork({ item, isCurrent, isPlaying }: QueueArtworkProps) {
   const [imgFailed, setImgFailed] = useState(false);
 
   useEffect(() => {
@@ -62,14 +60,12 @@ function QueueArtwork({ item, isCurrent, isPlaying, isLight }: QueueArtworkProps
 
   const fallbackStyle = useMemo(
     () => ({
-      background: `linear-gradient(135deg, rgba(${fallbackRgb.r}, ${fallbackRgb.g}, ${fallbackRgb.b}, ${
-        isLight ? '0.28' : '0.45'
-      }), rgba(${Math.max(12, fallbackRgb.r - 40)}, ${Math.max(
+      background: `linear-gradient(135deg, rgba(${fallbackRgb.r}, ${fallbackRgb.g}, ${fallbackRgb.b}, 0.45), rgba(${Math.max(12, fallbackRgb.r - 40)}, ${Math.max(
         16,
         fallbackRgb.g - 40
-      )}, ${Math.max(24, fallbackRgb.b - 40)}, ${isLight ? '0.16' : '0.68'}))`,
+      )}, ${Math.max(24, fallbackRgb.b - 40)}, 0.68))`,
     }),
-    [fallbackRgb, isLight]
+    [fallbackRgb]
   );
 
   const FallbackIcon = item.isLiveStream ? Tv : item.kind === 'video' ? Film : Disc3;
@@ -88,9 +84,7 @@ function QueueArtwork({ item, isCurrent, isPlaying, isLight }: QueueArtworkProps
 
   return (
     <div
-      className={`relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border ${
-        isLight ? 'border-slate-900/10' : 'border-white/12'
-      }`}
+      className="relative flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10"
       style={!resolvedArtworkUrl ? fallbackStyle : undefined}
     >
       {resolvedArtworkUrl ? (
@@ -107,7 +101,7 @@ function QueueArtwork({ item, isCurrent, isPlaying, isLight }: QueueArtworkProps
         />
       ) : (
         <FallbackIcon
-          className={`h-5 w-5 ${isLight ? 'text-slate-700' : 'text-white/85'}`}
+          className="h-5 w-5 text-white/85"
           aria-hidden="true"
         />
       )}
@@ -151,7 +145,6 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
   currentItem,
   queueItems,
   isPlaying,
-  isLight,
   shuffleEnabled,
   repeatMode,
   onTogglePlay,
@@ -211,16 +204,13 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
     return { upcomingRows: after, earlierRows: before };
   }, [indexedEntries, currentIdx, queryLower]);
 
-  const primaryText = isLight ? 'text-slate-900' : 'text-white';
-  const secondaryText = isLight ? 'text-slate-600' : 'text-slate-400';
-  const dividerBorder = isLight ? 'border-slate-900/10' : 'border-white/10';
-  const rowHover = isLight ? 'hover:bg-slate-900/[0.04]' : 'hover:bg-white/[0.06]';
-  const surfaceCard = isLight
-    ? 'border-slate-900/10 bg-slate-900/[0.035]'
-    : 'border-white/10 bg-white/[0.045]';
-  const actionBtnClass = isLight
-    ? 'border-slate-900/10 bg-white text-slate-700 hover:bg-slate-100'
-    : 'border-white/10 bg-white/[0.06] text-slate-300 hover:bg-white/[0.12] hover:text-white';
+  const primaryText = 'text-white';
+  const secondaryText = 'text-slate-400';
+  const dividerBorder = 'border-white/[0.08]';
+  const rowHover = 'hover:bg-white/[0.06]';
+  const surfaceCard = 'border-white/[0.08] bg-white/[0.04]';
+  const actionBtnClass =
+    'border-white/[0.09] bg-white/[0.05] text-slate-300 hover:bg-white/[0.12] hover:text-white';
 
   const currentTitle = formatTrackTitle(currentItem);
   const currentSubtitle = formatTrackSubtitle(currentItem);
@@ -266,7 +256,6 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
             item={entry}
             isCurrent={false}
             isPlaying={false}
-            isLight={isLight}
           />
           <div className="min-w-0 flex-1">
             <div className={`truncate text-[13px] font-semibold leading-snug ${primaryText}`}>
@@ -328,13 +317,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
           <div className="flex items-center gap-2">
             <ListMusic
               className={`h-4 w-4 shrink-0 ${
-                currentItem.kind === 'audio'
-                  ? isLight
-                    ? 'text-emerald-600'
-                    : 'text-emerald-400'
-                  : isLight
-                  ? 'text-amber-600'
-                  : 'text-amber-400'
+                currentItem.kind === 'audio' ? 'text-emerald-400' : 'text-amber-400'
               }`}
               aria-hidden="true"
             />
@@ -357,7 +340,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
               aria-label="Toggle shuffle"
               aria-pressed={shuffleEnabled}
               title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${
                 shuffleEnabled
                   ? currentItem.kind === 'audio'
                     ? 'border-emerald-400/60 bg-emerald-500 text-slate-950'
@@ -376,7 +359,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
               aria-label={`Repeat mode: ${repeatMode}`}
               aria-pressed={repeatMode !== 'off'}
               title={`Repeat: ${repeatMode}`}
-              className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
+              className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${
                 repeatMode !== 'off'
                   ? currentItem.kind === 'audio'
                     ? 'border-emerald-400/60 bg-emerald-500 text-slate-950'
@@ -398,7 +381,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
               onClick={onClearQueue}
               aria-label="Clear upcoming queue"
               title="Clear upcoming"
-              className={`inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition-colors cursor-pointer ${actionBtnClass}`}
+              className={`inline-flex h-9 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${actionBtnClass}`}
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Clear</span>
@@ -409,7 +392,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close queue panel"
-            className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${actionBtnClass}`}
+            className={`inline-flex h-9 w-9 items-center justify-center rounded-full border transition-colors cursor-pointer ${actionBtnClass}`}
           >
             <X className="h-4 w-4" aria-hidden="true" />
           </button>
@@ -424,11 +407,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
         <div
           className={`flex items-center gap-3 rounded-2xl border p-2.5 ${
             currentItem.kind === 'audio'
-              ? isLight
-                ? 'border-emerald-600/30 bg-emerald-500/10'
-                : 'border-emerald-400/35 bg-emerald-500/12'
-              : isLight
-              ? 'border-amber-600/30 bg-amber-500/10'
+              ? 'border-emerald-400/35 bg-emerald-500/12'
               : 'border-amber-400/35 bg-amber-500/12'
           }`}
         >
@@ -436,7 +415,6 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
             item={currentItem}
             isCurrent={true}
             isPlaying={isPlaying}
-            isLight={isLight}
           />
           <div className="min-w-0 flex-1">
             <div className={`truncate text-sm font-bold ${primaryText}`}>{currentTitle}</div>
@@ -485,11 +463,7 @@ export const UpNextQueuePanel: React.FC<UpNextQueuePanelProps> = ({
             value={filterQuery}
             onChange={(e) => setFilterQuery(e.target.value)}
             placeholder="Filter tracks in queue..."
-            className={`h-9 w-full rounded-xl border pl-8 pr-3 text-xs focus:outline-none ${
-              isLight
-                ? 'border-slate-900/12 bg-slate-100 text-slate-900 placeholder:text-slate-500 focus:border-emerald-600'
-                : 'border-white/12 bg-black/35 text-white placeholder:text-slate-400 focus:border-emerald-400'
-            }`}
+            className="h-9 w-full rounded-full border border-white/[0.1] bg-[#050608] pl-8 pr-3 text-xs text-white placeholder:text-slate-400 focus:border-emerald-400 focus:outline-none"
           />
         </div>
       )}

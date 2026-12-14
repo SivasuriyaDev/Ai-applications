@@ -112,7 +112,6 @@ export const MediaCard = React.memo(function MediaCard({
   const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (menuOpen) return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    // Ignore if pressing directly on a button inside actions
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-menu-trigger="true"]')) return;
 
@@ -183,7 +182,7 @@ export const MediaCard = React.memo(function MediaCard({
         aria-label={`Actions for ${item.title}`}
         onClick={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
-        className="mx-sheet-enter absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-white/15 bg-[#121622]/98 p-1.5 shadow-2xl backdrop-blur-xl"
+        className="mx-sheet-enter absolute right-0 top-11 z-40 w-56 overflow-hidden rounded-2xl border border-white/12 bg-[#0F131C]/98 p-1.5 shadow-2xl backdrop-blur-xl"
       >
         <button
           type="button"
@@ -355,12 +354,12 @@ export const MediaCard = React.memo(function MediaCard({
         onPointerUp={handleCardPointerUpOrCancel}
         onPointerCancel={handleCardPointerUpOrCancel}
         onContextMenu={handleCardContextMenu}
-        className={`glass-card group relative flex items-center justify-between gap-3 rounded-2xl p-3.5 transition-[transform,border-color] duration-150 ${
+        className={`group relative flex items-center justify-between gap-3 rounded-2xl border bg-[#0B0D13] p-3 transition-all duration-150 ${
           menuOpen ? 'z-30' : ''
         } ${
           isSelected
             ? 'border-amber-400/75 bg-amber-500/10'
-            : 'hover:-translate-y-0.5 hover:border-amber-400/35'
+            : 'border-white/[0.07] hover:border-white/20 hover:bg-[#10131C]'
         }`}
       >
         <div className="flex min-w-0 flex-1 items-center gap-3.5">
@@ -384,7 +383,7 @@ export const MediaCard = React.memo(function MediaCard({
             type="button"
             onClick={handlePrimaryClick}
             aria-label={`Play ${displayTitle}`}
-            className={`mx-keep-dark relative shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
+            className={`relative shrink-0 overflow-hidden rounded-xl border border-white/[0.08] bg-[#06070A] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400 ${
               isAudio ? 'h-16 w-16' : 'h-16 w-24 sm:w-28'
             }`}
           >
@@ -399,15 +398,11 @@ export const MediaCard = React.memo(function MediaCard({
                 className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
               />
             ) : (
-              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#161D2C] to-[#0B0D13]">
+              <div className="flex h-full w-full items-center justify-center bg-gradient-to-br from-[#141824] to-[#080A0F]">
                 {isAudio ? (
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-400/30 bg-emerald-500/12 text-emerald-300 shadow-inner">
-                    <Disc3 className="h-5 w-5" aria-hidden="true" />
-                  </span>
+                  <Disc3 className="h-5 w-5 text-emerald-400" aria-hidden="true" />
                 ) : (
-                  <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-500/12 text-amber-300 shadow-inner">
-                    <Clapperboard className="h-5 w-5" aria-hidden="true" />
-                  </span>
+                  <Clapperboard className="h-5 w-5 text-amber-400" aria-hidden="true" />
                 )}
               </div>
             )}
@@ -471,7 +466,7 @@ export const MediaCard = React.memo(function MediaCard({
               className={`flex h-10 w-10 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                 item.isFavorite
                   ? 'border-amber-400/40 bg-amber-500/12 text-amber-400'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-amber-400/40 hover:text-amber-300'
+                  : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-white/20 hover:text-amber-300'
               }`}
             >
               <Star
@@ -492,7 +487,7 @@ export const MediaCard = React.memo(function MediaCard({
               aria-label={`More options for ${item.title}`}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-slate-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white cursor-pointer"
             >
               <MoreVertical className="h-4 w-4" aria-hidden="true" />
             </button>
@@ -510,20 +505,20 @@ export const MediaCard = React.memo(function MediaCard({
       onPointerUp={handleCardPointerUpOrCancel}
       onPointerCancel={handleCardPointerUpOrCancel}
       onContextMenu={handleCardContextMenu}
-      className={`glass-card group relative flex flex-col rounded-2xl transition-[transform,border-color] duration-150 ${
+      className={`group relative flex flex-col rounded-2xl border bg-[#0B0D13] transition-all duration-150 ${
         menuOpen ? 'z-30' : ''
       } ${
         isSelected
           ? 'border-amber-400/75 bg-amber-500/10'
-          : 'hover:-translate-y-0.5 hover:border-amber-400/35'
+          : 'border-white/[0.07] hover:-translate-y-0.5 hover:border-white/20 hover:bg-[#10131C]'
       }`}
     >
-      <div className="mx-keep-dark relative overflow-hidden rounded-t-2xl">
+      <div className="relative overflow-hidden rounded-t-2xl">
         <button
           type="button"
           onClick={handlePrimaryClick}
           aria-label={`Play ${displayTitle}`}
-          className="relative block aspect-video w-full overflow-hidden bg-[#0B0D13] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
+          className="relative block aspect-video w-full overflow-hidden bg-[#06070A] cursor-pointer focus-visible:outline-2 focus-visible:outline-amber-400"
         >
           {effectiveThumbnailUrl && !imgFailed ? (
             <img
@@ -533,31 +528,31 @@ export const MediaCard = React.memo(function MediaCard({
               decoding="async"
               referrerPolicy="no-referrer"
               onError={() => setImgFailed(true)}
-              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.04]"
             />
           ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#171E2E] via-[#101420] to-[#090B10]">
+            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#141925] via-[#0D1018] to-[#06070A]">
               {isAudio ? (
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-400/35 bg-emerald-500/14 text-emerald-300 shadow-lg shadow-emerald-950/50">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-emerald-400/30 bg-emerald-500/12 text-emerald-300">
                   <Disc3 className="h-6 w-6" aria-hidden="true" />
                 </span>
               ) : (
-                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/14 text-amber-300 shadow-lg shadow-amber-950/50">
+                <span className="flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/30 bg-amber-500/12 text-amber-300">
                   <Clapperboard className="h-6 w-6" aria-hidden="true" />
                 </span>
               )}
-              <span className="font-mono text-[11px] font-medium text-slate-300">
+              <span className="font-mono text-[11px] font-medium text-slate-400">
                 {item.codec}
               </span>
             </div>
           )}
-          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
           <div className="absolute inset-0 flex items-center justify-center opacity-0 transition-opacity duration-150 group-hover:opacity-100">
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/35 transition-transform duration-150 group-hover:scale-105">
+            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-950 shadow-xl transition-transform duration-150 group-hover:scale-105">
               <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
             </span>
           </div>
-          <span className="font-mono tabular-nums absolute bottom-2 right-2.5 text-[11px] font-medium text-white drop-shadow">
+          <span className="font-mono tabular-nums absolute bottom-2 right-2.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-sm">
             {formatDuration(item.durationSec)}
           </span>
           {progressPct > 0 && (
@@ -589,7 +584,7 @@ export const MediaCard = React.memo(function MediaCard({
         {item.isFavorite && (
           <span
             aria-label="Favorited"
-            className="pointer-events-none absolute left-2.5 bottom-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-amber-400 backdrop-blur-sm"
+            className="pointer-events-none absolute left-2.5 bottom-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-amber-400 backdrop-blur-sm"
           >
             <Star className="h-3 w-3 fill-amber-400" aria-hidden="true" />
           </span>
@@ -610,7 +605,7 @@ export const MediaCard = React.memo(function MediaCard({
               ? `${displayArtist || audioDisplay?.subtitle || item.folder} · ${formatFileSize(item.sizeBytes)}`
               : `${item.folder} · ${formatFileSize(item.sizeBytes)} · ${item.resolution}`}
           </p>
-          <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
+          <p className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
             {item.codec}
             {isAudio && item.album ? ` · ${item.album}` : ''}
             {!isAudio && item.audioTracks.length > 1 ? ` · ${item.audioTracks.length} Lang` : ''}
@@ -632,7 +627,7 @@ export const MediaCard = React.memo(function MediaCard({
               className={`flex h-9 w-9 items-center justify-center rounded-xl border transition-colors cursor-pointer ${
                 item.isFavorite
                   ? 'border-amber-400/40 bg-amber-500/12 text-amber-400'
-                  : 'border-white/10 bg-white/[0.04] text-slate-300 hover:border-amber-400/40 hover:text-amber-300'
+                  : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:border-white/20 hover:text-amber-300'
               }`}
             >
               <Star
@@ -653,7 +648,7 @@ export const MediaCard = React.memo(function MediaCard({
               aria-label={`More options for ${item.title}`}
               aria-haspopup="menu"
               aria-expanded={menuOpen}
-              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-200 transition-colors hover:border-amber-400/45 hover:bg-white/[0.1] hover:text-white cursor-pointer"
+              className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-slate-300 transition-colors hover:border-white/20 hover:bg-white/[0.08] hover:text-white cursor-pointer"
             >
               <MoreVertical className="h-4 w-4" aria-hidden="true" />
             </button>

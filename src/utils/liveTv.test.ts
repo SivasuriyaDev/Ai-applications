@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BUILT_IN_SUN_ZEE_CHANNELS,
   channelToMediaItem,
   hexToBase64Url,
   isFullHdQuality,
   isLikelyTamilChannel,
+  isSunNetworkChannel,
+  isZeeNetworkChannel,
   mergeAndPrioritizeTamilChannels,
   parseM3uPlaylist,
   qualityRank,
@@ -250,5 +253,54 @@ test('diagnoses Live TV HTTP 403/404 errors distinctly from codec format errors'
     httpStatus: 404,
   });
   assert.match(offline.title, /Offline/i);
+});
+
+test('accurately identifies Sun Network and Zee Network channels and supplies complete verified lineup', () => {
+  // Test network identification helpers
+  assert.equal(isSunNetworkChannel('Sun TV HD'), true);
+  assert.equal(isSunNetworkChannel('Sun Music'), true);
+  assert.equal(isSunNetworkChannel('Sun News 24x7'), true);
+  assert.equal(isSunNetworkChannel('KTV HD'), true);
+  assert.equal(isSunNetworkChannel('Adithya TV'), true);
+  assert.equal(isSunNetworkChannel('Sun Life'), true);
+  assert.equal(isSunNetworkChannel('Chutti TV'), true);
+  assert.equal(isSunNetworkChannel('Polimer News'), false);
+  assert.equal(isSunNetworkChannel('Zee Tamil HD'), false);
+
+  assert.equal(isZeeNetworkChannel('Zee Tamil HD'), true);
+  assert.equal(isZeeNetworkChannel('Zee Thirai HD'), true);
+  assert.equal(isZeeNetworkChannel('Zee Tamizh'), true);
+  assert.equal(isZeeNetworkChannel('Sun TV HD'), false);
+  assert.equal(isZeeNetworkChannel('Star Vijay'), false);
+
+  // Test Tamil channel filter accepts Zee Tamil and Zee Thirai, rejects non-Tamil Zee
+  assert.equal(isLikelyTamilChannel({ name: 'Zee Tamil HD', group: 'Entertainment' }), true);
+  assert.equal(isLikelyTamilChannel({ name: 'Zee Thirai HD', group: 'Movies' }), true);
+  assert.equal(isLikelyTamilChannel({ name: 'Zee Bangla HD', group: 'Entertainment' }), false);
+  assert.equal(isLikelyTamilChannel({ name: 'Zee Telugu HD', group: 'Entertainment' }), false);
+
+  // Test built-in lineup contains all required network channels
+  const names = BUILT_IN_SUN_ZEE_CHANNELS.map((c) => c.name);
+  assert.ok(names.includes('Sun TV HD'));
+  assert.ok(names.includes('Sun Music HD'));
+  assert.ok(names.includes('KTV HD'));
+  assert.ok(names.includes('Sun News'));
+  assert.ok(names.includes('Adithya TV'));
+  assert.ok(names.includes('Sun Life'));
+  assert.ok(names.includes('Chutti TV'));
+  assert.ok(names.includes('Zee Tamil HD'));
+  assert.ok(names.includes('Zee Thirai HD'));
+
+  // Test all built-in channels have valid logo URLs and groups
+  for (const ch of BUILT_IN_SUN_ZEE_CHANNELS) {
+    assert.ok(ch.logoUrl?.startsWith('https://'), `Expected valid logo for ${ch.name}`);
+    assert.ok(ch.group.length > 0, `Expected valid group for ${ch.name}`);
+    assert.ok(ch.streamUrl.startsWith('http'), `Expected valid streamUrl for ${ch.name}`);
+  }
+
+  // Test merge preserves and prioritizes Sun and Zee channels
+  const merged = mergeAndPrioritizeTamilChannels(BUILT_IN_SUN_ZEE_CHANNELS, []);
+  assert.ok(merged.length >= 9);
+  assert.equal(merged[0].quality, '1080p');
 });
 
