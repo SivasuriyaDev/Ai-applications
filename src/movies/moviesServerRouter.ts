@@ -2292,14 +2292,30 @@ export function registerMoviesRoutes(app: Express): void {
 
     if (rawId.startsWith('tmv:')) {
       const topicId = rawId.slice(4);
-      if (!/^\d{1,12}$/.test(topicId)) {
-        res.status(400).json({ error: 'Invalid movie identifier' });
-        return;
+      if (/^\d{1,12}$/.test(topicId)) {
+        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
+        tmvStreams = scraped.streams;
+        if (!resolvedImdbId && scraped.imdbId) {
+          resolvedImdbId = scraped.imdbId;
+        }
       }
-      const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
-      tmvStreams = scraped.streams;
-      if (!resolvedImdbId && scraped.imdbId) {
-        resolvedImdbId = scraped.imdbId;
+    }
+
+    if (tmvStreams.length === 0 && titleHint.length >= 2) {
+      try {
+        const foundEntries = await fetchTamilMvSearchEntries(titleHint);
+        if (foundEntries.length > 0) {
+          const best = foundEntries[0];
+          const scraped = await fetchTamilMvTopicStreamsAndPoster(best.topicId, best.topicUrl);
+          if (scraped.streams.length > 0) {
+            tmvStreams = scraped.streams;
+            if (!resolvedImdbId && scraped.imdbId) {
+              resolvedImdbId = scraped.imdbId;
+            }
+          }
+        }
+      } catch {
+        // Fall through
       }
     }
 
