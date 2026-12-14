@@ -63,7 +63,7 @@ object MediaScanner {
     private fun bytesToHex(bytes: ByteArray): String {
         val sb = StringBuilder(bytes.size * 2)
         for (b in bytes) {
-            sb.append(String.format("%02x", b.toInt() and 0xff))
+            sb.append(String.format(java.util.Locale.US, "%02x", b.toInt() and 0xff))
         }
         return sb.toString()
     }
@@ -73,7 +73,7 @@ object MediaScanner {
         val len = clean.length / 2
         val out = ByteArray(len)
         for (i in 0 until len) {
-            out[i] = clean.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+            out[i] = (clean.substring(i * 2, i * 2 + 2).toIntOrNull(16) ?: 0).toByte()
         }
         return out
     }

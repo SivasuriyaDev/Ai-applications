@@ -976,12 +976,12 @@ class PlayerActivity : AppCompatActivity() {
                 return false
             }
             val pkg = packageName
-            val blockedPrefixes = listOf(
+            val blockedPrefixes = listOfNotNull(
                 "/data/data/$pkg",
                 "/data/user/",
                 "/proc/",
                 "/sys/",
-                applicationInfo.dataDir
+                applicationInfo?.dataDir
             )
             if (blockedPrefixes.any { prefix -> prefix.isNotBlank() && canonical.startsWith(prefix) }) {
                 return false

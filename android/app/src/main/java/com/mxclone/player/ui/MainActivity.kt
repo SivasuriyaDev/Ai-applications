@@ -646,6 +646,14 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         disconnectMiniController()
+        if (vaultUnlocked) {
+            vaultUnlocked = false
+            vaultPinBuffer = ""
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            if (currentTabIndex == TAB_VAULT) {
+                renderTab()
+            }
+        }
     }
 
     private fun setupMiniPlayerControls() {
@@ -1185,18 +1193,6 @@ class MainActivity : AppCompatActivity() {
             vaultImportLauncher.launch(arrayOf("video/*", "audio/*", "*/*"))
         }
         binding.btnVaultAddLib.setOnClickListener { showAddLibraryToVaultDialog() }
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (vaultUnlocked) {
-            vaultUnlocked = false
-            vaultPinBuffer = ""
-            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-            if (currentTabIndex == TAB_VAULT) {
-                renderTab()
-            }
-        }
     }
 
     private fun appendVaultDigit(digit: String) {
