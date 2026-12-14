@@ -26,11 +26,13 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
   const isEfficientCodec = /\b(x265|hevc|h\.?265|10[\s-]?bit)\b/i.test(titleText);
   const isStreamRip = /\b(web[\s._-]?dl|webrip|hdrip|dd\+?5\.1|aac)\b/i.test(titleText);
 
-  if (stream.directUrl && stream.directUrl.trim().length > 0) {
-    return 5000 + (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120);
-  }
-
   let score = 0;
+  if (stream.isTamilOrDual) score += 600;
+  if (stream.isPureTamil) score += 400;
+
+  if (stream.directUrl && stream.directUrl.trim().length > 0) {
+    return 6000 + score + (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120);
+  }
 
   // Resolution tier: 1080p is the default target, 720p is the primary fallback
   if (quality === '1080P') {
