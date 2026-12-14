@@ -1,30 +1,30 @@
 {
   "name": "Multi-Site Auto-Discovery Media Scraper",
-  "timeoutMs": 12000,
+  "timeoutMs": 15000,
   "maxRetries": 3,
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  "defaultReferer": "https://archive.org",
+  "defaultReferer": "https://www.tamilmv.net",
   "sources": [
     {
-      "name": "Archive Feature Films",
-      "url": "https://www.moviesda.space/",
-      "itemSelector": ".item-ia, article, .card",
-      "titleSelector": ".ttl, h2, h3",
+      "name": "TamilMV Movies",
+      "url": "https://www.tamilmv.net/",
+      "itemSelector": "article, .ipsDataItem, .cTopicList, .row, .item, li",
+      "titleSelector": "h3.ipsType_reset a, .ipsDataItem_title a, a[href*='topic'], h2, h3",
       "linkSelector": "a",
       "thumbnailSelector": "img"
     },
     {
-      "name": "Archive Silent Films",
-      "url": "https://isaidub.fan/",
-      "itemSelector": ".item-ia, article, .card",
-      "titleSelector": ".ttl, h2, h3",
+      "name": "Archive Feature Films",
+      "url": "https://archive.org/details/feature_films?sort=-downloads",
+      "itemSelector": ".item-ia, article, .card, div[data-id], .CplU, .ia-item, .row-item",
+      "titleSelector": ".ttl, h2, h3, h4, a.stealth, .item-title, .title",
       "linkSelector": "a",
       "thumbnailSelector": "img"
     }
   ],
   "detail": {
-    "qualityLinkSelector": "a[href$='.mp4'], a[href$='.mkv'], a[href*='download'], a[href*='file']",
-    "fallbackVideoSelector": "video source, a[href$='.mp4'], a[href$='.mkv']"
+    "qualityLinkSelector": "a[href$='.mp4'], a[href$='.mkv'], a[href*='download'], a[href*='file'], a[href*='stream'], a[href*='magnet:'], a[href*='pixeldrain']",
+    "fallbackVideoSelector": "video source, a[href$='.mp4'], a[href$='.mkv'], a[href$='.webm'], a[href*='magnet:']"
   },
   "validation": {
     "allowedExtensions": [".mp4", ".mkv", ".webm", ".mov", ".ts", ".m4v", ".avi", ".m3u8"],

@@ -18,6 +18,7 @@ import type {
   SeriesEpisodeOption,
   SeriesEpisodesResponse,
 } from './moviesTypes.ts';
+import * as cheerio from 'cheerio';
 
 import {
   isSafeExternalHttpUrl,
@@ -652,11 +653,73 @@ async function fetchTamilMvTopicStreamsAndPoster(
 
   const streams: MovieStreamOption[] = [];
   const seenHashes = new Set<string>();
+  let idx = 0;
+
+  // 1. Parse Direct Download & Mirror links (Pixeldrain, GDrive, direct MP4/MKV) from topic HTML first
+  const $ = cheerio.load(html);
+  $('a[href]').each((_, el) => {
+    const $el = $(el);
+    const href = $el.attr('href');
+    const text = $el.text().trim() || $el.attr('title') || '';
+    if (!href) return;
+
+    const lower = href.toLowerCase();
+    const cleanHrefWithoutQuery = lower.split('?')[0].split('#')[0];
+    const hasVideoExt = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m4v', '.m3u8'].some((ext) => cleanHrefWithoutQuery.endsWith(ext) || lower.includes(ext));
+    const isDirect =
+      hasVideoExt ||
+      lower.includes('pixeldrain') ||
+      lower.includes('gdrive') ||
+      lower.includes('drive.google') ||
+      lower.includes('mega.nz') ||
+      lower.includes('download') ||
+      lower.includes('stream');
+
+    if (!isDirect) return;
+    if (seenHashes.has(href)) return;
+    seenHashes.add(href);
+
+    const resMatch = RESOLUTION_REGEX.exec(`${text} ${href}`)?.[1]?.toUpperCase();
+    const qualityLabel =
+      resMatch === '4K' || resMatch === '2160P'
+        ? '4K'
+        : resMatch === '1080P'
+        ? '1080p'
+        : resMatch === '720P'
+        ? '720p'
+        : '1080p';
+
+    const qualityLabelWithDirect = `${qualityLabel} [Direct Link]`;
+    const sizeMatch = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i.exec(`${text} ${href}`);
+    const sizeLabel = sizeMatch?.[1]?.toUpperCase();
+    const displayTitle = text || `Direct Download (${qualityLabel})`;
+
+    streams.push({
+      id: `tmv_direct_${topicId}_${idx++}`,
+      title: displayTitle,
+      displayTitle,
+      sourceAddon: '1TamilMV Direct',
+      providerName: 'TamilMV Direct',
+      qualityLabel: qualityLabelWithDirect,
+      qualityRank: 600,
+      audioLabel: 'Tamil + Multi',
+      audioLanguages: ['Tamil'],
+      isTamilOrDual: true,
+      isPureTamil: false,
+      isMultiAudio: true,
+      sizeLabel,
+      seeders: 99,
+      directUrl: href,
+      filename: `${topicId}.mp4`,
+      sourcesTrackers: [],
+      fastPlayScore: 999,
+    });
+  });
+
   const magnetRegex =
     /href=["'](magnet:\?xt=urn:btih:([a-fA-F0-9]{32,40})[^"']*)["']/gi;
 
   let m: RegExpExecArray | null;
-  let idx = 0;
   while ((m = magnetRegex.exec(html)) !== null) {
     const rawMagnet = decodeHtmlEntities(m[1]);
     const infoHash = m[2].toLowerCase();
@@ -684,7 +747,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
     const dnMatch = /[?&]dn=([^&]+)/i.exec(rawMagnet);
     let displayTitle = dnMatch ? decodeURIComponent(dnMatch[1].replace(/\+/g, ' ')) : '';
     displayTitle = displayTitle.replace(/^www\.1TamilMV\.[a-z]+\s*-\s*/i, '').trim();
-    if (!displayTitle) displayTitle = `1TamilMV Stream #${idx + 1}`;
+    if (!displayTitle) displayTitle = `1TamilMV Torrent #${idx + 1}`;
 
     const trackers = Array.from(
       rawMagnet.matchAll(/[?&]tr=([^&]+)/gi),
@@ -709,6 +772,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
         ? '480p'
         : 'HD';
 
+    const qualityLabelWithTorrent = `${qualityLabel} [Torrent Link Fallback]`;
     const qualityRank =
       qualityLabel === '4K'
         ? 500
@@ -730,7 +794,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
       displayTitle,
       sourceAddon: '1TamilMV Direct',
       providerName: '1TamilMV',
-      qualityLabel,
+      qualityLabel: qualityLabelWithTorrent,
       qualityRank,
       audioLabel: isMulti ? audioLanguages.join(' + ') : 'Tamil',
       audioLanguages,
@@ -746,7 +810,14 @@ async function fetchTamilMvTopicStreamsAndPoster(
     });
   }
 
-  streams.sort((a, b) => (b.fastPlayScore ?? 0) - (a.fastPlayScore ?? 0));
+  // Strictly prioritize Direct Links first, Torrents as fallback second
+  streams.sort((a, b) => {
+    const aDirect = a.directUrl ? 1 : 0;
+    const bDirect = b.directUrl ? 1 : 0;
+    if (aDirect !== bDirect) return bDirect - aDirect;
+    return (b.fastPlayScore ?? 0) - (a.fastPlayScore ?? 0);
+  });
+
   return { streams, posterUrl, imdbId };
 }
 
@@ -1598,6 +1669,23 @@ let cachedTamilMvHome: {
 const DUBBED_ORIGIN_REGEX =
   /\b(hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|spanish|japanese|dubbed|original\s*audios|multi[\s._-]*audios?)\b/i;
 
+function dedupeMoviesByTitle(movies: MovieCatalogItem[]): MovieCatalogItem[] {
+  const seen = new Set<string>();
+  const out: MovieCatalogItem[] = [];
+  for (const m of movies) {
+    const cleanTitle = (m.name || '')
+      .toLowerCase()
+      .replace(/[\s._-]+/g, ' ')
+      .replace(/\b(1080p|720p|2160p|4k|bluray|web-hd|predvd|rip|hdr|truehd|dd5\.1|s\d+e\d+|season\s*\d+)\b/gi, '')
+      .trim();
+    if (!seen.has(cleanTitle)) {
+      seen.add(cleanTitle);
+      out.push(m);
+    }
+  }
+  return out;
+}
+
 function dedupeEntries(lists: TamilMvParsedEntry[][]): TamilMvParsedEntry[] {
   const seen = new Set<string>();
   const out: TamilMvParsedEntry[] = [];
@@ -1647,7 +1735,6 @@ async function fetchLiveTamilMvBundle(forceRefresh = false) {
 
   const hollywoodIds = new Set(hollywoodRes.entries.map((e) => e.topicId));
 
-  // Category 1: Latest Tamil Movies (Home + WebHD + PreDVD + HDRips Tamil Originals)
   const rawTamilEntries = dedupeEntries([
     homeRes.entries,
     webHdRes.entries,
@@ -1655,10 +1742,8 @@ async function fetchLiveTamilMvBundle(forceRefresh = false) {
     hdRipsRes.entries,
   ]).filter((e) => !hollywoodIds.has(e.topicId) && !/\benglish\b/i.test(e.rawTitle));
 
-  // Category 2: Hollywood Tamil (Forum 17 pages 1-4)
   const rawHollywoodEntries = dedupeEntries([hollywoodRes.entries]);
 
-  // Category 3: Tamil Dubbed (Forum 12 + HDTV + Multi-Audio dubbed items)
   const rawDubbedEntries = dedupeEntries([
     hdRipsRes.entries.filter(
       (e) =>
@@ -1676,7 +1761,6 @@ async function fetchLiveTamilMvBundle(forceRefresh = false) {
     (e) => !hollywoodIds.has(e.topicId)
   );
 
-  // Category 8: Tamil Dubbed Web Series (Multi-Audio K-Drama/Hollywood/Hindi/Telugu/Malayalam series)
   const dubbedSeriesRegex =
     /\b(eng|english|kor|korean|jap|japanese|chi|chinese|spanish|hindi|hin|telugu|tel|malayalam|mal|kannada|kan|dubbed|multi[\s._-]*audio)\b/i;
   const rawDubbedSeriesEntries = dedupeEntries([
@@ -1691,14 +1775,14 @@ async function fetchLiveTamilMvBundle(forceRefresh = false) {
   ]);
 
   const [
-    tamilMovies,
-    hollywoodMovies,
-    dubbedMovies,
-    webHdMovies,
-    preDvdMovies,
-    classicsMovies,
-    dubbedSeriesItems,
-    seriesItems,
+    rawTamil,
+    rawHollywood,
+    rawDubbed,
+    rawWebHd,
+    rawPreDvd,
+    rawClassics,
+    rawDubbedSeries,
+    rawSeries,
   ] = await Promise.all([
     enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 130, 36, 'movie'),
     enrichTamilMvEntriesToMovies(rawHollywoodEntries, '1TamilMV · Hollywood', 110, 30, 'movie'),
@@ -1709,6 +1793,15 @@ async function fetchLiveTamilMvBundle(forceRefresh = false) {
     enrichTamilMvEntriesToMovies(rawDubbedSeriesEntries, '1TamilMV · Dubbed Series', 130, 38, 'series'),
     enrichTamilMvEntriesToMovies(seriesRes.entries, '1TamilMV · Series', 95, 28, 'series'),
   ]);
+
+  const tamilMovies = dedupeMoviesByTitle(rawTamil);
+  const hollywoodMovies = dedupeMoviesByTitle(rawHollywood);
+  const dubbedMovies = dedupeMoviesByTitle(rawDubbed);
+  const webHdMovies = dedupeMoviesByTitle(rawWebHd);
+  const preDvdMovies = dedupeMoviesByTitle(rawPreDvd);
+  const classicsMovies = dedupeMoviesByTitle(rawClassics);
+  const dubbedSeriesItems = dedupeMoviesByTitle(rawDubbedSeries);
+  const seriesItems = dedupeMoviesByTitle(rawSeries);
 
   const built: MovieCategorySection[] = [];
   if (tamilMovies.length > 0) {
