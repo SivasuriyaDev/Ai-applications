@@ -32,6 +32,12 @@ import {
   computeSequentialPieceRanges,
   parseStreamSizeGb,
 } from './moviePlaybackUtils.ts';
+import {
+  loadScraperConfig,
+  scrapeListingPage,
+  scrapeDetailVariants,
+  resolveDirectMediaUrl,
+} from '../utils/modularScraper.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -3261,5 +3267,53 @@ export function registerMoviesRoutes(app: Express): void {
         res.end();
       }
     });
+  });
+
+  // Modular Multi-Step Web Scraper & Direct Media Resolver API
+  app.get('/api/scraper/config', (_req, res) => {
+    try {
+      res.json(loadScraperConfig());
+    } catch (err: any) {
+      res.status(500).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/scraper/list', async (req, res) => {
+    try {
+      const url = typeof req.query.url === 'string' ? req.query.url.trim() : undefined;
+      const items = await scrapeListingPage(url);
+      res.json({ items });
+    } catch (err: any) {
+      res.status(502).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/scraper/detail', async (req, res) => {
+    try {
+      const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      if (!url || !isSafeExternalHttpUrl(url)) {
+        res.status(400).json({ error: 'Invalid detail URL' });
+        return;
+      }
+      const variants = await scrapeDetailVariants(url);
+      res.json({ variants });
+    } catch (err: any) {
+      res.status(502).json({ error: err.message });
+    }
+  });
+
+  app.get('/api/scraper/resolve', async (req, res) => {
+    try {
+      const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+      const referer = typeof req.query.referer === 'string' ? req.query.referer.trim() : undefined;
+      if (!url || !isSafeExternalHttpUrl(url)) {
+        res.status(400).json({ error: 'Invalid media variant URL' });
+        return;
+      }
+      const result = await resolveDirectMediaUrl(url, referer);
+      res.json(result);
+    } catch (err: any) {
+      res.status(502).json({ error: err.message });
+    }
   });
 }

@@ -1,0 +1,33 @@
+{
+  "name": "Multi-Site Auto-Discovery Media Scraper",
+  "timeoutMs": 12000,
+  "maxRetries": 3,
+  "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+  "defaultReferer": "https://archive.org",
+  "sources": [
+    {
+      "name": "Archive Feature Films",
+      "url": "https://archive.org/details/feature_films?sort=-downloads",
+      "itemSelector": ".item-ia, article, .card",
+      "titleSelector": ".ttl, h2, h3",
+      "linkSelector": "a",
+      "thumbnailSelector": "img"
+    },
+    {
+      "name": "Archive Silent Films",
+      "url": "https://archive.org/details/silent_films?sort=-downloads",
+      "itemSelector": ".item-ia, article, .card",
+      "titleSelector": ".ttl, h2, h3",
+      "linkSelector": "a",
+      "thumbnailSelector": "img"
+    }
+  ],
+  "detail": {
+    "qualityLinkSelector": "a[href$='.mp4'], a[href$='.mkv'], a[href*='download'], a[href*='file']",
+    "fallbackVideoSelector": "video source, a[href$='.mp4'], a[href$='.mkv']"
+  },
+  "validation": {
+    "allowedExtensions": [".mp4", ".mkv", ".webm", ".mov", ".ts", ".m4v", ".avi", ".m3u8"],
+    "checkContentType": false
+  }
+}
