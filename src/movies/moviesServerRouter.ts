@@ -30,7 +30,12 @@ const MEDIAFUSION_BASE = 'https://mediafusion.elfhosted.com';
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const TORRENTSDB_BASE = 'https://torrentsdb.com';
 const TORRENTIO_BASE = 'https://torrentio.strem.fun';
-const TAMILMV_MIRRORS = ['https://www.1tamilmv.de', 'https://www.1tamilmv.fi'];
+const COMET_BASE = 'https://comet.elfhosted.com';
+const TAMILMV_MIRRORS = [
+  'https://www.1tamilmv.de',
+  'https://www.1tamilmv.fi',
+  'https://www.1tamilmv.pink',
+];
 const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
 
 function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
@@ -755,6 +760,9 @@ function parseMetasStrictTamil(
     const id = (m.id || m.imdb_id || '').trim();
     const name = (m.name || '').trim();
     if (!id || !name) continue;
+    if (/rate[\s-]?limit|too many requests|configure\s+mediafusion|elfhosted.*limit/i.test(name)) {
+      continue;
+    }
     const desc = typeof m.description === 'string' && m.description.trim() ? m.description.trim() : undefined;
     const combinedText = `${name} ${desc || ''} ${m.language || ''}`;
 
@@ -2090,6 +2098,8 @@ export function registerMoviesRoutes(app: Express): void {
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
     const rawImdbHint = String(req.query.imdbId || '').trim();
     const imdbHint = /^tt\d{5,12}$/.test(rawImdbHint) ? rawImdbHint : undefined;
+    const titleHint = String(req.query.title || '').trim();
+    const yearHint = String(req.query.year || '').trim() || undefined;
     const tamilOnly = String(req.query.tamilOnly ?? '1') !== '0';
     const mediaType = String(req.query.type || '').trim().toLowerCase() === 'series' ? 'series' : 'movie';
     const seasonNum = Number(req.query.season);
@@ -2117,6 +2127,17 @@ export function registerMoviesRoutes(app: Express): void {
       }
     }
 
+    if (!resolvedImdbId && titleHint.length >= 2) {
+      try {
+        const lookedUp = await lookupPosterMetaByTitle(titleHint, yearHint, mediaType);
+        if (lookedUp.imdbId && /^tt\d{5,12}$/.test(lookedUp.imdbId)) {
+          resolvedImdbId = lookedUp.imdbId;
+        }
+      } catch {
+        // Non-fatal Cinemeta lookup failure
+      }
+    }
+
     const stremioAll: MovieStreamOption[] = [];
     if (resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId)) {
       const stremioTarget = hasEpisodeSpec
@@ -2128,6 +2149,7 @@ export function registerMoviesRoutes(app: Express): void {
         { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
         { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
         { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'Comet', url: `${COMET_BASE}/stream/${streamPath}/${encodedId}.json` },
       ];
 
       const fetched = await Promise.all(
@@ -2144,36 +2166,44 @@ export function registerMoviesRoutes(app: Express): void {
     }
 
     const combined = [...tmvStreams, ...stremioAll];
-    const deduped = new Map<string, MovieStreamOption>();
 
-    for (const st of combined) {
-      if (tamilOnly && !st.isTamilOrDual) continue;
+    const deduplicate = (list: MovieStreamOption[], enforceTamil: boolean): MovieStreamOption[] => {
+      const deduped = new Map<string, MovieStreamOption>();
+      for (const st of list) {
+        if (enforceTamil && !st.isTamilOrDual) continue;
 
-      const key = st.infoHash
-        ? `ih:${st.infoHash.toLowerCase()}:${st.fileIdx ?? -1}`
-        : `url:${st.directUrl}`;
-      const prev = deduped.get(key);
-      if (!prev) {
-        deduped.set(key, st);
-      } else {
-        deduped.set(key, {
-          ...prev,
-          sourceAddon: prev.sourceAddon.includes(st.sourceAddon)
-            ? prev.sourceAddon
-            : `${prev.sourceAddon}+${st.sourceAddon}`,
-          seeders: Math.max(prev.seeders, st.seeders),
-          audioLanguages: Array.from(new Set([...prev.audioLanguages, ...st.audioLanguages])),
-          isTamilOrDual: prev.isTamilOrDual || st.isTamilOrDual,
-          isPureTamil: prev.isPureTamil || st.isPureTamil,
-          isMultiAudio: prev.isMultiAudio || st.isMultiAudio,
-          fileIdx: prev.fileIdx ?? st.fileIdx,
-          filename: prev.filename ?? st.filename,
-          sourcesTrackers: Array.from(new Set([...prev.sourcesTrackers, ...st.sourcesTrackers])),
-        });
+        const key = st.infoHash
+          ? `ih:${st.infoHash.toLowerCase()}:${st.fileIdx ?? -1}`
+          : `url:${st.directUrl}`;
+        const prev = deduped.get(key);
+        if (!prev) {
+          deduped.set(key, st);
+        } else {
+          deduped.set(key, {
+            ...prev,
+            sourceAddon: prev.sourceAddon.includes(st.sourceAddon)
+              ? prev.sourceAddon
+              : `${prev.sourceAddon}+${st.sourceAddon}`,
+            seeders: Math.max(prev.seeders, st.seeders),
+            audioLanguages: Array.from(new Set([...prev.audioLanguages, ...st.audioLanguages])),
+            isTamilOrDual: prev.isTamilOrDual || st.isTamilOrDual,
+            isPureTamil: prev.isPureTamil || st.isPureTamil,
+            isMultiAudio: prev.isMultiAudio || st.isMultiAudio,
+            fileIdx: prev.fileIdx ?? st.fileIdx,
+            filename: prev.filename ?? st.filename,
+            sourcesTrackers: Array.from(new Set([...prev.sourcesTrackers, ...st.sourcesTrackers])),
+          });
+        }
       }
+      return Array.from(deduped.values());
+    };
+
+    let dedupedList = deduplicate(combined, tamilOnly);
+    // Automatic fallback: if Tamil filter left 0 streams while streams exist, surface all playable sources
+    if (dedupedList.length === 0 && tamilOnly && combined.length > 0) {
+      dedupedList = deduplicate(combined, false);
     }
 
-    const dedupedList = Array.from(deduped.values());
     const healthyOnly = dedupedList.filter((s) => Boolean(s.directUrl) || s.seeders > 0);
     const activePool = healthyOnly.length >= 2 ? healthyOnly : dedupedList;
 
@@ -2881,27 +2911,81 @@ export function registerMoviesRoutes(app: Express): void {
     }
 
     const contentLength = end - start + 1;
-    res.status(isPartial ? 206 : 200);
-    if (isPartial) {
-      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
-    }
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Content-Length', String(contentLength));
-    res.setHeader('Content-Type', detectVideoMime(file.name));
-    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-
     const stream = file.createReadStream({ start, end });
-    req.on('close', () => {
+    let headersCommitted = false;
+    let settled = false;
+
+    const destroyReadStream = () => {
       try {
         (stream as { destroy?: () => void }).destroy?.();
       } catch {
         // Ignore
       }
+    };
+
+    const firstByteTimer = setTimeout(() => {
+      if (settled || headersCommitted) return;
+      settled = true;
+      destroyReadStream();
+      if (!res.writableEnded) {
+        res.status(504).json({
+          error: 'No active P2P peers delivered video data in time. Try another source.',
+        });
+      }
+    }, 12_000);
+
+    const cleanup = () => {
+      settled = true;
+      clearTimeout(firstByteTimer);
+      destroyReadStream();
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    stream.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      entry.lastTouchedAt = Date.now();
+      if (!headersCommitted) {
+        headersCommitted = true;
+        clearTimeout(firstByteTimer);
+        res.status(isPartial ? 206 : 200);
+        if (isPartial) {
+          res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        }
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Content-Length', String(contentLength));
+        res.setHeader('Content-Type', detectVideoMime(file.name));
+        res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      }
+      if (!res.writableEnded) {
+        const ok = res.write(chunk);
+        if (!ok && !(stream as { destroyed?: boolean }).destroyed) {
+          (stream as { pause?: () => void }).pause?.();
+          res.once('drain', () => {
+            if (!settled && !res.writableEnded) {
+              (stream as { resume?: () => void }).resume?.();
+            }
+          });
+        }
+      }
     });
-    stream.on('error', () => {
+
+    stream.on('end', () => {
+      clearTimeout(firstByteTimer);
       if (!res.writableEnded) res.end();
     });
-    stream.pipe(res);
+
+    stream.on('error', () => {
+      clearTimeout(firstByteTimer);
+      if (!res.writableEnded) {
+        if (!headersCommitted) {
+          res.status(502).json({ error: 'Torrent read stream interrupted.' });
+        } else {
+          res.end();
+        }
+      }
+    });
   });
 
   // 8. Zero-Delay Low-Latency Fragmented MP4 Remux/Transcode (supports per-episode fileIdx!)
@@ -3009,8 +3093,19 @@ export function registerMoviesRoutes(app: Express): void {
     const ff = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let headersSent = false;
     const cleanup = () => {
+      clearTimeout(startupTimer);
       if (!ff.killed) ff.kill('SIGKILL');
     };
+    const startupTimer = setTimeout(() => {
+      if (headersSent) return;
+      cleanup();
+      if (!res.writableEnded) {
+        res.status(504).json({
+          error: 'Movie stream timed out waiting for P2P peers. Switching to another source.',
+        });
+      }
+    }, 14_000);
+
     req.on('close', cleanup);
     res.on('close', cleanup);
 
@@ -3018,6 +3113,7 @@ export function registerMoviesRoutes(app: Express): void {
       entry.lastTouchedAt = Date.now();
       if (!headersSent) {
         headersSent = true;
+        clearTimeout(startupTimer);
         res.status(200);
         res.setHeader('Content-Type', 'video/mp4');
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
@@ -3037,6 +3133,7 @@ export function registerMoviesRoutes(app: Express): void {
     });
 
     ff.on('close', () => {
+      clearTimeout(startupTimer);
       if (!res.writableEnded) {
         if (!headersSent) res.status(502);
         res.end();

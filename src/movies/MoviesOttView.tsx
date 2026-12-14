@@ -36,6 +36,7 @@ import {
   getContinueWatchingMovies,
   getMovieResumeSec,
 } from './moviesStorage';
+import { buildOrderedMovieFallbackCandidates } from './moviePlaybackUtils';
 
 interface MoviesOttViewProps {
   globalSearchQuery: string;
@@ -408,6 +409,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       });
       if (movie.topicUrl) params.set('topicUrl', movie.topicUrl);
       if (movie.imdbId) params.set('imdbId', movie.imdbId);
+      if (movie.name) params.set('title', movie.name);
+      if (movie.releaseYear) params.set('year', movie.releaseYear);
       return `/api/movies/streams/${encodeURIComponent(movie.id)}?${params.toString()}`;
     },
     []
@@ -589,10 +592,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       const effectiveDisplayTitle = overrideOpts?.displayTitle || movie.name;
       const resumeSec = getMovieResumeSec(effectivePlaybackId);
 
-      const candidates: MovieStreamOption[] = [
+      const candidates = buildOrderedMovieFallbackCandidates(
         stream,
-        ...(overrideOpts?.fallbackStreams || []).filter((fb) => fb.id !== stream.id).slice(0, 2),
-      ];
+        overrideOpts?.fallbackStreams || [],
+        6
+      );
 
       let lastErrMsg = 'Unable to connect to torrent peers. Try another source.';
 
@@ -648,7 +652,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           onPlayMovie(
             item,
             { ...movie, id: effectivePlaybackId, name: effectiveDisplayTitle },
-            { infoHash, fileIdx: resolvedFileIdx, defaultAudioIdx }
+            {
+              infoHash,
+              fileIdx: resolvedFileIdx,
+              defaultAudioIdx,
+              candidateStreams: candidates,
+              activeCandidateIndex: attempt,
+            }
           );
         };
 
@@ -764,7 +774,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           const targetQ = (seriesEpisodesData?.selectedQuality || ep.qualityLabel).toLowerCase();
           const preferred =
             list.find((s) => s.qualityLabel.toLowerCase() === targetQ) ?? list[0];
-          const backups = list.filter((s) => s.id !== preferred.id).slice(0, 2);
+          const backups = list.filter((s) => s.id !== preferred.id).slice(0, 5);
 
           await startPlaybackWithStream(movie, preferred, {
             displayTitle: `${movie.name} · ${seasonTag}${ep.label} (${preferred.qualityLabel})`,
@@ -964,7 +974,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           sortedFast.find((s) => s.isTamilOrDual && (Boolean(s.directUrl) || s.seeders > 0)) ??
           sortedFast[0];
         if (best) {
-          const backups = sortedFast.filter((s) => s.id !== best.id).slice(0, 2);
+          const backups = sortedFast.filter((s) => s.id !== best.id).slice(0, 5);
           await startPlaybackWithStream(movie, best, { fallbackStreams: backups });
         } else {
           setPreparingStreamLabel(null);
@@ -1962,7 +1972,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                           <button
                             key={stream.id}
                             type="button"
-                            onClick={() => void startPlaybackWithStream(selectedMovie, stream)}
+                            onClick={() =>
+                              void startPlaybackWithStream(selectedMovie, stream, {
+                                fallbackStreams: streams,
+                              })
+                            }
                             className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-3 text-left transition-colors hover:border-rose-400/50 hover:bg-white/[0.09] cursor-pointer"
                           >
                             <div

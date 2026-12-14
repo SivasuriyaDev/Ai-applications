@@ -23,6 +23,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.mxclone.player.R
 import com.mxclone.player.databinding.MoviesActivityHomeBinding
 import com.mxclone.player.databinding.MoviesBottomSheetDetailBinding
+import com.mxclone.player.ui.PlayerActivity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -714,7 +715,9 @@ class MoviesActivity : AppCompatActivity() {
                     movieId = movie.id,
                     topicUrl = movie.topicUrl,
                     imdbIdHint = movie.imdbId,
-                    tamilOnly = true
+                    tamilOnly = true,
+                    movieTitleHint = movie.name,
+                    releaseYearHint = movie.releaseYear
                 )
             } catch (_: Exception) {
                 emptyList<MovieStreamOption>() to 0
@@ -725,7 +728,7 @@ class MoviesActivity : AppCompatActivity() {
                 .maxByOrNull { it.fastPlayScore }
                 ?: streams.firstOrNull()
             if (best != null) {
-                launchMoviePlayer(movie, best)
+                launchMoviePlayer(movie, best, streams)
             } else {
                 showMovieDetailBottomSheet(movie)
             }
@@ -798,8 +801,8 @@ class MoviesActivity : AppCompatActivity() {
         }
 
         val streamAdapter = MoviesStreamAdapter { chosenStream ->
-            dialog.dismiss()
-            launchMoviePlayer(currentMovie, chosenStream)
+            runCatching { if (dialog.isShowing) dialog.dismiss() }
+            launchMoviePlayer(currentMovie, chosenStream, allStreams)
         }
         val episodeAdapter = MoviesEpisodeAdapter { ep ->
             val epMovie = currentMovie.copy(
@@ -807,8 +810,8 @@ class MoviesActivity : AppCompatActivity() {
                 name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
             )
             if (!ep.resolveOnPlay) {
-                dialog.dismiss()
-                launchMoviePlayer(epMovie, ep.toStreamOption())
+                runCatching { if (dialog.isShowing) dialog.dismiss() }
+                launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
                 return@MoviesEpisodeAdapter
             }
             Toast.makeText(
@@ -824,7 +827,9 @@ class MoviesActivity : AppCompatActivity() {
                         imdbIdHint = currentMovie.imdbId,
                         tamilOnly = true,
                         season = ep.season,
-                        episode = ep.episode
+                        episode = ep.episode,
+                        movieTitleHint = currentMovie.name,
+                        releaseYearHint = currentMovie.releaseYear
                     )
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
@@ -839,7 +844,9 @@ class MoviesActivity : AppCompatActivity() {
                             imdbIdHint = currentMovie.imdbId,
                             tamilOnly = false,
                             season = ep.season,
-                            episode = ep.episode
+                            episode = ep.episode,
+                            movieTitleHint = currentMovie.name,
+                            releaseYearHint = currentMovie.releaseYear
                         ).first
                     } catch (_: Exception) {
                         emptyList<MovieStreamOption>()
@@ -850,8 +857,8 @@ class MoviesActivity : AppCompatActivity() {
                     it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
                 } ?: finalStreams.firstOrNull()
                 if (chosen != null) {
-                    if (dialog.isShowing) dialog.dismiss()
-                    launchMoviePlayer(epMovie, chosen)
+                    runCatching { if (dialog.isShowing) dialog.dismiss() }
+                    launchMoviePlayer(epMovie, chosen, finalStreams)
                 } else {
                     Toast.makeText(
                         this@MoviesActivity,
@@ -937,7 +944,9 @@ class MoviesActivity : AppCompatActivity() {
                         movieId = currentMovie.id,
                         topicUrl = currentMovie.topicUrl,
                         imdbIdHint = currentMovie.imdbId,
-                        tamilOnly = !includeOtherAudio
+                        tamilOnly = !includeOtherAudio,
+                        movieTitleHint = currentMovie.name,
+                        releaseYearHint = currentMovie.releaseYear
                     )
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
@@ -1177,30 +1186,59 @@ class MoviesActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchMoviePlayer(movie: MovieCatalogItem, stream: MovieStreamOption) {
+    private fun launchMoviePlayer(
+        movie: MovieCatalogItem,
+        stream: MovieStreamOption,
+        backupPool: List<MovieStreamOption> = emptyList()
+    ) {
         if (isFinishing || isDestroyed || isLaunchingPlayer) return
-        val direct = stream.directUrl?.takeIf { it.isNotBlank() }
-        val magnet = stream.buildMagnetUri()?.takeIf { it.isNotBlank() }
-        if (direct == null && magnet == null) {
+        val orderedCandidates = buildList {
+            val seen = HashSet<String>()
+            fun push(opt: MovieStreamOption) {
+                val cand = opt.toPlaybackCandidate()
+                if (!cand.isPlayable) return
+                val dedupKey = cand.directUrl ?: "${cand.infoHash.orEmpty().lowercase(Locale.US)}:${cand.fileIdx}"
+                if (seen.add(dedupKey)) {
+                    add(cand)
+                }
+            }
+            push(stream)
+            for (alt in backupPool) {
+                if (size >= 6) break
+                push(alt)
+            }
+        }
+        if (orderedCandidates.isEmpty()) {
             Toast.makeText(this, "This stream source has no playable link or magnet.", Toast.LENGTH_SHORT).show()
             return
         }
         isLaunchingPlayer = true
-        val intent = Intent(this, MoviesPlayerActivity::class.java).apply {
-            putExtra(MoviesPlayerActivity.EXTRA_MOVIE_ID, movie.id)
-            putExtra(MoviesPlayerActivity.EXTRA_MOVIE_TITLE, movie.name)
-            putExtra(MoviesPlayerActivity.EXTRA_POSTER_URL, movie.posterUrl)
-            putExtra(MoviesPlayerActivity.EXTRA_BACKDROP_URL, movie.backgroundUrl)
-            putExtra(MoviesPlayerActivity.EXTRA_YEAR, movie.releaseYear)
-            putExtra(MoviesPlayerActivity.EXTRA_DESC, movie.description)
-            putExtra(MoviesPlayerActivity.EXTRA_STREAM_TITLE, stream.displayTitle)
-            putExtra(MoviesPlayerActivity.EXTRA_DIRECT_URL, direct)
-            putExtra(MoviesPlayerActivity.EXTRA_MAGNET_URI, magnet)
-            putExtra(MoviesPlayerActivity.EXTRA_FILE_IDX, stream.fileIdx ?: -1)
-            putExtra(MoviesPlayerActivity.EXTRA_USER_AGENT, stream.userAgent)
-            putExtra(MoviesPlayerActivity.EXTRA_REFERER, stream.referer)
+        try {
+            val intent = Intent(this, PlayerActivity::class.java).apply {
+                putExtra(PlayerActivity.EXTRA_IS_MOVIE_MODE, true)
+                putExtra(PlayerActivity.EXTRA_IS_AUDIO, false)
+                putExtra(PlayerActivity.EXTRA_IS_LIVE_TV, false)
+                putExtra(PlayerActivity.EXTRA_TITLE, movie.name)
+                putExtra(PlayerActivity.EXTRA_MOVIE_ID, movie.id)
+                putExtra(PlayerActivity.EXTRA_MOVIE_POSTER_URL, movie.posterUrl)
+                putExtra(PlayerActivity.EXTRA_MOVIE_BACKDROP_URL, movie.backgroundUrl)
+                putExtra(PlayerActivity.EXTRA_MOVIE_YEAR, movie.releaseYear)
+                putExtra(PlayerActivity.EXTRA_MOVIE_DESC, movie.description)
+                putExtra(PlayerActivity.EXTRA_MOVIE_STREAM_TITLE, stream.displayTitle)
+                putExtra(
+                    PlayerActivity.EXTRA_MOVIE_CANDIDATES_JSON,
+                    MoviePlaybackCandidate.toJsonArrayString(orderedCandidates)
+                )
+            }
+            startActivity(intent)
+        } catch (e: Throwable) {
+            isLaunchingPlayer = false
+            Toast.makeText(
+                this,
+                "Unable to open player: ${e.message ?: "unexpected error"}",
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        startActivity(intent)
     }
 
     companion object {

@@ -101,7 +101,16 @@ import { SettingsView } from './components/SettingsView';
 import { LiveTvView } from './components/LiveTvView';
 import { MoviesOttView } from './movies/MoviesOttView';
 import { saveMoviePlaybackProgress } from './movies/moviesStorage';
-import type { MovieCatalogItem, MovieTorrentPlaybackSession } from './movies/moviesTypes';
+import {
+  formatMovieSourceShortLabel,
+  resolveNextMovieCandidateIndex,
+} from './movies/moviePlaybackUtils';
+import type {
+  MovieAudioTrackInfo,
+  MovieCatalogItem,
+  MovieStreamOption,
+  MovieTorrentPlaybackSession,
+} from './movies/moviesTypes';
 import { AudioStudioModal } from './components/audio/AudioStudioModal';
 import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
 import { channelToMediaItem, type LiveTvChannel } from './utils/liveTv';
@@ -453,6 +462,15 @@ export default function App() {
     activeAudioIdx: number;
   }>({ startOffsetSec: 0, activeAudioIdx: 0 });
   const [activeMovieAudioIdx, setActiveMovieAudioIdx] = useState<number>(0);
+  const [activeMovieCandidates, setActiveMovieCandidates] = useState<MovieStreamOption[]>([]);
+  const [activeMovieCandidateIdx, setActiveMovieCandidateIdx] = useState<number>(0);
+  const [isSwitchingMovieSource, setIsSwitchingMovieSource] = useState<boolean>(false);
+  const activeMovieCandidatesRef = useRef<MovieStreamOption[]>([]);
+  activeMovieCandidatesRef.current = activeMovieCandidates;
+  const activeMovieCandidateIdxRef = useRef<number>(0);
+  activeMovieCandidateIdxRef.current = activeMovieCandidateIdx;
+  const triedMovieCandidateIndicesRef = useRef<Set<number>>(new Set());
+  const switchingMovieSourceRef = useRef<boolean>(false);
 
   useEffect(() => {
     try {
@@ -1626,12 +1644,19 @@ export default function App() {
     ) => {
       activeMovieMetaRef.current = movieMeta;
       const initialIdx = torrentSession?.defaultAudioIdx ?? 0;
+      const candidates = torrentSession?.candidateStreams ?? [];
+      const initialCandIdx = torrentSession?.activeCandidateIndex ?? 0;
       activeMovieStreamContextRef.current = {
         infoHash: torrentSession?.infoHash,
         fileIdx: torrentSession?.fileIdx,
         startOffsetSec: 0,
         activeAudioIdx: initialIdx,
       };
+      triedMovieCandidateIndicesRef.current = new Set([initialCandIdx]);
+      switchingMovieSourceRef.current = false;
+      setIsSwitchingMovieSource(false);
+      setActiveMovieCandidates(candidates);
+      setActiveMovieCandidateIdx(initialCandIdx);
       setActiveMovieAudioIdx(initialIdx);
       setQueueIds([mediaItem.id]);
       setPlayHistoryIds([]);
@@ -1641,6 +1666,125 @@ export default function App() {
     },
     []
   );
+
+  const handleSwitchMovieSource = useCallback(async (autoFailover = false): Promise<boolean> => {
+    const candidates = activeMovieCandidatesRef.current;
+    if (candidates.length <= 1 || switchingMovieSourceRef.current) return false;
+
+    const currentIdx = activeMovieCandidateIdxRef.current;
+    const tried = autoFailover ? triedMovieCandidateIndicesRef.current : new Set<number>([currentIdx]);
+    let nextIdx = resolveNextMovieCandidateIndex(currentIdx, candidates.length, tried);
+    if (nextIdx === null) return false;
+
+    switchingMovieSourceRef.current = true;
+    setIsSwitchingMovieSource(true);
+    try {
+      const localTried = new Set<number>(tried);
+      while (nextIdx !== null) {
+        localTried.add(nextIdx);
+        triedMovieCandidateIndicesRef.current.add(nextIdx);
+        const candidate = candidates[nextIdx];
+        if (!candidate) break;
+
+        if (candidate.directUrl) {
+          const finalDirectUrl =
+            candidate.referer || candidate.userAgent
+              ? `/api/proxy-stream?url=${encodeURIComponent(candidate.directUrl)}${
+                  candidate.referer ? `&referer=${encodeURIComponent(candidate.referer)}` : ''
+                }${candidate.userAgent ? `&ua=${encodeURIComponent(candidate.userAgent)}` : ''}`
+              : candidate.directUrl;
+          activeMovieStreamContextRef.current = {
+            infoHash: undefined,
+            fileIdx: undefined,
+            startOffsetSec: 0,
+            activeAudioIdx: 0,
+          };
+          setActiveMovieCandidateIdx(nextIdx);
+          setActiveMovieAudioIdx(0);
+          setActivePlayerFallback((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  sourceUrl: finalDirectUrl,
+                  resolution: candidate.qualityLabel,
+                  codec: `${candidate.qualityLabel} · ${candidate.audioLabel}`,
+                  streamReferer: candidate.referer,
+                  streamUserAgent: candidate.userAgent,
+                  audioTracks:
+                    candidate.audioLanguages.length > 0
+                      ? candidate.audioLanguages
+                      : [candidate.audioLabel || 'Tamil'],
+                  lastPlayedAt: Date.now(),
+                }
+              : prev
+          );
+          return true;
+        }
+
+        if (candidate.infoHash) {
+          try {
+            const params = new URLSearchParams({
+              infoHash: candidate.infoHash,
+              dn: candidate.filename || activeMovieMetaRef.current?.name || candidate.displayTitle,
+            });
+            if (typeof candidate.fileIdx === 'number' && candidate.fileIdx >= 0) {
+              params.set('fileIdx', String(candidate.fileIdx));
+            }
+            if (candidate.sourcesTrackers.length > 0) {
+              params.set('trackers', candidate.sourcesTrackers.slice(0, 16).join(','));
+            }
+            const prepRes = await fetch(`/api/movies/torrent-prepare?${params.toString()}`);
+            const prepData = (await prepRes.json()) as {
+              playUrl?: string;
+              infoHash?: string;
+              fileIdx?: number;
+              audioTracks?: MovieAudioTrackInfo[];
+              defaultAudioIdx?: number;
+            };
+            if (prepRes.ok && prepData.playUrl) {
+              const nextAudioIdx = prepData.defaultAudioIdx ?? 0;
+              activeMovieStreamContextRef.current = {
+                infoHash: prepData.infoHash || candidate.infoHash,
+                fileIdx:
+                  typeof prepData.fileIdx === 'number' ? prepData.fileIdx : candidate.fileIdx,
+                startOffsetSec: 0,
+                activeAudioIdx: nextAudioIdx,
+              };
+              const audioLabels =
+                prepData.audioTracks && prepData.audioTracks.length > 0
+                  ? prepData.audioTracks.map((t) => t.label)
+                  : candidate.audioLanguages.length > 0
+                  ? candidate.audioLanguages
+                  : [candidate.audioLabel || 'Tamil'];
+              setActiveMovieCandidateIdx(nextIdx);
+              setActiveMovieAudioIdx(nextAudioIdx);
+              setActivePlayerFallback((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      sourceUrl: prepData.playUrl!,
+                      resolution: candidate.qualityLabel,
+                      codec: `${candidate.qualityLabel} P2P · ${candidate.audioLabel}`,
+                      audioTracks: audioLabels,
+                      lastPlayedAt: Date.now(),
+                    }
+                  : prev
+              );
+              return true;
+            }
+          } catch {
+            // Try next candidate
+          }
+        }
+
+        nextIdx = resolveNextMovieCandidateIndex(nextIdx, candidates.length, localTried);
+      }
+      return false;
+    } finally {
+      switchingMovieSourceRef.current = false;
+      setIsSwitchingMovieSource(false);
+    }
+  }, []);
 
   const handleSwitchMovieAudioTrack = useCallback(
     (trackIndex: number, _label: string, currentSec: number) => {
@@ -1826,6 +1970,11 @@ export default function App() {
       }
       activeMovieMetaRef.current = null;
       activeMovieStreamContextRef.current = { startOffsetSec: 0, activeAudioIdx: 0 };
+      triedMovieCandidateIndicesRef.current = new Set();
+      switchingMovieSourceRef.current = false;
+      setIsSwitchingMovieSource(false);
+      setActiveMovieCandidates([]);
+      setActiveMovieCandidateIdx(0);
       setActiveMovieAudioIdx(0);
     } else if (activePlayerId && !activePlayerItem?.isLiveStream) {
       const targetId = activePlayerId;
@@ -3618,6 +3767,26 @@ export default function App() {
           }
           onSwitchBuiltInAudioTrack={
             activePlayerId?.startsWith('movie:') ? handleSwitchMovieAudioTrack : undefined
+          }
+          movieSourceLabel={
+            activePlayerId?.startsWith('movie:') && activeMovieCandidates[activeMovieCandidateIdx]
+              ? formatMovieSourceShortLabel(
+                  activeMovieCandidates[activeMovieCandidateIdx],
+                  activeMovieCandidateIdx,
+                  activeMovieCandidates.length
+                )
+              : undefined
+          }
+          movieSourceCount={
+            activePlayerId?.startsWith('movie:') ? activeMovieCandidates.length : undefined
+          }
+          isSwitchingMovieSource={
+            activePlayerId?.startsWith('movie:') ? isSwitchingMovieSource : false
+          }
+          onSwitchMovieSource={
+            activePlayerId?.startsWith('movie:') && activeMovieCandidates.length > 1
+              ? handleSwitchMovieSource
+              : undefined
           }
           onClose={handleClosePlayer}
         />

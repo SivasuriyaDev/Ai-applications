@@ -74,6 +74,9 @@ import com.mxclone.player.databinding.BottomSheetMusicQueueBinding
 import com.mxclone.player.databinding.DialogAudioStudioBinding
 import com.mxclone.player.databinding.ItemQueueTrackBinding
 import com.mxclone.player.model.MediaFormatter
+import com.mxclone.player.movies.MoviePlaybackCandidate
+import com.mxclone.player.movies.MovieTorrentBridge
+import com.mxclone.player.movies.MoviesPreferences
 import com.mxclone.player.service.PlaybackService
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -97,6 +100,15 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST_CLEAR_KEY_KEYS = "extra_playlist_clearkey_keys"
         const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
         const val EXTRA_RESUME_ACTIVE_SESSION = "extra_resume_active_session"
+
+        const val EXTRA_IS_MOVIE_MODE = "extra_is_movie_mode"
+        const val EXTRA_MOVIE_ID = "extra_movie_id"
+        const val EXTRA_MOVIE_POSTER_URL = "extra_movie_poster_url"
+        const val EXTRA_MOVIE_BACKDROP_URL = "extra_movie_backdrop_url"
+        const val EXTRA_MOVIE_YEAR = "extra_movie_year"
+        const val EXTRA_MOVIE_DESC = "extra_movie_desc"
+        const val EXTRA_MOVIE_STREAM_TITLE = "extra_movie_stream_title"
+        const val EXTRA_MOVIE_CANDIDATES_JSON = "extra_movie_candidates_json"
     }
 
     private lateinit var binding: ActivityPlayerBinding
@@ -108,6 +120,19 @@ class PlayerActivity : AppCompatActivity() {
     private var mediaTitle: String = "MX Studio Player"
     private var currentIsAudio: Boolean = false
     private var isLiveTvMode: Boolean = false
+    private var isMovieMode: Boolean = false
+    private var movieId: String = ""
+    private var moviePosterUrl: String? = null
+    private var movieBackdropUrl: String? = null
+    private var movieYear: String? = null
+    private var movieDesc: String? = null
+    private var movieCandidates: List<MoviePlaybackCandidate> = emptyList()
+    private var activeMovieCandidateIdx: Int = 0
+    private var movieTorrentBridge: MovieTorrentBridge? = null
+    private var movieResumeApplied: Boolean = false
+    private var movieFirstFrameReady: Boolean = false
+    private var movieFailoverCount: Int = 0
+    private var directMovieWatchdog: Runnable? = null
     private var playlistUris: List<Uri> = emptyList()
     private var playlistTitles: List<String> = emptyList()
     private var playlistIsAudio: List<Boolean> = emptyList()
@@ -187,6 +212,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun isCurrentStreamLive(ctrl: MediaController?): Boolean {
+        if (isMovieMode) return false
         if (isLiveTvMode) return true
         if (ctrl != null && ctrl.isCurrentMediaItemLive) return true
         val scheme = mediaUri?.scheme
@@ -249,10 +275,57 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (!isMovieMode) return
+            val ctrl = player
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    if (!movieFirstFrameReady) {
+                        val cand = movieCandidates.getOrNull(activeMovieCandidateIdx)
+                        showMovieBufferOverlay(
+                            title = "Buffering ${cand?.qualityLabel ?: "HD"} movie...",
+                            detail = cand?.shortLabel() ?: "Preparing stream"
+                        )
+                    } else {
+                        showHud("Buffering...")
+                    }
+                }
+                Player.STATE_READY -> {
+                    cancelDirectMovieWatchdog()
+                    movieFirstFrameReady = true
+                    hideMovieBufferOverlay()
+                    if (!movieResumeApplied && ctrl != null && movieId.isNotBlank()) {
+                        movieResumeApplied = true
+                        val resumePos = MoviesPreferences.getResumePositionMs(this@PlayerActivity, movieId)
+                        val dur = ctrl.duration
+                        if (resumePos >= 5_000L && (dur <= 0L || resumePos < dur - 15_000L)) {
+                            ctrl.seekTo(resumePos)
+                            showHud("Resumed at ${MediaFormatter.formatDuration(resumePos)}")
+                        }
+                    }
+                }
+                Player.STATE_ENDED -> {
+                    cancelDirectMovieWatchdog()
+                    hideMovieBufferOverlay()
+                    if (movieId.isNotBlank()) {
+                        MoviesPreferences.removeContinueWatching(this@PlayerActivity, movieId)
+                    }
+                }
+                else -> {}
+            }
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             val iconRes = if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play
             binding.btnPlayPause.setImageResource(iconRes)
             binding.btnMusicPlayPause.setImageResource(iconRes)
+            if (isMovieMode && isPlaying) {
+                cancelDirectMovieWatchdog()
+                movieFirstFrameReady = true
+                hideMovieBufferOverlay()
+            } else if (isMovieMode && !isPlaying) {
+                saveMoviePlaybackProgress()
+            }
             updatePlaybackThemeAndAudioStage()
         }
 
@@ -274,7 +347,7 @@ class PlayerActivity : AppCompatActivity() {
                     ?: (mediaItem.mediaMetadata.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
             }
             binding.tvVideoTitle.text = mediaTitle
-            if (!isCurrentStreamLive(ctrl)) {
+            if (!isMovieMode && !isCurrentStreamLive(ctrl)) {
                 mediaUri?.toString()?.let { uriStr ->
                     if (currentIsAudio) {
                         AppPreferences.saveLastPlayedAudioUri(this@PlayerActivity, uriStr)
@@ -310,6 +383,31 @@ class PlayerActivity : AppCompatActivity() {
                 showHud("Subtitle unsupported — playing without CC")
                 player?.prepare()
                 player?.playWhenReady = true
+                return
+            }
+
+            if (isMovieMode) {
+                cancelDirectMovieWatchdog()
+                val isCodecErr =
+                    error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                        error.errorCode == PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED
+                if (isCodecErr && autoFallbackAttemptsForTrack == 0 && decoderMode != "SW") {
+                    autoFallbackAttemptsForTrack++
+                    decoderMode = "SW"
+                    binding.btnDecoder.text = "SW"
+                    AppPreferences.setDecoderMode(this@PlayerActivity, "SW")
+                    sendDecoderSwitchCommand("SW", disableSubtitles = false)
+                    showHud("Switched to SW (FFmpeg) decoder")
+                    updatePlaybackThemeAndAudioStage()
+                    return
+                }
+                val reason = errMsg.ifBlank { error.errorCodeName }
+                if (!tryNextMovieCandidate("Source error ($reason) — trying next source")) {
+                    hideMovieBufferOverlay()
+                    showMovieAllSourcesFailedDialog(reason)
+                }
                 return
             }
 
@@ -883,21 +981,29 @@ class PlayerActivity : AppCompatActivity() {
         binding.llBrightnessHud.setBackgroundResource(hudBgRes)
         binding.llVolumeHud.setBackgroundResource(hudBgRes)
 
-        binding.tvVideoMeta.text = if (isCurrentStreamLive(player)) {
-            val uriLower = mediaUri?.toString()?.lowercase(Locale.US).orEmpty()
-            val pathLower = uriLower.substringBefore('?')
-            val isDash = pathLower.endsWith(".mpd") || pathLower.contains("manifest.mpd") || uriLower.contains("format=mpd")
-            val isClearKey = StreamClearKeyRegistry.resolve(mediaUri) != null
-            val streamKindLabel = when {
-                isDash && isClearKey -> "DASH ClearKey"
-                isDash -> "DASH Stream"
-                else -> "HLS Stream"
+        binding.tvVideoMeta.text = when {
+            isMovieMode -> {
+                val cand = movieCandidates.getOrNull(activeMovieCandidateIdx)
+                val q = cand?.qualityLabel?.takeIf { it.isNotBlank() } ?: "HD"
+                val aud = cand?.audioLabel?.takeIf { it.isNotBlank() } ?: "Tamil"
+                "$q · $aud · $decoderMode · ${currentSpeed}x"
             }
-            "LIVE TV · $decoderMode · $streamKindLabel"
-        } else {
-            "$decoderMode · ${currentSpeed}x · Cinema Engine"
+            isCurrentStreamLive(player) -> {
+                val uriLower = mediaUri?.toString()?.lowercase(Locale.US).orEmpty()
+                val pathLower = uriLower.substringBefore('?')
+                val isDash = pathLower.endsWith(".mpd") || pathLower.contains("manifest.mpd") || uriLower.contains("format=mpd")
+                val isClearKey = StreamClearKeyRegistry.resolve(mediaUri) != null
+                val streamKindLabel = when {
+                    isDash && isClearKey -> "DASH ClearKey"
+                    isDash -> "DASH Stream"
+                    else -> "HLS Stream"
+                }
+                "LIVE TV · $decoderMode · $streamKindLabel"
+            }
+            else -> "$decoderMode · ${currentSpeed}x · Cinema Engine"
         }
 
+        updateMovieSourceButtonUi()
         updateQueueAndModeButtonsUi()
         updateSubtitleButtonUi()
         updateMoreControlsUi()
@@ -995,6 +1101,40 @@ class PlayerActivity : AppCompatActivity() {
         if (resumeActiveSession && sourceIntent.getStringExtra(EXTRA_MEDIA_URI) == null && sourceIntent.data == null) {
             return
         }
+
+        isMovieMode = sourceIntent.getBooleanExtra(EXTRA_IS_MOVIE_MODE, false)
+        if (isMovieMode) {
+            isLiveTvMode = false
+            currentIsAudio = false
+            movieId = sourceIntent.getStringExtra(EXTRA_MOVIE_ID).orEmpty()
+            moviePosterUrl = sourceIntent.getStringExtra(EXTRA_MOVIE_POSTER_URL)
+            movieBackdropUrl = sourceIntent.getStringExtra(EXTRA_MOVIE_BACKDROP_URL)
+            movieYear = sourceIntent.getStringExtra(EXTRA_MOVIE_YEAR)
+            movieDesc = sourceIntent.getStringExtra(EXTRA_MOVIE_DESC)
+            mediaTitle = sourceIntent.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() } ?: "Movie Playback"
+            val parsedCandidates = MoviePlaybackCandidate.fromJsonArrayString(
+                sourceIntent.getStringExtra(EXTRA_MOVIE_CANDIDATES_JSON)
+            )
+            movieCandidates = parsedCandidates
+            activeMovieCandidateIdx = 0
+            movieResumeApplied = false
+            movieFirstFrameReady = false
+            movieFailoverCount = 0
+            mediaUri = null
+            playlistUris = emptyList()
+            playlistTitles = emptyList()
+            playlistIsAudio = emptyList()
+            currentTrackIndex = 0
+            binding.tvVideoTitle.text = mediaTitle
+            updateMovieSourceButtonUi()
+            return
+        }
+
+        movieCandidates = emptyList()
+        activeMovieCandidateIdx = 0
+        movieTorrentBridge?.stop()
+        hideMovieBufferOverlay()
+        updateMovieSourceButtonUi()
 
         isLiveTvMode = sourceIntent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
         val candidateUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
@@ -1104,6 +1244,16 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.player = ctrl
         ctrl.addListener(playerListener)
 
+        if (isMovieMode) {
+            if (movieCandidates.isEmpty()) {
+                showMovieAllSourcesFailedDialog("No playable movie sources were provided.")
+            } else {
+                startMovieCandidate(activeMovieCandidateIdx)
+            }
+            handler.post(progressRunnable)
+            return
+        }
+
         if (resumeActiveSession && ctrl.mediaItemCount > 0) {
             syncStateFromActiveController(ctrl)
             handler.post(progressRunnable)
@@ -1192,6 +1342,9 @@ class PlayerActivity : AppCompatActivity() {
     ): MediaItem {
         val extras = Bundle().apply {
             putBoolean(PlaybackService.EXTRA_IS_AUDIO, isAudio)
+            if (isMovieMode) {
+                putBoolean(PlaybackService.EXTRA_IS_MOVIE_STREAM, true)
+            }
             if (extAudio != null) {
                 putString(PlaybackService.EXTRA_EXTERNAL_AUDIO_URI, extAudio.toString())
             }
@@ -1371,20 +1524,29 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun exitToLibrary() {
         val ctrl = player
-        mediaUri?.let { uri ->
-            if (ctrl != null && !isCurrentStreamLive(ctrl)) {
-                AppPreferences.saveResumePosition(
-                    this,
-                    uri.toString(),
-                    ctrl.currentPosition,
-                    ctrl.duration
-                )
+        if (isMovieMode) {
+            saveMoviePlaybackProgress()
+            cancelDirectMovieWatchdog()
+            movieTorrentBridge?.stop()
+        } else {
+            mediaUri?.let { uri ->
+                if (ctrl != null && !isCurrentStreamLive(ctrl)) {
+                    AppPreferences.saveResumePosition(
+                        this,
+                        uri.toString(),
+                        ctrl.currentPosition,
+                        ctrl.duration
+                    )
+                }
             }
         }
-        val keepBg = (currentIsAudio || videoBgPlayEnabled) &&
+        val keepBg = !isMovieMode && (currentIsAudio || videoBgPlayEnabled) &&
             (ctrl?.isPlaying == true || ctrl?.playWhenReady == true)
         if (!keepBg) {
             ctrl?.pause()
+            if (isMovieMode) {
+                ctrl?.stop()
+            }
         }
         exitingViaBack = true
         finish()
@@ -1392,6 +1554,16 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun setupControls() {
         binding.btnBack.setOnClickListener { exitToLibrary() }
+
+        binding.btnMovieSource.setOnClickListener {
+            showMovieSourcePickerDialog()
+        }
+
+        binding.btnMovieBufferSwitchSource.setOnClickListener {
+            if (!tryNextMovieCandidate("Switching to next source...")) {
+                showMovieSourcePickerDialog()
+            }
+        }
 
         binding.btnPlayPause.setOnClickListener {
             val ctrl = player ?: return@setOnClickListener
@@ -2810,6 +2982,7 @@ class PlayerActivity : AppCompatActivity() {
             binding.tvGestureHud.visibility = View.GONE
             binding.llBrightnessHud.visibility = View.GONE
             binding.llVolumeHud.visibility = View.GONE
+            binding.layoutMovieBufferOverlay.visibility = View.GONE
         } else {
             if (currentIsAudio) {
                 binding.musicPlayerStage.visibility = View.VISIBLE
@@ -2829,12 +3002,15 @@ class PlayerActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val isResumeTap = intent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false) &&
+            !intent.getBooleanExtra(EXTRA_IS_MOVIE_MODE, false) &&
             intent.getStringExtra(EXTRA_MEDIA_URI) == null &&
             intent.data == null
         if (isResumeTap) {
             player?.let { syncStateFromActiveController(it) }
             return
         }
+        cancelDirectMovieWatchdog()
+        movieTorrentBridge?.stop()
         loadIntentTrackAndQueue(intent)
         externalAudioUri = null
         subtitleUri = null
@@ -2842,8 +3018,15 @@ class PlayerActivity : AppCompatActivity() {
         userOverrodeOrientation = false
         applyZoomScale(1.0f, showFeedback = false)
         updateQueueAndModeButtonsUi()
+        updatePlaybackThemeAndAudioStage()
         ensureNotificationPermissionIfNeeded()
-        player?.let { loadQueueIntoController(it) }
+        if (isMovieMode) {
+            if (player != null) {
+                startMovieCandidate(activeMovieCandidateIdx)
+            }
+        } else {
+            player?.let { loadQueueIntoController(it) }
+        }
     }
 
     override fun onUserLeaveHint() {
@@ -2863,9 +3046,13 @@ class PlayerActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         val ctrl = player ?: return
-        mediaUri?.let { uri ->
-            if (!isCurrentStreamLive(ctrl)) {
-                AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+        if (isMovieMode) {
+            saveMoviePlaybackProgress()
+        } else {
+            mediaUri?.let { uri ->
+                if (!isCurrentStreamLive(ctrl)) {
+                    AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+                }
             }
         }
         // Only pause when backgrounded if it is a video without Background Play & not in PiP
@@ -2877,11 +3064,18 @@ class PlayerActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         val ctrl = player
-        mediaUri?.let { uri ->
-            if (ctrl != null && !isCurrentStreamLive(ctrl)) {
-                AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+        if (isMovieMode) {
+            saveMoviePlaybackProgress()
+        } else {
+            mediaUri?.let { uri ->
+                if (ctrl != null && !isCurrentStreamLive(ctrl)) {
+                    AppPreferences.saveResumePosition(this, uri.toString(), ctrl.currentPosition, ctrl.duration)
+                }
             }
         }
+        cancelDirectMovieWatchdog()
+        movieTorrentBridge?.release()
+        movieTorrentBridge = null
         handler.removeCallbacksAndMessages(null)
         albumArtExecutor.shutdownNow()
         ctrl?.removeListener(playerListener)
@@ -2889,5 +3083,205 @@ class PlayerActivity : AppCompatActivity() {
         controllerFuture?.let { MediaController.releaseFuture(it) }
         controllerFuture = null
         player = null
+    }
+
+    // -------------------------------------------------------------------------
+    // Unified Movie Mode (uses exact normal PlayerActivity controls + gestures)
+    // -------------------------------------------------------------------------
+
+    private fun updateMovieSourceButtonUi() {
+        if (!isMovieMode || movieCandidates.isEmpty()) {
+            binding.btnMovieSource.visibility = View.GONE
+            return
+        }
+        binding.btnMovieSource.visibility = View.VISIBLE
+        val cand = movieCandidates.getOrNull(activeMovieCandidateIdx)
+        binding.btnMovieSource.text = if (movieCandidates.size > 1) {
+            "${cand?.qualityLabel ?: "HD"} (${activeMovieCandidateIdx + 1}/${movieCandidates.size})"
+        } else {
+            cand?.qualityLabel ?: "HD"
+        }
+    }
+
+    private fun showMovieBufferOverlay(title: String, detail: String) {
+        if (isInPipMode || isFinishing || isDestroyed) return
+        binding.tvMovieBufferTitle.text = title
+        binding.tvMovieBufferStats.text = detail
+        binding.btnMovieBufferSwitchSource.visibility =
+            if (movieCandidates.size > 1) View.VISIBLE else View.GONE
+        binding.layoutMovieBufferOverlay.visibility = View.VISIBLE
+    }
+
+    private fun hideMovieBufferOverlay() {
+        binding.layoutMovieBufferOverlay.visibility = View.GONE
+    }
+
+    private fun cancelDirectMovieWatchdog() {
+        directMovieWatchdog?.let { handler.removeCallbacks(it) }
+        directMovieWatchdog = null
+    }
+
+    private fun startMovieCandidate(index: Int) {
+        if (isFinishing || isDestroyed) return
+        val candidate = movieCandidates.getOrNull(index)
+        if (candidate == null) {
+            hideMovieBufferOverlay()
+            showMovieAllSourcesFailedDialog("No more playable sources left for this title.")
+            return
+        }
+        activeMovieCandidateIdx = index
+        autoFallbackAttemptsForTrack = 0
+        movieFirstFrameReady = false
+        cancelDirectMovieWatchdog()
+        updateMovieSourceButtonUi()
+        updatePlaybackThemeAndAudioStage()
+
+        val sourceBanner = "Source ${index + 1}/${movieCandidates.size} · ${candidate.shortLabel()}"
+        showMovieBufferOverlay("Loading ${candidate.qualityLabel}...", sourceBanner)
+
+        val direct = candidate.directUrl?.takeIf { it.isNotBlank() }
+        if (direct != null) {
+            movieTorrentBridge?.stop()
+            StreamHeadersRegistry.register(direct, candidate.referer, candidate.userAgent)
+            val watchdog = Runnable {
+                if (isMovieMode && !movieFirstFrameReady && activeMovieCandidateIdx == index && !isFinishing && !isDestroyed) {
+                    if (!tryNextMovieCandidate("Direct stream timed out — switching source")) {
+                        hideMovieBufferOverlay()
+                        showMovieAllSourcesFailedDialog("Direct stream timed out.")
+                    }
+                }
+            }
+            directMovieWatchdog = watchdog
+            handler.postDelayed(watchdog, 14_000L)
+            playResolvedMovieUrl(direct, candidate)
+            return
+        }
+
+        val bridge = movieTorrentBridge ?: MovieTorrentBridge(
+            context = this,
+            callback = object : MovieTorrentBridge.Callback {
+                override fun onStatusUpdate(title: String, detail: String) {
+                    if (!isMovieMode || isFinishing || isDestroyed || movieFirstFrameReady) return
+                    showMovieBufferOverlay(title, detail)
+                }
+
+                override fun onStreamReady(localHttpUrl: String) {
+                    if (!isMovieMode || isFinishing || isDestroyed) return
+                    val active = movieCandidates.getOrNull(activeMovieCandidateIdx) ?: return
+                    playResolvedMovieUrl(localHttpUrl, active)
+                }
+
+                override fun onStreamFailed(reason: String) {
+                    if (!isMovieMode || isFinishing || isDestroyed) return
+                    if (!tryNextMovieCandidate(reason)) {
+                        hideMovieBufferOverlay()
+                        showMovieAllSourcesFailedDialog(reason)
+                    }
+                }
+            }
+        ).also { movieTorrentBridge = it }
+
+        bridge.startCandidate(candidate)
+    }
+
+    private fun playResolvedMovieUrl(url: String, candidate: MoviePlaybackCandidate) {
+        val ctrl = player ?: return
+        val uri = Uri.parse(url)
+        mediaUri = uri
+        playlistUris = listOf(uri)
+        playlistTitles = listOf(mediaTitle)
+        playlistIsAudio = listOf(false)
+        currentTrackIndex = 0
+        currentIsAudio = false
+
+        val inferredMime = inferLiveMimeType(uri)
+        val item = buildMediaItem(
+            uri = uri,
+            title = mediaTitle,
+            isAudio = false,
+            subUri = subtitleUri,
+            extAudio = externalAudioUri,
+            probeSidecar = false,
+            mimeTypeOverride = inferredMime
+        )
+        ctrl.setMediaItems(listOf(item), 0, 0L)
+        ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
+            .buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)
+            .setPreferredAudioLanguages("ta", "tam", "en")
+            .build()
+        ctrl.prepare()
+        ctrl.playWhenReady = true
+        updatePlaybackThemeAndAudioStage()
+        showHud("Playing ${candidate.qualityLabel} (${activeMovieCandidateIdx + 1}/${movieCandidates.size})")
+    }
+
+    private fun tryNextMovieCandidate(reason: String): Boolean {
+        if (!isMovieMode || movieCandidates.size <= 1) return false
+        if (movieFailoverCount >= movieCandidates.size - 1) return false
+        val nextIdx = (activeMovieCandidateIdx + 1) % movieCandidates.size
+        movieFailoverCount++
+        showHud("Switching to source ${nextIdx + 1}/${movieCandidates.size}...")
+        startMovieCandidate(nextIdx)
+        return true
+    }
+
+    private fun showMovieSourcePickerDialog() {
+        if (isFinishing || isDestroyed || movieCandidates.isEmpty()) return
+        val labels = movieCandidates.mapIndexed { idx, c ->
+            val mark = if (idx == activeMovieCandidateIdx) "✓ " else ""
+            "$mark#${idx + 1} · ${c.shortLabel()}"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Switch Movie Source (${movieCandidates.size})")
+            .setItems(labels) { _, which ->
+                if (which in movieCandidates.indices) {
+                    movieFailoverCount = 0
+                    player?.stop()
+                    startMovieCandidate(which)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showMovieAllSourcesFailedDialog(reason: String) {
+        if (isFinishing || isDestroyed) return
+        val builder = AlertDialog.Builder(this)
+            .setTitle("Unable to Start Movie Stream")
+            .setMessage("Tried ${activeMovieCandidateIdx + 1} of ${movieCandidates.size} source(s).\n$reason\n\nTap Switch Source to try another link or Retry.")
+            .setPositiveButton("Retry") { _, _ ->
+                movieFailoverCount = 0
+                startMovieCandidate(activeMovieCandidateIdx)
+            }
+            .setNegativeButton("Back to Movies") { _, _ ->
+                exitToLibrary()
+            }
+        if (movieCandidates.size > 1) {
+            builder.setNeutralButton("Pick Source") { _, _ ->
+                showMovieSourcePickerDialog()
+            }
+        }
+        runCatching { builder.show() }
+    }
+
+    private fun saveMoviePlaybackProgress() {
+        if (!isMovieMode || movieId.isBlank()) return
+        val ctrl = player ?: return
+        val pos = ctrl.currentPosition
+        val dur = ctrl.duration.coerceAtLeast(0L)
+        if (pos >= 3_000L) {
+            MoviesPreferences.savePlaybackProgress(
+                context = this,
+                movieId = movieId,
+                name = mediaTitle,
+                posterUrl = moviePosterUrl,
+                backgroundUrl = movieBackdropUrl,
+                releaseYear = movieYear,
+                description = movieDesc,
+                positionMs = pos,
+                durationMs = dur
+            )
+        }
     }
 }

@@ -74,6 +74,7 @@ class PlaybackService : MediaSessionService() {
 
     companion object {
         const val EXTRA_IS_AUDIO = "mx_extra_is_audio"
+        const val EXTRA_IS_MOVIE_STREAM = "mx_extra_is_movie_stream"
         const val EXTRA_EXTERNAL_AUDIO_URI = "mx_extra_external_audio_uri"
 
         const val ACTION_APPLY_EQ_PRESET = "mx.action.APPLY_EQ_PRESET"
@@ -375,7 +376,7 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
-            .setReadTimeoutMs(15_000)
+            .setReadTimeoutMs(45_000)
         val resolvingDataSourceFactory = ResolvingDataSource.Factory(
             DefaultDataSource.Factory(this, httpFactory)
         ) { dataSpec: DataSpec ->
@@ -569,8 +570,10 @@ class PlaybackService : MediaSessionService() {
 
     private fun syncAudioContentType(item: MediaItem?) {
         val exo = player ?: return
-        val isAudio = item?.mediaMetadata?.extras?.getBoolean(EXTRA_IS_AUDIO, false)
+        val extras = item?.mediaMetadata?.extras
+        val isAudio = extras?.getBoolean(EXTRA_IS_AUDIO, false)
             ?: (item?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_MUSIC)
+        val isMovie = extras?.getBoolean(EXTRA_IS_MOVIE_STREAM, false) == true
         val contentType = if (isAudio) C.AUDIO_CONTENT_TYPE_MUSIC else C.AUDIO_CONTENT_TYPE_MOVIE
         exo.setAudioAttributes(
             AudioAttributes.Builder()
@@ -579,6 +582,11 @@ class PlaybackService : MediaSessionService() {
                 .build(),
             true
         )
+        if (isMovie) {
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setPreferredAudioLanguages("ta", "tam", "en")
+                .build()
+        }
     }
 
     private fun detectHardwareOutput(): String {

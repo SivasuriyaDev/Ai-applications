@@ -1,5 +1,7 @@
 package com.mxclone.player.movies
 
+import org.json.JSONArray
+import org.json.JSONObject
 import java.net.URLEncoder
 
 data class MovieCatalogDescriptor(
@@ -63,10 +65,32 @@ data class MovieStreamOption(
     val referer: String?,
     val sourcesTrackers: List<String> = emptyList(),
     val fastPlayScore: Int = 0,
-    val isFastRecommended: Boolean = false
+    val isFastRecommended: Boolean = false,
+    val attachmentUrl: String? = null,
+    val topicPageUrl: String? = null
 ) {
     val isTorrent: Boolean
         get() = !infoHash.isNullOrBlank() && directUrl.isNullOrBlank()
+
+    fun toPlaybackCandidate(): MoviePlaybackCandidate {
+        return MoviePlaybackCandidate(
+            id = id,
+            displayTitle = displayTitle,
+            qualityLabel = qualityLabel,
+            audioLabel = audioLabel,
+            sizeLabel = sizeLabel,
+            sourceAddon = sourceAddon,
+            seeders = seeders,
+            directUrl = directUrl?.takeIf { it.isNotBlank() },
+            magnetUri = buildMagnetUri()?.takeIf { it.isNotBlank() },
+            infoHash = infoHash?.takeIf { it.isNotBlank() },
+            fileIdx = fileIdx ?: -1,
+            userAgent = userAgent?.takeIf { it.isNotBlank() },
+            referer = referer?.takeIf { it.isNotBlank() },
+            attachmentUrl = attachmentUrl?.takeIf { it.isNotBlank() },
+            topicPageUrl = topicPageUrl?.takeIf { it.isNotBlank() }
+        )
+    }
 
     fun buildMagnetUri(): String? {
         val hash = infoHash?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -210,3 +234,101 @@ data class SeriesEpisodesResult(
     val seasons: List<Int> = emptyList(),
     val episodes: List<SeriesEpisodeOption> = emptyList()
 )
+
+data class MoviePlaybackCandidate(
+    val id: String,
+    val displayTitle: String,
+    val qualityLabel: String = "HD",
+    val audioLabel: String = "Tamil",
+    val sizeLabel: String? = null,
+    val sourceAddon: String = "Stream",
+    val seeders: Int = 0,
+    val directUrl: String? = null,
+    val magnetUri: String? = null,
+    val infoHash: String? = null,
+    val fileIdx: Int = -1,
+    val userAgent: String? = null,
+    val referer: String? = null,
+    val attachmentUrl: String? = null,
+    val topicPageUrl: String? = null
+) {
+    val isPlayable: Boolean
+        get() = !directUrl.isNullOrBlank() || !magnetUri.isNullOrBlank() || !infoHash.isNullOrBlank()
+
+    fun shortLabel(): String {
+        return buildString {
+            append(qualityLabel.ifBlank { "HD" })
+            if (audioLabel.isNotBlank()) append(" · $audioLabel")
+            if (!sizeLabel.isNullOrBlank()) append(" · $sizeLabel")
+            if (directUrl != null) {
+                append(" · Direct")
+            } else if (seeders > 0) {
+                append(" · $seeders seeds")
+            }
+            if (sourceAddon.isNotBlank()) append(" · $sourceAddon")
+        }
+    }
+
+    fun toJsonObject(): JSONObject {
+        return JSONObject().apply {
+            put("id", id)
+            put("displayTitle", displayTitle)
+            put("qualityLabel", qualityLabel)
+            put("audioLabel", audioLabel)
+            if (sizeLabel != null) put("sizeLabel", sizeLabel)
+            put("sourceAddon", sourceAddon)
+            put("seeders", seeders)
+            if (directUrl != null) put("directUrl", directUrl)
+            if (magnetUri != null) put("magnetUri", magnetUri)
+            if (infoHash != null) put("infoHash", infoHash)
+            put("fileIdx", fileIdx)
+            if (userAgent != null) put("userAgent", userAgent)
+            if (referer != null) put("referer", referer)
+            if (attachmentUrl != null) put("attachmentUrl", attachmentUrl)
+            if (topicPageUrl != null) put("topicPageUrl", topicPageUrl)
+        }
+    }
+
+    companion object {
+        fun toJsonArrayString(candidates: List<MoviePlaybackCandidate>): String {
+            val arr = JSONArray()
+            for (c in candidates) {
+                if (c.isPlayable) arr.put(c.toJsonObject())
+            }
+            return arr.toString()
+        }
+
+        fun fromJsonArrayString(raw: String?): List<MoviePlaybackCandidate> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return try {
+                val arr = JSONArray(raw)
+                val out = ArrayList<MoviePlaybackCandidate>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val cand = MoviePlaybackCandidate(
+                        id = o.optString("id", "src_$i"),
+                        displayTitle = o.optString("displayTitle", "Stream #${i + 1}"),
+                        qualityLabel = o.optString("qualityLabel", "HD"),
+                        audioLabel = o.optString("audioLabel", "Tamil"),
+                        sizeLabel = o.optString("sizeLabel", "").takeIf { it.isNotBlank() },
+                        sourceAddon = o.optString("sourceAddon", "Stream"),
+                        seeders = o.optInt("seeders", 0),
+                        directUrl = o.optString("directUrl", "").takeIf { it.isNotBlank() },
+                        magnetUri = o.optString("magnetUri", "").takeIf { it.isNotBlank() },
+                        infoHash = o.optString("infoHash", "").takeIf { it.isNotBlank() },
+                        fileIdx = o.optInt("fileIdx", -1),
+                        userAgent = o.optString("userAgent", "").takeIf { it.isNotBlank() },
+                        referer = o.optString("referer", "").takeIf { it.isNotBlank() },
+                        attachmentUrl = o.optString("attachmentUrl", "").takeIf { it.isNotBlank() },
+                        topicPageUrl = o.optString("topicPageUrl", "").takeIf { it.isNotBlank() }
+                    )
+                    if (cand.isPlayable) out.add(cand)
+                }
+                out
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
+    }
+}
+

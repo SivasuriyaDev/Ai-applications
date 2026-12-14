@@ -117,4 +117,6 @@ export interface MovieTorrentPlaybackSession {
   infoHash?: string;
   fileIdx?: number;
   defaultAudioIdx: number;
+  candidateStreams?: MovieStreamOption[];
+  activeCandidateIndex?: number;
 }

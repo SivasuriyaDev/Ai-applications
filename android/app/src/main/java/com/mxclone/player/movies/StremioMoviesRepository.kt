@@ -18,10 +18,12 @@ object StremioMoviesRepository {
     const val CINEMETA_BASE_URL = "https://v3-cinemeta.strem.io"
     const val TORRENTSDB_BASE_URL = "https://torrentsdb.com"
     const val TORRENTIO_BASE_URL = "https://torrentio.strem.fun"
+    const val COMET_BASE_URL = "https://comet.elfhosted.com"
 
     private val TAMILMV_MIRRORS = listOf(
         "https://www.1tamilmv.de",
-        "https://www.1tamilmv.fi"
+        "https://www.1tamilmv.fi",
+        "https://www.1tamilmv.pink"
     )
 
     private val DEFAULT_TAMIL_CATALOGS = listOf(
@@ -970,7 +972,9 @@ object StremioMoviesRepository {
         imdbIdHint: String? = null,
         tamilOnly: Boolean = true,
         season: Int? = null,
-        episode: Int? = null
+        episode: Int? = null,
+        movieTitleHint: String? = null,
+        releaseYearHint: String? = null
     ): Pair<List<MovieStreamOption>, Int> = withContext(Dispatchers.IO) {
         if (movieId.isBlank()) return@withContext (emptyList<MovieStreamOption>() to 0)
 
@@ -991,6 +995,16 @@ object StremioMoviesRepository {
             emptyList<MovieStreamOption>()
         }
 
+        // If a 1TamilMV movie didn't include an inline IMDb link, resolve via Cinemeta title search
+        // so high-seed backup streams from TorrentsDB / Torrentio / MediaFusion / Comet are also available!
+        if (resolvedImdbId == null && !movieTitleHint.isNullOrBlank()) {
+            val mediaType = if (season != null && season > 0) "series" else "movie"
+            val lookedUp = lookupPosterMetaByTitle(movieTitleHint, releaseYearHint, mediaType)
+            if (!lookedUp.imdbId.isNullOrBlank() && lookedUp.imdbId.startsWith("tt")) {
+                resolvedImdbId = lookedUp.imdbId
+            }
+        }
+
         val hasEpisodeSpec = season != null && season > 0 && episode != null && episode > 0
         val finalImdbId = resolvedImdbId
         val stremioAll: List<MovieStreamOption> = if (!finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")) {
@@ -1001,7 +1015,8 @@ object StremioMoviesRepository {
 
             val endpoints = mutableListOf(
                 "TorrentsDB" to "$TORRENTSDB_BASE_URL/stream/$streamPath/$encodedId.json",
-                "Torrentio" to "$TORRENTIO_BASE_URL/stream/$streamPath/$encodedId.json"
+                "Torrentio" to "$TORRENTIO_BASE_URL/stream/$streamPath/$encodedId.json",
+                "Comet" to "$COMET_BASE_URL/stream/$streamPath/$encodedId.json"
             )
             if (!mfToken.isNullOrBlank()) {
                 endpoints.add("MediaFusion" to "$MEDIAFUSION_BASE_URL/$mfToken/stream/$streamPath/$encodedId.json")
@@ -1028,39 +1043,51 @@ object StremioMoviesRepository {
         }
 
         val combined = tmvStreams + stremioAll
-        val deduped = LinkedHashMap<String, MovieStreamOption>()
-        for (stream in combined) {
-            if (tamilOnly && !stream.isTamilOrDual) continue
 
-            val key = when {
-                !stream.infoHash.isNullOrBlank() -> "ih:${stream.infoHash.lowercase(Locale.US)}:${stream.fileIdx ?: -1}"
-                !stream.directUrl.isNullOrBlank() -> "url:${stream.directUrl}"
-                else -> continue
-            }
-            val existing = deduped[key]
-            if (existing == null) {
-                deduped[key] = stream
-            } else {
-                val combinedSource = if (existing.sourceAddon.contains(stream.sourceAddon)) {
-                    existing.sourceAddon
-                } else {
-                    "${existing.sourceAddon}+${stream.sourceAddon}"
+        fun deduplicate(list: List<MovieStreamOption>, enforceTamil: Boolean): List<MovieStreamOption> {
+            val deduped = LinkedHashMap<String, MovieStreamOption>()
+            for (stream in list) {
+                if (enforceTamil && !stream.isTamilOrDual) continue
+
+                val key = when {
+                    !stream.infoHash.isNullOrBlank() -> "ih:${stream.infoHash.lowercase(Locale.US)}:${stream.fileIdx ?: -1}"
+                    !stream.directUrl.isNullOrBlank() -> "url:${stream.directUrl}"
+                    else -> continue
                 }
-                deduped[key] = existing.copy(
-                    sourceAddon = combinedSource,
-                    seeders = maxOf(existing.seeders, stream.seeders),
-                    audioLanguages = (existing.audioLanguages + stream.audioLanguages).distinct(),
-                    isTamilOrDual = existing.isTamilOrDual || stream.isTamilOrDual,
-                    isPureTamil = existing.isPureTamil || stream.isPureTamil,
-                    isMultiAudio = existing.isMultiAudio || stream.isMultiAudio,
-                    fileIdx = existing.fileIdx ?: stream.fileIdx,
-                    filename = existing.filename ?: stream.filename,
-                    sourcesTrackers = (existing.sourcesTrackers + stream.sourcesTrackers).distinct()
-                )
+                val existing = deduped[key]
+                if (existing == null) {
+                    deduped[key] = stream
+                } else {
+                    val combinedSource = if (existing.sourceAddon.contains(stream.sourceAddon)) {
+                        existing.sourceAddon
+                    } else {
+                        "${existing.sourceAddon}+${stream.sourceAddon}"
+                    }
+                    deduped[key] = existing.copy(
+                        sourceAddon = combinedSource,
+                        seeders = maxOf(existing.seeders, stream.seeders),
+                        audioLanguages = (existing.audioLanguages + stream.audioLanguages).distinct(),
+                        isTamilOrDual = existing.isTamilOrDual || stream.isTamilOrDual,
+                        isPureTamil = existing.isPureTamil || stream.isPureTamil,
+                        isMultiAudio = existing.isMultiAudio || stream.isMultiAudio,
+                        fileIdx = existing.fileIdx ?: stream.fileIdx,
+                        filename = existing.filename ?: stream.filename,
+                        attachmentUrl = existing.attachmentUrl ?: stream.attachmentUrl,
+                        topicPageUrl = existing.topicPageUrl ?: stream.topicPageUrl,
+                        sourcesTrackers = (existing.sourcesTrackers + stream.sourcesTrackers).distinct()
+                    )
+                }
             }
+            return deduped.values.toList()
         }
 
-        val allDeduped = deduped.values.toList()
+        var allDeduped = deduplicate(combined, enforceTamil = tamilOnly)
+        // Auto-fallback: if strict Tamil filter hid all streams for a movie, return all playable streams
+        // so every movie in the catalog has working sources to play immediately!
+        if (allDeduped.isEmpty() && tamilOnly && combined.isNotEmpty()) {
+            allDeduped = deduplicate(combined, enforceTamil = false)
+        }
+
         val healthyPool = allDeduped.filter { !it.isTorrent || it.seeders > 0 }
         val activePool = if (healthyPool.size >= 2) healthyPool else allDeduped
 
@@ -1087,13 +1114,14 @@ object StremioMoviesRepository {
         preferredTopicUrl: String?
     ): Pair<List<MovieStreamOption>, String?> {
         var html: String? = null
+        var resolvedTopicUrl: String? = preferredTopicUrl
         val cached = topicHtmlCache[topicId]
         if (cached != null && System.currentTimeMillis() - cached.second < 15 * 60_000L) {
             html = cached.first
         }
 
         if (html == null) {
-            val candidates = ArrayList<String>(3)
+            val candidates = ArrayList<String>(4)
             if (!preferredTopicUrl.isNullOrBlank()) candidates.add(preferredTopicUrl)
             for (mirror in TAMILMV_MIRRORS) {
                 candidates.add("$mirror/index.php?/forums/topic/$topicId-release/")
@@ -1103,6 +1131,7 @@ object StremioMoviesRepository {
                     val fetched = MoviesNetworkClient.getString(url, HTML_HEADERS)
                     if (fetched.contains("magnet:?xt=")) {
                         html = fetched
+                        resolvedTopicUrl = url
                         topicHtmlCache[topicId] = fetched to System.currentTimeMillis()
                         break
                     }
@@ -1134,6 +1163,11 @@ object StremioMoviesRepository {
                 .findAll(rawMagnet)
                 .mapNotNull { tr -> runCatching { URLDecoder.decode(tr.groupValues[1], "UTF-8") }.getOrNull() }
                 .toList()
+
+            val windowStart = (m.range.first - 700).coerceAtLeast(0)
+            val precedingHtml = html.substring(windowStart, m.range.first)
+            val attMatch = ATTACHMENT_HREF_REGEX.findAll(precedingHtml).lastOrNull()
+            val attachmentUrl = attMatch?.groupValues?.get(1)?.let { decodeHtmlEntities(it) }
 
             val audioLangs = extractAudioLanguages(displayTitle).toMutableList()
             if (!audioLangs.contains("Tamil")) audioLangs.add(0, "Tamil")
@@ -1174,7 +1208,9 @@ object StremioMoviesRepository {
                     userAgent = null,
                     referer = null,
                     sourcesTrackers = trackers,
-                    fastPlayScore = fastScore
+                    fastPlayScore = fastScore,
+                    attachmentUrl = attachmentUrl,
+                    topicPageUrl = resolvedTopicUrl
                 )
             )
             idx++
@@ -1196,6 +1232,9 @@ object StremioMoviesRepository {
             val id = m.optString("id", "").ifBlank { m.optString("imdb_id", "") }
             val name = m.optString("name", "").trim()
             if (id.isBlank() || name.isBlank()) continue
+            if (Regex("""rate[\s-]?limit|too many requests|configure\s+mediafusion|elfhosted.*limit""", RegexOption.IGNORE_CASE).containsMatchIn(name)) {
+                continue
+            }
             val desc = m.optString("description", "").takeIf { it.isNotBlank() }
             val metaLang = m.optString("language", "")
             val textToCheck = "$name ${desc.orEmpty()} $metaLang"
@@ -1607,6 +1646,14 @@ object StremioMoviesRepository {
             .ifBlank { "Episode $episode" }
 
         return Triple(season, episode, cleanTitle)
+    }
+
+    suspend fun prefetchTorrentBytes(
+        attachmentUrl: String?,
+        infoHash: String,
+        refererUrl: String?
+    ): ByteArray? = withContext(Dispatchers.IO) {
+        fetchTorrentAttachmentBytes(attachmentUrl, infoHash, refererUrl)
     }
 
     private suspend fun fetchTorrentAttachmentBytes(

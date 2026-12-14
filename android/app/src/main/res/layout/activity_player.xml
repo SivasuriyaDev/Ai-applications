@@ -541,6 +541,24 @@
                     android:textSize="10.5sp" />
             </LinearLayout>
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnMovieSource"
+                style="@style/Widget.Material3.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginEnd="6dp"
+                android:background="@drawable/bg_player_video_btn"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:paddingHorizontal="9dp"
+                android:text="Source 1/1"
+                android:textAllCaps="false"
+                android:textColor="@color/mx_amber"
+                android:textSize="10.5sp"
+                android:visibility="gone"
+                app:backgroundTint="@null" />
+
             <ImageButton
                 android:id="@+id/btnPlayerTheme"
                 android:layout_width="36dp"
@@ -1009,6 +1027,68 @@
             </HorizontalScrollView>
             </LinearLayout>
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- Compact Movie Stream Connecting / Source Failover Overlay -->
+    <LinearLayout
+        android:id="@+id/layoutMovieBufferOverlay"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center"
+        android:background="@drawable/bg_hud_pill"
+        android:gravity="center"
+        android:maxWidth="310dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="16dp"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:id="@+id/pbMovieBuffer"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:indeterminate="true"
+            android:indeterminateTint="@color/mx_amber" />
+
+        <TextView
+            android:id="@+id/tvMovieBufferTitle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="center"
+            android:text="Connecting to stream..."
+            android:textColor="@color/mx_white_fixed"
+            android:textSize="13.5sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvMovieBufferStats"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:fontFamily="monospace"
+            android:gravity="center"
+            android:text="Starting fast playback"
+            android:textColor="#CBD5E1"
+            android:textSize="11sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnMovieBufferSwitchSource"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_btn_gradient_amber"
+            android:insetTop="0dp"
+            android:insetBottom="0dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="Try Next Source"
+            android:textAllCaps="false"
+            android:textColor="@color/mx_ink_dark"
+            android:textSize="11sp"
+            android:visibility="gone"
+            app:backgroundTint="@null" />
     </LinearLayout>
 
     <!-- Unlock Icon Button during Screen Lock -->

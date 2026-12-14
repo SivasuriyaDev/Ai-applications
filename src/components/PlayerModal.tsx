@@ -168,6 +168,10 @@ interface PlayerModalProps {
   onToggleTheme?: () => void;
   activeAudioTrackIndex?: number;
   onSwitchBuiltInAudioTrack?: (trackIndex: number, label: string, currentSec: number) => void;
+  movieSourceLabel?: string;
+  movieSourceCount?: number;
+  isSwitchingMovieSource?: boolean;
+  onSwitchMovieSource?: (autoFailover?: boolean) => Promise<boolean>;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
@@ -213,6 +217,10 @@ export function PlayerModal({
   onToggleTheme,
   activeAudioTrackIndex,
   onSwitchBuiltInAudioTrack,
+  movieSourceLabel,
+  movieSourceCount,
+  isSwitchingMovieSource = false,
+  onSwitchMovieSource,
   onClose,
 }: PlayerModalProps) {
   const isLight = settings.theme === 'light';
@@ -766,6 +774,7 @@ export function PlayerModal({
   const usingExternalAudioFileRef = useRef(usingExternalAudioFile);
   const audioSyncOffsetMsRef = useRef(audioSyncOffsetMs);
   const activeDrawerRef = useRef(activeDrawer);
+  const onSwitchMovieSourceRef = useRef(onSwitchMovieSource);
 
   pointARef.current = pointASec;
   pointBRef.current = pointBSec;
@@ -778,6 +787,7 @@ export function PlayerModal({
   usingExternalAudioFileRef.current = usingExternalAudioFile;
   audioSyncOffsetMsRef.current = audioSyncOffsetMs;
   activeDrawerRef.current = activeDrawer;
+  onSwitchMovieSourceRef.current = onSwitchMovieSource;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeSec;
   durationRef.current = durationSec;
@@ -1822,13 +1832,33 @@ export function PlayerModal({
         setVideoLoadStage(nextStage);
         return;
       }
+      const errCode = videoEl.error?.code;
+      const errWidth = videoEl.videoWidth;
+      const errLoaded = videoEl.readyState >= 2;
+      if (onSwitchMovieSourceRef.current) {
+        showNotice('Source stalled — switching to next fast movie source...');
+        void onSwitchMovieSourceRef.current(true).then((switched) => {
+          if (disposed || switched) return;
+          setVideoPlaybackError(
+            diagnoseVideoPlaybackError({
+              mediaErrorCode: errCode,
+              filename: item.filename || item.title,
+              sourceUrl: item.sourceUrl,
+              videoWidth: errWidth,
+              hasLoadedData: errLoaded,
+              isLiveStream: false,
+            })
+          );
+        });
+        return;
+      }
       setVideoPlaybackError(
         diagnoseVideoPlaybackError({
-          mediaErrorCode: videoEl.error?.code,
+          mediaErrorCode: errCode,
           filename: item.filename || item.title,
           sourceUrl: item.sourceUrl,
-          videoWidth: videoEl.videoWidth,
-          hasLoadedData: videoEl.readyState >= 2,
+          videoWidth: errWidth,
+          hasLoadedData: errLoaded,
           isLiveStream: false,
         })
       );
@@ -3103,6 +3133,28 @@ export function PlayerModal({
                         Direct Mode
                       </button>
                     )}
+                    {!item.isLiveStream && onSwitchMovieSource && (
+                      <button
+                        type="button"
+                        disabled={isSwitchingMovieSource}
+                        onClick={() => {
+                          setVideoPlaybackError(null);
+                          showNotice('Switching to next movie source...');
+                          void onSwitchMovieSource(false).then((switched) => {
+                            if (!switched) {
+                              showNotice('No other reachable movie sources left.');
+                            }
+                          });
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/40 bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-100 hover:bg-rose-500/30 disabled:opacity-60 cursor-pointer"
+                      >
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 ${isSwitchingMovieSource ? 'animate-spin' : ''}`}
+                          aria-hidden="true"
+                        />
+                        {isSwitchingMovieSource ? 'Switching...' : 'Switch Source'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => setVideoPlaybackError(null)}
@@ -3501,6 +3553,37 @@ export function PlayerModal({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {item.kind === 'video' &&
+                !item.isLiveStream &&
+                onSwitchMovieSource &&
+                (movieSourceCount ?? 0) > 1 && (
+                  <button
+                    type="button"
+                    data-testid="player-movie-switch-source"
+                    disabled={isSwitchingMovieSource}
+                    onClick={() => {
+                      setVideoPlaybackError(null);
+                      showNotice('Switching movie source...');
+                      void onSwitchMovieSource(false).then((switched) => {
+                        if (!switched) {
+                          showNotice('No other fast sources available.');
+                        }
+                      });
+                    }}
+                    title={movieSourceLabel ? `Current: ${movieSourceLabel} — Click to switch source` : 'Switch Movie Source'}
+                    className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/20 px-2.5 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 shrink-0 ${isSwitchingMovieSource ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span className="hidden md:inline max-w-[140px] truncate">
+                      {isSwitchingMovieSource ? 'Switching...' : movieSourceLabel || 'Switch Source'}
+                    </span>
+                    <span className="md:hidden">Source</span>
+                  </button>
+                )}
+
               {onToggleTheme && (
                 <button
                   type="button"
