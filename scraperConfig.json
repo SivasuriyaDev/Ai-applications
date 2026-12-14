@@ -7,7 +7,7 @@
   "sources": [
     {
       "name": "Archive Feature Films",
-      "url": "https://archive.org/details/feature_films?sort=-downloads",
+      "url": "https://www.moviesda.space/",
       "itemSelector": ".item-ia, article, .card",
       "titleSelector": ".ttl, h2, h3",
       "linkSelector": "a",
@@ -15,7 +15,7 @@
     },
     {
       "name": "Archive Silent Films",
-      "url": "https://archive.org/details/silent_films?sort=-downloads",
+      "url": "https://isaidub.fan/",
       "itemSelector": ".item-ia, article, .card",
       "titleSelector": ".ttl, h2, h3",
       "linkSelector": "a",
