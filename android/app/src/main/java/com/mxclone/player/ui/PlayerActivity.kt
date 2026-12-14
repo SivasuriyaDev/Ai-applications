@@ -280,15 +280,21 @@ class PlayerActivity : AppCompatActivity() {
             val ctrl = player
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
-                    if (!movieFirstFrameReady) {
-                        val cand = movieCandidates.getOrNull(activeMovieCandidateIdx)
-                        showMovieBufferOverlay(
-                            title = "Buffering ${cand?.qualityLabel ?: "HD"} movie...",
-                            detail = cand?.shortLabel() ?: "Preparing stream"
-                        )
-                    } else {
-                        showHud("Buffering...")
+                    val cand = movieCandidates.getOrNull(activeMovieCandidateIdx)
+                    val telemetry = movieTorrentBridge?.getLiveTelemetrySummary()
+                    val detailLine = when {
+                        telemetry != null && cand != null -> "$telemetry · ${cand.sourceAddon}"
+                        telemetry != null -> telemetry
+                        else -> cand?.shortLabel() ?: "Preparing 12s buffer..."
                     }
+                    showMovieBufferOverlay(
+                        title = if (!movieFirstFrameReady) {
+                            "Pre-buffering ${cand?.qualityLabel ?: "1080p"}..."
+                        } else {
+                            "Buffering ${cand?.qualityLabel ?: "1080p"}..."
+                        },
+                        detail = detailLine
+                    )
                 }
                 Player.STATE_READY -> {
                     cancelDirectMovieWatchdog()

@@ -134,6 +134,11 @@ import {
   filterSubtitleTranscript,
   type VideoPictureSettings,
 } from '../utils/cinemaStudio';
+import {
+  formatTransferSpeed,
+  hasMetPrebufferTarget,
+} from '../movies/moviePlaybackUtils';
+import { TORRENT_ENGINE_CONFIG } from '../movies/torrentTrackersConfig';
 
 const STORAGE_SOUND_ALIVE_KEY = 'mx_studio_soundalive_v1';
 
@@ -171,6 +176,7 @@ interface PlayerModalProps {
   movieSourceLabel?: string;
   movieSourceCount?: number;
   isSwitchingMovieSource?: boolean;
+  activeTorrentInfoHash?: string;
   onSwitchMovieSource?: (autoFailover?: boolean) => Promise<boolean>;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
@@ -220,6 +226,7 @@ export function PlayerModal({
   movieSourceLabel,
   movieSourceCount,
   isSwitchingMovieSource = false,
+  activeTorrentInfoHash,
   onSwitchMovieSource,
   onClose,
 }: PlayerModalProps) {
@@ -330,6 +337,12 @@ export function PlayerModal({
   );
   const [videoRetryNonce, setVideoRetryNonce] = useState(0);
   const [videoPlaybackError, setVideoPlaybackError] = useState<VideoPlaybackDiagnostic | null>(null);
+  const [isMovieBuffering, setIsMovieBuffering] = useState(false);
+  const [prebufferAheadSec, setPrebufferAheadSec] = useState(0);
+  const [torrentTelemetry, setTorrentTelemetry] = useState<{
+    peers: number;
+    downloadSpeedBytesPerSec: number;
+  } | null>(null);
 
   useEffect(() => {
     setProbedLiveFormat(null);
@@ -1721,13 +1734,98 @@ export function PlayerModal({
       return false;
     };
 
+    const isMovieStream = item.id.startsWith('movie:') && !item.isLiveStream && item.kind === 'video';
+    const prebufferTargetSec = TORRENT_ENGINE_CONFIG.prebufferTargetSec;
+    let initialPrebufferComplete = !isMovieStream;
+    let prebufferReleaseTimer: number | null = null;
+
+    const computeBufferedAhead = (): number => {
+      const t = Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : 0;
+      const buf = videoEl.buffered;
+      for (let i = 0; i < buf.length; i++) {
+        const start = buf.start(i);
+        const end = buf.end(i);
+        if (t >= start - 0.5 && t <= end + 0.5) {
+          return Math.max(0, end - t);
+        }
+      }
+      if (buf.length > 0 && t < 1) {
+        return Math.max(0, buf.end(0) - t);
+      }
+      return 0;
+    };
+
+    const clearPrebufferTimer = () => {
+      if (prebufferReleaseTimer !== null) {
+        window.clearTimeout(prebufferReleaseTimer);
+        prebufferReleaseTimer = null;
+      }
+    };
+
+    if (isMovieStream) {
+      setIsMovieBuffering(true);
+      setPrebufferAheadSec(0);
+      // Failsafe ceiling (15s) so linear remux streams without range-buffered reporting still begin cleanly
+      prebufferReleaseTimer = window.setTimeout(() => {
+        if (disposed || initialPrebufferComplete) return;
+        initialPrebufferComplete = true;
+        if (isPlayingRef.current && videoEl.readyState >= 2) {
+          setIsMovieBuffering(false);
+          ensureAudioGraph();
+          audioCtxRef.current?.resume().catch(() => {});
+          if (videoEl.paused) {
+            videoEl.play().catch(() => {});
+          }
+        }
+      }, 15_000);
+    } else {
+      setIsMovieBuffering(false);
+      setPrebufferAheadSec(0);
+    }
+
     const startPlayback = () => {
       if (!isPlayingRef.current) return;
+      if (isMovieStream && !initialPrebufferComplete) {
+        const ahead = computeBufferedAhead();
+        setPrebufferAheadSec(ahead);
+        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : durationRef.current;
+        if (!hasMetPrebufferTarget(ahead, prebufferTargetSec, dur, videoEl.currentTime)) {
+          setIsMovieBuffering(true);
+          return;
+        }
+        initialPrebufferComplete = true;
+        clearPrebufferTimer();
+      }
+      setIsMovieBuffering(false);
       ensureAudioGraph();
       audioCtxRef.current?.resume().catch(() => {});
       if (videoEl.paused) {
         videoEl.play().catch(() => setIsPlaying(false));
       }
+    };
+
+    const handleBufferProgress = () => {
+      if (!isMovieStream) return;
+      const ahead = computeBufferedAhead();
+      setPrebufferAheadSec(ahead);
+      if (!initialPrebufferComplete) {
+        const dur = Number.isFinite(videoEl.duration) ? videoEl.duration : durationRef.current;
+        if (hasMetPrebufferTarget(ahead, prebufferTargetSec, dur, videoEl.currentTime)) {
+          initialPrebufferComplete = true;
+          clearPrebufferTimer();
+          startPlayback();
+        }
+      }
+    };
+
+    const handleCanPlayThrough = () => {
+      if (isMovieStream && !initialPrebufferComplete) {
+        initialPrebufferComplete = true;
+        clearPrebufferTimer();
+      }
+      clearStallWatch();
+      applyPendingResumeSeek();
+      startPlayback();
     };
 
     const clearStallWatch = () => {
@@ -1738,6 +1836,10 @@ export function PlayerModal({
     };
 
     const handleLiveWaiting = () => {
+      if (isMovieStream) {
+        setIsMovieBuffering(true);
+        setPrebufferAheadSec(computeBufferedAhead());
+      }
       const isNetworkMedia =
         item.isLiveStream ||
         Boolean(item.sourceUrl && /^(\/|https?:\/\/)/i.test(item.sourceUrl));
@@ -1771,7 +1873,7 @@ export function PlayerModal({
           }
           hls.startLoad();
         }
-        if (videoEl.paused) {
+        if (videoEl.paused && initialPrebufferComplete) {
           videoEl.play().catch(() => {});
         }
       }, item.isLiveStream ? 4200 : 3200);
@@ -1779,6 +1881,9 @@ export function PlayerModal({
 
     const handleLivePlaying = () => {
       clearStallWatch();
+      clearPrebufferTimer();
+      initialPrebufferComplete = true;
+      setIsMovieBuffering(false);
     };
 
     const handleLoadedMetadata = () => {
@@ -1920,6 +2025,8 @@ export function PlayerModal({
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
     videoEl.addEventListener('loadeddata', handleLoadedData);
     videoEl.addEventListener('canplay', handleCanPlay);
+    videoEl.addEventListener('canplaythrough', handleCanPlayThrough);
+    videoEl.addEventListener('progress', handleBufferProgress);
     videoEl.addEventListener('waiting', handleLiveWaiting);
     videoEl.addEventListener('stalled', handleLiveWaiting);
     videoEl.addEventListener('playing', handleLivePlaying);
@@ -2072,12 +2179,16 @@ export function PlayerModal({
     return () => {
       disposed = true;
       clearStallWatch();
+      clearPrebufferTimer();
+      setIsMovieBuffering(false);
       if (!item.isLiveStream) {
         onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
       }
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
       videoEl.removeEventListener('loadeddata', handleLoadedData);
       videoEl.removeEventListener('canplay', handleCanPlay);
+      videoEl.removeEventListener('canplaythrough', handleCanPlayThrough);
+      videoEl.removeEventListener('progress', handleBufferProgress);
       videoEl.removeEventListener('waiting', handleLiveWaiting);
       videoEl.removeEventListener('stalled', handleLiveWaiting);
       videoEl.removeEventListener('playing', handleLivePlaying);
@@ -2095,6 +2206,42 @@ export function PlayerModal({
       }
     };
   }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamClearKey, item.resolution, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
+
+  // Poll live peer count & download speed only while buffering a movie torrent stream
+  useEffect(() => {
+    if (!isMovieBuffering || !activeTorrentInfoHash || minimized || videoPlaybackError) {
+      return;
+    }
+    let cancelled = false;
+    const pollStatus = async () => {
+      try {
+        const res = await fetch(
+          `/api/movies/torrent-status/${encodeURIComponent(activeTorrentInfoHash)}`
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as {
+          peers?: number;
+          downloadSpeedBytesPerSec?: number;
+        };
+        if (!cancelled) {
+          setTorrentTelemetry({
+            peers: Math.max(0, Number(data.peers) || 0),
+            downloadSpeedBytesPerSec: Math.max(0, Number(data.downloadSpeedBytesPerSec) || 0),
+          });
+        }
+      } catch {
+        // Non-fatal telemetry poll failure
+      }
+    };
+    void pollStatus();
+    const timer = window.setInterval(() => {
+      void pollStatus();
+    }, 1200);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isMovieBuffering, activeTorrentInfoHash, minimized, videoPlaybackError]);
 
   // Flush progress on browser pagehide / unload so abrupt refreshes never lose resume timestamps
   useEffect(() => {
@@ -3061,6 +3208,74 @@ export function PlayerModal({
               />
             )}
           </div>
+
+          {/* Clean Movie Pre-Buffering Overlay with Connected Peers & Download Speed */}
+          {!minimized && item.kind === 'video' && isMovieBuffering && !videoPlaybackError && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="player-torrent-buffer-overlay"
+              onClick={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute inset-x-4 top-1/2 z-20 mx-auto w-full max-w-sm -translate-y-1/2 rounded-2xl border border-white/15 bg-[#0D111A]/90 p-4 text-center shadow-2xl backdrop-blur-xl"
+            >
+              <div className="mx-auto mb-2.5 flex h-10 w-10 items-center justify-center rounded-full border border-rose-400/35 bg-rose-500/15 text-rose-300">
+                <RefreshCw className="h-5 w-5 animate-spin" aria-hidden="true" />
+              </div>
+              <p className="font-display text-sm font-bold text-white">
+                Pre-buffering {item.resolution || '1080p'} stream...
+              </p>
+              <p className="mt-1 font-mono text-[11px] tabular-nums text-slate-300">
+                {Math.min(
+                  TORRENT_ENGINE_CONFIG.prebufferTargetSec,
+                  Math.floor(prebufferAheadSec)
+                )}
+                s / {TORRENT_ENGINE_CONFIG.prebufferTargetSec}s buffered
+                {torrentTelemetry ? (
+                  <>
+                    {' · '}
+                    <span className="text-emerald-300">{torrentTelemetry.peers} peers</span>
+                    {' · '}
+                    <span className="text-cyan-300">
+                      {formatTransferSpeed(torrentTelemetry.downloadSpeedBytesPerSec)}
+                    </span>
+                  </>
+                ) : null}
+              </p>
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-rose-500 to-amber-400 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(
+                        8,
+                        Math.round(
+                          (prebufferAheadSec / TORRENT_ENGINE_CONFIG.prebufferTargetSec) * 100
+                        )
+                      )
+                    )}%`,
+                  }}
+                />
+              </div>
+              {onSwitchMovieSource && (movieSourceCount ?? 0) > 1 && (
+                <button
+                  type="button"
+                  disabled={isSwitchingMovieSource}
+                  onClick={() => {
+                    showNotice('Switching to faster movie source...');
+                    void onSwitchMovieSource(false);
+                  }}
+                  className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/10 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-white/20 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${isSwitchingMovieSource ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  {isSwitchingMovieSource ? 'Switching...' : 'Switch Source'}
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Actionable Video Codec / Stream Recovery Card */}
           {!minimized && videoPlaybackError && (

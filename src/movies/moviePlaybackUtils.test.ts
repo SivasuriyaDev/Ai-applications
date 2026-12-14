@@ -3,9 +3,18 @@ import assert from 'node:assert/strict';
 import type { MovieStreamOption } from './moviesTypes.ts';
 import {
   buildOrderedMovieFallbackCandidates,
+  computeSequentialPieceRanges,
   formatMovieSourceShortLabel,
+  formatTransferSpeed,
+  hasMetPrebufferTarget,
   resolveNextMovieCandidateIndex,
+  selectSmartDefaultMovieStream,
 } from './moviePlaybackUtils.ts';
+import {
+  PUBLIC_FALLBACK_TRACKERS,
+  TORRENT_ENGINE_CONFIG,
+  injectPublicTrackersIntoMagnet,
+} from './torrentTrackersConfig.ts';
 
 function makeStream(overrides: Partial<MovieStreamOption>): MovieStreamOption {
   return {
@@ -34,6 +43,108 @@ function makeStream(overrides: Partial<MovieStreamOption>): MovieStreamOption {
     isFastRecommended: overrides.isFastRecommended ?? false,
   };
 }
+
+test('injectPublicTrackersIntoMagnet parses magnets, appends UDP/WSS fallback trackers without duplicates, and blocks unsafe hosts', () => {
+  const hash = 'aabbccddeeff00112233445566778899aabbccdd';
+  const rawMagnet =
+    `magnet:?xt=urn:btih:${hash}&dn=Leo%201080p` +
+    `&tr=${encodeURIComponent('udp://tracker.opentrackr.org:1337/announce')}` +
+    `&tr=${encodeURIComponent('http://127.0.0.1:8080/announce')}` +
+    `&tr=${encodeURIComponent('udp://custom.example.org:6969/announce')}`;
+
+  const result = injectPublicTrackersIntoMagnet(rawMagnet, [
+    'UDP://TRACKER.OPENTRACKR.ORG:1337/ANNOUNCE/',
+    'file:///etc/passwd',
+  ]);
+
+  assert.equal(result.infoHash, hash);
+  assert.ok(result.magnetUri.includes(`xt=urn:btih:${hash}`));
+  assert.ok(result.magnetUri.includes('dn=Leo%201080p'));
+  assert.ok(result.trackers.includes('udp://custom.example.org:6969/announce'));
+  assert.ok(result.trackers.some((t) => t.startsWith('wss://')));
+  assert.ok(result.trackers.some((t) => t.startsWith('udp://')));
+  assert.equal(
+    result.trackers.filter((t) => t.toLowerCase().includes('opentrackr.org')).length,
+    1
+  );
+  assert.equal(
+    result.trackers.some((t) => t.includes('127.0.0.1') || t.startsWith('file:')),
+    false
+  );
+  assert.ok(PUBLIC_FALLBACK_TRACKERS.length >= 10);
+  assert.ok(
+    TORRENT_ENGINE_CONFIG.uploadLimitBytesPerSec >= 75 * 1024 &&
+      TORRENT_ENGINE_CONFIG.uploadLimitBytesPerSec <= 100 * 1024
+  );
+});
+
+test('computeSequentialPieceRanges prioritizes exact first 5% and last 2% of active video pieces', () => {
+  // 1000 pieces of 1 MB each, starting at piece 50
+  const pieceLen = 1024 * 1024;
+  const ranges = computeSequentialPieceRanges(50 * pieceLen, 1000 * pieceLen, pieceLen, 0.05, 0.02);
+
+  assert.equal(ranges.firstPiece, 50);
+  assert.equal(ranges.lastPiece, 1049);
+  assert.equal(ranges.totalFilePieces, 1000);
+  // First 5% = 50 pieces -> 50..99
+  assert.equal(ranges.headEndPiece, 99);
+  // Last 2% = 20 pieces -> 1030..1049
+  assert.equal(ranges.tailStartPiece, 1030);
+});
+
+test('selectSmartDefaultMovieStream defaults to stream-friendly 1080p (<=3GB / x265) over 8GB+ remux and falls back to 720p', () => {
+  const hugeRemux1080 = makeStream({
+    id: 'remux_1080',
+    displayTitle: 'Movie 2026 1080p BluRay REMUX AVC DTS-HD 14.2GB',
+    qualityLabel: '1080p',
+    sizeLabel: '14.2 GB',
+    seeders: 120,
+    infoHash: '1111111111111111111111111111111111111111',
+  });
+  const compactHevc1080 = makeStream({
+    id: 'hevc_1080',
+    displayTitle: 'Movie 2026 1080p WEB-DL x265 HEVC 10bit Tamil 2.1GB',
+    qualityLabel: '1080p',
+    sizeLabel: '2.1 GB',
+    seeders: 60,
+    infoHash: '2222222222222222222222222222222222222222',
+  });
+  const good720 = makeStream({
+    id: 'good_720',
+    displayTitle: 'Movie 2026 720p HDRip x264 Tamil 1.2GB',
+    qualityLabel: '720p',
+    sizeLabel: '1.2 GB',
+    seeders: 150,
+    infoHash: '3333333333333333333333333333333333333333',
+  });
+  const huge4k = makeStream({
+    id: 'huge_4k',
+    displayTitle: 'Movie 2026 2160p 4K UHD REMUX 24GB',
+    qualityLabel: '4K',
+    sizeLabel: '24 GB',
+    seeders: 90,
+    infoHash: '4444444444444444444444444444444444444444',
+  });
+
+  // 1080p compact x265 under 3GB beats 14.2GB 1080p REMUX, 720p, and 4K
+  const chosenDefault = selectSmartDefaultMovieStream([hugeRemux1080, good720, huge4k, compactHevc1080]);
+  assert.equal(chosenDefault?.id, 'hevc_1080');
+
+  // When no 1080p is available, automatically fall back to 720p over bloated 4K
+  const fallback720 = selectSmartDefaultMovieStream([huge4k, good720]);
+  assert.equal(fallback720?.id, 'good_720');
+});
+
+test('formatTransferSpeed and hasMetPrebufferTarget format KB/s or MB/s and enforce 10-15s pre-buffer', () => {
+  assert.equal(formatTransferSpeed(0), '0 KB/s');
+  assert.equal(formatTransferSpeed(512 * 1024), '512 KB/s');
+  assert.equal(formatTransferSpeed(2.5 * 1024 * 1024), '2.50 MB/s');
+
+  assert.equal(hasMetPrebufferTarget(6, 12, 7200, 0), false);
+  assert.equal(hasMetPrebufferTarget(12.2, 12, 7200, 0), true);
+  // Short remaining tail near EOF should not block playback
+  assert.equal(hasMetPrebufferTarget(4.5, 12, 100, 95), true);
+});
 
 test('buildOrderedMovieFallbackCandidates keeps primary first, prioritizes direct & high-score backups, and deduplicates infoHash+fileIdx', () => {
   const primary = makeStream({

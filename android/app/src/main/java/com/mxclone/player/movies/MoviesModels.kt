@@ -94,60 +94,16 @@ data class MovieStreamOption(
 
     fun buildMagnetUri(): String? {
         val hash = infoHash?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        if (hash.startsWith("magnet:", ignoreCase = true)) {
-            return hash
-        }
-        val dn = URLEncoder.encode(filename ?: displayTitle, "UTF-8")
-        val allTrackers = LinkedHashSet<String>().apply {
-            sourcesTrackers.forEach { raw ->
-                val cleaned = raw.removePrefix("tracker:").trim()
-                if (cleaned.startsWith("udp://") ||
-                    cleaned.startsWith("http://") ||
-                    cleaned.startsWith("https://") ||
-                    cleaned.startsWith("wss://")
-                ) {
-                    add(cleaned)
-                }
-            }
-            addAll(DEFAULT_PUBLIC_TRACKERS)
-        }
-        val sb = StringBuilder("magnet:?xt=urn:btih:")
-            .append(hash)
-            .append("&dn=")
-            .append(dn)
-        for (tr in allTrackers) {
-            sb.append("&tr=").append(URLEncoder.encode(tr, "UTF-8"))
-        }
-        return sb.toString()
+        return TorrentTrackersConfig.injectPublicTrackersIntoMagnet(
+            rawMagnetOrHash = hash,
+            extraTrackers = sourcesTrackers,
+            displayName = filename ?: displayTitle
+        )
     }
 
     companion object {
-        internal val DEFAULT_PUBLIC_TRACKERS = listOf(
-            "udp://tracker.opentrackr.org:1337/announce",
-            "udp://open.stealth.si:80/announce",
-            "udp://tracker.torrent.eu.org:451/announce",
-            "udp://exodus.desync.com:6969/announce",
-            "udp://tracker.tiny-vps.com:6969/announce",
-            "udp://open.demonii.com:1337/announce",
-            "udp://tracker.openbittorrent.com:80/announce",
-            "http://tracker.openbittorrent.com:80/announce",
-            "udp://tracker.moeking.me:6969/announce",
-            "udp://explodie.org:6969/announce",
-            "udp://tracker1.bt.moack.co.kr:80/announce",
-            "udp://tracker.theoks.net:6969/announce",
-            "udp://uploads.android.com:6969/announce",
-            "udp://tracker.dump.cl:6969/announce",
-            "udp://tracker.dler.org:6969/announce",
-            "udp://p4p.arenabg.com:1337/announce",
-            "udp://9.rarbg.com:2810/announce",
-            "udp://tracker.bittor.pw:1337/announce",
-            "udp://movies.zsw.ca:6969/announce",
-            "udp://tracker.tryhackx.org:6969/announce",
-            "https://tracker.tamersunion.org:443/announce",
-            "https://tracker.gbitt.info:443/announce",
-            "wss://tracker.openwebtorrent.com",
-            "wss://tracker.btorrent.xyz"
-        )
+        internal val DEFAULT_PUBLIC_TRACKERS: List<String>
+            get() = TorrentTrackersConfig.PUBLIC_FALLBACK_TRACKERS
     }
 }
 

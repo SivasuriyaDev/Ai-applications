@@ -723,10 +723,10 @@ class MoviesActivity : AppCompatActivity() {
                 emptyList<MovieStreamOption>() to 0
             }
             if (isFinishing || isDestroyed) return@launch
-            val best = streams
-                .filter { it.isTamilOrDual && (!it.isTorrent || it.seeders > 0) }
-                .maxByOrNull { it.fastPlayScore }
-                ?: streams.firstOrNull()
+            val best = TorrentTrackersConfig.selectSmartDefaultStream(
+                streams = streams,
+                preferTamil = true
+            )
             if (best != null) {
                 launchMoviePlayer(movie, best, streams)
             } else {

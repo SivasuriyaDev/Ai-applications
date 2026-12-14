@@ -23,6 +23,15 @@ import {
   isSafeExternalHttpUrl,
   isSafeExternalTrackerUrl,
 } from '../utils/videoExtractor.ts';
+import {
+  PUBLIC_FALLBACK_TRACKERS,
+  TORRENT_ENGINE_CONFIG,
+  injectPublicTrackersIntoMagnet,
+} from './torrentTrackersConfig.ts';
+import {
+  computeSequentialPieceRanges,
+  parseStreamSizeGb,
+} from './moviePlaybackUtils.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -75,33 +84,6 @@ function sanitizeTrackersList(rawTrackers: string[]): string[] {
 const BROWSER_UA =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
-const DEFAULT_PUBLIC_TRACKERS = [
-  'udp://tracker.opentrackr.org:1337/announce',
-  'udp://open.stealth.si:80/announce',
-  'udp://tracker.torrent.eu.org:451/announce',
-  'udp://exodus.desync.com:6969/announce',
-  'udp://tracker.tiny-vps.com:6969/announce',
-  'udp://open.demonii.com:1337/announce',
-  'udp://tracker.openbittorrent.com:80/announce',
-  'http://tracker.openbittorrent.com:80/announce',
-  'udp://tracker.moeking.me:6969/announce',
-  'udp://explodie.org:6969/announce',
-  'udp://tracker1.bt.moack.co.kr:80/announce',
-  'udp://tracker.theoks.net:6969/announce',
-  'udp://uploads.android.com:6969/announce',
-  'udp://tracker.dump.cl:6969/announce',
-  'udp://tracker.dler.org:6969/announce',
-  'udp://p4p.arenabg.com:1337/announce',
-  'udp://9.rarbg.com:2810/announce',
-  'udp://tracker.bittor.pw:1337/announce',
-  'udp://movies.zsw.ca:6969/announce',
-  'udp://tracker.tryhackx.org:6969/announce',
-  'https://tracker.tamersunion.org:443/announce',
-  'https://tracker.gbitt.info:443/announce',
-  'wss://tracker.openwebtorrent.com',
-  'wss://tracker.btorrent.xyz',
-];
-
 const torrentAttachmentUrlMap = new Map<string, { attachmentUrl: string; referer: string }>();
 
 const TAMIL_ONLY_REGEX = /\b(tamil|tam)\b|தமிழ்/i;
@@ -116,14 +98,6 @@ const NON_MOVIE_ENTRY_REGEX =
 const NON_TAMIL_ONLY_TITLE_REGEX =
   /\b(telugu|malayalam|hindi|kannada|english|bengali|marathi|punjabi|korean)\b/i;
 
-function parseSizeGb(sizeLabel?: string): number {
-  if (!sizeLabel) return 2.2;
-  const m = /([\d.]+)\s*(GB|GIB|MB|MIB)/i.exec(sizeLabel);
-  if (!m) return 2.2;
-  const n = Number(m[1]) || 0;
-  return /M/i.test(m[2]) ? n / 1024 : n;
-}
-
 function computeFastPlayScore(
   qualityLabel: string,
   sizeLabel: string | undefined,
@@ -131,26 +105,48 @@ function computeFastPlayScore(
   isDirect: boolean,
   titleText: string
 ): number {
-  if (isDirect) return 5000 + (qualityLabel === '1080p' ? 200 : 100);
-  const sizeGb = parseSizeGb(sizeLabel);
-  const isHevcOr10Bit = /\b(x265|hevc|h\.?265|10[\s-]?bit|remux)\b/i.test(titleText);
-  const isAvc = /\b(x264|avc|h\.?264|aac)\b/i.test(titleText);
+  const q = qualityLabel.toUpperCase();
+  if (isDirect) return 5000 + (q === '1080P' ? 400 : q === '720P' ? 220 : 120);
+  const sizeGb = parseStreamSizeGb(sizeLabel);
+  const isRemux = /\b(remux|bdremux|uhd[\s._-]?remux|raw[\s._-]?bluray|full[\s._-]?disc)\b/i.test(
+    titleText
+  );
+  const isEfficientHevc = /\b(x265|hevc|h\.?265|10[\s-]?bit)\b/i.test(titleText);
+  const isStreamRip = /\b(web[\s._-]?dl|webrip|hdrip|dd\+?5\.1|aac|x264|avc)\b/i.test(titleText);
+
   let score = 0;
-  // Smooth HD playback sweet spot: 720p/1080p H.264 <= 3.5 GB
-  if (qualityLabel === '1080p') score += 320;
-  else if (qualityLabel === '720p') score += 310;
-  else if (qualityLabel === 'HD' || qualityLabel === 'WEB-DL') score += 260;
-  else if (qualityLabel === '4K' || qualityLabel === '1440p') score += 160;
-  else score += 180;
+  // Default 1080p smart ranking: stream-friendly 1080p (<=3GB / x265 / compressed) > 720p fallback > 8GB+ remux
+  if (q === '1080P') {
+    score += 520;
+    if (sizeGb <= 3.0 && !isRemux) {
+      score += 280;
+      if (isEfficientHevc) score += 90;
+      if (isStreamRip) score += 40;
+    } else if (sizeGb <= 5.0 && !isRemux) {
+      score += 120;
+    } else if (sizeGb >= 8.0 || isRemux) {
+      score -= 420;
+    }
+  } else if (q === '720P') {
+    score += 360;
+    if (sizeGb <= 2.2 && !isRemux) score += 160;
+    else if (sizeGb <= 3.5 && !isRemux) score += 80;
+    if (isEfficientHevc) score += 40;
+  } else if (q === 'HD' || q === 'WEB-DL') {
+    score += 300;
+    if (sizeGb <= 3.0 && !isRemux) score += 120;
+  } else if (q === '4K' || q === '2160P' || q === '1440P') {
+    score += 170;
+    if (sizeGb >= 8.0 || isRemux) score -= 320;
+  } else {
+    score += 190;
+  }
 
-  if (sizeGb <= 1.8) score += 220;
-  else if (sizeGb <= 3.6) score += 160;
-  else if (sizeGb <= 6.5) score += 40;
-  else score -= Math.min(240, Math.round((sizeGb - 6) * 20));
+  if (isRemux) score -= 260;
+  if (sizeGb >= 8.0) score -= Math.min(260, Math.round((sizeGb - 7) * 28));
 
-  if (isAvc) score += 120;
-  if (isHevcOr10Bit) score -= 90;
-  score += Math.min(300, seeders * 6);
+  score += Math.min(240, Math.max(0, seeders) * 5);
+  if (seeders === 0) score -= 180;
   return score;
 }
 
@@ -1134,6 +1130,7 @@ interface ActiveTorrentEntry {
   selectedFile: TorrentStreamFile | null;
   ready: boolean;
   lastTouchedAt: number;
+  uploadCapTimer?: ReturnType<typeof setInterval>;
   initPromise: Promise<TorrentStreamFile>;
   tracksCache?: MovieAudioTrackInfo[];
   videoProbeCache?: { canCopyVideo: boolean; codec?: string };
@@ -1145,6 +1142,19 @@ interface ActiveTorrentEntry {
 
 const activeTorrents = new Map<string, ActiveTorrentEntry>();
 const TORRENT_TMP_ROOT = path.join(os.tmpdir(), 'mx_movies_torrents');
+
+function destroyTorrentEntry(entry?: ActiveTorrentEntry): void {
+  if (!entry) return;
+  if (entry.uploadCapTimer) {
+    clearInterval(entry.uploadCapTimer);
+    entry.uploadCapTimer = undefined;
+  }
+  try {
+    entry.engine.destroy();
+  } catch {
+    // Ignore cleanup
+  }
+}
 
 function selectBestVideoFile(
   files: TorrentStreamFile[],
@@ -1247,26 +1257,106 @@ async function tryFetchCachedTorrentBuffer(infoHash: string): Promise<Buffer | n
   }
 }
 
-function prewarmTorrentHead(file: TorrentStreamFile): void {
+/**
+ * Enables strict sequential piece downloading on the active video file and
+ * elevates priority for the first 5% (head) and last 2% (tail — MP4 moov / MKV Cues).
+ */
+function applySequentialAndMetadataPriorities(
+  engine: TorrentStreamEngine,
+  file: TorrentStreamFile
+): void {
   try {
+    // Focus all peer bandwidth strictly on the active video file
+    for (const f of engine.files || []) {
+      if (f !== file) {
+        try {
+          f.deselect?.();
+        } catch {
+          // Ignore deselect failure
+        }
+      }
+    }
+    // Sequential piece download across the active video file
+    file.select();
+
     if (file.length <= 0) return;
-    // Warm first 3 MB for instant sequential playback start
-    const headEnd = Math.min(file.length - 1, 3 * 1024 * 1024);
-    if (headEnd > 0) {
-      const warmHead = file.createReadStream({ start: 0, end: headEnd });
+
+    const pieceLength = engine.torrent?.pieceLength || 512 * 1024;
+    const ranges = computeSequentialPieceRanges(
+      file.offset || 0,
+      file.length,
+      pieceLength,
+      TORRENT_ENGINE_CONFIG.headPriorityRatio,
+      TORRENT_ENGINE_CONFIG.tailPriorityRatio
+    );
+
+    // High-priority piece selection for first 5% and last 2% of the video file
+    if (typeof engine.select === 'function') {
+      engine.select(ranges.firstPiece, ranges.headEndPiece, true);
+      engine.select(ranges.tailStartPiece, ranges.lastPiece, true);
+    }
+
+    // Bounded warm-up reads so opening frames & moov/Cues metadata buffer immediately
+    const headWarmEnd = Math.min(ranges.headByteEnd, 8 * 1024 * 1024);
+    if (headWarmEnd > 0) {
+      const warmHead = file.createReadStream({ start: 0, end: headWarmEnd });
       warmHead.on('data', () => {});
       warmHead.on('error', () => {});
     }
-    // Also warm last 512 KB so MP4 moov atoms & MKV Cues seek tables resolve immediately
     if (file.length > 4 * 1024 * 1024) {
-      const tailStart = Math.max(0, file.length - 512 * 1024);
-      const warmTail = file.createReadStream({ start: tailStart, end: file.length - 1 });
+      const maxTailWindow = Math.min(file.length - ranges.tailByteStart, 2 * 1024 * 1024);
+      const tailWarmStart = Math.max(0, file.length - maxTailWindow);
+      const warmTail = file.createReadStream({ start: tailWarmStart, end: file.length - 1 });
       warmTail.on('data', () => {});
       warmTail.on('error', () => {});
     }
   } catch {
-    // Best effort P2P warm-up
+    // Best effort P2P sequential prioritization
   }
+}
+
+/**
+ * Enforces a balanced upload rate cap (~90 KB/s, never 0) so tit-for-tat peers
+ * continue reciprocating fast download speeds without saturating uplink.
+ */
+function attachBalancedUploadLimiter(entry: ActiveTorrentEntry): void {
+  const capBytesPerSec = TORRENT_ENGINE_CONFIG.uploadLimitBytesPerSec;
+  if (capBytesPerSec <= 0) return;
+  let throttledByCap = false;
+
+  entry.uploadCapTimer = setInterval(() => {
+    const wires = entry.engine.swarm?.wires;
+    if (!Array.isArray(wires) || wires.length === 0) return;
+    const currentUpBps = entry.engine.swarm?.uploadSpeed?.() || 0;
+
+    if (currentUpBps > capBytesPerSec) {
+      throttledByCap = true;
+      for (const wire of wires) {
+        if (!wire.amChoking && (wire.uploadSpeed?.() || 0) > 0) {
+          try {
+            wire.choke?.();
+          } catch {
+            // Ignore closed wire
+          }
+        }
+      }
+    } else if (throttledByCap && currentUpBps < capBytesPerSec * 0.75) {
+      throttledByCap = false;
+      let restored = 0;
+      for (const wire of wires) {
+        if (restored >= TORRENT_ENGINE_CONFIG.uploadSlots) break;
+        if (wire.amChoking && wire.peerInterested) {
+          try {
+            wire.unchoke?.();
+            restored++;
+          } catch {
+            // Ignore closed wire
+          }
+        }
+      }
+    }
+  }, 1000);
+  entry.uploadCapTimer.unref?.();
 }
 
 async function getOrStartTorrent(
@@ -1280,13 +1370,7 @@ async function getOrStartTorrent(
     if (existing.ready && typeof opts.fileIdx === 'number') {
       const target = resolveTorrentFileForEntry(existing, opts.fileIdx);
       if (target && target !== existing.selectedFile) {
-        try {
-          existing.selectedFile?.deselect?.();
-        } catch {
-          // Ignore
-        }
-        target.select();
-        prewarmTorrentHead(target);
+        applySequentialAndMetadataPriorities(existing.engine, target);
         existing.selectedFile = target;
       }
     }
@@ -1307,36 +1391,33 @@ async function getOrStartTorrent(
     if (oldestKey) {
       const stale = activeTorrents.get(oldestKey);
       activeTorrents.delete(oldestKey);
-      try {
-        stale?.engine.destroy();
-      } catch {
-        // Ignore cleanup
-      }
+      destroyTorrentEntry(stale);
     }
   }
 
   fs.mkdirSync(TORRENT_TMP_ROOT, { recursive: true });
-  const trackers = Array.from(
-    new Set([
-      ...sanitizeTrackersList(opts.trackers || []),
-      ...DEFAULT_PUBLIC_TRACKERS,
-    ])
+
+  // Dynamic public tracker injection (parses & appends UDP/WSS fallback trackers without duplicates)
+  const injected = injectPublicTrackersIntoMagnet(
+    infoHash,
+    sanitizeTrackersList(opts.trackers || []),
+    opts.dn || infoHash,
+    PUBLIC_FALLBACK_TRACKERS
   );
 
   const cachedBuf = await tryFetchCachedTorrentBuffer(infoHash);
-  const dn = encodeURIComponent(opts.dn || infoHash);
-  const trackerParams = trackers.map((t) => `&tr=${encodeURIComponent(t)}`).join('');
-  const magnet = `magnet:?xt=urn:btih:${infoHash}&dn=${dn}${trackerParams}`;
 
-  const engine = torrentStream(cachedBuf || magnet, {
+  const engine = torrentStream(cachedBuf || injected.magnetUri, {
     tmp: TORRENT_TMP_ROOT,
     name: 'mx-movies',
-    connections: 200,
-    uploads: 2,
-    dht: true,
+    connections: TORRENT_ENGINE_CONFIG.maxConnections,
+    uploads: TORRENT_ENGINE_CONFIG.uploadSlots, // Never 0 — balanced reciprocity with ~90 KB/s rate limiter
+    dht: TORRENT_ENGINE_CONFIG.enableDht,
+    pex: TORRENT_ENGINE_CONFIG.enablePex,
+    encryption: TORRENT_ENGINE_CONFIG.enableProtocolEncryption,
     tracker: true,
     verify: false,
-    trackers,
+    trackers: injected.trackers,
   });
 
   const entry: ActiveTorrentEntry = {
@@ -1360,8 +1441,7 @@ async function getOrStartTorrent(
           reject(new Error('No video files found inside torrent'));
           return;
         }
-        chosen.select();
-        prewarmTorrentHead(chosen);
+        applySequentialAndMetadataPriorities(engine, chosen);
         entry.selectedFile = chosen;
         entry.ready = true;
         resolve(chosen);
@@ -1369,6 +1449,7 @@ async function getOrStartTorrent(
     }),
   };
 
+  attachBalancedUploadLimiter(entry);
   activeTorrents.set(infoHash, entry);
   return entry;
 }
@@ -1378,11 +1459,7 @@ setInterval(() => {
   for (const [hash, entry] of activeTorrents.entries()) {
     if (now - entry.lastTouchedAt > 10 * 60 * 1000) {
       activeTorrents.delete(hash);
-      try {
-        entry.engine.destroy();
-      } catch {
-        // Ignore cleanup
-      }
+      destroyTorrentEntry(entry);
     }
   }
 }, 120_000).unref();
@@ -2226,7 +2303,7 @@ export function registerMoviesRoutes(app: Express): void {
       ...st,
       isFastRecommended:
         idx < 3 &&
-        (Boolean(st.directUrl) || (parseSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
+        (Boolean(st.directUrl) || (parseStreamSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
     }));
 
     res.json({
@@ -2496,7 +2573,7 @@ export function registerMoviesRoutes(app: Express): void {
         .filter((p) => p.qualityLabel === selectedQuality)
         .sort((a, b) => {
           if (a.isAvc !== b.isAvc) return a.isAvc ? -1 : 1;
-          return parseSizeGb(a.sizeLabel) - parseSizeGb(b.sizeLabel);
+          return parseStreamSizeGb(a.sizeLabel) - parseStreamSizeGb(b.sizeLabel);
         });
 
       const episodes: SeriesEpisodeOption[] = [];
@@ -2719,7 +2796,7 @@ export function registerMoviesRoutes(app: Express): void {
         await entry.initPromise;
         const file = resolveTorrentFileForEntry(entry, fileIdx);
         if (!file) return;
-        prewarmTorrentHead(file);
+        applySequentialAndMetadataPriorities(entry.engine, file);
         const resolvedFileIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
         if (!entry.fileProbeMap.has(resolvedFileIdx)) {
           const fileIdxQuery = fileIdx !== undefined ? `?fileIdx=${fileIdx}` : '';
@@ -2759,7 +2836,7 @@ export function registerMoviesRoutes(app: Express): void {
       const entry = await getOrStartTorrent(infoHash, { fileIdx, dn, trackers });
       await entry.initPromise;
       const file = resolveTorrentFileForEntry(entry, fileIdx) || (await entry.initPromise);
-      prewarmTorrentHead(file);
+      applySequentialAndMetadataPriorities(entry.engine, file);
       const resolvedFileIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
       const fileIdxQuery = fileIdx !== undefined ? `?fileIdx=${fileIdx}` : '';
       const fileIdxAmp = fileIdx !== undefined ? `&fileIdx=${fileIdx}` : '';
@@ -2811,6 +2888,7 @@ export function registerMoviesRoutes(app: Express): void {
         fileName: file.name,
         fileLength: file.length,
         peers: entry.engine.swarm?.wires?.length || 0,
+        downloadSpeedBytesPerSec: Math.round(entry.engine.swarm?.downloadSpeed?.() || 0),
         downloadSpeedKb: Math.round((entry.engine.swarm?.downloadSpeed?.() || 0) / 1024),
         playUrl: browserDirectSafe ? streamUrl : remuxUrl,
         directRangeUrl: streamUrl,
@@ -2826,6 +2904,50 @@ export function registerMoviesRoutes(app: Express): void {
             : 'Unable to find torrent peers in time. Try another stream.',
       });
     }
+  });
+
+  // 5b. Live Torrent Peer & Speed Telemetry for Player Pre-Buffering Overlay
+  app.get('/api/movies/torrent-status/:infoHash', (req: Request, res: Response) => {
+    const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    if (!/^[a-fA-F0-9]{32,40}$/.test(infoHash)) {
+      res.status(400).json({ error: 'Invalid torrent infoHash' });
+      return;
+    }
+    const entry = activeTorrents.get(infoHash);
+    if (!entry) {
+      res.json({
+        active: false,
+        ready: false,
+        infoHash,
+        peers: 0,
+        downloadSpeedBytesPerSec: 0,
+        uploadSpeedBytesPerSec: 0,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        progressPercent: 0,
+      });
+      return;
+    }
+    entry.lastTouchedAt = Date.now();
+    const downloadSpeedBytesPerSec = Math.max(0, Math.round(entry.engine.swarm?.downloadSpeed?.() || 0));
+    const uploadSpeedBytesPerSec = Math.max(0, Math.round(entry.engine.swarm?.uploadSpeed?.() || 0));
+    const peers = Array.isArray(entry.engine.swarm?.wires) ? entry.engine.swarm.wires.length : 0;
+    const downloadedBytes = Math.max(0, Math.round(entry.engine.swarm?.downloaded || 0));
+    const totalBytes = Math.max(0, entry.selectedFile?.length || 0);
+    const progressPercent =
+      totalBytes > 0 ? Math.min(100, Math.round((downloadedBytes / totalBytes) * 100)) : 0;
+
+    res.json({
+      active: true,
+      ready: entry.ready,
+      infoHash,
+      peers,
+      downloadSpeedBytesPerSec,
+      uploadSpeedBytesPerSec,
+      downloadedBytes,
+      totalBytes,
+      progressPercent,
+    });
   });
 
   // 6. Query embedded audio tracks for active torrent

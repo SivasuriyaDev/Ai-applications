@@ -360,12 +360,13 @@ class PlaybackService : MediaSessionService() {
         val bufferProfile = AppPreferences.getBufferProfile(this)
         val loadControl = if (bufferProfile == "fast") {
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(6_000, 20_000, 120, 300)
+                .setBufferDurationsMs(15_000, 40_000, 10_000, 10_000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         } else {
+            // Smooth 1080p pre-buffering: 12s before playback & rebuffer, 25s-60s continuous cushion
             DefaultLoadControl.Builder()
-                .setBufferDurationsMs(12_000, 45_000, 250, 500)
+                .setBufferDurationsMs(25_000, 60_000, 12_000, 12_000)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }

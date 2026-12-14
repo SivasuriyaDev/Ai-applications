@@ -86,30 +86,13 @@ object StremioMoviesRepository {
         isDirect: Boolean,
         titleText: String
     ): Int {
-        if (isDirect) return 5000 + if (qualityLabel == "1080p") 200 else 100
-        val sizeGb = parseSizeGb(sizeLabel)
-        val isHevcOr10Bit = Regex("""\b(x265|hevc|h\.?265|10[\s-]?bit|remux)\b""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(titleText)
-        val isAvc = Regex("""\b(x264|avc|h\.?264|aac)\b""", RegexOption.IGNORE_CASE)
-            .containsMatchIn(titleText)
-
-        var score = when (qualityLabel) {
-            "1080p" -> 320
-            "720p" -> 310
-            "HD", "WEB-DL" -> 260
-            "4K", "1440p" -> 160
-            else -> 180
-        }
-        score += when {
-            sizeGb <= 1.8 -> 220
-            sizeGb <= 3.6 -> 160
-            sizeGb <= 6.5 -> 40
-            else -> -minOf(240, ((sizeGb - 6.0) * 20.0).toInt())
-        }
-        if (isAvc) score += 120
-        if (isHevcOr10Bit) score -= 90
-        score += minOf(300, seeders * 6)
-        return score
+        return TorrentTrackersConfig.computeSmartStreamScore(
+            qualityLabel = qualityLabel,
+            sizeLabel = sizeLabel,
+            seeders = seeders,
+            isDirect = isDirect,
+            titleText = titleText
+        )
     }
 
     private data class PosterLookupMeta(

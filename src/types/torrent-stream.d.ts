@@ -11,14 +11,29 @@ declare module 'torrent-stream' {
     createReadStream: (opts?: { start?: number; end?: number }) => NodeJS.ReadableStream;
   }
 
+  export interface TorrentStreamWire {
+    amChoking?: boolean;
+    peerChoking?: boolean;
+    peerInterested?: boolean;
+    choke?: () => void;
+    unchoke?: () => void;
+    uploadSpeed?: () => number;
+    downloadSpeed?: () => number;
+  }
+
   export interface TorrentStreamEngine extends EventEmitter {
     infoHash: string;
     files: TorrentStreamFile[];
-    torrent: unknown;
+    torrent: { pieceLength?: number; pieces?: unknown[]; length?: number } | null;
+    select?: (from: number, to: number, priority?: number | boolean, notify?: () => void) => void;
+    deselect?: (from: number, to: number, priority?: number | boolean) => void;
     swarm: {
-      wires: unknown[];
+      wires: TorrentStreamWire[];
+      downloaded?: number;
+      uploaded?: number;
       downloadSpeed: () => number;
       uploadSpeed: () => number;
+      on?: (event: string, listener: (...args: unknown[]) => void) => void;
     };
     ready: (cb: () => void) => void;
     destroy: (cb?: () => void) => void;
@@ -32,6 +47,8 @@ declare module 'torrent-stream' {
     path?: string;
     verify?: boolean;
     dht?: boolean;
+    pex?: boolean;
+    encryption?: boolean;
     tracker?: boolean;
     trackers?: string[];
   }

@@ -11,6 +11,10 @@ import com.github.se_bastiaan.torrentstream.listeners.TorrentListener
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.libtorrent4j.Priority
+import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.TorrentFlags
+import org.libtorrent4j.swig.settings_pack
 import java.io.BufferedOutputStream
 import java.io.File
 import java.net.InetAddress
@@ -19,6 +23,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.ceil
 
 /**
  * Crash-safe, generation-guarded embedded torrent bridge for playing Movies inside
@@ -55,8 +60,7 @@ class MovieTorrentBridge(
 
         private const val TORRENT_PREFETCH_TIMEOUT_MS = 3_500L
         private const val METADATA_WATCHDOG_MS = 14_000L
-        private const val BUFFER_STALL_WATCHDOG_MS = 18_000L
-        private const val FAST_PREPARE_SIZE_BYTES = 850_000L
+        private const val BUFFER_STALL_WATCHDOG_MS = 22_000L
     }
 
     private val appContext = context.applicationContext
@@ -93,7 +97,19 @@ class MovieTorrentBridge(
     @Volatile
     private var lastProgressBytesAtMs: Long = 0L
 
+    @Volatile
+    private var lastPeerCount: Int = 0
+
+    @Volatile
+    private var lastDownloadSpeedBps: Float = 0f
+
     private var watchdogRunnable: Runnable? = null
+
+    /** Returns formatted live connected peers and download speed (KB/s or MB/s) for buffering HUD. */
+    fun getLiveTelemetrySummary(): String {
+        val speedText = TorrentTrackersConfig.formatTransferSpeed(lastDownloadSpeedBps)
+        return "$lastPeerCount peers · $speedText"
+    }
 
     fun startCandidate(candidate: MoviePlaybackCandidate) {
         if (released.get()) return
@@ -130,8 +146,12 @@ class MovieTorrentBridge(
                 stopPreviousResourcesSync()
                 if (!isSessionActive(sessionId)) return@execute
 
-                // Step 1: Fast .torrent metadata prefetch over HTTPS (Cloudflare DoH) to bypass slow DHT wait
-                var launchTarget = magnet ?: "magnet:?xt=urn:btih:$infoHash"
+                // Step 1: Parse magnet and dynamically inject active public UDP/WSS fallback trackers (no duplicates)
+                val baseMagnet = TorrentTrackersConfig.injectPublicTrackersIntoMagnet(
+                    rawMagnetOrHash = magnet ?: infoHash!!,
+                    displayName = candidate.title
+                )
+                var launchTarget = baseMagnet
                 if (!infoHash.isNullOrBlank()) {
                     val prefetchedBytes = try {
                         runBlocking {
@@ -175,11 +195,15 @@ class MovieTorrentBridge(
                 }
                 currentSaveDir = saveDir
 
+                // Step 3: Balanced upload cap (~90 KB/s, never 0), DHT enabled, 1080p pre-buffer size
                 val options = TorrentOptions.Builder()
                     .saveLocation(saveDir)
-                    .prepareSize(FAST_PREPARE_SIZE_BYTES)
+                    .prepareSize(TorrentTrackersConfig.PREBUFFER_PREPARE_SIZE_BYTES)
                     .removeFilesAfterStop(true)
-                    .maxConnections(240)
+                    .maxConnections(TorrentTrackersConfig.MAX_CONNECTIONS)
+                    .maxDht(TorrentTrackersConfig.MAX_DHT_PEERS)
+                    .maxUploadSpeed(TorrentTrackersConfig.MAX_UPLOAD_SPEED_BYTES_PER_SEC)
+                    .maxDownloadSpeed(0)
                     .autoDownload(false)
                     .build()
 
@@ -191,6 +215,7 @@ class MovieTorrentBridge(
                     try {
                         val ts = TorrentStream.init(options)
                         activeGlobalStream = ts
+                        applySessionDhtPexAndEncryption(ts)
                         ts.addListener(listener)
                         if (isSessionActive(sessionId)) {
                             ts.startStream(launchTarget)
@@ -356,16 +381,21 @@ class MovieTorrentBridge(
         }
 
         override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
-            if (!isSessionActive(sessionId) || streamReadyDispatched) return
+            if (!isSessionActive(sessionId)) return
+            lastPeerCount = status.seeds.coerceAtLeast(0)
+            lastDownloadSpeedBps = status.downloadSpeed.coerceAtLeast(0f)
             val speedKb = (status.downloadSpeed.toLong() / 1024L).coerceAtLeast(0L)
+            val speedText = TorrentTrackersConfig.formatTransferSpeed(status.downloadSpeed)
             val bufPct = status.bufferProgress.toInt().coerceIn(0, 100)
             if (speedKb > 8L || bufPct > 5) {
                 lastProgressBytesAtMs = System.currentTimeMillis()
             }
-            postStatus(
-                "Buffering ${candidate.qualityLabel} ($bufPct%)",
-                "${status.seeds} peers · $speedKb KB/s · ${candidate.sourceAddon}"
-            )
+            if (!streamReadyDispatched) {
+                postStatus(
+                    "Pre-buffering ${candidate.qualityLabel} ($bufPct%)",
+                    "${status.seeds} peers · $speedText · ${candidate.sourceAddon}"
+                )
+            }
         }
 
         override fun onStreamReady(torrent: Torrent) {
@@ -429,9 +459,49 @@ class MovieTorrentBridge(
         }
     }
 
+    /**
+     * Explicitly enables DHT, PEX (via full non-anonymous session extensions),
+     * MSE/PE Protocol Encryption (to reduce ISP throttling), and the ~90 KB/s upload cap.
+     */
+    private fun applySessionDhtPexAndEncryption(ts: TorrentStream) {
+        runCatching {
+            val sessionField = ts.javaClass.declaredFields.firstOrNull {
+                SessionManager::class.java.isAssignableFrom(it.type)
+            } ?: return@runCatching
+            sessionField.isAccessible = true
+            val sessionManager = sessionField.get(ts) as? SessionManager ?: return@runCatching
+
+            val sp = SettingsPack().apply {
+                anonymousMode(false) // Keeps PEX (ut_pex) & DHT active
+                setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)
+                setBoolean(settings_pack.bool_types.enable_lsd.swigValue(), true)
+                setBoolean(settings_pack.bool_types.prefer_rc4.swigValue(), true)
+                setInteger(
+                    settings_pack.int_types.out_enc_policy.swigValue(),
+                    settings_pack.enc_policy.pe_enabled.swigValue()
+                )
+                setInteger(
+                    settings_pack.int_types.in_enc_policy.swigValue(),
+                    settings_pack.enc_policy.pe_enabled.swigValue()
+                )
+                setInteger(
+                    settings_pack.int_types.allowed_enc_level.swigValue(),
+                    settings_pack.enc_level.pe_both.swigValue()
+                )
+                uploadRateLimit(TorrentTrackersConfig.MAX_UPLOAD_SPEED_BYTES_PER_SEC)
+                connectionsLimit(TorrentTrackersConfig.MAX_CONNECTIONS)
+            }
+            sessionManager.applySettings(sp)
+        }
+    }
+
     private fun applyFastStartupPriorities(torrent: Torrent, chosenIdx: Int) {
         try {
             val handle = torrent.torrentHandle
+            // Enforce strict sequential downloading & balanced ~90 KB/s upload limit (never 0)
+            runCatching { handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+            runCatching { handle.setUploadLimit(TorrentTrackersConfig.MAX_UPLOAD_SPEED_BYTES_PER_SEC) }
+
             val info = handle.torrentFile() ?: return
             val numFiles = info.numFiles()
             if (chosenIdx in 0 until numFiles) {
@@ -449,16 +519,20 @@ class MovieTorrentBridge(
             val firstPiece = (fileOffset / pieceLen).toInt().coerceIn(0, totalPieces - 1)
             val lastPiece = ((fileOffset + (fileSize - 1L).coerceAtLeast(0L)) / pieceLen)
                 .toInt().coerceIn(firstPiece, totalPieces - 1)
+            val totalFilePieces = (lastPiece - firstPiece + 1).coerceAtLeast(1)
 
-            // Prioritize opening pieces + container tail (MP4 moov atom / MKV Cues) immediately
-            val headEnd = minOf(firstPiece + 11, lastPiece)
+            // Highest priority for the first 5% (opening frames) and last 2% (MP4 moov / MKV Cues)
+            val headCount = maxOf(1, ceil(totalFilePieces * TorrentTrackersConfig.HEAD_PRIORITY_RATIO).toInt())
+            val tailCount = maxOf(1, ceil(totalFilePieces * TorrentTrackersConfig.TAIL_PRIORITY_RATIO).toInt())
+            val headEnd = minOf(firstPiece + headCount - 1, lastPiece)
+            val tailStart = maxOf(lastPiece - tailCount + 1, headEnd + 1)
+
             for (p in firstPiece..headEnd) {
                 runCatching {
                     handle.piecePriority(p, Priority.TOP_PRIORITY)
-                    handle.setPieceDeadline(p, (p - firstPiece) * 80)
+                    handle.setPieceDeadline(p, (p - firstPiece) * 60)
                 }
             }
-            val tailStart = maxOf(lastPiece - 3, headEnd + 1)
             for (p in tailStart..lastPiece) {
                 runCatching {
                     handle.piecePriority(p, Priority.TOP_PRIORITY)

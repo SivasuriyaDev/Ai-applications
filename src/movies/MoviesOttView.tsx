@@ -36,7 +36,10 @@ import {
   getContinueWatchingMovies,
   getMovieResumeSec,
 } from './moviesStorage';
-import { buildOrderedMovieFallbackCandidates } from './moviePlaybackUtils';
+import {
+  buildOrderedMovieFallbackCandidates,
+  selectSmartDefaultMovieStream,
+} from './moviePlaybackUtils';
 
 interface MoviesOttViewProps {
   globalSearchQuery: string;
@@ -538,8 +541,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         const fetchedList = Array.isArray(sPayload.streams) ? sPayload.streams : [];
         setStreams(fetchedList);
         setTotalStreamsBeforeFilter(sPayload.totalBeforeTamilFilter ?? 0);
-        // Speculatively pre-warm the #1 fastest P2P stream so Play starts immediately!
+        // Speculatively pre-warm the smart default stream (1080p <=3GB / x265, fallback 720p)
+        const smartDefault = selectSmartDefaultMovieStream(fetchedList, {
+          preferTamil: tamilAudioOnly,
+        });
         const topFastTorrent =
+          (smartDefault && !smartDefault.directUrl && smartDefault.infoHash ? smartDefault : null) ??
           fetchedList.find((s) => !s.directUrl && s.infoHash && s.seeders > 0) ??
           fetchedList.find((s) => !s.directUrl && s.infoHash);
         if (topFastTorrent) {
@@ -961,20 +968,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         void openMovieDetails(movie);
         return;
       }
-      setPreparingStreamLabel(`Finding fastest Tamil HD stream for ${movie.name}...`);
+      setPreparingStreamLabel(`Selecting best 1080p stream for ${movie.name}...`);
       setPrepareError(null);
       try {
         const sRes = await fetch(buildStreamsApiUrl(movie, false));
         const sPayload = (await sRes.json()) as { streams?: MovieStreamOption[] };
         const list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
-        const sortedFast = [...list].sort(
-          (a, b) => (b.fastPlayScore ?? 0) - (a.fastPlayScore ?? 0)
-        );
-        const best =
-          sortedFast.find((s) => s.isTamilOrDual && (Boolean(s.directUrl) || s.seeders > 0)) ??
-          sortedFast[0];
+        const best = selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly });
         if (best) {
-          const backups = sortedFast.filter((s) => s.id !== best.id).slice(0, 5);
+          const backups = list.filter((s) => s.id !== best.id);
           await startPlaybackWithStream(movie, best, { fallbackStreams: backups });
         } else {
           setPreparingStreamLabel(null);
@@ -985,7 +987,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         void openMovieDetails(movie);
       }
     },
-    [buildStreamsApiUrl, openMovieDetails, startPlaybackWithStream]
+    [buildStreamsApiUrl, openMovieDetails, startPlaybackWithStream, tamilAudioOnly]
   );
 
   const visibleSeriesEpisodes = useMemo(() => {

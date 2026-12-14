@@ -464,6 +464,7 @@ export default function App() {
   const [activeMovieAudioIdx, setActiveMovieAudioIdx] = useState<number>(0);
   const [activeMovieCandidates, setActiveMovieCandidates] = useState<MovieStreamOption[]>([]);
   const [activeMovieCandidateIdx, setActiveMovieCandidateIdx] = useState<number>(0);
+  const [activeMovieTorrentHash, setActiveMovieTorrentHash] = useState<string | null>(null);
   const [isSwitchingMovieSource, setIsSwitchingMovieSource] = useState<boolean>(false);
   const activeMovieCandidatesRef = useRef<MovieStreamOption[]>([]);
   activeMovieCandidatesRef.current = activeMovieCandidates;
@@ -1657,6 +1658,7 @@ export default function App() {
       setIsSwitchingMovieSource(false);
       setActiveMovieCandidates(candidates);
       setActiveMovieCandidateIdx(initialCandIdx);
+      setActiveMovieTorrentHash(torrentSession?.infoHash ?? null);
       setActiveMovieAudioIdx(initialIdx);
       setQueueIds([mediaItem.id]);
       setPlayHistoryIds([]);
@@ -1700,6 +1702,7 @@ export default function App() {
             activeAudioIdx: 0,
           };
           setActiveMovieCandidateIdx(nextIdx);
+          setActiveMovieTorrentHash(null);
           setActiveMovieAudioIdx(0);
           setActivePlayerFallback((prev) =>
             prev
@@ -1757,6 +1760,7 @@ export default function App() {
                   ? candidate.audioLanguages
                   : [candidate.audioLabel || 'Tamil'];
               setActiveMovieCandidateIdx(nextIdx);
+              setActiveMovieTorrentHash(prepData.infoHash || candidate.infoHash || null);
               setActiveMovieAudioIdx(nextAudioIdx);
               setActivePlayerFallback((prev) =>
                 prev
@@ -1975,6 +1979,7 @@ export default function App() {
       setIsSwitchingMovieSource(false);
       setActiveMovieCandidates([]);
       setActiveMovieCandidateIdx(0);
+      setActiveMovieTorrentHash(null);
       setActiveMovieAudioIdx(0);
     } else if (activePlayerId && !activePlayerItem?.isLiveStream) {
       const targetId = activePlayerId;
@@ -3782,6 +3787,9 @@ export default function App() {
           }
           isSwitchingMovieSource={
             activePlayerId?.startsWith('movie:') ? isSwitchingMovieSource : false
+          }
+          activeTorrentInfoHash={
+            activePlayerId?.startsWith('movie:') ? activeMovieTorrentHash ?? undefined : undefined
           }
           onSwitchMovieSource={
             activePlayerId?.startsWith('movie:') && activeMovieCandidates.length > 1
