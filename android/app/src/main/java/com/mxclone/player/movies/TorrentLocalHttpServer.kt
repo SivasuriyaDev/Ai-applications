@@ -51,7 +51,15 @@ class TorrentLocalHttpServer(
             while (running.get() && !sock.isClosed) {
                 try {
                     val client = sock.accept()
-                    clientExecutor?.execute { handleClient(client) }
+                    val exec = clientExecutor
+                    if (exec == null || exec.isShutdown || !running.get()) {
+                        try {
+                            client.close()
+                        } catch (_: Throwable) {
+                        }
+                        break
+                    }
+                    exec.execute { handleClient(client) }
                 } catch (_: Throwable) {
                     if (!running.get()) break
                 }
@@ -121,7 +129,19 @@ class TorrentLocalHttpServer(
                     }
                 }
 
-                val totalLength = resolveExpectedFileLength()
+                var totalLength = resolveExpectedFileLength()
+                if (totalLength <= 0L) {
+                    val lenDeadline = System.currentTimeMillis() + 4_000L
+                    while (running.get() && totalLength <= 0L && System.currentTimeMillis() < lenDeadline) {
+                        try {
+                            Thread.sleep(50L)
+                        } catch (_: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            return
+                        }
+                        totalLength = resolveExpectedFileLength()
+                    }
+                }
                 val mime = detectMimeType(videoFile.name)
 
                 var start = 0L
@@ -188,6 +208,15 @@ class TorrentLocalHttpServer(
 
                 if (!waitForBytes(start, minOf(start + 64L * 1024L - 1L, totalLength - 1L))) {
                     return
+                }
+                val fileOpenDeadline = System.currentTimeMillis() + 3_000L
+                while (running.get() && !videoFile.exists() && System.currentTimeMillis() < fileOpenDeadline) {
+                    try {
+                        Thread.sleep(35L)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        return
+                    }
                 }
                 if (!videoFile.exists()) {
                     return

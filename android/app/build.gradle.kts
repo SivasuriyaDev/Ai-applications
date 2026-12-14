@@ -97,7 +97,8 @@ android {
             )
         }
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
+            pickFirsts += setOf("**/libc++_shared.so")
         }
     }
 

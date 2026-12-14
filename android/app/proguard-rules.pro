@@ -4,3 +4,11 @@
 -keep class com.google.oboe.** { *; }
 -keep class io.github.anilbeesetti.nextlib.media3ext.** { *; }
 -dontwarn io.github.anilbeesetti.nextlib.media3ext.**
+-keep class com.github.se_bastiaan.torrentstream.** { *; }
+-dontwarn com.github.se_bastiaan.torrentstream.**
+-keep class org.libtorrent4j.** { *; }
+-dontwarn org.libtorrent4j.**
+-keep class com.mxclone.player.movies.** { *; }
+-keepclassmembers class * {
+    native <methods>;
+}

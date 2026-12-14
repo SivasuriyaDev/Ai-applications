@@ -75,6 +75,16 @@ object MoviesNetworkClient {
             .build()
     }
 
+    val localBridgeOkHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(Dns.SYSTEM)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
+
     @Volatile
     private var coilLoader: ImageLoader? = null
 

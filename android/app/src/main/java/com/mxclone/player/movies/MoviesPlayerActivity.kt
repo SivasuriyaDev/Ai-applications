@@ -43,6 +43,9 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import org.libtorrent4j.Priority
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 @OptIn(UnstableApi::class)
 class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
@@ -60,17 +63,42 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         const val EXTRA_FILE_IDX = "extra_file_idx"
         const val EXTRA_USER_AGENT = "extra_user_agent"
         const val EXTRA_REFERER = "extra_referer"
+
+        private val torrentCoordinator = Executors.newSingleThreadExecutor()
+        private val sessionCounter = AtomicLong(0L)
+
+        @Volatile
+        private var activeTorrentSessionId: Long = 0L
+
+        @Volatile
+        private var activeSingletonStream: TorrentStream? = null
     }
 
     private lateinit var binding: MoviesActivityPlayerBinding
     private var player: ExoPlayer? = null
 
+    private val activitySessionId: Long = sessionCounter.incrementAndGet()
+    private val isDestroyedOrStopped = AtomicBoolean(false)
+
+    @Volatile
     private var torrentStream: TorrentStream? = null
+
+    @Volatile
     private var localHttpServer: TorrentLocalHttpServer? = null
+
+    @Volatile
     private var torrentSaveDir: File? = null
+
+    @Volatile
     private var selectedTorrentFileIdx: Int = -1
+
+    @Volatile
     private var playbackStarted = false
     private var pendingResumeApplied = false
+
+    private fun isSessionInvalid(): Boolean {
+        return isDestroyedOrStopped.get() || isFinishing || isDestroyed || activeTorrentSessionId != activitySessionId
+    }
 
     private var movieId: String = ""
     private var movieTitle: String = "Movie"
@@ -142,6 +170,7 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         binding.tvPlayerSubtitle.text = streamTitle.ifBlank { "Tamil OTT Stream" }
 
         setupControls()
+        activeTorrentSessionId = activitySessionId
 
         when {
             !directUrl.isNullOrBlank() -> startExoPlayback(directUrl!!)
@@ -231,30 +260,78 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         binding.layoutTorrentStatus.visibility = View.VISIBLE
         binding.tvTorrentStatusTitle.text = "Connecting to P2P peers..."
         binding.tvTorrentStats.text = "Starting embedded sequential torrent engine"
+        activeTorrentSessionId = activitySessionId
 
-        try {
-            val dir = File(cacheDir, "movies_torrent_stream")
-            if (!dir.exists()) dir.mkdirs()
-            torrentSaveDir = dir
+        torrentCoordinator.execute {
+            if (isSessionInvalid()) return@execute
+            try {
+                // Gracefully stop any lingering previous singleton stream before re-initializing
+                activeSingletonStream?.let { prev ->
+                    try {
+                        prev.removeListener(this)
+                        prev.stopStream()
+                        Thread.sleep(350L)
+                    } catch (_: Throwable) {
+                    }
+                    activeSingletonStream = null
+                }
 
-            val options = TorrentOptions.Builder()
-                .saveLocation(dir)
-                .prepareSize(1_500_000L)
-                .removeFilesAfterStop(true)
-                .maxConnections(300)
-                .autoDownload(false)
-                .build()
+                if (isSessionInvalid()) return@execute
 
-            val ts = TorrentStream.init(options)
-            torrentStream = ts
-            ts.addListener(this)
-            ts.startStream(magnet)
-        } catch (e: Throwable) {
-            showStreamErrorDialog("Torrent engine failed: ${e.message ?: "Unknown error"}")
+                val rootCache = File(cacheDir, "movies_torrent_stream")
+                if (!rootCache.exists()) rootCache.mkdirs()
+                val sessionFolderName = "session_$activitySessionId"
+                rootCache.listFiles()?.forEach { child ->
+                    if (child.name != sessionFolderName) {
+                        try {
+                            child.deleteRecursively()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                val dir = File(rootCache, sessionFolderName).apply {
+                    if (!exists()) mkdirs()
+                }
+                torrentSaveDir = dir
+
+                val options = TorrentOptions.Builder()
+                    .saveLocation(dir)
+                    .prepareSize(1_500_000L)
+                    .removeFilesAfterStop(true)
+                    .maxConnections(200)
+                    .autoDownload(false)
+                    .build()
+
+                runOnUiThread {
+                    if (isSessionInvalid()) return@runOnUiThread
+                    try {
+                        val ts = TorrentStream.init(options)
+                        torrentStream = ts
+                        activeSingletonStream = ts
+                        ts.addListener(this@MoviesPlayerActivity)
+                        if (!isSessionInvalid()) {
+                            ts.startStream(magnet)
+                        }
+                    } catch (e: Throwable) {
+                        if (!isDestroyedOrStopped.get() && !isFinishing && !isDestroyed) {
+                            binding.layoutTorrentStatus.visibility = View.GONE
+                            showStreamErrorDialog("Torrent engine failed: ${e.message ?: "Unknown error"}")
+                        }
+                    }
+                }
+            } catch (e: Throwable) {
+                runOnUiThread {
+                    if (!isDestroyedOrStopped.get() && !isFinishing && !isDestroyed) {
+                        binding.layoutTorrentStatus.visibility = View.GONE
+                        showStreamErrorDialog("Torrent engine failed: ${e.message ?: "Unknown error"}")
+                    }
+                }
+            }
         }
     }
 
     override fun onStreamPrepared(torrent: Torrent) {
+        if (isSessionInvalid()) return
         val chosenIdx = resolveBestVideoFileIndex(torrent)
         selectedTorrentFileIdx = chosenIdx
         applySingleFilePriority(torrent, chosenIdx)
@@ -264,7 +341,9 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         }
         applySingleFilePriority(torrent, chosenIdx)
         runOnUiThread {
-            binding.tvTorrentStatusTitle.text = "Buffering movie stream..."
+            if (!isSessionInvalid()) {
+                binding.tvTorrentStatusTitle.text = "Buffering movie stream..."
+            }
         }
     }
 
@@ -284,14 +363,18 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     }
 
     override fun onStreamStarted(torrent: Torrent) {
+        if (isSessionInvalid()) return
         runOnUiThread {
-            binding.tvTorrentStatusTitle.text = "Downloading initial video pieces..."
+            if (!isSessionInvalid()) {
+                binding.tvTorrentStatusTitle.text = "Downloading initial video pieces..."
+            }
         }
     }
 
     override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
+        if (isSessionInvalid()) return
         runOnUiThread {
-            if (!playbackStarted) {
+            if (!isSessionInvalid() && !playbackStarted) {
                 val speedKb = (status.downloadSpeed.toLong() / 1024L).coerceAtLeast(0L)
                 val bufPct = status.bufferProgress.toInt().coerceIn(0, 100)
                 binding.tvTorrentStats.text =
@@ -301,31 +384,48 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     }
 
     override fun onStreamReady(torrent: Torrent) {
-        if (playbackStarted) return
+        if (isSessionInvalid() || playbackStarted) return
         val videoFile = resolveTargetVideoFile(torrent)
+        if (videoFile == null) {
+            runOnUiThread {
+                if (!isSessionInvalid()) {
+                    binding.layoutTorrentStatus.visibility = View.GONE
+                    showStreamErrorDialog("Unable to locate a playable video file in this torrent. Please try another source.")
+                }
+            }
+            return
+        }
         val streamUrl = try {
             val server = TorrentLocalHttpServer(torrent, videoFile, selectedTorrentFileIdx)
             localHttpServer = server
             server.start()
         } catch (e: Throwable) {
             runOnUiThread {
-                showStreamErrorDialog("Local HTTP torrent bridge failed: ${e.message}")
+                if (!isSessionInvalid()) {
+                    binding.layoutTorrentStatus.visibility = View.GONE
+                    showStreamErrorDialog("Local HTTP torrent bridge failed: ${e.message ?: "Port error"}")
+                }
             }
             return
         }
 
         runOnUiThread {
-            binding.layoutTorrentStatus.visibility = View.GONE
-            startExoPlayback(streamUrl)
+            if (!isSessionInvalid()) {
+                binding.layoutTorrentStatus.visibility = View.GONE
+                startExoPlayback(streamUrl)
+            }
         }
     }
 
     override fun onStreamError(torrent: Torrent, e: Exception) {
+        if (isSessionInvalid()) return
         runOnUiThread {
-            binding.layoutTorrentStatus.visibility = View.GONE
-            showStreamErrorDialog(
-                "Stream failed (${e.message ?: "no peers"}).\nPlease try another stream source."
-            )
+            if (!isSessionInvalid()) {
+                binding.layoutTorrentStatus.visibility = View.GONE
+                showStreamErrorDialog(
+                    "Stream failed (${e.message ?: "no peers"}).\nPlease try another stream source."
+                )
+            }
         }
     }
 
@@ -358,129 +458,158 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         }
     }
 
-    private fun resolveTargetVideoFile(torrent: Torrent): File {
+    private fun resolveTargetVideoFile(torrent: Torrent): File? {
         try {
-            val idx = selectedTorrentFileIdx
+            val idx = if (selectedTorrentFileIdx >= 0) {
+                selectedTorrentFileIdx
+            } else {
+                resolveBestVideoFileIndex(torrent).also {
+                    if (it >= 0) selectedTorrentFileIdx = it
+                }
+            }
             if (idx >= 0) {
                 val files = torrent.torrentHandle.torrentFile()?.files()
                 if (files != null && idx < files.numFiles()) {
                     val baseDir = torrentSaveDir ?: torrent.saveLocation
-                    val candidate = File(baseDir, files.filePath(idx))
-                    if (candidate.exists()) {
-                        return candidate
+                    if (baseDir != null) {
+                        return File(baseDir, files.filePath(idx))
                     }
                 }
             }
         } catch (_: Throwable) {
         }
-        return torrent.videoFile
+        return try {
+            torrent.videoFile
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun startExoPlayback(url: String) {
-        if (isFinishing || isDestroyed) return
+        if (isSessionInvalid() || playbackStarted) return
         playbackStarted = true
 
-        val isLocalTorrentBridge = url.startsWith("http://127.0.0.1")
-        val okHttpFactory = OkHttpDataSource.Factory(MoviesNetworkClient.okHttpClient).apply {
-            val ua = customUserAgent ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
-            setUserAgent(ua)
-            if (!isLocalTorrentBridge && !customReferer.isNullOrBlank()) {
-                setDefaultRequestProperties(mapOf("Referer" to customReferer!!))
+        try {
+            val isLocalTorrentBridge = url.startsWith("http://127.0.0.1")
+            val okClient = if (isLocalTorrentBridge) {
+                MoviesNetworkClient.localBridgeOkHttpClient
+            } else {
+                MoviesNetworkClient.okHttpClient
             }
-        }
-        val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
+            val okHttpFactory = OkHttpDataSource.Factory(okClient).apply {
+                val ua = customUserAgent ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
+                setUserAgent(ua)
+                if (!isLocalTorrentBridge && !customReferer.isNullOrBlank()) {
+                    setDefaultRequestProperties(mapOf("Referer" to customReferer!!))
+                }
+            }
+            val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
-        val renderersFactory = NextRenderersFactory(this)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-            .setEnableDecoderFallback(true)
+            val renderersFactory: DefaultRenderersFactory = try {
+                NextRenderersFactory(this)
+                    .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+                    .setEnableDecoderFallback(true)
+            } catch (_: Throwable) {
+                DefaultRenderersFactory(this)
+                    .setEnableDecoderFallback(true)
+            }
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 90_000, 600, 1_500)
-            .setBackBuffer(15_000, true)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(15_000, 90_000, 600, 1_500)
+                .setBackBuffer(15_000, true)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .build()
 
-        val exo = ExoPlayer.Builder(this, renderersFactory)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .setLoadControl(loadControl)
-            .build()
+            val exo = ExoPlayer.Builder(this, renderersFactory)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setLoadControl(loadControl)
+                .build()
 
-        // Prefer Tamil audio by default if multiple tracks exist
-        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-            .setPreferredAudioLanguages("ta", "tam", "en")
-            .build()
+            // Prefer Tamil audio by default if multiple tracks exist
+            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                .setPreferredAudioLanguages("ta", "tam", "en")
+                .build()
 
-        exo.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                when (playbackState) {
-                    Player.STATE_BUFFERING -> {
-                        binding.layoutTorrentStatus.visibility = View.VISIBLE
-                        binding.tvTorrentStatusTitle.text = "Buffering stream..."
-                        binding.tvTorrentStats.text = if (isLocalTorrentBridge) {
-                            "Syncing next P2P video pieces"
-                        } else {
-                            "Optimizing network buffer"
-                        }
-                    }
-                    Player.STATE_READY -> {
-                        binding.layoutTorrentStatus.visibility = View.GONE
-                        if (!pendingResumeApplied) {
-                            pendingResumeApplied = true
-                            val resumePos = MoviesPreferences.getResumePositionMs(this@MoviesPlayerActivity, movieId)
-                            val dur = exo.duration
-                            if (resumePos >= 5_000L && (dur <= 0L || resumePos < dur - 15_000L)) {
-                                exo.seekTo(resumePos)
-                                Toast.makeText(
-                                    this@MoviesPlayerActivity,
-                                    "Resumed at ${formatTimeMs(resumePos)}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+            exo.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (isSessionInvalid()) return
+                    when (playbackState) {
+                        Player.STATE_BUFFERING -> {
+                            binding.layoutTorrentStatus.visibility = View.VISIBLE
+                            binding.tvTorrentStatusTitle.text = "Buffering stream..."
+                            binding.tvTorrentStats.text = if (isLocalTorrentBridge) {
+                                "Syncing next P2P video pieces"
+                            } else {
+                                "Optimizing network buffer"
                             }
                         }
-                    }
-                    Player.STATE_ENDED -> {
-                        binding.layoutTorrentStatus.visibility = View.GONE
-                        if (movieId.isNotBlank()) {
-                            MoviesPreferences.removeContinueWatching(this@MoviesPlayerActivity, movieId)
+                        Player.STATE_READY -> {
+                            binding.layoutTorrentStatus.visibility = View.GONE
+                            if (!pendingResumeApplied) {
+                                pendingResumeApplied = true
+                                val resumePos = MoviesPreferences.getResumePositionMs(this@MoviesPlayerActivity, movieId)
+                                val dur = exo.duration
+                                if (resumePos >= 5_000L && (dur <= 0L || resumePos < dur - 15_000L)) {
+                                    exo.seekTo(resumePos)
+                                    Toast.makeText(
+                                        this@MoviesPlayerActivity,
+                                        "Resumed at ${formatTimeMs(resumePos)}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                        }
+                        Player.STATE_ENDED -> {
+                            binding.layoutTorrentStatus.visibility = View.GONE
+                            if (movieId.isNotBlank()) {
+                                MoviesPreferences.removeContinueWatching(this@MoviesPlayerActivity, movieId)
+                            }
+                        }
+                        else -> {
+                            binding.layoutTorrentStatus.visibility = View.GONE
                         }
                     }
-                    else -> {
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (isSessionInvalid()) return
+                    updatePlayPauseIcon()
+                    if (isPlaying) {
                         binding.layoutTorrentStatus.visibility = View.GONE
+                        scheduleOverlayAutoHide()
                     }
                 }
-            }
 
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                updatePlayPauseIcon()
-                if (isPlaying) {
-                    binding.layoutTorrentStatus.visibility = View.GONE
-                    scheduleOverlayAutoHide()
+                override fun onTracksChanged(tracks: Tracks) {
+                    if (isSessionInvalid()) return
+                    updateActiveTrackBadges(tracks)
                 }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    if (isSessionInvalid()) return
+                    binding.layoutTorrentStatus.visibility = View.GONE
+                    showStreamErrorDialog("Playback error: ${error.errorCodeName}. Try another stream source.")
+                }
+            })
+
+            player = exo
+            binding.moviesPlayerView.player = exo
+
+            val itemBuilder = MediaItem.Builder().setUri(Uri.parse(url))
+            if (url.contains(".m3u8", ignoreCase = true)) {
+                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
             }
+            exo.setMediaItem(itemBuilder.build())
+            exo.prepare()
+            exo.playWhenReady = true
 
-            override fun onTracksChanged(tracks: Tracks) {
-                updateActiveTrackBadges(tracks)
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                binding.layoutTorrentStatus.visibility = View.GONE
-                showStreamErrorDialog("Playback error: ${error.errorCodeName}. Try another stream source.")
-            }
-        })
-
-        player = exo
-        binding.moviesPlayerView.player = exo
-
-        val itemBuilder = MediaItem.Builder().setUri(Uri.parse(url))
-        if (url.contains(".m3u8", ignoreCase = true)) {
-            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            handler.post(progressRunnable)
+            scheduleOverlayAutoHide()
+        } catch (t: Throwable) {
+            playbackStarted = false
+            binding.layoutTorrentStatus.visibility = View.GONE
+            showStreamErrorDialog("Unable to start playback: ${t.message ?: "Decoder or stream error"}")
         }
-        exo.setMediaItem(itemBuilder.build())
-        exo.prepare()
-        exo.playWhenReady = true
-
-        handler.post(progressRunnable)
-        scheduleOverlayAutoHide()
     }
 
     private fun updateActiveTrackBadges(tracks: Tracks) {
@@ -600,24 +729,31 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
             return
         }
 
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(labels.toTypedArray(), checkedIndex) { dialog, which ->
-                actions.getOrNull(which)?.invoke()
-                dialog.dismiss()
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        if (isFinishing || isDestroyed || isDestroyedOrStopped.get()) return
+        try {
+            AlertDialog.Builder(this)
+                .setTitle(title)
+                .setSingleChoiceItems(labels.toTypedArray(), checkedIndex) { dialog, which ->
+                    actions.getOrNull(which)?.invoke()
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun showStreamErrorDialog(message: String) {
-        if (isFinishing || isDestroyed) return
-        AlertDialog.Builder(this)
-            .setTitle("Stream Unavailable")
-            .setMessage(message)
-            .setPositiveButton("Back to Sources") { _, _ -> finish() }
-            .setCancelable(false)
-            .show()
+        if (isFinishing || isDestroyed || isDestroyedOrStopped.get()) return
+        try {
+            AlertDialog.Builder(this)
+                .setTitle("Stream Unavailable")
+                .setMessage(message)
+                .setPositiveButton("Back to Sources") { _, _ -> finish() }
+                .setCancelable(false)
+                .show()
+        } catch (_: Throwable) {
+        }
     }
 
     private fun updatePlayPauseIcon() {
@@ -697,10 +833,16 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     }
 
     override fun onDestroy() {
+        isDestroyedOrStopped.set(true)
         handler.removeCallbacks(progressRunnable)
         handler.removeCallbacks(hideOverlayRunnable)
         saveProgressSnapshot()
-        player?.release()
+
+        try {
+            binding.moviesPlayerView.player = null
+            player?.release()
+        } catch (_: Throwable) {
+        }
         player = null
 
         try {
@@ -709,16 +851,28 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         }
         localHttpServer = null
 
-        try {
-            torrentStream?.removeListener(this)
-            torrentStream?.stopStream()
-        } catch (_: Throwable) {
-        }
+        val tsToStop = torrentStream
+        val dirToClean = torrentSaveDir
         torrentStream = null
+        torrentSaveDir = null
+        val shouldStopTs = tsToStop != null && activeSingletonStream === tsToStop
+        if (shouldStopTs) {
+            activeSingletonStream = null
+        }
 
-        try {
-            torrentSaveDir?.deleteRecursively()
-        } catch (_: Throwable) {
+        torrentCoordinator.execute {
+            try {
+                tsToStop?.removeListener(this)
+                if (shouldStopTs) {
+                    tsToStop?.stopStream()
+                    Thread.sleep(250L)
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                dirToClean?.deleteRecursively()
+            } catch (_: Throwable) {
+            }
         }
         super.onDestroy()
     }

@@ -208,18 +208,26 @@ class PlaybackService : MediaSessionService() {
         val isSw = decoderMode == "SW" || isSafeSw
 
         val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            var all = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                mimeType,
-                requiresSecureDecoder,
-                requiresTunnelingDecoder
-            )
-            // Fallback Dolby Vision streams (common in 4K MKV rips) to HEVC on devices without DV hardware
-            if (all.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
-                all = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    MimeTypes.VIDEO_H265,
+            var all = try {
+                MediaCodecSelector.DEFAULT.getDecoderInfos(
+                    mimeType,
                     requiresSecureDecoder,
                     requiresTunnelingDecoder
                 )
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            // Fallback Dolby Vision streams (common in 4K MKV rips) to HEVC on devices without DV hardware
+            if (all.isEmpty() && mimeType.equals(MimeTypes.VIDEO_DOLBY_VISION, ignoreCase = true)) {
+                all = try {
+                    MediaCodecSelector.DEFAULT.getDecoderInfos(
+                        MimeTypes.VIDEO_H265,
+                        requiresSecureDecoder,
+                        requiresTunnelingDecoder
+                    )
+                } catch (_: Throwable) {
+                    emptyList()
+                }
             }
             if (isSw && all.isNotEmpty()) {
                 // True Software decoding: prioritize c2.android.* / OMX.google.* / softwareOnly codecs
@@ -268,9 +276,11 @@ class PlaybackService : MediaSessionService() {
                 )
                 // HW = Platform audio only
                 // HW+ / SW / SW_SAFE = Prefer FFmpeg Audio (DD5.1 AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, Opus)
-                if (decoderMode != "HW" && FfmpegLibrary.isAvailable()) {
+                if (decoderMode != "HW") {
                     try {
-                        out.add(insertIdx, FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                        if (FfmpegLibrary.isAvailable()) {
+                            out.add(insertIdx, FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                        }
                     } catch (_: Throwable) {
                     }
                 }
@@ -300,18 +310,20 @@ class PlaybackService : MediaSessionService() {
                 // HW = Platform hardware video only
                 // HW+ = Hardware video first, with native FFmpeg Video (HEVC/x265 10-bit) automatic fallback
                 // SW / SW_SAFE = Prefer native FFmpeg Video (libavcodec HEVC/x265 8 & 10-bit, H.264, VP9, MPEG-4)
-                if (decoderMode != "HW" && FfmpegLibrary.isAvailable()) {
+                if (decoderMode != "HW") {
                     try {
-                        val ffmpegVideo = FfmpegVideoRenderer(
-                            allowedVideoJoiningTimeMs,
-                            eventHandler,
-                            eventListener,
-                            DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
-                        )
-                        if (isSw) {
-                            out.add(insertIdx, ffmpegVideo)
-                        } else {
-                            out.add(ffmpegVideo)
+                        if (FfmpegLibrary.isAvailable()) {
+                            val ffmpegVideo = FfmpegVideoRenderer(
+                                allowedVideoJoiningTimeMs,
+                                eventHandler,
+                                eventListener,
+                                DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
+                            )
+                            if (isSw) {
+                                out.add(insertIdx, ffmpegVideo)
+                            } else {
+                                out.add(ffmpegVideo)
+                            }
                         }
                     } catch (_: Throwable) {
                     }
@@ -419,8 +431,12 @@ class PlaybackService : MediaSessionService() {
                 val primary = effectiveFactory.createMediaSource(mediaItem)
                 val extAudioStr = mediaItem.mediaMetadata.extras?.getString(EXTRA_EXTERNAL_AUDIO_URI)
                 if (!extAudioStr.isNullOrBlank()) {
-                    val extSource = baseFactory.createMediaSource(MediaItem.fromUri(Uri.parse(extAudioStr)))
-                    return MergingMediaSource(primary, extSource)
+                    return try {
+                        val extSource = baseFactory.createMediaSource(MediaItem.fromUri(Uri.parse(extAudioStr)))
+                        MergingMediaSource(primary, extSource)
+                    } catch (_: Throwable) {
+                        primary
+                    }
                 }
                 return primary
             }

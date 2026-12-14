@@ -70,6 +70,9 @@ data class MovieStreamOption(
 
     fun buildMagnetUri(): String? {
         val hash = infoHash?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (hash.startsWith("magnet:", ignoreCase = true)) {
+            return hash
+        }
         val dn = URLEncoder.encode(filename ?: displayTitle, "UTF-8")
         val allTrackers = LinkedHashSet<String>().apply {
             sourcesTrackers.forEach { raw ->

@@ -313,7 +313,7 @@ object LiveTvRepository {
         "ipcloud.live"
     )
 
-    private val ATTR_REGEX = Regex("""([a-zA-Z0-9_-]+)\s*=\s*"([^"]*)"""")
+    private val ATTR_REGEX = Regex("([a-zA-Z0-9_-]+)\\s*=\\s*\"([^\"]*)\"")
     private val QUALITY_REGEX = Regex(
         """\b(2160p|1080p|720p|576p|480p|396p|360p|240p|4K|UHD|FHD|HD|SD)\b""",
         RegexOption.IGNORE_CASE

@@ -57,6 +57,7 @@ class MoviesActivity : AppCompatActivity() {
     // Auto-update sync tracking
     private var lastTmvSignature: String = ""
     private var lastSyncedAtMs: Long = 0L
+    private var isLaunchingPlayer: Boolean = false
 
     private val slideAutoRunnable = object : Runnable {
         override fun run() {
@@ -153,6 +154,7 @@ class MoviesActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        isLaunchingPlayer = false
         if (remoteSections.isNotEmpty()) {
             renderCombinedSections()
             if (System.currentTimeMillis() - lastSyncedAtMs > 45_000L) {
@@ -717,6 +719,7 @@ class MoviesActivity : AppCompatActivity() {
             } catch (_: Exception) {
                 emptyList<MovieStreamOption>() to 0
             }
+            if (isFinishing || isDestroyed) return@launch
             val best = streams
                 .filter { it.isTamilOrDual && (!it.isTorrent || it.seeders > 0) }
                 .maxByOrNull { it.fastPlayScore }
@@ -739,6 +742,7 @@ class MoviesActivity : AppCompatActivity() {
     }
 
     private fun showMovieDetailBottomSheet(initialMovie: MovieCatalogItem) {
+        if (isFinishing || isDestroyed) return
         val dialog = BottomSheetDialog(this)
         val sheetBinding = MoviesBottomSheetDetailBinding.inflate(layoutInflater)
         dialog.setContentView(sheetBinding.root)
@@ -841,6 +845,7 @@ class MoviesActivity : AppCompatActivity() {
                         emptyList<MovieStreamOption>()
                     }
                 }
+                if (isFinishing || isDestroyed) return@launch
                 val chosen = finalStreams.firstOrNull {
                     it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
                 } ?: finalStreams.firstOrNull()
@@ -1173,6 +1178,14 @@ class MoviesActivity : AppCompatActivity() {
     }
 
     private fun launchMoviePlayer(movie: MovieCatalogItem, stream: MovieStreamOption) {
+        if (isFinishing || isDestroyed || isLaunchingPlayer) return
+        val direct = stream.directUrl?.takeIf { it.isNotBlank() }
+        val magnet = stream.buildMagnetUri()?.takeIf { it.isNotBlank() }
+        if (direct == null && magnet == null) {
+            Toast.makeText(this, "This stream source has no playable link or magnet.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        isLaunchingPlayer = true
         val intent = Intent(this, MoviesPlayerActivity::class.java).apply {
             putExtra(MoviesPlayerActivity.EXTRA_MOVIE_ID, movie.id)
             putExtra(MoviesPlayerActivity.EXTRA_MOVIE_TITLE, movie.name)
@@ -1181,8 +1194,8 @@ class MoviesActivity : AppCompatActivity() {
             putExtra(MoviesPlayerActivity.EXTRA_YEAR, movie.releaseYear)
             putExtra(MoviesPlayerActivity.EXTRA_DESC, movie.description)
             putExtra(MoviesPlayerActivity.EXTRA_STREAM_TITLE, stream.displayTitle)
-            putExtra(MoviesPlayerActivity.EXTRA_DIRECT_URL, stream.directUrl)
-            putExtra(MoviesPlayerActivity.EXTRA_MAGNET_URI, stream.buildMagnetUri())
+            putExtra(MoviesPlayerActivity.EXTRA_DIRECT_URL, direct)
+            putExtra(MoviesPlayerActivity.EXTRA_MAGNET_URI, magnet)
             putExtra(MoviesPlayerActivity.EXTRA_FILE_IDX, stream.fileIdx ?: -1)
             putExtra(MoviesPlayerActivity.EXTRA_USER_AGENT, stream.userAgent)
             putExtra(MoviesPlayerActivity.EXTRA_REFERER, stream.referer)
