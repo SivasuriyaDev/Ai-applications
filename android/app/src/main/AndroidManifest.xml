@@ -31,7 +31,8 @@
         android:requestLegacyExternalStorage="true"
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.MXClone">
+        android:theme="@style/Theme.MXClone"
+        tools:replace="android:allowBackup">
 
         <activity
             android:name=".ui.MainActivity"

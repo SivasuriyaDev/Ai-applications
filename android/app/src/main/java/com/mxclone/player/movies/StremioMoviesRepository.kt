@@ -437,7 +437,7 @@ object StremioMoviesRepository {
         isSeriesCatalog: Boolean
     ): List<MovieCatalogItem> = coroutineScope {
         val lists = skips.map { skip ->
-            async {
+            async<List<MovieCatalogItem>> {
                 try {
                     val url = if (skip > 0) {
                         "$MEDIAFUSION_BASE_URL/catalog/$mediaType/$catalogId/skip=$skip.json"
@@ -452,7 +452,7 @@ object StremioMoviesRepository {
                         isSeriesCatalog = isSeriesCatalog
                     )
                 } catch (_: Exception) {
-                    emptyList()
+                    emptyList<MovieCatalogItem>()
                 }
             }
         }.awaitAll()
@@ -854,16 +854,16 @@ object StremioMoviesRepository {
         )
 
         val (liveTmvMatches, stremioLists) = coroutineScope {
-            val liveTmvDef = async {
+            val liveTmvDef = async<List<MovieCatalogItem>> {
                 try {
                     val raw = fetchTamilMvSearchEntries(trimmed)
                     enrichTamilMvEntries(raw, "1TamilMV · Search", 28, 18)
                 } catch (_: Exception) {
-                    emptyList()
+                    emptyList<MovieCatalogItem>()
                 }
             }
             val stremioDef = searchTargets.map { target ->
-                async {
+                async<List<MovieCatalogItem>> {
                     try {
                         val json = MoviesNetworkClient.getString(target.url)
                         parseMetasStrictTamil(
@@ -873,7 +873,7 @@ object StremioMoviesRepository {
                             target.isSeries
                         )
                     } catch (_: Exception) {
-                        emptyList()
+                        emptyList<MovieCatalogItem>()
                     }
                 }
             }
@@ -881,8 +881,12 @@ object StremioMoviesRepository {
         }
 
         val merged = LinkedHashMap<String, MovieCatalogItem>()
-        for (m in cachedLibraryMatches) merged.putIfAbsent(m.id, m)
-        for (m in liveTmvMatches) merged.putIfAbsent(m.id, m)
+        for (m in cachedLibraryMatches) {
+            if (!merged.containsKey(m.id)) merged[m.id] = m
+        }
+        for (m in liveTmvMatches) {
+            if (!merged.containsKey(m.id)) merged[m.id] = m
+        }
         for (list in stremioLists) {
             for (item in list) {
                 val key = item.id.ifBlank { item.name.lowercase(Locale.US) }
@@ -976,7 +980,7 @@ object StremioMoviesRepository {
             else -> null
         }
 
-        val tmvStreams = if (movieId.startsWith("tmv:")) {
+        val tmvStreams: List<MovieStreamOption> = if (movieId.startsWith("tmv:")) {
             val topicId = movieId.removePrefix("tmv:")
             val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl)
             if (resolvedImdbId == null && !scrapedImdb.isNullOrBlank()) {
@@ -984,12 +988,12 @@ object StremioMoviesRepository {
             }
             scrapedStreams
         } else {
-            emptyList()
+            emptyList<MovieStreamOption>()
         }
 
         val hasEpisodeSpec = season != null && season > 0 && episode != null && episode > 0
         val finalImdbId = resolvedImdbId
-        val stremioAll = if (!finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")) {
+        val stremioAll: List<MovieStreamOption> = if (!finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")) {
             val targetId = if (hasEpisodeSpec) "$finalImdbId:$season:$episode" else finalImdbId
             val encodedId = URLEncoder.encode(targetId, "UTF-8")
             val streamPath = if (hasEpisodeSpec) "series" else "movie"
@@ -1007,19 +1011,20 @@ object StremioMoviesRepository {
 
             coroutineScope {
                 endpoints.map { (addonName, url) ->
-                    async {
+                    async<List<MovieStreamOption>> {
                         try {
                             val raw = MoviesNetworkClient.getString(url)
-                            val arr = JSONObject(raw).optJSONArray("streams") ?: return@async emptyList()
+                            val arr = JSONObject(raw).optJSONArray("streams")
+                                ?: return@async emptyList<MovieStreamOption>()
                             parseStreamsArray(arr, addonName)
                         } catch (_: Exception) {
-                            emptyList()
+                            emptyList<MovieStreamOption>()
                         }
                     }
                 }.awaitAll().flatten()
             }
         } else {
-            emptyList()
+            emptyList<MovieStreamOption>()
         }
 
         val combined = tmvStreams + stremioAll
@@ -1842,10 +1847,10 @@ object StremioMoviesRepository {
 
         for (cand in matchingCandidates.take(4)) {
             val torrentBytes = fetchTorrentAttachmentBytes(cand.attachmentUrl, cand.infoHash, resolvedTopicUrl)
-            val videoFiles = if (torrentBytes != null) {
+            val videoFiles: List<TorrentFileEntry> = if (torrentBytes != null) {
                 extractVideoFilesFromTorrentBytes(torrentBytes)
             } else {
-                emptyList()
+                emptyList<TorrentFileEntry>()
             }
 
             if (videoFiles.isNotEmpty()) {

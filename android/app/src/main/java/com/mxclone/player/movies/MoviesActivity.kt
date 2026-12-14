@@ -838,7 +838,7 @@ class MoviesActivity : AppCompatActivity() {
                             episode = ep.episode
                         ).first
                     } catch (_: Exception) {
-                        emptyList()
+                        emptyList<MovieStreamOption>()
                     }
                 }
                 val chosen = finalStreams.firstOrNull {
