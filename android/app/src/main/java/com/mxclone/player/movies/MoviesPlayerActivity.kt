@@ -31,12 +31,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.audio.AudioRendererEventListener
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.video.VideoRendererEventListener
 import com.github.se_bastiaan.torrentstream.StreamStatus
 import com.github.se_bastiaan.torrentstream.Torrent
 import com.github.se_bastiaan.torrentstream.TorrentOptions
@@ -44,9 +39,8 @@ import com.github.se_bastiaan.torrentstream.TorrentStream
 import com.github.se_bastiaan.torrentstream.listeners.TorrentListener
 import com.mxclone.player.R
 import com.mxclone.player.databinding.MoviesActivityPlayerBinding
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import org.libtorrent4j.Priority
 import java.io.File
 import java.util.Locale
 
@@ -74,6 +68,7 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     private var torrentStream: TorrentStream? = null
     private var localHttpServer: TorrentLocalHttpServer? = null
     private var torrentSaveDir: File? = null
+    private var selectedTorrentFileIdx: Int = -1
     private var playbackStarted = false
     private var pendingResumeApplied = false
 
@@ -247,7 +242,7 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
                 .prepareSize(1_500_000L)
                 .removeFilesAfterStop(true)
                 .maxConnections(300)
-                .maxActiveDHT(200)
+                .maxDht(200)
                 .autoDownload(false)
                 .build()
 
@@ -261,23 +256,31 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     }
 
     override fun onStreamPrepared(torrent: Torrent) {
+        val chosenIdx = resolveBestVideoFileIndex(torrent)
+        selectedTorrentFileIdx = chosenIdx
+        applySingleFilePriority(torrent, chosenIdx)
         try {
-            val chosenIdx = resolveBestVideoFileIndex(torrent)
-            if (chosenIdx >= 0) {
-                torrent.setSelectedFileIndex(chosenIdx)
-            } else {
-                torrent.setSelectedFileIndex(-1)
-            }
             torrent.startDownload()
         } catch (_: Throwable) {
-            try {
-                torrent.setSelectedFileIndex(-1)
-                torrent.startDownload()
-            } catch (_: Throwable) {
-            }
         }
+        applySingleFilePriority(torrent, chosenIdx)
         runOnUiThread {
             binding.tvTorrentStatusTitle.text = "Buffering movie stream..."
+        }
+    }
+
+    private fun applySingleFilePriority(torrent: Torrent, chosenIdx: Int) {
+        if (chosenIdx < 0) return
+        try {
+            val handle = torrent.torrentHandle
+            val info = handle.torrentFile() ?: return
+            val numFiles = info.numFiles()
+            if (chosenIdx in 0 until numFiles) {
+                val priorities = Priority.array(Priority.IGNORE, numFiles)
+                priorities[chosenIdx] = Priority.TOP_PRIORITY
+                handle.prioritizeFiles(priorities)
+            }
+        } catch (_: Throwable) {
         }
     }
 
@@ -290,8 +293,8 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
     override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
         runOnUiThread {
             if (!playbackStarted) {
-                val speedKb = (status.downloadSpeed / 1024).coerceAtLeast(0)
-                val bufPct = status.bufferProgress.coerceIn(0, 100)
+                val speedKb = (status.downloadSpeed.toLong() / 1024L).coerceAtLeast(0L)
+                val bufPct = status.bufferProgress.toInt().coerceIn(0, 100)
                 binding.tvTorrentStats.text =
                     "Buffer $bufPct% · ${status.seeds} seeds · $speedKb KB/s"
             }
@@ -300,9 +303,9 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
 
     override fun onStreamReady(torrent: Torrent) {
         if (playbackStarted) return
-        val videoFile = torrent.videoFile
+        val videoFile = resolveTargetVideoFile(torrent)
         val streamUrl = try {
-            val server = TorrentLocalHttpServer(torrent, videoFile)
+            val server = TorrentLocalHttpServer(torrent, videoFile, selectedTorrentFileIdx)
             localHttpServer = server
             server.start()
         } catch (e: Throwable) {
@@ -356,6 +359,24 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         }
     }
 
+    private fun resolveTargetVideoFile(torrent: Torrent): File {
+        try {
+            val idx = selectedTorrentFileIdx
+            if (idx >= 0) {
+                val files = torrent.torrentHandle.torrentFile()?.files()
+                if (files != null && idx < files.numFiles()) {
+                    val baseDir = torrentSaveDir ?: torrent.saveLocation
+                    val candidate = File(baseDir, files.filePath(idx))
+                    if (candidate.exists()) {
+                        return candidate
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return torrent.videoFile
+    }
+
     private fun startExoPlayback(url: String) {
         if (isFinishing || isDestroyed) return
         playbackStarted = true
@@ -370,71 +391,9 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
         }
         val dataSourceFactory = DefaultDataSource.Factory(this, okHttpFactory)
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                audioSink: AudioSink,
-                eventHandler: Handler,
-                eventListener: AudioRendererEventListener,
-                out: ArrayList<Renderer>
-            ) {
-                val insertIdx = out.size
-                super.buildAudioRenderers(
-                    context,
-                    EXTENSION_RENDERER_MODE_OFF,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    audioSink,
-                    eventHandler,
-                    eventListener,
-                    out
-                )
-                if (FfmpegLibrary.isAvailable()) {
-                    try {
-                        out.add(insertIdx, FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-
-            override fun buildVideoRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                eventHandler: Handler,
-                eventListener: VideoRendererEventListener,
-                allowedVideoJoiningTimeMs: Long,
-                out: ArrayList<Renderer>
-            ) {
-                super.buildVideoRenderers(
-                    context,
-                    EXTENSION_RENDERER_MODE_OFF,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    eventHandler,
-                    eventListener,
-                    allowedVideoJoiningTimeMs,
-                    out
-                )
-                if (FfmpegLibrary.isAvailable()) {
-                    try {
-                        out.add(
-                            FfmpegVideoRenderer(
-                                allowedVideoJoiningTimeMs,
-                                eventHandler,
-                                eventListener,
-                                MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
-                            )
-                        )
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-        }.setEnableDecoderFallback(true)
+        val renderersFactory = NextRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(15_000, 90_000, 600, 1_500)

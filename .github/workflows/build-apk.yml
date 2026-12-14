@@ -107,7 +107,9 @@ jobs:
           if [ "$GRADLE_RC" -ne 0 ]; then
             echo ""
             echo "================ EXACT BUILD ERROR SUMMARY ================"
-            grep -nE "^(e: |FAILURE:|> |What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:|CMake Error)" /tmp/gradle-build.log | tail -n 80 || true
+            grep -nE "(^e: |FAILURE:|What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:|CMake Error|Unresolved reference|Type mismatch)" /tmp/gradle-build.log | tail -n 100 || true
+            echo "================ LAST 80 LOG LINES ========================"
+            tail -n 80 /tmp/gradle-build.log || true
             echo "==========================================================="
             exit "$GRADLE_RC"
           fi

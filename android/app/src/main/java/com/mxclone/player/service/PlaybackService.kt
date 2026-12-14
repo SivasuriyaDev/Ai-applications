@@ -32,9 +32,7 @@ import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.audio.AudioRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
@@ -48,11 +46,8 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
-import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.extractor.DefaultExtractorsFactory
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegLibrary
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegVideoRenderer
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -244,80 +239,13 @@ class PlaybackService : MediaSessionService() {
             }
         }
 
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                audioSink: AudioSink,
-                eventHandler: Handler,
-                eventListener: AudioRendererEventListener,
-                out: ArrayList<Renderer>
-            ) {
-                val insertIdx = out.size
-                super.buildAudioRenderers(
-                    context,
-                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    audioSink,
-                    eventHandler,
-                    eventListener,
-                    out
-                )
-                // HW = Platform audio only
-                // HW+ / SW / SW_SAFE = Prefer FFmpeg Audio (DD5.1 AC-3, E-AC-3, DTS, TrueHD, AAC, FLAC, Opus)
-                if (decoderMode != "HW" && FfmpegLibrary.isAvailable()) {
-                    try {
-                        out.add(insertIdx, FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
+        val extensionMode = when {
+            decoderMode == "HW" -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+            isSw -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
+        }
 
-            override fun buildVideoRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                eventHandler: Handler,
-                eventListener: VideoRendererEventListener,
-                allowedVideoJoiningTimeMs: Long,
-                out: ArrayList<Renderer>
-            ) {
-                val insertIdx = out.size
-                super.buildVideoRenderers(
-                    context,
-                    DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    eventHandler,
-                    eventListener,
-                    allowedVideoJoiningTimeMs,
-                    out
-                )
-                // HW = Platform hardware video only
-                // HW+ = Hardware video first, with native FFmpeg Video (HEVC/x265 10-bit) automatic fallback
-                // SW / SW_SAFE = Prefer native FFmpeg Video (libavcodec HEVC/x265 8 & 10-bit, H.264, VP9, MPEG-4)
-                if (decoderMode != "HW" && FfmpegLibrary.isAvailable()) {
-                    try {
-                        val ffmpegVideo = FfmpegVideoRenderer(
-                            allowedVideoJoiningTimeMs,
-                            eventHandler,
-                            eventListener,
-                            DefaultRenderersFactory.MAX_DROPPED_VIDEO_FRAME_COUNT_TO_NOTIFY
-                        )
-                        if (isSw) {
-                            out.add(insertIdx, ffmpegVideo)
-                        } else {
-                            out.add(ffmpegVideo)
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-            }
-
+        val renderersFactory = object : NextRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -332,13 +260,13 @@ class PlaybackService : MediaSessionService() {
                 val processor: AudioProcessor = if (isSafeSw) safeDownmixProcessor else atmosProcessor
                 return DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setEnableAudioOutputPlaybackParameters(enableAudioTrackPlaybackParams)
                     .setAudioTrackBufferSizeProvider(bufferSizeProvider)
                     .setAudioProcessors(arrayOf(processor))
                     .build()
             }
         }.apply {
-            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
+            setExtensionRendererMode(extensionMode)
             setMediaCodecSelector(codecSelector)
             setEnableDecoderFallback(true)
             setAllowedVideoJoiningTimeMs(2_000L)

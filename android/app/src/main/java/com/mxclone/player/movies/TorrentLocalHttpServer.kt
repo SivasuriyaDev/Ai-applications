@@ -1,6 +1,7 @@
 package com.mxclone.player.movies
 
 import com.github.se_bastiaan.torrentstream.Torrent
+import org.libtorrent4j.Priority
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
@@ -21,7 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class TorrentLocalHttpServer(
     private val torrent: Torrent,
-    private val videoFile: File
+    private val videoFile: File,
+    private val targetFileIndex: Int = -1
 ) {
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
@@ -179,12 +181,16 @@ class TorrentLocalHttpServer(
                 if (method == "HEAD") return
 
                 // Signal libtorrent to prioritize pieces starting from requested offset (plus tail for MP4 moov atom)
-                try {
-                    if (start == 0L && totalLength > 4L * 1024L * 1024L) {
-                        torrent.setInterestedBytes(totalLength - 512L * 1024L)
-                    }
-                    torrent.setInterestedBytes(start)
-                } catch (_: Throwable) {
+                if (start == 0L && totalLength > 4L * 1024L * 1024L) {
+                    prioritizeByteRange(totalLength - 512L * 1024L, totalLength - 1L)
+                }
+                prioritizeByteRange(start, minOf(totalLength - 1L, start + 2L * 1024L * 1024L))
+
+                if (!waitForBytes(start, minOf(start + 64L * 1024L - 1L, totalLength - 1L))) {
+                    return
+                }
+                if (!videoFile.exists()) {
+                    return
                 }
 
                 val buffer = ByteArray(256 * 1024)
@@ -200,11 +206,8 @@ class TorrentLocalHttpServer(
                         }
                         if (pos - lastPrefetchOffset >= 1024L * 1024L) {
                             lastPrefetchOffset = pos
-                            val ahead = minOf(totalLength - 1L, pos + 4L * 1024L * 1024L)
-                            try {
-                                torrent.setInterestedBytes(ahead)
-                            } catch (_: Throwable) {
-                            }
+                            val aheadEnd = minOf(totalLength - 1L, pos + 4L * 1024L * 1024L)
+                            prioritizeByteRange(pos, aheadEnd)
                         }
                         val read = raf.read(buffer, 0, toRead)
                         if (read <= 0) break
@@ -219,35 +222,102 @@ class TorrentLocalHttpServer(
         }
     }
 
-    private fun resolveExpectedFileLength(): Long {
-        try {
+    private data class TorrentFileSpan(
+        val fileOffset: Long,
+        val fileSize: Long,
+        val pieceLength: Long,
+        val numPieces: Int
+    )
+
+    private fun resolveFileSpan(): TorrentFileSpan? {
+        return try {
             val handle = torrent.torrentHandle
-            val info = handle.torrentFile()
-            if (info != null) {
-                val files = info.files()
+            val info = handle.torrentFile() ?: return null
+            val files = info.files()
+            val numFiles = files.numFiles()
+            val idx = if (targetFileIndex in 0 until numFiles) {
+                targetFileIndex
+            } else {
                 val targetName = videoFile.name
-                for (i in 0 until files.numFiles()) {
+                var found = -1
+                for (i in 0 until numFiles) {
                     if (files.filePath(i).endsWith(targetName)) {
-                        val sz = files.fileSize(i)
-                        if (sz > 0L) return sz
+                        found = i
+                        break
+                    }
+                }
+                found
+            }
+            if (idx !in 0 until numFiles) return null
+            TorrentFileSpan(
+                fileOffset = files.fileOffset(idx),
+                fileSize = files.fileSize(idx),
+                pieceLength = info.pieceLength().toLong(),
+                numPieces = info.numPieces()
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun resolveExpectedFileLength(): Long {
+        val span = resolveFileSpan()
+        if (span != null && span.fileSize > 0L) {
+            return span.fileSize
+        }
+        return videoFile.length()
+    }
+
+    private fun prioritizeByteRange(startOffset: Long, endOffset: Long) {
+        try {
+            val span = resolveFileSpan() ?: return
+            if (span.pieceLength <= 0L || span.numPieces <= 0) return
+            val maxPiece = span.numPieces - 1
+            val absStart = (span.fileOffset + startOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
+            val absEnd = (span.fileOffset + endOffset.coerceAtLeast(startOffset)).coerceAtLeast(absStart)
+            val firstPiece = (absStart / span.pieceLength).toInt().coerceIn(0, maxPiece)
+            val lastPiece = (absEnd / span.pieceLength).toInt().coerceIn(firstPiece, maxPiece)
+            val handle = torrent.torrentHandle
+            for (p in firstPiece..lastPiece) {
+                if (!handle.havePiece(p)) {
+                    handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    if (p - firstPiece <= 2) {
+                        handle.setPieceDeadline(p, 0)
                     }
                 }
             }
         } catch (_: Throwable) {
         }
-        return videoFile.length()
     }
 
     private fun waitForBytes(startOffset: Long, endOffset: Long): Boolean {
         val deadline = System.currentTimeMillis() + 45_000L
+        val span = resolveFileSpan()
         while (running.get() && !Thread.currentThread().isInterrupted) {
-            try {
-                if (torrent.hasBytes(startOffset) && torrent.hasBytes(endOffset)) {
-                    return true
+            if (span != null && span.pieceLength > 0L && span.numPieces > 0) {
+                try {
+                    val maxPiece = span.numPieces - 1
+                    val absStart = (span.fileOffset + startOffset.coerceAtLeast(0L)).coerceAtLeast(0L)
+                    val absEnd = (span.fileOffset + endOffset.coerceAtLeast(startOffset)).coerceAtLeast(absStart)
+                    val firstPiece = (absStart / span.pieceLength).toInt().coerceIn(0, maxPiece)
+                    val lastPiece = (absEnd / span.pieceLength).toInt().coerceIn(firstPiece, maxPiece)
+                    val handle = torrent.torrentHandle
+                    var allReady = videoFile.exists()
+                    if (allReady) {
+                        for (p in firstPiece..lastPiece) {
+                            if (!handle.havePiece(p)) {
+                                allReady = false
+                                break
+                            }
+                        }
+                    }
+                    if (allReady) return true
+                    prioritizeByteRange(startOffset, endOffset)
+                } catch (_: Throwable) {
+                    if (videoFile.exists() && videoFile.length() > endOffset) return true
                 }
-                torrent.setInterestedBytes(startOffset)
-            } catch (_: Throwable) {
-                return videoFile.length() > endOffset
+            } else {
+                if (videoFile.exists() && videoFile.length() > endOffset) return true
             }
             if (System.currentTimeMillis() > deadline) {
                 return false

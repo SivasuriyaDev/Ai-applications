@@ -666,7 +666,7 @@ object StremioMoviesRepository {
         for (base in TAMILMV_MIRRORS) {
             try {
                 val htmls = pagePaths.map { path ->
-                    async {
+                    async<String> {
                         try {
                             MoviesNetworkClient.getString("$base$path", HTML_HEADERS)
                         } catch (_: Exception) {
@@ -726,7 +726,7 @@ object StremioMoviesRepository {
             val end = minOf(start + batchSize, slice.size)
             val batch = slice.subList(start, end)
             val resolved = batch.mapIndexed { offset, entry ->
-                async {
+                async<MovieCatalogItem> {
                     val idx = start + offset
                     val cacheKey = "$mediaType|${entry.cleanName.lowercase(Locale.US)}|${entry.year.orEmpty()}"
                     val meta = posterCache[cacheKey]

@@ -967,7 +967,7 @@ object LiveTvRepository {
                 val feeds = if (targetUrl == PRESET_REGIONAL_URL) REGIONAL_FEEDS else MULTI_FHD_FEEDS
                 val settled = coroutineScope {
                     feeds.map { feed ->
-                        async(Dispatchers.IO) {
+                        async<Pair<LiveTvFeed, List<LiveTvChannel>>>(Dispatchers.IO) {
                             try {
                                 val text = downloadTextWithRedirects(feed.url, timeoutMs = 12_000)
                                 val parsed = parseM3uPlaylist(
@@ -982,7 +982,7 @@ object LiveTvRepository {
                                 }
                                 feed to tagSupplementalQuality(filtered, feed.defaultQuality)
                             } catch (_: Exception) {
-                                feed to emptyList()
+                                feed to emptyList<LiveTvChannel>()
                             }
                         }
                     }.awaitAll()
