@@ -33,7 +33,7 @@ object MoviesNetworkClient {
             DnsOverHttps.Builder()
                 .client(bootstrapClient)
                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
-                .bootstrapDnsAddresses(
+                .bootstrapDnsHosts(
                     InetAddress.getByName("1.1.1.1"),
                     InetAddress.getByName("1.0.0.1"),
                     InetAddress.getByName("2606:4700:4700::1111"),

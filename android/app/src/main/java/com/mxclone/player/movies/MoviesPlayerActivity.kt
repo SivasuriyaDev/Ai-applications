@@ -242,7 +242,6 @@ class MoviesPlayerActivity : AppCompatActivity(), TorrentListener {
                 .prepareSize(1_500_000L)
                 .removeFilesAfterStop(true)
                 .maxConnections(300)
-                .maxDht(200)
                 .autoDownload(false)
                 .build()
 
