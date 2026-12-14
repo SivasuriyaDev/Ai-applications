@@ -33,6 +33,13 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
   if (stream.directUrl && stream.directUrl.trim().length > 0) {
     return 6000 + score + (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120);
   }
+  if (stream.pendingResolveUrl && stream.pendingResolveUrl.trim().length > 0) {
+    return (
+      (stream.isGoogleDrive ? 1800 : 1400) +
+      score +
+      (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120)
+    );
+  }
 
   // Resolution tier: 1080p is the default target, 720p is the primary fallback
   if (quality === '1080P') {
@@ -88,7 +95,9 @@ export function selectSmartDefaultMovieStream(
 
   const tamilMatches = preferTamil ? streams.filter((s) => s.isTamilOrDual) : [];
   const basePool = tamilMatches.length > 0 ? tamilMatches : [...streams];
-  const healthyPool = basePool.filter((s) => Boolean(s.directUrl) || s.seeders > 0);
+  const healthyPool = basePool.filter(
+    (s) => Boolean(s.directUrl || s.pendingResolveUrl) || s.seeders > 0
+  );
   const workingPool = healthyPool.length > 0 ? healthyPool : basePool;
 
   const pickHighest = (list: MovieStreamOption[]): MovieStreamOption | null => {
@@ -223,6 +232,9 @@ export function buildOrderedMovieFallbackCandidates(
     if (st.directUrl && st.directUrl.trim().length > 0) {
       return `url:${st.directUrl.trim()}`;
     }
+    if (st.pendingResolveUrl && st.pendingResolveUrl.trim().length > 0) {
+      return `pending:${st.pendingResolveUrl.trim()}`;
+    }
     if (st.infoHash && st.infoHash.trim().length > 0) {
       return `ih:${st.infoHash.trim().toLowerCase()}:${st.fileIdx ?? -1}`;
     }
@@ -241,12 +253,12 @@ export function buildOrderedMovieFallbackCandidates(
   const rankedBackups = [...pool]
     .filter((s) => s.id !== primary.id)
     .sort((a, b) => {
-      const aDirect = a.directUrl ? 1 : 0;
-      const bDirect = b.directUrl ? 1 : 0;
-      if (aDirect !== bDirect) return bDirect - aDirect;
+      const aTier = a.directUrl ? 2 : a.pendingResolveUrl ? 1 : 0;
+      const bTier = b.directUrl ? 2 : b.pendingResolveUrl ? 1 : 0;
+      if (aTier !== bTier) return bTier - aTier;
       if (a.isTamilOrDual !== b.isTamilOrDual) return a.isTamilOrDual ? -1 : 1;
-      const aHealthy = a.directUrl || a.seeders > 0 ? 1 : 0;
-      const bHealthy = b.directUrl || b.seeders > 0 ? 1 : 0;
+      const aHealthy = a.directUrl || a.pendingResolveUrl || a.seeders > 0 ? 1 : 0;
+      const bHealthy = b.directUrl || b.pendingResolveUrl || b.seeders > 0 ? 1 : 0;
       if (aHealthy !== bHealthy) return bHealthy - aHealthy;
       const aScore = scoreStreamForSmartDefault(a);
       const bScore = scoreStreamForSmartDefault(b);
@@ -294,7 +306,9 @@ export function formatMovieSourceShortLabel(
   if (stream.audioLabel) parts.push(stream.audioLabel);
   if (stream.sizeLabel) parts.push(stream.sizeLabel);
   if (stream.directUrl) {
-    parts.push('Direct');
+    parts.push(stream.isGoogleDrive ? 'GDrive Direct' : 'Direct');
+  } else if (stream.pendingResolveUrl) {
+    parts.push(stream.isGoogleDrive ? 'GDrive (Unwrap)' : 'Direct (Unwrap)');
   } else if (stream.seeders > 0) {
     parts.push(`${stream.seeders} seeds`);
   }

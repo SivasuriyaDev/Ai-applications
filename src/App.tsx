@@ -1688,13 +1688,47 @@ export default function App() {
         const candidate = candidates[nextIdx];
         if (!candidate) break;
 
-        if (candidate.directUrl) {
-          const finalDirectUrl =
-            candidate.referer || candidate.userAgent
-              ? `/api/proxy-stream?url=${encodeURIComponent(candidate.directUrl)}${
-                  candidate.referer ? `&referer=${encodeURIComponent(candidate.referer)}` : ''
-                }${candidate.userAgent ? `&ua=${encodeURIComponent(candidate.userAgent)}` : ''}`
-              : candidate.directUrl;
+        let resolvedDirectUrl = candidate.directUrl;
+        let resolvedNeedsRemux = Boolean(candidate.needsRemux);
+
+        if (!resolvedDirectUrl && candidate.pendingResolveUrl) {
+          try {
+            const res = await fetch('/api/movies/resolve-direct', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: candidate.pendingResolveUrl,
+                referer: candidate.referer,
+              }),
+            });
+            const data = (await res.json()) as {
+              ok?: boolean;
+              streamUrl?: string;
+              needsRemux?: boolean;
+            };
+            if (res.ok && data.ok && data.streamUrl) {
+              resolvedDirectUrl = data.streamUrl;
+              resolvedNeedsRemux = Boolean(data.needsRemux);
+              candidate.directUrl = data.streamUrl;
+              candidate.needsRemux = resolvedNeedsRemux;
+              candidate.needsResolve = false;
+            }
+          } catch {
+            // Try next candidate
+          }
+        }
+
+        if (resolvedDirectUrl) {
+          const isInternalApi = resolvedDirectUrl.startsWith('/api/');
+          const finalDirectUrl = isInternalApi
+            ? resolvedNeedsRemux && !resolvedDirectUrl.includes('remux=1')
+              ? `${resolvedDirectUrl}${resolvedDirectUrl.includes('?') ? '&' : '?'}remux=1`
+              : resolvedDirectUrl
+            : candidate.referer || candidate.userAgent
+            ? `/api/proxy-stream?url=${encodeURIComponent(resolvedDirectUrl)}${
+                candidate.referer ? `&referer=${encodeURIComponent(candidate.referer)}` : ''
+              }${candidate.userAgent ? `&ua=${encodeURIComponent(candidate.userAgent)}` : ''}`
+            : resolvedDirectUrl;
           activeMovieStreamContextRef.current = {
             infoHash: undefined,
             fileIdx: undefined,
@@ -1711,8 +1745,8 @@ export default function App() {
                   sourceUrl: finalDirectUrl,
                   resolution: candidate.qualityLabel,
                   codec: `${candidate.qualityLabel} · ${candidate.audioLabel}`,
-                  streamReferer: candidate.referer,
-                  streamUserAgent: candidate.userAgent,
+                  streamReferer: isInternalApi ? undefined : candidate.referer,
+                  streamUserAgent: isInternalApi ? undefined : candidate.userAgent,
                   audioTracks:
                     candidate.audioLanguages.length > 0
                       ? candidate.audioLanguages

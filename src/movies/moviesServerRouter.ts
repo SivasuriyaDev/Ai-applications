@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import dns from 'dns';
+import { Readable } from 'stream';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
 import torrentStream, {
@@ -39,6 +40,15 @@ import {
   scrapeDetailVariants,
   resolveDirectMediaUrl,
 } from '../utils/modularScraper.ts';
+import {
+  assertSafeExternalUrlWithDns,
+  extractDirectLinksFromTopicHtml,
+  getDirectStreamSession,
+  normalizeMovieTitleForMatch,
+  parseGoogleDriveConfirmHtml,
+  resolveMultiHopDirectUrl,
+  scoreTamilMvTopicMatch,
+} from './tamilMvDirectResolver.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -600,7 +610,7 @@ async function enrichTamilMvEntriesToMovies(
 }
 
 // Topic cache for fast stream scraping on click
-const topicHtmlCache = new Map<string, { html: string; fetchedAt: number }>();
+const topicHtmlCache = new Map<string, { html: string; topicUrl: string; fetchedAt: number }>();
 
 async function fetchTamilMvTopicStreamsAndPoster(
   topicId: string,
@@ -616,9 +626,11 @@ async function fetchTamilMvTopicStreamsAndPoster(
   const safePreferredUrl = sanitizeTrustedTamilMvUrl(preferredTopicUrl);
 
   let html: string | null = null;
+  let resolvedTopicUrl = safePreferredUrl || `${TAMILMV_MIRRORS[0]}/index.php?/forums/topic/${topicId}-release/`;
   const cached = topicHtmlCache.get(topicId);
   if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
     html = cached.html;
+    resolvedTopicUrl = cached.topicUrl;
   }
 
   if (!html) {
@@ -629,10 +641,16 @@ async function fetchTamilMvTopicStreamsAndPoster(
     for (const u of candidateUrls) {
       try {
         const resHtml = await fetchTextWithTimeout(u, 9000);
-        if (resHtml.includes('magnet:?xt=')) {
+        const hasTopicPostContent =
+          resHtml.includes('magnet:?xt=') ||
+          resHtml.includes('cPost_contentWrap') ||
+          resHtml.includes('data-role="commentContent"') ||
+          /drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks/i.test(resHtml);
+        if (hasTopicPostContent) {
           html = resHtml;
+          resolvedTopicUrl = u;
           if (topicHtmlCache.size > 120) topicHtmlCache.clear();
-          topicHtmlCache.set(topicId, { html: resHtml, fetchedAt: Date.now() });
+          topicHtmlCache.set(topicId, { html: resHtml, topicUrl: u, fetchedAt: Date.now() });
           break;
         }
       } catch {
@@ -655,66 +673,88 @@ async function fetchTamilMvTopicStreamsAndPoster(
   const seenHashes = new Set<string>();
   let idx = 0;
 
-  // 1. Parse Direct Download & Mirror links (Pixeldrain, GDrive, direct MP4/MKV) from topic HTML first
-  const $ = cheerio.load(html);
-  $('a[href]').each((_, el) => {
-    const $el = $(el);
-    const href = $el.attr('href');
-    const text = $el.text().trim() || $el.attr('title') || '';
-    if (!href) return;
+  // 1. Parse Direct Download, Google Drive, and Multi-Hop Ad-Wrapped links from topic post body
+  const directCandidates = extractDirectLinksFromTopicHtml(html, resolvedTopicUrl).slice(0, 10);
+  const preResolveTargets = directCandidates.slice(0, 3);
+  const preResolvedResults = await Promise.all(
+    preResolveTargets.map((cand) =>
+      resolveMultiHopDirectUrl(cand.url, {
+        referer: resolvedTopicUrl,
+        maxHops: 8,
+        timeoutMs: 3200,
+      }).catch(() => null)
+    )
+  );
 
-    const lower = href.toLowerCase();
-    const cleanHrefWithoutQuery = lower.split('?')[0].split('#')[0];
-    const hasVideoExt = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.ts', '.m4v', '.m3u8'].some((ext) => cleanHrefWithoutQuery.endsWith(ext) || lower.includes(ext));
-    const isDirect =
-      hasVideoExt ||
-      lower.includes('pixeldrain') ||
-      lower.includes('gdrive') ||
-      lower.includes('drive.google') ||
-      lower.includes('mega.nz') ||
-      lower.includes('download') ||
-      lower.includes('stream');
+  for (let i = 0; i < directCandidates.length; i++) {
+    const cand = directCandidates[i];
+    if (seenHashes.has(cand.url)) continue;
+    seenHashes.add(cand.url);
 
-    if (!isDirect) return;
-    if (seenHashes.has(href)) return;
-    seenHashes.add(href);
+    const resolved = i < preResolvedResults.length ? preResolvedResults[i] : null;
+    const isResolvedReady = Boolean(resolved?.ok && resolved.streamUrl);
+    const qualityLabel = cand.qualityLabel || 'HD';
+    const qualityRank =
+      qualityLabel === '4K'
+        ? 500
+        : qualityLabel === '1440p'
+        ? 450
+        : qualityLabel === '1080p'
+        ? 400
+        : qualityLabel === '720p'
+        ? 300
+        : 220;
+    const isMulti = cand.audioLanguages.length > 1;
+    const isPureTamil = cand.audioLanguages.length === 1 && cand.audioLanguages[0] === 'Tamil';
+    const usedGDrive = resolved?.usedGDrive || cand.isGoogleDrive;
+    const sizeLabel = resolved?.sizeLabel || cand.sizeLabel;
+    const providerName = isResolvedReady
+      ? usedGDrive
+        ? '1TamilMV · GDrive Direct'
+        : '1TamilMV · Direct'
+      : usedGDrive
+      ? '1TamilMV · Google Drive'
+      : cand.isMultiHopAdLink
+      ? '1TamilMV · Ad-Cross Direct'
+      : '1TamilMV · Direct Link';
 
-    const resMatch = RESOLUTION_REGEX.exec(`${text} ${href}`)?.[1]?.toUpperCase();
-    const qualityLabel =
-      resMatch === '4K' || resMatch === '2160P'
-        ? '4K'
-        : resMatch === '1080P'
-        ? '1080p'
-        : resMatch === '720P'
-        ? '720p'
-        : '1080p';
-
-    const qualityLabelWithDirect = `${qualityLabel} [Direct Link]`;
-    const sizeMatch = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i.exec(`${text} ${href}`);
-    const sizeLabel = sizeMatch?.[1]?.toUpperCase();
-    const displayTitle = text || `Direct Download (${qualityLabel})`;
+    const displayTitle =
+      resolved?.filename ||
+      (cand.anchorText && cand.anchorText.length > 3
+        ? cand.anchorText
+        : `${providerName} (${qualityLabel})`);
 
     streams.push({
       id: `tmv_direct_${topicId}_${idx++}`,
       title: displayTitle,
       displayTitle,
       sourceAddon: '1TamilMV Direct',
-      providerName: 'TamilMV Direct',
-      qualityLabel: qualityLabelWithDirect,
-      qualityRank: 600,
-      audioLabel: 'Tamil + Multi',
-      audioLanguages: ['Tamil'],
+      providerName,
+      qualityLabel,
+      qualityRank,
+      audioLabel: isMulti ? cand.audioLanguages.join(' + ') : 'Tamil',
+      audioLanguages: cand.audioLanguages,
       isTamilOrDual: true,
-      isPureTamil: false,
-      isMultiAudio: true,
+      isPureTamil,
+      isMultiAudio: isMulti,
       sizeLabel,
-      seeders: 99,
-      directUrl: href,
-      filename: `${topicId}.mp4`,
+      seeders: isResolvedReady ? 99 : 80,
+      directUrl: isResolvedReady ? resolved?.streamUrl : undefined,
+      pendingResolveUrl: isResolvedReady ? undefined : cand.url,
+      needsResolve: !isResolvedReady,
+      isGoogleDrive: usedGDrive,
+      isMultiHopAdLink: cand.isMultiHopAdLink,
+      sourceHops: resolved?.hops && resolved.hops.length > 0 ? resolved.hops : undefined,
+      directStreamToken: resolved?.token,
+      needsRemux: resolved?.needsRemux,
+      blockedByCaptcha: resolved?.blockedByCaptcha,
+      fallbackOpenUrl: resolved?.fallbackOpenUrl || cand.url,
+      filename: resolved?.filename || `${topicId}.mp4`,
+      referer: resolvedTopicUrl,
       sourcesTrackers: [],
-      fastPlayScore: 999,
+      fastPlayScore: isResolvedReady ? 5400 + qualityRank : usedGDrive ? 1800 + qualityRank : 1300 + qualityRank,
     });
-  });
+  }
 
   const magnetRegex =
     /href=["'](magnet:\?xt=urn:btih:([a-fA-F0-9]{32,40})[^"']*)["']/gi;
@@ -810,11 +850,11 @@ async function fetchTamilMvTopicStreamsAndPoster(
     });
   }
 
-  // Strictly prioritize Direct Links first, Torrents as fallback second
+  // Strictly prioritize Direct Links first, then Pending GDrive/Ad-Cross Direct, then Torrents
   streams.sort((a, b) => {
-    const aDirect = a.directUrl ? 1 : 0;
-    const bDirect = b.directUrl ? 1 : 0;
-    if (aDirect !== bDirect) return bDirect - aDirect;
+    const aTier = a.directUrl ? 2 : a.pendingResolveUrl ? 1 : 0;
+    const bTier = b.directUrl ? 2 : b.pendingResolveUrl ? 1 : 0;
+    if (aTier !== bTier) return bTier - aTier;
     return (b.fastPlayScore ?? 0) - (a.fastPlayScore ?? 0);
   });
 
@@ -2289,10 +2329,12 @@ export function registerMoviesRoutes(app: Express): void {
 
     let tmvStreams: MovieStreamOption[] = [];
     let resolvedImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
+    let primaryTopicId: string | undefined;
 
     if (rawId.startsWith('tmv:')) {
       const topicId = rawId.slice(4);
       if (/^\d{1,12}$/.test(topicId)) {
+        primaryTopicId = topicId;
         const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
         tmvStreams = scraped.streams;
         if (!resolvedImdbId && scraped.imdbId) {
@@ -2301,21 +2343,98 @@ export function registerMoviesRoutes(app: Express): void {
       }
     }
 
-    if (tmvStreams.length === 0 && titleHint.length >= 2) {
+    // Cross-source 1TamilMV discovery: for ALL movies (MediaFusion/Cinemeta/Continue Watching,
+    // or tmv topics that lacked direct/GDrive links), search & score matching 1TamilMV topics
+    // so direct download, Google Drive, and multi-hop links are added to the source list!
+    const hasTmvDirectOrPending = tmvStreams.some(
+      (s) => Boolean(s.directUrl || s.pendingResolveUrl)
+    );
+    if (titleHint.length >= 2 && (!rawId.startsWith('tmv:') || !hasTmvDirectOrPending)) {
       try {
-        const foundEntries = await fetchTamilMvSearchEntries(titleHint);
-        if (foundEntries.length > 0) {
-          const best = foundEntries[0];
-          const scraped = await fetchTamilMvTopicStreamsAndPoster(best.topicId, best.topicUrl);
-          if (scraped.streams.length > 0) {
-            tmvStreams = scraped.streams;
-            if (!resolvedImdbId && scraped.imdbId) {
-              resolvedImdbId = scraped.imdbId;
+        const normalizedQuery = normalizeMovieTitleForMatch(titleHint) || titleHint;
+        const cachedTmvCandidates: Array<{
+          topicId: string;
+          topicUrl?: string;
+          rawTitle: string;
+          cleanName: string;
+          year?: string;
+        }> = [];
+        for (const sec of cachedTamilMvHome?.sections || []) {
+          for (const m of sec.movies) {
+            if (!m.id.startsWith('tmv:')) continue;
+            const tid = m.id.slice(4);
+            if (!/^\d{1,12}$/.test(tid) || tid === primaryTopicId) continue;
+            cachedTmvCandidates.push({
+              topicId: tid,
+              topicUrl: m.topicUrl,
+              rawTitle: m.description || m.name,
+              cleanName: m.name,
+              year: m.releaseYear,
+            });
+          }
+        }
+
+        const liveEntries = await fetchTamilMvSearchEntries(normalizedQuery).catch(() => []);
+        const combinedTmvCandidates = [
+          ...liveEntries.map((e) => ({
+            topicId: e.topicId,
+            topicUrl: e.topicUrl,
+            rawTitle: e.rawTitle,
+            cleanName: e.cleanName,
+            year: e.year,
+          })),
+          ...cachedTmvCandidates,
+        ];
+
+        const scoredMap = new Map<
+          string,
+          { topicId: string; topicUrl?: string; score: number }
+        >();
+        for (const cand of combinedTmvCandidates) {
+          if (cand.topicId === primaryTopicId) continue;
+          const score = scoreTamilMvTopicMatch(
+            titleHint,
+            yearHint,
+            cand.rawTitle,
+            cand.cleanName,
+            cand.year
+          );
+          if (score >= 480) {
+            const prev = scoredMap.get(cand.topicId);
+            if (!prev || score > prev.score) {
+              scoredMap.set(cand.topicId, {
+                topicId: cand.topicId,
+                topicUrl: cand.topicUrl,
+                score,
+              });
+            }
+          }
+        }
+
+        const topMatches = Array.from(scoredMap.values())
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 2);
+
+        if (topMatches.length > 0) {
+          const extraScraped = await Promise.all(
+            topMatches.map((m) =>
+              fetchTamilMvTopicStreamsAndPoster(m.topicId, m.topicUrl).catch(() => ({
+                streams: [] as MovieStreamOption[],
+                imdbId: undefined,
+              }))
+            )
+          );
+          for (const resItem of extraScraped) {
+            if (resItem.streams.length > 0) {
+              tmvStreams.push(...resItem.streams);
+            }
+            if (!resolvedImdbId && resItem.imdbId) {
+              resolvedImdbId = resItem.imdbId;
             }
           }
         }
       } catch {
-        // Fall through
+        // Non-fatal cross-source 1TamilMV discovery failure
       }
     }
 
@@ -2366,7 +2485,11 @@ export function registerMoviesRoutes(app: Express): void {
 
         const key = st.infoHash
           ? `ih:${st.infoHash.toLowerCase()}:${st.fileIdx ?? -1}`
-          : `url:${st.directUrl}`;
+          : st.directUrl
+          ? `url:${st.directUrl}`
+          : st.pendingResolveUrl
+          ? `pending:${st.pendingResolveUrl}`
+          : `id:${st.id}`;
         const prev = deduped.get(key);
         if (!prev) {
           deduped.set(key, st);
@@ -2396,13 +2519,15 @@ export function registerMoviesRoutes(app: Express): void {
       dedupedList = deduplicate(combined, false);
     }
 
-    const healthyOnly = dedupedList.filter((s) => Boolean(s.directUrl) || s.seeders > 0);
+    const healthyOnly = dedupedList.filter(
+      (s) => Boolean(s.directUrl || s.pendingResolveUrl) || s.seeders > 0
+    );
     const activePool = healthyOnly.length >= 2 ? healthyOnly : dedupedList;
 
     const sorted = activePool.sort((a, b) => {
-      const aDirect = a.directUrl ? 1 : 0;
-      const bDirect = b.directUrl ? 1 : 0;
-      if (aDirect !== bDirect) return bDirect - aDirect;
+      const aTier = a.directUrl ? 2 : a.pendingResolveUrl ? 1 : 0;
+      const bTier = b.directUrl ? 2 : b.pendingResolveUrl ? 1 : 0;
+      if (aTier !== bTier) return bTier - aTier;
       if (a.isTamilOrDual !== b.isTamilOrDual) return a.isTamilOrDual ? -1 : 1;
       const aScore =
         a.fastPlayScore ??
@@ -2418,7 +2543,8 @@ export function registerMoviesRoutes(app: Express): void {
       ...st,
       isFastRecommended:
         idx < 3 &&
-        (Boolean(st.directUrl) || (parseStreamSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
+        (Boolean(st.directUrl || st.pendingResolveUrl) ||
+          (parseStreamSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
     }));
 
     res.json({
@@ -2540,7 +2666,7 @@ export function registerMoviesRoutes(app: Express): void {
               if (fetched.includes('magnet:?xt=')) {
                 html = fetched;
                 if (topicHtmlCache.size > 120) topicHtmlCache.clear();
-                topicHtmlCache.set(topicId, { html: fetched, fetchedAt: Date.now() });
+                topicHtmlCache.set(topicId, { html: fetched, topicUrl: u, fetchedAt: Date.now() });
                 break;
               }
             } catch {
@@ -3423,6 +3549,410 @@ export function registerMoviesRoutes(app: Express): void {
       res.json(result);
     } catch (err: any) {
       res.status(502).json({ error: err.message });
+    }
+  });
+
+  // 9. Multi-Hop Ad-Crossing & Google Drive Direct Link Resolver
+  const handleResolveDirect = async (req: Request, res: Response) => {
+    const rawUrl =
+      typeof req.body?.url === 'string'
+        ? req.body.url.trim()
+        : typeof req.query.url === 'string'
+        ? req.query.url.trim()
+        : '';
+    const rawReferer =
+      typeof req.body?.referer === 'string'
+        ? req.body.referer.trim()
+        : typeof req.query.referer === 'string'
+        ? req.query.referer.trim()
+        : '';
+
+    if (!rawUrl || !(await assertSafeExternalUrlWithDns(rawUrl))) {
+      res.status(400).json({ ok: false, error: 'Invalid or unsafe external URL.' });
+      return;
+    }
+    const safeReferer =
+      rawReferer && (await assertSafeExternalUrlWithDns(rawReferer)) ? rawReferer : undefined;
+
+    try {
+      const result = await resolveMultiHopDirectUrl(rawUrl, {
+        referer: safeReferer,
+        maxHops: 10,
+        timeoutMs: 12_000,
+      });
+      res.status(result.ok ? 200 : 422).json(result);
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        usedGDrive: false,
+        needsRemux: false,
+        hops: [],
+        error: err instanceof Error ? err.message : 'Failed to unwrap direct link.',
+      });
+    }
+  };
+
+  app.post('/api/movies/resolve-direct', handleResolveDirect);
+  app.get('/api/movies/resolve-direct', handleResolveDirect);
+
+  // 10. Server-Side Cookie/Referer Token Proxy for Direct & Google Drive Movie Streams (Range + optional ?remux=1)
+  app.get('/api/movies/direct-stream/:token', async (req: Request, res: Response) => {
+    const token = String(req.params.token || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{16,64}$/.test(token)) {
+      res.status(400).json({ error: 'Invalid direct stream token.' });
+      return;
+    }
+
+    const session = getDirectStreamSession(token);
+    if (!session || !(await assertSafeExternalUrlWithDns(session.finalUrl))) {
+      res.status(404).json({ error: 'Direct stream session expired or unavailable.' });
+      return;
+    }
+
+    const wantsRemux = String(req.query.remux || '') === '1' && String(req.query.raw || '') !== '1';
+    if (wantsRemux) {
+      const startSecRaw = Number(req.query.startSec);
+      const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.floor(startSecRaw) : 0;
+      const audioIdxRaw = Number(req.query.audioIdx);
+      const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 ? audioIdxRaw : 0;
+      const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
+      const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/direct-stream/${token}?raw=1`;
+
+      const canCopyVideo = inferCanCopyVideoFromName(session.filename || session.finalUrl);
+      const args = [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-protocol_whitelist',
+        'http,tcp',
+        '-fflags',
+        '+nobuffer+genpts+discardcorrupt',
+        '-probesize',
+        '1000000',
+        '-analyzeduration',
+        '1000000',
+        '-flush_packets',
+        '1',
+      ];
+      if (startSec > 0) args.push('-ss', String(startSec));
+      args.push('-i', localInputUrl, '-map', '0:v:0?', '-map', `0:a:${audioIdx}?`);
+      if (canCopyVideo) {
+        args.push('-c:v', 'copy');
+      } else {
+        args.push(
+          '-c:v',
+          'libx264',
+          '-preset',
+          'ultrafast',
+          '-tune',
+          'zerolatency',
+          '-vf',
+          "scale='min(1280,iw)':-2",
+          '-threads',
+          '0',
+          '-pix_fmt',
+          'yuv420p',
+          '-crf',
+          '23',
+          '-g',
+          '48'
+        );
+      }
+      args.push(
+        '-c:a',
+        'aac',
+        '-b:a',
+        '128k',
+        '-ac',
+        '2',
+        '-ar',
+        '44100',
+        '-movflags',
+        'frag_keyframe+empty_moov+default_base_moof',
+        '-f',
+        'mp4',
+        'pipe:1'
+      );
+
+      const ff = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      let headersSent = false;
+      const cleanup = () => {
+        clearTimeout(startupTimer);
+        if (!ff.killed) ff.kill('SIGKILL');
+      };
+      const startupTimer = setTimeout(() => {
+        if (headersSent) return;
+        cleanup();
+        if (!res.writableEnded) {
+          res.status(504).json({ error: 'Direct stream remux timed out.' });
+        }
+      }, 14_000);
+
+      req.on('close', cleanup);
+      res.on('close', cleanup);
+
+      ff.stdout.on('data', (chunk: Buffer) => {
+        if (!headersSent) {
+          headersSent = true;
+          clearTimeout(startupTimer);
+          res.status(200);
+          res.setHeader('Content-Type', 'video/mp4');
+          res.setHeader('X-Content-Type-Options', 'nosniff');
+          res.setHeader('Content-Security-Policy', "default-src 'none'");
+          res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+          res.setHeader('Cache-Control', 'no-store');
+        }
+        if (!res.writableEnded) {
+          const ok = res.write(chunk);
+          if (!ok && !ff.stdout.destroyed) {
+            ff.stdout.pause();
+            res.once('drain', () => {
+              if (!ff.killed && !ff.stdout.destroyed && !res.writableEnded) {
+                ff.stdout.resume();
+              }
+            });
+          }
+        }
+      });
+
+      ff.on('close', () => {
+        clearTimeout(startupTimer);
+        if (!res.writableEnded) {
+          if (!headersSent) res.status(502);
+          res.end();
+        }
+      });
+      return;
+    }
+
+    const ac = new AbortController();
+    const connectTimeout = setTimeout(() => ac.abort(), 16_000);
+    let nodeStream: Readable | null = null;
+
+    const cleanup = () => {
+      clearTimeout(connectTimeout);
+      ac.abort();
+      if (nodeStream && !nodeStream.destroyed) {
+        nodeStream.destroy();
+      }
+    };
+    req.on('close', cleanup);
+    res.on('close', cleanup);
+
+    try {
+      let currentUrl = session.finalUrl;
+      const cookiesByHost = new Map<string, Map<string, string>>();
+      if (session.cookieHeader) {
+        try {
+          const initialHost = new URL(session.finalUrl).hostname.toLowerCase().replace(/\.+$/, '');
+          const map = new Map<string, string>();
+          for (const part of session.cookieHeader.split(';')) {
+            const p = part.trim();
+            const eq = p.indexOf('=');
+            if (eq > 0) map.set(p.slice(0, eq).trim(), p.slice(eq + 1).trim());
+          }
+          if (initialHost && map.size > 0) cookiesByHost.set(initialHost, map);
+        } catch {
+          // Ignore malformed initial URL
+        }
+      }
+
+      const getScopedCookieHeader = (targetUrl: string): string | undefined => {
+        try {
+          const host = new URL(targetUrl).hostname.toLowerCase().replace(/\.+$/, '');
+          const matched = new Map<string, string>();
+          for (const [domain, map] of cookiesByHost.entries()) {
+            if (host === domain || host.endsWith(`.${domain}`)) {
+              for (const [k, v] of map.entries()) matched.set(k, v);
+            }
+          }
+          if (matched.size === 0) return undefined;
+          return Array.from(matched.entries())
+            .map(([k, v]) => `${k}=${v}`)
+            .join('; ');
+        } catch {
+          return undefined;
+        }
+      };
+
+      const ingestScopedCookies = (respHeaders: Headers, reqUrl: string) => {
+        let reqHost = '';
+        try {
+          reqHost = new URL(reqUrl).hostname.toLowerCase().replace(/\.+$/, '');
+        } catch {
+          return;
+        }
+        if (!reqHost) return;
+        const hdrs = respHeaders as Headers & { getSetCookie?: () => string[] };
+        const setCookies =
+          typeof hdrs.getSetCookie === 'function'
+            ? hdrs.getSetCookie()
+            : respHeaders.get('set-cookie')
+            ? [respHeaders.get('set-cookie') as string]
+            : [];
+        for (const sc of setCookies) {
+          const parts = sc.split(';').map((x) => x.trim()).filter(Boolean);
+          const first = parts[0] || '';
+          const eq = first.indexOf('=');
+          if (eq <= 0) continue;
+          const name = first.slice(0, eq).trim();
+          const val = first.slice(eq + 1).trim();
+          if (!name) continue;
+          let domainKey = reqHost;
+          for (const attr of parts.slice(1)) {
+            if (attr.toLowerCase().startsWith('domain=')) {
+              const cand = attr.slice(7).trim().toLowerCase().replace(/^\.+|\.+$/g, '');
+              if (cand && cand.includes('.') && (reqHost === cand || reqHost.endsWith(`.${cand}`))) {
+                domainKey = cand;
+              }
+            }
+          }
+          let map = cookiesByHost.get(domainKey);
+          if (!map) {
+            map = new Map<string, string>();
+            cookiesByHost.set(domainKey, map);
+          }
+          map.set(name, val);
+        }
+      };
+
+      let upstream: globalThis.Response | null = null;
+
+      for (let hop = 0; hop < 6; hop++) {
+        if (!(await assertSafeExternalUrlWithDns(currentUrl))) {
+          clearTimeout(connectTimeout);
+          res.status(403).json({ error: 'Blocked unsafe upstream redirect.' });
+          return;
+        }
+        const headers: Record<string, string> = {
+          'User-Agent': session.userAgent || BROWSER_UA,
+          Accept: '*/*',
+        };
+        if (req.headers.range) headers.Range = String(req.headers.range);
+        const scopedCookie = getScopedCookieHeader(currentUrl);
+        if (scopedCookie) headers.Cookie = scopedCookie;
+        if (session.referer && isSafeExternalHttpUrl(session.referer)) {
+          headers.Referer = session.referer;
+        }
+
+        const r = await fetch(currentUrl, {
+          headers,
+          redirect: 'manual',
+          signal: ac.signal,
+        });
+
+        ingestScopedCookies(r.headers, currentUrl);
+
+        if (r.status >= 300 && r.status < 400) {
+          const loc = r.headers.get('location');
+          await r.body?.cancel?.().catch(() => {});
+          if (!loc) {
+            upstream = r;
+            break;
+          }
+          const nextUrl = new URL(loc, currentUrl).toString();
+          if (!(await assertSafeExternalUrlWithDns(nextUrl))) {
+            clearTimeout(connectTimeout);
+            res.status(403).json({ error: 'Blocked unsafe upstream redirect destination.' });
+            return;
+          }
+          currentUrl = nextUrl;
+          continue;
+        }
+
+        const ct = (r.headers.get('content-type') || '').toLowerCase();
+        if (
+          r.ok &&
+          ct.includes('text/html') &&
+          (currentUrl.includes('drive.google.com') || currentUrl.includes('drive.usercontent.google.com'))
+        ) {
+          const htmlBody = (await r.text()).slice(0, 400_000);
+          const parsedConfirm = parseGoogleDriveConfirmHtml(htmlBody, currentUrl);
+          if (
+            parsedConfirm.downloadUrl &&
+            parsedConfirm.downloadUrl !== currentUrl &&
+            (await assertSafeExternalUrlWithDns(parsedConfirm.downloadUrl))
+          ) {
+            currentUrl = parsedConfirm.downloadUrl;
+            continue;
+          }
+          clearTimeout(connectTimeout);
+          res.status(502).json({ error: 'Google Drive returned an HTML confirmation wall.' });
+          return;
+        }
+
+        upstream = r;
+        break;
+      }
+
+      clearTimeout(connectTimeout);
+      if (!upstream) {
+        res.status(502).json({ error: 'Too many redirects from direct media host.' });
+        return;
+      }
+
+      const upstreamType = upstream.headers.get('content-type') || '';
+      const mimeOnly = upstreamType.split(';')[0].trim().toLowerCase();
+      const blockedMimes = new Set([
+        'text/html',
+        'application/xhtml+xml',
+        'image/svg+xml',
+        'text/javascript',
+        'application/javascript',
+        'application/ecmascript',
+        'text/xml',
+        'application/xml',
+      ]);
+      if (blockedMimes.has(mimeOnly) || mimeOnly.startsWith('text/html')) {
+        await upstream.body?.cancel?.().catch(() => {});
+        res.status(502).json({ error: 'Direct link returned non-media content instead of a video stream.' });
+        return;
+      }
+
+      if (!upstream.body) {
+        res.status(upstream.status).end();
+        return;
+      }
+
+      res.status(upstream.status);
+      const allowedExplicitMedia =
+        mimeOnly.startsWith('video/') ||
+        mimeOnly.startsWith('audio/') ||
+        mimeOnly === 'application/x-matroska' ||
+        mimeOnly === 'application/vnd.apple.mpegurl' ||
+        mimeOnly === 'application/x-mpegurl' ||
+        mimeOnly === 'application/dash+xml' ||
+        mimeOnly === 'application/mp4';
+
+      const effectiveType = allowedExplicitMedia
+        ? mimeOnly
+        : (session.filename || currentUrl).toLowerCase().includes('.mkv')
+        ? 'video/x-matroska'
+        : (session.filename || currentUrl).toLowerCase().includes('.webm')
+        ? 'video/webm'
+        : 'video/mp4';
+      res.setHeader('Content-Type', effectiveType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'");
+      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      for (const h of ['content-length', 'content-range', 'accept-ranges']) {
+        const v = upstream.headers.get(h);
+        if (v) res.setHeader(h, v);
+      }
+      if (!upstream.headers.get('accept-ranges')) {
+        res.setHeader('Accept-Ranges', 'bytes');
+      }
+
+      nodeStream = Readable.fromWeb(upstream.body as Parameters<typeof Readable.fromWeb>[0]);
+      nodeStream.on('error', () => {
+        if (!res.writableEnded) res.destroy();
+      });
+      nodeStream.pipe(res);
+    } catch {
+      clearTimeout(connectTimeout);
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Failed to stream direct movie link.' });
+      }
     }
   });
 }

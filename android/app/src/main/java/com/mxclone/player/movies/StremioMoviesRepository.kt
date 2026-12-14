@@ -1,17 +1,29 @@
 package com.mxclone.player.movies
 
 import android.content.Context
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.FormBody
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 object StremioMoviesRepository {
     const val MEDIAFUSION_BASE_URL = "https://mediafusion.elfhosted.com"
@@ -967,7 +979,7 @@ object StremioMoviesRepository {
             else -> null
         }
 
-        val tmvStreams: List<MovieStreamOption> = if (movieId.startsWith("tmv:")) {
+        var tmvStreams: List<MovieStreamOption> = if (movieId.startsWith("tmv:")) {
             val topicId = movieId.removePrefix("tmv:")
             val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl)
             if (resolvedImdbId == null && !scrapedImdb.isNullOrBlank()) {
@@ -976,6 +988,71 @@ object StremioMoviesRepository {
             scrapedStreams
         } else {
             emptyList<MovieStreamOption>()
+        }
+
+        // Cross-source 1TamilMV discovery: for ALL movies (MediaFusion/Cinemeta/Continue Watching,
+        // or 1TamilMV topics without direct/GDrive links), find matching 1TamilMV topics and add their
+        // direct / Google Drive / multi-hop links into the stream list.
+        val hasTmvDirect = tmvStreams.any { !it.directUrl.isNullOrBlank() }
+        val primaryTopicId = if (movieId.startsWith("tmv:")) movieId.removePrefix("tmv:") else null
+        if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmvDirect)) {
+            try {
+                val normalizedQuery = normalizeMatchTitle(movieTitleHint).ifBlank { movieTitleHint.trim() }
+                val cachedCandidates = cachedTmvBundle?.second?.sections
+                    .orEmpty()
+                    .flatMap { it.movies }
+                    .filter { it.id.startsWith("tmv:") }
+                    .mapNotNull { m ->
+                        val tid = m.id.removePrefix("tmv:")
+                        if (tid == primaryTopicId || tid.isBlank()) null
+                        else TamilMvParsedEntry(
+                            topicId = tid,
+                            topicUrl = m.topicUrl.orEmpty(),
+                            rawTitle = m.description ?: m.name,
+                            cleanName = m.name,
+                            year = m.releaseYear,
+                            audioLanguages = emptyList(),
+                            qualityBadge = m.qualityBadge ?: "HD"
+                        )
+                    }
+                val liveSearchCandidates = fetchTamilMvSearchEntries(normalizedQuery)
+                val scoredMatches = (liveSearchCandidates + cachedCandidates)
+                    .filter { it.topicId != primaryTopicId }
+                    .map { cand ->
+                        cand to scoreTamilMvTopicMatch(
+                            targetTitle = movieTitleHint,
+                            targetYear = releaseYearHint,
+                            candRaw = cand.rawTitle,
+                            candClean = cand.cleanName,
+                            candYear = cand.year
+                        )
+                    }
+                    .filter { it.second >= 480 }
+                    .distinctBy { it.first.topicId }
+                    .sortedByDescending { it.second }
+                    .take(2)
+
+                if (scoredMatches.isNotEmpty()) {
+                    val extraResults = coroutineScope {
+                        scoredMatches.map { (cand, _) ->
+                            async {
+                                runCatching {
+                                    fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() })
+                                }.getOrElse { emptyList<MovieStreamOption>() to null }
+                            }
+                        }.awaitAll()
+                    }
+                    val mergedTmv = ArrayList(tmvStreams)
+                    for ((extraList, extraImdb) in extraResults) {
+                        mergedTmv.addAll(extraList)
+                        if (resolvedImdbId == null && !extraImdb.isNullOrBlank()) {
+                            resolvedImdbId = extraImdb
+                        }
+                    }
+                    tmvStreams = mergedTmv
+                }
+            } catch (_: Exception) {
+            }
         }
 
         // If a 1TamilMV movie didn't include an inline IMDb link, resolve via Cinemeta title search
@@ -1092,6 +1169,355 @@ object StremioMoviesRepository {
         tagged to combined.size
     }
 
+    private fun normalizeMatchTitle(rawTitle: String): String {
+        return rawTitle
+            .lowercase(Locale.US)
+            .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
+            .replace(Regex("""\[[^\]]*]"""), " ")
+            .replace(
+                Regex("""\b(tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|uhd|4k|2160p|1080p|720p|480p|esub|hc-esub|x264|x265|hevc)\b""", RegexOption.IGNORE_CASE),
+                " "
+            )
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+    }
+
+    private fun scoreTamilMvTopicMatch(
+        targetTitle: String,
+        targetYear: String?,
+        candRaw: String,
+        candClean: String,
+        candYear: String?
+    ): Int {
+        val normTarget = normalizeMatchTitle(targetTitle)
+        val normCand = normalizeMatchTitle(candClean.ifBlank { candRaw })
+        if (normTarget.isBlank() || normCand.isBlank()) return 0
+
+        var score = 0
+        if (normTarget == normCand) {
+            score += 1000
+        } else {
+            val targetTokens = normTarget.split(" ").filter { it.length >= 2 }
+            val candTokens = normCand.split(" ").filter { it.length >= 2 }
+            if (targetTokens.isEmpty() || candTokens.isEmpty()) {
+                if (normCand.contains(normTarget) || normTarget.contains(normCand)) score += 550
+            } else {
+                val candSet = candTokens.toSet()
+                val targetSet = targetTokens.toSet()
+                val overlap = targetSet.count { candSet.contains(it) }
+                val recall = overlap.toDouble() / targetSet.size.toDouble()
+                val precision = overlap.toDouble() / candSet.size.toDouble()
+                score += when {
+                    recall == 1.0 && precision >= 0.75 -> 850
+                    recall >= 0.8 && precision >= 0.5 -> 650
+                    normCand.startsWith(normTarget) || normTarget.startsWith(normCand) -> 540
+                    recall >= 0.6 -> (recall * 420).toInt()
+                    else -> (recall * 180).toInt()
+                }
+            }
+        }
+
+        val cleanTargetYear = Regex("""(19\d{2}|20\d{2})""").find(targetYear.orEmpty())?.groupValues?.get(1)
+        val cleanCandYear = Regex("""(19\d{2}|20\d{2})""").find(candYear.orEmpty())?.groupValues?.get(1)
+            ?: YEAR_REGEX.find(candRaw)?.groupValues?.get(1)
+        if (cleanTargetYear != null && cleanCandYear != null) {
+            val diff = kotlin.math.abs(cleanTargetYear.toInt() - cleanCandYear.toInt())
+            score += when (diff) {
+                0 -> 320
+                1 -> 80
+                else -> -600
+            }
+        }
+        return score
+    }
+
+    private fun extractGoogleDriveId(rawUrl: String): String? {
+        return runCatching {
+            val u = URI(rawUrl)
+            val host = u.host?.lowercase(Locale.US).orEmpty()
+            if (!host.contains("google.com")) return@runCatching null
+            Regex("""/file/d/([a-zA-Z0-9_-]{15,80})""").find(u.path.orEmpty())?.groupValues?.get(1)
+                ?: rawUrl.toHttpUrlOrNull()?.queryParameter("id")?.takeIf { Regex("""^[a-zA-Z0-9_-]{15,80}$""").matches(it) }
+        }.getOrNull()
+    }
+
+    private fun extractPixeldrainId(rawUrl: String): String? {
+        return runCatching {
+            val u = URI(rawUrl)
+            val host = u.host?.lowercase(Locale.US).orEmpty()
+            if (!host.contains("pixeldrain.")) return@runCatching null
+            Regex("""/(?:u|api/file)/([a-zA-Z0-9_-]{4,24})""").find(u.path.orEmpty())?.groupValues?.get(1)
+        }.getOrNull()
+    }
+
+    private fun unwrapRedirectParamUrl(rawUrl: String): String? {
+        val httpUrl = rawUrl.toHttpUrlOrNull() ?: return null
+        val keys = listOf("url", "link", "u", "go", "target", "dest", "destination", "redirect", "redirect_to", "r", "next", "to", "out", "data")
+        for (k in keys) {
+            val v = httpUrl.queryParameter(k)?.trim() ?: continue
+            if (v.startsWith("http://", ignoreCase = true) || v.startsWith("https://", ignoreCase = true)) {
+                return v
+            }
+            if (v.length in 12..4096 && Regex("""^[A-Za-z0-9+/_=-]+$""").matches(v)) {
+                val decoded = runCatching {
+                    val padded = v.replace('-', '+').replace('_', '/')
+                    String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8).trim()
+                }.getOrNull()
+                if (!decoded.isNullOrBlank() && (decoded.startsWith("http://", true) || decoded.startsWith("https://", true))) {
+                    return decoded
+                }
+            }
+        }
+        return null
+    }
+
+    private fun isPrivateOrReservedInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) {
+            return true
+        }
+        val bytes = addr.address
+        if (addr is Inet4Address && bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xff
+            val b = bytes[1].toInt() and 0xff
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 192 && b == 168) return true
+            if (a == 100 && b in 64..127) return true
+            if (a >= 224) return true
+        } else if (addr is Inet6Address && bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xff
+            // Unique local fc00::/7 or link-local fe80::/10
+            if ((b0 and 0xfe) == 0xfc) return true
+            if (b0 == 0xfe && (bytes[1].toInt() and 0xc0) == 0x80) return true
+        }
+        return false
+    }
+
+    private fun isSafeExternalHttpUrlAndroid(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || trimmed.length > 4096 || trimmed.any { it == '\r' || it == '\n' || it == '\u0000' }) {
+            return false
+        }
+        val httpUrl = trimmed.toHttpUrlOrNull() ?: return false
+        if (httpUrl.scheme != "http" && httpUrl.scheme != "https") return false
+        if (httpUrl.username.isNotEmpty() || httpUrl.password.isNotEmpty()) return false
+        val host = httpUrl.host.lowercase(Locale.US).trimEnd('.')
+        if (host.isEmpty()) return false
+        if (host == "localhost" ||
+            host == "localhost.localdomain" ||
+            host == "ip6-localhost" ||
+            host == "ip6-loopback" ||
+            host == "metadata.google.internal" ||
+            host == "metadata" ||
+            host == "instance-data" ||
+            host.endsWith(".local") ||
+            host.endsWith(".internal") ||
+            host.endsWith(".localhost") ||
+            host.endsWith(".arpa")
+        ) {
+            return false
+        }
+        return runCatching {
+            val addrs = InetAddress.getAllByName(host)
+            addrs.isNotEmpty() && addrs.all { !isPrivateOrReservedInetAddress(it) }
+        }.getOrDefault(false)
+    }
+
+    private fun resolveMultiHopDirectUrlSync(initialUrl: String, referer: String?): String? {
+        if (!isSafeExternalHttpUrlAndroid(initialUrl)) return null
+        val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
+        val hopClient = MoviesNetworkClient.okHttpClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .cookieJar(object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                    val list = cookieStore.getOrPut(url.host) { mutableListOf() }
+                    list.removeAll { old -> cookies.any { it.name == old.name } }
+                    list.addAll(cookies)
+                }
+
+                override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                    return cookieStore.entries
+                        .filter { (host, _) -> url.host == host || url.host.endsWith(".$host") }
+                        .flatMap { it.value }
+                }
+            })
+            .build()
+
+        var currentUrl = initialUrl
+        var currentReferer = referer?.takeIf { isSafeExternalHttpUrlAndroid(it) }
+        var pendingPost: Pair<String, FormBody>? = null
+        val visited = HashSet<String>()
+
+        for (hop in 0 until 8) {
+            if (!isSafeExternalHttpUrlAndroid(currentUrl)) return null
+
+            if (pendingPost == null) {
+                val unwrapped = unwrapRedirectParamUrl(currentUrl)
+                if (unwrapped != null && isSafeExternalHttpUrlAndroid(unwrapped) && visited.add("GET:$currentUrl")) {
+                    currentReferer = currentUrl
+                    currentUrl = unwrapped
+                    continue
+                }
+            }
+
+            val pdId = extractPixeldrainId(currentUrl)
+            if (pdId != null && !currentUrl.contains("/api/file/")) {
+                return "https://pixeldrain.com/api/file/$pdId?download"
+            }
+
+            val gdId = extractGoogleDriveId(currentUrl)
+            if (gdId != null && !currentUrl.contains("drive.usercontent.google.com") && !currentUrl.contains("confirm=")) {
+                currentReferer = currentUrl
+                currentUrl = "https://drive.usercontent.google.com/download?id=$gdId&export=download&confirm=t"
+            }
+
+            val visitKey = if (pendingPost != null) "POST:${pendingPost.first}" else "GET:$currentUrl"
+            if (!visited.add(visitKey)) break
+
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36")
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            if (!currentReferer.isNullOrBlank() && isSafeExternalHttpUrlAndroid(currentReferer)) {
+                reqBuilder.header("Referer", currentReferer)
+            }
+            if (pendingPost != null) {
+                if (!isSafeExternalHttpUrlAndroid(pendingPost.first)) return null
+                reqBuilder.post(pendingPost.second)
+                pendingPost = null
+            } else {
+                reqBuilder.get()
+            }
+
+            val resp = runCatching { hopClient.newCall(reqBuilder.build()).execute() }.getOrNull() ?: return null
+            resp.use { r ->
+                if (r.code in 300..399) {
+                    val loc = r.header("Location") ?: return null
+                    val next = runCatching { URI(currentUrl).resolve(loc).toString() }.getOrNull() ?: return null
+                    if (!isSafeExternalHttpUrlAndroid(next)) return null
+                    currentReferer = currentUrl
+                    currentUrl = next
+                    return@use
+                }
+
+                val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
+                val cd = r.header("Content-Disposition").orEmpty().lowercase(Locale.US)
+                if (r.isSuccessful && (
+                        ct.startsWith("video/") ||
+                            ct.startsWith("audio/") ||
+                            ct.contains("x-matroska") ||
+                            (ct.contains("application/octet-stream") && !ct.contains("text/")) ||
+                            (cd.contains("attachment") && !ct.contains("text/html"))
+                        )
+                ) {
+                    return currentUrl
+                }
+                if (!r.isSuccessful) return null
+
+                val html = r.body?.string()?.take(500_000).orEmpty()
+
+                if (currentUrl.contains("google.com")) {
+                    val formAction = Regex("""<form[^>]+id=["']download-form["'][^>]+action=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.get(1)
+                    if (!formAction.isNullOrBlank()) {
+                        val actionUri = runCatching { URI(currentUrl).resolve(decodeHtmlEntities(formAction)) }.getOrNull()
+                        if (actionUri != null) {
+                            val builder = actionUri.toString().toHttpUrlOrNull()?.newBuilder()
+                            if (builder != null) {
+                                val inpRx = Regex("""<input[^>]+name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+                                for (m in inpRx.findAll(html)) {
+                                    builder.setQueryParameter(m.groupValues[1], decodeHtmlEntities(m.groupValues[2]))
+                                }
+                                val built = builder.build().toString()
+                                if (isSafeExternalHttpUrlAndroid(built)) {
+                                    currentReferer = currentUrl
+                                    currentUrl = built
+                                    return@use
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val metaUrl = Regex("""<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"';\s]+)""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.get(1)
+                if (!metaUrl.isNullOrBlank()) {
+                    val next = runCatching { URI(currentUrl).resolve(decodeHtmlEntities(metaUrl)).toString() }.getOrNull()
+                    if (!next.isNullOrBlank() && isSafeExternalHttpUrlAndroid(next)) {
+                        currentReferer = currentUrl
+                        currentUrl = next
+                        return@use
+                    }
+                }
+
+                val directAnchorRx = Regex("""<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+                var bestTarget: String? = null
+                var bestScore = 0
+                for (m in directAnchorRx.findAll(html)) {
+                    val href = decodeHtmlEntities(m.groupValues[1])
+                    if (!isSafeExternalHttpUrlAndroid(href)) continue
+                    val txt = m.groupValues[2].replace(Regex("""<[^>]+>"""), " ").trim().lowercase(Locale.US)
+                    val s = when {
+                        Regex("""\.(mp4|mkv|webm|m3u8)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(href) -> 900
+                        extractGoogleDriveId(href) != null -> 850
+                        extractPixeldrainId(href) != null -> 820
+                        href.contains("workers.dev", true) || href.contains("r2.dev", true) -> 760
+                        Regex("""\b(get\s*link|continue|direct\s*download|instant\s*download|download\s*now|proceed)\b""").containsMatchIn(txt) -> 450
+                        else -> 0
+                    }
+                    if (s > bestScore && href != currentUrl) {
+                        bestScore = s
+                        bestTarget = href
+                    }
+                }
+                if (bestTarget != null) {
+                    currentReferer = currentUrl
+                    currentUrl = bestTarget
+                    return@use
+                }
+
+                val formMatch = Regex("""<form[^>]+action=["']([^"']*)["'][^>]*>([\s\S]*?)</form>""", RegexOption.IGNORE_CASE).find(html)
+                if (formMatch != null) {
+                    val action = runCatching { URI(currentUrl).resolve(decodeHtmlEntities(formMatch.groupValues[1].ifBlank { currentUrl })).toString() }.getOrNull()
+                    val bodyHtml = formMatch.groupValues[2]
+                    val fb = FormBody.Builder()
+                    var count = 0
+                    for (im in Regex("""<input[^>]+name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""", RegexOption.IGNORE_CASE).findAll(bodyHtml)) {
+                        fb.add(im.groupValues[1], decodeHtmlEntities(im.groupValues[2]))
+                        count++
+                    }
+                    if (action != null && count > 0 && isSafeExternalHttpUrlAndroid(action)) {
+                        currentReferer = currentUrl
+                        if (formMatch.value.contains("method=\"post\"", true) || formMatch.value.contains("method='post'", true)) {
+                            pendingPost = action to fb.build()
+                            currentUrl = action
+                        } else {
+                            val hb = action.toHttpUrlOrNull()?.newBuilder()
+                            if (hb != null) {
+                                for (im in Regex("""<input[^>]+name=["']([^"']+)["'][^>]*value=["']([^"']*)["']""", RegexOption.IGNORE_CASE).findAll(bodyHtml)) {
+                                    hb.setQueryParameter(im.groupValues[1], decodeHtmlEntities(im.groupValues[2]))
+                                }
+                                val built = hb.build().toString()
+                                if (isSafeExternalHttpUrlAndroid(built)) {
+                                    currentUrl = built
+                                }
+                            }
+                        }
+                        return@use
+                    }
+                }
+
+                return null
+            }
+        }
+        return null
+    }
+
     private suspend fun fetchTamilMvTopicStreams(
         topicId: String,
         preferredTopicUrl: String?
@@ -1112,7 +1538,12 @@ object StremioMoviesRepository {
             for (url in candidates) {
                 try {
                     val fetched = MoviesNetworkClient.getString(url, HTML_HEADERS)
-                    if (fetched.contains("magnet:?xt=")) {
+                    val hasPostContent =
+                        fetched.contains("magnet:?xt=") ||
+                            fetched.contains("cPost_contentWrap") ||
+                            fetched.contains("data-role=\"commentContent\"") ||
+                            Regex("""drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks""", RegexOption.IGNORE_CASE).containsMatchIn(fetched)
+                    if (hasPostContent) {
                         html = fetched
                         resolvedTopicUrl = url
                         topicHtmlCache[topicId] = fetched to System.currentTimeMillis()
@@ -1129,6 +1560,99 @@ object StremioMoviesRepository {
         val streams = ArrayList<MovieStreamOption>()
         val seenHashes = HashSet<String>()
         var idx = 0
+
+        // 1. Extract Direct, Google Drive, and Multi-Hop Ad-Wrapped links from topic post body
+        val postScopeStart = html.indexOf("cPost_contentWrap").takeIf { it >= 0 }
+            ?: html.indexOf("commentContent").takeIf { it >= 0 }
+            ?: 0
+        val postScopeEnd = html.indexOf("ipsComment_controls", postScopeStart).takeIf { it > postScopeStart }
+            ?: minOf(html.length, postScopeStart + 65_000)
+        val postBody = html.substring(postScopeStart, postScopeEnd)
+
+        val directCandidates = ArrayList<Triple<String, String, Int>>()
+        val anchorRx = Regex("""<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val ignoredHosts = listOf("1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com", "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co", "postimg.cc", "t.me", "telegram.")
+        val directHosts = listOf("drive.google.com", "drive.usercontent.google.com", "pixeldrain.", "gofile.io", "buzzheavier.com", "archive.org", "workers.dev", "r2.dev")
+        val wrapperHosts = listOf("gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress", "appdrive", "ouo.", "gplinks", "shrinkme", "droplink", "tnlink", "rocklinks", "cuty.io", "bit.ly", "tinyurl.com")
+        val seenDirectUrls = HashSet<String>()
+
+        for (am in anchorRx.findAll(postBody)) {
+            val rawHref = decodeHtmlEntities(am.groupValues[1]).trim()
+            if (rawHref.isBlank() || !seenDirectUrls.add(rawHref)) continue
+            val lowerHref = rawHref.lowercase(Locale.US)
+            if (ignoredHosts.any { lowerHref.contains(it) }) continue
+            if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
+
+            val text = decodeHtmlEntities(am.groupValues[2].replace(Regex("""<[^>]+>"""), " ")).replace(Regex("""\s+"""), " ").trim()
+            val combined = "$text $lowerHref"
+            val isDirectMediaExt = Regex("""\.(mp4|mkv|webm|mov|m4v|m3u8)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)
+            val isGDrive = extractGoogleDriveId(rawHref) != null || lowerHref.contains("drive.google.com")
+            val isDirectHost = isDirectMediaExt || isGDrive || directHosts.any { lowerHref.contains(it) }
+            val isWrapper = wrapperHosts.any { lowerHref.contains(it) }
+            val mentionsDirect = Regex("""\b(g[\s._-]*drive|google[\s._-]*drive|direct[\s._-]*link|direct[\s._-]*download|watch[\s._-]*online|1080p|720p|480p|2160p|4k)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined)
+
+            if (!isDirectHost && !isWrapper && !mentionsDirect) continue
+            val score = when {
+                isDirectMediaExt -> 500
+                isGDrive -> 420
+                isDirectHost -> 360
+                isWrapper -> 280
+                else -> 200
+            }
+            directCandidates.add(Triple(rawHref, text, score))
+        }
+
+        val topDirects = directCandidates.sortedByDescending { it.third }.take(4)
+        val resolvedDirectList = coroutineScope {
+            topDirects.map { (rawUrl, text, _) ->
+                async {
+                    val finalUrl = resolveMultiHopDirectUrlSync(rawUrl, resolvedTopicUrl)
+                    Triple(rawUrl, text, finalUrl)
+                }
+            }.awaitAll()
+        }
+
+        for ((rawUrl, anchorText, finalUrl) in resolvedDirectList) {
+            val playableUrl = finalUrl ?: continue
+            if (!seenHashes.add(playableUrl)) continue
+            val qualityLabel = extractQualityBadge("$anchorText $rawUrl $playableUrl") ?: "HD"
+            val usedGDrive = extractGoogleDriveId(rawUrl) != null || extractGoogleDriveId(playableUrl) != null || playableUrl.contains("googleusercontent.com")
+            val audioLangs = extractAudioLanguages("$anchorText $rawUrl")
+            val finalAudio = if (audioLangs.contains("Tamil")) audioLangs else listOf("Tamil") + audioLangs
+            val isMulti = finalAudio.size > 1
+            val sizeLabel = MAGNET_SIZE_REGEX.find(anchorText)?.groupValues?.get(1)?.uppercase(Locale.US)
+            val displayTitle = anchorText.takeIf { it.length > 3 }
+                ?: if (usedGDrive) "Google Drive Direct ($qualityLabel)" else "1TamilMV Direct ($qualityLabel)"
+
+            streams.add(
+                MovieStreamOption(
+                    id = "1tamilmv_direct_${topicId}_${idx++}",
+                    title = displayTitle,
+                    displayTitle = displayTitle,
+                    sourceAddon = "1TamilMV Direct",
+                    providerName = if (usedGDrive) "1TamilMV · GDrive Direct" else "1TamilMV · Direct",
+                    qualityLabel = qualityLabel,
+                    qualityRank = qualityRankFor(qualityLabel, hasDirectUrl = true),
+                    audioLabel = if (isMulti) "${finalAudio.joinToString(" + ")} (Multi)" else "Tamil",
+                    audioLanguages = finalAudio,
+                    isTamilOrDual = true,
+                    isPureTamil = !isMulti,
+                    isMultiAudio = isMulti,
+                    sizeLabel = sizeLabel,
+                    seeders = 99,
+                    directUrl = playableUrl,
+                    infoHash = null,
+                    fileIdx = null,
+                    filename = "$topicId.mp4",
+                    userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
+                    referer = resolvedTopicUrl,
+                    sourcesTrackers = emptyList(),
+                    fastPlayScore = 5400 + qualityRankFor(qualityLabel, hasDirectUrl = true),
+                    isFastRecommended = true,
+                    topicPageUrl = resolvedTopicUrl
+                )
+            )
+        }
 
         for (m in MAGNET_LINK_REGEX.findAll(html)) {
             val rawMagnet = decodeHtmlEntities(m.groupValues[1])

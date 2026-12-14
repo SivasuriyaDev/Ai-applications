@@ -1,0 +1,330 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  assertSafeExternalUrlWithDns,
+  extractDirectLinksFromTopicHtml,
+  getDirectStreamSession,
+  normalizeMovieTitleForMatch,
+  parseGoogleDriveConfirmHtml,
+  resolveMultiHopDirectUrl,
+  scoreTamilMvTopicMatch,
+  unwrapRedirectUrlParams,
+  type HopFetcher,
+  type MockableFetchResponse,
+} from './tamilMvDirectResolver.ts';
+
+function mockResponse(opts: {
+  status?: number;
+  url: string;
+  headers?: Record<string, string | string[]>;
+  body?: string;
+}): MockableFetchResponse {
+  const status = opts.status ?? 200;
+  const hdrs = opts.headers ?? {};
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    url: opts.url,
+    headers: {
+      get(name: string) {
+        const key = Object.keys(hdrs).find((k) => k.toLowerCase() === name.toLowerCase());
+        if (!key) return null;
+        const v = hdrs[key];
+        return Array.isArray(v) ? v[0] ?? null : v;
+      },
+      getSetCookie() {
+        const key = Object.keys(hdrs).find((k) => k.toLowerCase() === 'set-cookie');
+        if (!key) return [];
+        const v = hdrs[key];
+        return Array.isArray(v) ? v : [v];
+      },
+    },
+    text: async () => opts.body ?? '',
+  };
+}
+
+test('normalizeMovieTitleForMatch & scoreTamilMvTopicMatch accurately match cross-source titles and reject mismatches', () => {
+  assert.equal(
+    normalizeMovieTitleForMatch('Vikram (2022) [1080p Tamil WEB-DL x265]'),
+    'vikram'
+  );
+
+  const exactMatch = scoreTamilMvTopicMatch(
+    'Vikram',
+    '2022',
+    'Vikram (2022) Tamil True WEB-DL 1080p',
+    'Vikram',
+    '2022'
+  );
+  assert.ok(exactMatch >= 1000, `expected >= 1000, got ${exactMatch}`);
+
+  const yearMismatch = scoreTamilMvTopicMatch(
+    'Vikram',
+    '2022',
+    'Vikram (1986) Tamil HDRip',
+    'Vikram',
+    '1986'
+  );
+  assert.ok(yearMismatch < 480, `expected < 480 for 1986 vs 2022, got ${yearMismatch}`);
+
+  const unrelated = scoreTamilMvTopicMatch(
+    'Vikram',
+    '2022',
+    'Leo (2023) Tamil WEB-DL',
+    'Leo',
+    '2023'
+  );
+  assert.ok(unrelated < 250);
+});
+
+test('extractDirectLinksFromTopicHtml scopes to topic post body and classifies GDrive, Pixeldrain, and ad-wrapped links', () => {
+  const html = `
+    <html>
+      <body>
+        <header>
+          <nav>
+            <a href="https://www.1tamilmv.de/index.php?/forums/forum/11-web-hd/">Web HD</a>
+            <a href="https://t.me/tamilmv_channel">Telegram</a>
+          </nav>
+        </header>
+        <article class="ipsComment">
+          <div class="cPost_contentWrap">
+            <div data-role="commentContent" class="ipsType_normal ipsType_richText">
+              <p><img src="https://imgbb.com/poster123.jpg" /></p>
+              <p><a href="https://www.imdb.com/title/tt9179430/">IMDb</a></p>
+              <p><strong>1080p Tamil + Telugu Google Drive Direct (2.1 GB)</strong></p>
+              <p><a href="https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view">Download 1080p GDrive</a></p>
+              <p><a href="https://ouo.io/abc123">720p Tamil Mirror Link (1.2 GB)</a></p>
+              <p><a href="https://pixeldrain.com/u/XyZ98765">1080p Fast Stream MP4</a></p>
+            </div>
+          </div>
+        </article>
+        <footer>
+          <a href="https://example.org/download-app">Forum Footer Download</a>
+        </footer>
+      </body>
+    </html>
+  `;
+
+  const candidates = extractDirectLinksFromTopicHtml(html, 'https://www.1tamilmv.de/index.php?/forums/topic/555-vikram/');
+  assert.equal(candidates.length, 3);
+  assert.ok(candidates.every((c) => !c.url.includes('t.me') && !c.url.includes('imdb.com') && !c.url.includes('download-app')));
+
+  const gdrive = candidates.find((c) => c.url.includes('drive.google.com'));
+  assert.ok(gdrive);
+  assert.equal(gdrive.isGoogleDrive, true);
+  assert.equal(gdrive.qualityLabel, '1080p');
+  assert.equal(gdrive.sizeLabel, '2.1 GB');
+  assert.deepEqual(gdrive.audioLanguages, ['Tamil', 'Telugu']);
+
+  const ouo = candidates.find((c) => c.url.includes('ouo.io'));
+  assert.ok(ouo);
+  assert.equal(ouo.isMultiHopAdLink, true);
+  assert.equal(ouo.qualityLabel, '720p');
+  assert.equal(ouo.sizeLabel, '1.2 GB');
+});
+
+test('parseGoogleDriveConfirmHtml parses large-file virus scan confirm form and metadata', () => {
+  const gdriveHtml = `
+    <html>
+      <body>
+        <span class="uc-name-size"><a href="/open?id=1AbCdEfGhIjKlMnOpQrStUvWxYz123456">Ghilli.2004.Tamil.1080p.mp4</a> (2.4G)</span>
+        <form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+          <input type="hidden" name="id" value="1AbCdEfGhIjKlMnOpQrStUvWxYz123456" />
+          <input type="hidden" name="export" value="download" />
+          <input type="hidden" name="confirm" value="t" />
+          <input type="hidden" name="uuid" value="uuid-token-9988" />
+        </form>
+      </body>
+    </html>
+  `;
+
+  const parsed = parseGoogleDriveConfirmHtml(gdriveHtml);
+  assert.equal(parsed.filename, 'Ghilli.2004.Tamil.1080p.mp4');
+  assert.equal(parsed.sizeLabel, '2.4 GB');
+  assert.equal(
+    parsed.downloadUrl,
+    'https://drive.usercontent.google.com/download?id=1AbCdEfGhIjKlMnOpQrStUvWxYz123456&export=download&confirm=t&uuid=uuid-token-9988'
+  );
+});
+
+test('unwrapRedirectUrlParams decodes raw URLs and Base64 payloads', () => {
+  const target = 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view';
+  const b64 = Buffer.from(target, 'utf8').toString('base64');
+
+  assert.equal(
+    unwrapRedirectUrlParams(`https://redirect.example.org/go?url=${encodeURIComponent(target)}`),
+    target
+  );
+  assert.equal(
+    unwrapRedirectUrlParams(`https://safelink.example.org/landing?data=${encodeURIComponent(b64)}`),
+    target
+  );
+});
+
+test('resolveMultiHopDirectUrl crosses ad-shortener + POST safelink + Google Drive confirm form with cookies preserved', async () => {
+  const seenHeaders: Array<{ url: string; cookie?: string }> = [];
+
+  const mockFetcher: HopFetcher = async (url, init) => {
+    seenHeaders.push({ url, cookie: init.headers.Cookie });
+
+    if (url === 'https://adshort.example.com/v1') {
+      return mockResponse({
+        status: 302,
+        url,
+        headers: {
+          location: 'https://safelink.example.net/step1',
+          'set-cookie': 'ad_tracker=xyz123; Path=/; HttpOnly',
+        },
+      });
+    }
+
+    if (url === 'https://safelink.example.net/step1') {
+      assert.equal(init.headers.Cookie, undefined);
+      return mockResponse({
+        status: 200,
+        url,
+        headers: {
+          'content-type': 'text/html',
+          'set-cookie': 'sl_sess=abc123; Path=/; HttpOnly',
+        },
+        body: `
+          <form id="safelink-form" method="POST" action="/step2">
+            <input type="hidden" name="newwpsafelink" value="tok999" />
+          </form>
+        `,
+      });
+    }
+
+    if (url === 'https://safelink.example.net/step2' && init.method === 'POST') {
+      assert.ok(init.headers.Cookie?.includes('sl_sess=abc123'));
+      assert.ok(!init.headers.Cookie?.includes('ad_tracker=xyz123'));
+      assert.equal(init.body, 'newwpsafelink=tok999');
+      return mockResponse({
+        status: 200,
+        url,
+        headers: { 'content-type': 'text/html' },
+        body: `
+          <div class="box">
+            <a id="getlink" href="https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view">
+              Get Link
+            </a>
+          </div>
+        `,
+      });
+    }
+
+    if (url.startsWith('https://drive.usercontent.google.com/download') && !url.includes('uuid=')) {
+      assert.equal(init.headers.Cookie, undefined);
+      return mockResponse({
+        status: 200,
+        url,
+        headers: {
+          'content-type': 'text/html',
+          'set-cookie': 'NID=gd_cookie_77; Path=/',
+        },
+        body: `
+          <span class="uc-name-size"><a>Ghilli.2004.Tamil.1080p.mp4</a> (2.2G)</span>
+          <form id="download-form" action="https://drive.usercontent.google.com/download" method="get">
+            <input type="hidden" name="id" value="1AbCdEfGhIjKlMnOpQrStUvWxYz123456" />
+            <input type="hidden" name="export" value="download" />
+            <input type="hidden" name="confirm" value="t" />
+            <input type="hidden" name="uuid" value="confirm_uuid_77" />
+          </form>
+        `,
+      });
+    }
+
+    if (url.includes('uuid=confirm_uuid_77')) {
+      assert.ok(init.headers.Cookie?.includes('NID=gd_cookie_77'));
+      assert.ok(!init.headers.Cookie?.includes('sl_sess=abc123'));
+      assert.ok(!init.headers.Cookie?.includes('ad_tracker=xyz123'));
+      return mockResponse({
+        status: 200,
+        url,
+        headers: {
+          'content-type': 'video/mp4',
+          'content-length': '2362232012',
+          'content-disposition': 'attachment; filename="Ghilli.2004.Tamil.1080p.mp4"',
+        },
+      });
+    }
+
+    return mockResponse({ status: 404, url });
+  };
+
+  const result = await resolveMultiHopDirectUrl('https://adshort.example.com/v1', {
+    referer: 'https://www.1tamilmv.de/',
+    fetcher: mockFetcher,
+    skipCache: true,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(result.usedGDrive, true);
+  assert.equal(result.needsRemux, false);
+  assert.equal(result.filename, 'Ghilli.2004.Tamil.1080p.mp4');
+  assert.equal(result.sizeLabel, '2.2 GB');
+  assert.ok(result.streamUrl?.startsWith('/api/movies/direct-stream/'));
+  assert.ok(result.token);
+  assert.ok(result.hops.includes('adshort.example.com'));
+  assert.ok(result.hops.includes('safelink.example.net'));
+  assert.ok(result.hops.includes('Google Drive Direct'));
+
+  const session = getDirectStreamSession(result.token!);
+  assert.ok(session);
+  assert.ok(session.cookieHeader?.includes('NID=gd_cookie_77'));
+  assert.ok(!session.cookieHeader?.includes('sl_sess=abc123'));
+  assert.ok(!session.cookieHeader?.includes('ad_tracker=xyz123'));
+  assert.ok(session.finalUrl.includes('uuid=confirm_uuid_77'));
+});
+
+test('resolveMultiHopDirectUrl detects hard CAPTCHA walls and rejects unsafe local/DNS-rebound SSRF targets', async () => {
+  const ssrfResult = await resolveMultiHopDirectUrl('http://127.0.0.1:8080/internal.mp4', {
+    skipCache: true,
+  });
+  assert.equal(ssrfResult.ok, false);
+
+  assert.equal(await assertSafeExternalUrlWithDns('http://localhost/internal.mp4'), false);
+  assert.equal(await assertSafeExternalUrlWithDns('http://169.254.169.254/latest/meta-data/'), false);
+
+  const rebindBlocked = await resolveMultiHopDirectUrl('https://rebind.attacker.example/video.mp4', {
+    dnsChecker: async (target) => !target.includes('rebind.attacker.example'),
+    fetcher: async () => {
+      throw new Error('Should never fetch DNS-rebound private host');
+    },
+    skipCache: true,
+  });
+  assert.equal(rebindBlocked.ok, false);
+
+  const redirectRebindBlocked = await resolveMultiHopDirectUrl('https://adshort.example.com/safe-entry', {
+    dnsChecker: async (target) => !target.includes('internal-rebind.example'),
+    fetcher: async (url) => {
+      if (url === 'https://adshort.example.com/safe-entry') {
+        return mockResponse({
+          status: 302,
+          url,
+          headers: { location: 'http://internal-rebind.example:8080/secret.mp4' },
+        });
+      }
+      throw new Error('Should never follow redirect to DNS-rebound host');
+    },
+    skipCache: true,
+  });
+  assert.equal(redirectRebindBlocked.ok, false);
+
+  const captchaFetcher: HopFetcher = async (url) =>
+    mockResponse({
+      status: 200,
+      url,
+      headers: { 'content-type': 'text/html' },
+      body: '<html><body><div class="cf-turnstile"></div>Verify you are human</body></html>',
+    });
+
+  const captchaResult = await resolveMultiHopDirectUrl('https://shortener.example.org/locked', {
+    fetcher: captchaFetcher,
+    skipCache: true,
+  });
+  assert.equal(captchaResult.ok, false);
+  assert.equal(captchaResult.blockedByCaptcha, true);
+  assert.equal(captchaResult.fallbackOpenUrl, 'https://shortener.example.org/locked');
+});

@@ -18,6 +18,7 @@ import {
 
 function makeStream(overrides: Partial<MovieStreamOption>): MovieStreamOption {
   return {
+    ...overrides,
     id: overrides.id ?? 'stream_1',
     title: overrides.title ?? 'Sample 1080p Tamil',
     displayTitle: overrides.displayTitle ?? 'Sample 1080p Tamil',
@@ -249,5 +250,55 @@ test('formatMovieSourceShortLabel displays quality, audio, size, direct/seeders,
   assert.equal(
     formatMovieSourceShortLabel(p2p, 1, 1),
     '720p · Tamil + English · 950 MB · 42 seeds'
+  );
+});
+
+test('buildOrderedMovieFallbackCandidates keeps distinct pendingResolveUrl direct/GDrive links and prioritizes them over P2P torrents', () => {
+  const torrent1 = makeStream({
+    id: 'tor_1',
+    qualityLabel: '1080p',
+    seeders: 55,
+    infoHash: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    fastPlayScore: 500,
+  });
+  const pendingGDrive = makeStream({
+    id: 'gdrive_pending_1',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view',
+    isGoogleDrive: true,
+    seeders: 80,
+    infoHash: undefined,
+  });
+  const pendingAdLink = makeStream({
+    id: 'ad_pending_1',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://ouo.io/test123',
+    isMultiHopAdLink: true,
+    seeders: 80,
+    infoHash: undefined,
+  });
+  const dupPending = makeStream({
+    id: 'gdrive_pending_dup',
+    pendingResolveUrl: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view',
+    isGoogleDrive: true,
+    infoHash: undefined,
+  });
+
+  const ordered = buildOrderedMovieFallbackCandidates(
+    torrent1,
+    [pendingAdLink, pendingGDrive, dupPending],
+    6
+  );
+
+  assert.deepEqual(
+    ordered.map((s) => s.id),
+    ['tor_1', 'gdrive_pending_1', 'ad_pending_1']
+  );
+
+  const smartDefault = selectSmartDefaultMovieStream([torrent1, pendingGDrive, pendingAdLink]);
+  assert.equal(smartDefault?.id, 'gdrive_pending_1');
+  assert.equal(
+    formatMovieSourceShortLabel(pendingGDrive, 0, 2),
+    '1080p · Tamil · 1.4 GB · GDrive (Unwrap) (1/2)'
   );
 });

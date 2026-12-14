@@ -51,7 +51,7 @@ interface MoviesOttViewProps {
   ) => void;
 }
 
-type StreamFilter = 'all' | 'fast' | 'pure_tamil' | 'multi_audio' | '1080p' | '4k';
+type StreamFilter = 'all' | 'direct' | 'fast' | 'pure_tamil' | 'multi_audio' | '1080p' | '4k';
 type HomeCategoryFilter =
   | 'all'
   | '1tamilmv'
@@ -669,15 +669,106 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           );
         };
 
+        const formatDirectPlaybackUrl = (rawUrl: string, needsRemux?: boolean): string => {
+          if (rawUrl.startsWith('/api/')) {
+            if (needsRemux && !rawUrl.includes('remux=1')) {
+              return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}remux=1`;
+            }
+            return rawUrl;
+          }
+          return activeStream.referer || activeStream.userAgent
+            ? `/api/proxy-stream?url=${encodeURIComponent(rawUrl)}${
+                activeStream.referer ? `&referer=${encodeURIComponent(activeStream.referer)}` : ''
+              }${activeStream.userAgent ? `&ua=${encodeURIComponent(activeStream.userAgent)}` : ''}`
+            : rawUrl;
+        };
+
         if (activeStream.directUrl) {
-          const finalDirectUrl =
-            activeStream.referer || activeStream.userAgent
-              ? `/api/proxy-stream?url=${encodeURIComponent(activeStream.directUrl)}${
-                  activeStream.referer ? `&referer=${encodeURIComponent(activeStream.referer)}` : ''
-                }${activeStream.userAgent ? `&ua=${encodeURIComponent(activeStream.userAgent)}` : ''}`
-              : activeStream.directUrl;
-          launchPlayer(finalDirectUrl, `${activeStream.qualityLabel} · ${activeStream.audioLabel}`);
+          const finalDirectUrl = formatDirectPlaybackUrl(
+            activeStream.directUrl,
+            activeStream.needsRemux
+          );
+          launchPlayer(
+            finalDirectUrl,
+            `${activeStream.qualityLabel}${activeStream.isGoogleDrive ? ' GDrive' : ' Direct'} · ${activeStream.audioLabel}`
+          );
           return;
+        }
+
+        if (activeStream.pendingResolveUrl) {
+          setPreparingStreamLabel(
+            attempt === 0
+              ? `${effectiveDisplayTitle} — Crossing 1TamilMV ad pages & unwrapping ${
+                  activeStream.isGoogleDrive ? 'Google Drive' : 'direct'
+                } link...`
+              : `${effectiveDisplayTitle} — Trying backup direct/GDrive mirror (${activeStream.qualityLabel})...`
+          );
+          try {
+            const resolveRes = await fetch('/api/movies/resolve-direct', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: activeStream.pendingResolveUrl,
+                referer: activeStream.referer,
+              }),
+            });
+            const resolveData = (await resolveRes.json()) as {
+              ok?: boolean;
+              streamUrl?: string;
+              token?: string;
+              filename?: string;
+              sizeLabel?: string;
+              usedGDrive?: boolean;
+              needsRemux?: boolean;
+              hops?: string[];
+              blockedByCaptcha?: boolean;
+              fallbackOpenUrl?: string;
+              error?: string;
+            };
+            if (!resolveRes.ok || !resolveData.ok || !resolveData.streamUrl) {
+              throw new Error(
+                resolveData.error || 'Could not unwrap direct video stream from this link.'
+              );
+            }
+
+            const resolvedUrl = formatDirectPlaybackUrl(
+              resolveData.streamUrl,
+              resolveData.needsRemux
+            );
+            activeStream.directUrl = resolvedUrl;
+            activeStream.needsResolve = false;
+            activeStream.needsRemux = resolveData.needsRemux;
+            activeStream.isGoogleDrive = Boolean(
+              resolveData.usedGDrive || activeStream.isGoogleDrive
+            );
+            if (resolveData.hops?.length) activeStream.sourceHops = resolveData.hops;
+            if (resolveData.filename) activeStream.filename = resolveData.filename;
+
+            setStreams((prev) =>
+              prev.map((s) =>
+                s.id === activeStream.id
+                  ? {
+                      ...s,
+                      directUrl: resolvedUrl,
+                      needsResolve: false,
+                      isGoogleDrive: activeStream.isGoogleDrive,
+                      sourceHops: activeStream.sourceHops,
+                      filename: activeStream.filename,
+                    }
+                  : s
+              )
+            );
+
+            launchPlayer(
+              resolvedUrl,
+              `${activeStream.qualityLabel}${activeStream.isGoogleDrive ? ' GDrive' : ' Direct'} · ${activeStream.audioLabel}`
+            );
+            return;
+          } catch (err) {
+            lastErrMsg =
+              err instanceof Error ? err.message : 'Failed to unwrap direct link.';
+            continue;
+          }
         }
 
         if (!activeStream.infoHash) {
@@ -999,8 +1090,17 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const filteredStreams = useMemo(() => {
     switch (streamFilter) {
+      case 'direct':
+        return streams.filter((s) =>
+          Boolean(s.directUrl || s.pendingResolveUrl || s.isGoogleDrive)
+        );
       case 'fast':
-        return streams.filter((s) => s.isFastRecommended || Boolean(s.directUrl) || s.seeders >= 10);
+        return streams.filter(
+          (s) =>
+            s.isFastRecommended ||
+            Boolean(s.directUrl || s.pendingResolveUrl) ||
+            s.seeders >= 10
+        );
       case 'pure_tamil':
         return streams.filter((s) => s.isPureTamil);
       case 'multi_audio':
@@ -1886,6 +1986,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                     {(
                       [
                         { id: 'all', label: 'All Tamil' },
+                        { id: 'direct', label: 'Direct / GDrive' },
                         { id: 'fast', label: 'Fast Play' },
                         { id: 'pure_tamil', label: 'Pure Tamil' },
                         { id: 'multi_audio', label: 'Multi-Audio' },
@@ -2012,10 +2113,34 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                                 {stream.sizeLabel && (
                                   <span className="text-slate-400">· {stream.sizeLabel}</span>
                                 )}
-                                <span className="text-slate-400">
-                                  · {stream.directUrl ? 'Direct' : `${stream.seeders} peers`}
+                                <span
+                                  className={
+                                    stream.directUrl
+                                      ? 'font-semibold text-emerald-300'
+                                      : stream.pendingResolveUrl
+                                      ? 'font-semibold text-cyan-300'
+                                      : 'text-slate-400'
+                                  }
+                                >
+                                  ·{' '}
+                                  {stream.directUrl
+                                    ? stream.isGoogleDrive
+                                      ? 'GDrive Direct'
+                                      : 'Direct Ready'
+                                    : stream.pendingResolveUrl
+                                    ? stream.isGoogleDrive
+                                      ? 'GDrive (Auto-Unwrap)'
+                                      : stream.isMultiHopAdLink
+                                      ? 'Ad-Cross -> Direct'
+                                      : 'Direct (Auto-Unwrap)'
+                                    : `${stream.seeders} peers`}
                                 </span>
                                 <span className="text-rose-300">· {stream.providerName}</span>
+                                {stream.sourceHops && stream.sourceHops.length > 0 && (
+                                  <span className="truncate text-slate-400">
+                                    · {stream.sourceHops.join(' → ')}
+                                  </span>
+                                )}
                               </div>
                             </div>
 

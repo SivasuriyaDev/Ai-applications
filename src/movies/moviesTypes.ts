@@ -54,6 +54,15 @@ export interface MovieStreamOption {
   sourcesTrackers: string[];
   fastPlayScore?: number;
   isFastRecommended?: boolean;
+  pendingResolveUrl?: string;
+  needsResolve?: boolean;
+  isGoogleDrive?: boolean;
+  isMultiHopAdLink?: boolean;
+  sourceHops?: string[];
+  directStreamToken?: string;
+  needsRemux?: boolean;
+  blockedByCaptcha?: boolean;
+  fallbackOpenUrl?: string;
 }
 
 export interface SeriesEpisodeOption {
