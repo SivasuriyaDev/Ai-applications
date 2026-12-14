@@ -101,13 +101,13 @@ class MovieTorrentBridge(
     private var lastPeerCount: Int = 0
 
     @Volatile
-    private var lastDownloadSpeedBps: Float = 0f
+    private var lastDownloadSpeedBps: Int = 0
 
     private var watchdogRunnable: Runnable? = null
 
     /** Returns formatted live connected peers and download speed (KB/s or MB/s) for buffering HUD. */
     fun getLiveTelemetrySummary(): String {
-        val speedText = TorrentTrackersConfig.formatTransferSpeed(lastDownloadSpeedBps)
+        val speedText = TorrentTrackersConfig.formatTransferSpeed(lastDownloadSpeedBps.toFloat())
         return "$lastPeerCount peers · $speedText"
     }
 
@@ -149,7 +149,7 @@ class MovieTorrentBridge(
                 // Step 1: Parse magnet and dynamically inject active public UDP/WSS fallback trackers (no duplicates)
                 val baseMagnet = TorrentTrackersConfig.injectPublicTrackersIntoMagnet(
                     rawMagnetOrHash = magnet ?: infoHash!!,
-                    displayName = candidate.title
+                    displayName = candidate.displayTitle
                 )
                 var launchTarget = baseMagnet
                 if (!infoHash.isNullOrBlank()) {
@@ -201,7 +201,6 @@ class MovieTorrentBridge(
                     .prepareSize(TorrentTrackersConfig.PREBUFFER_PREPARE_SIZE_BYTES)
                     .removeFilesAfterStop(true)
                     .maxConnections(TorrentTrackersConfig.MAX_CONNECTIONS)
-                    .maxDht(TorrentTrackersConfig.MAX_DHT_PEERS)
                     .maxUploadSpeed(TorrentTrackersConfig.MAX_UPLOAD_SPEED_BYTES_PER_SEC)
                     .maxDownloadSpeed(0)
                     .autoDownload(false)
@@ -382,10 +381,11 @@ class MovieTorrentBridge(
 
         override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
             if (!isSessionActive(sessionId)) return
+            val speedBps = status.downloadSpeed.coerceAtLeast(0)
             lastPeerCount = status.seeds.coerceAtLeast(0)
-            lastDownloadSpeedBps = status.downloadSpeed.coerceAtLeast(0f)
-            val speedKb = (status.downloadSpeed.toLong() / 1024L).coerceAtLeast(0L)
-            val speedText = TorrentTrackersConfig.formatTransferSpeed(status.downloadSpeed)
+            lastDownloadSpeedBps = speedBps
+            val speedKb = (speedBps.toLong() / 1024L).coerceAtLeast(0L)
+            val speedText = TorrentTrackersConfig.formatTransferSpeed(speedBps.toFloat())
             val bufPct = status.bufferProgress.toInt().coerceIn(0, 100)
             if (speedKb > 8L || bufPct > 5) {
                 lastProgressBytesAtMs = System.currentTimeMillis()
