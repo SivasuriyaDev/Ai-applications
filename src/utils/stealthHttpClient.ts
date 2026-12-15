@@ -1,0 +1,566 @@
+import crypto from 'crypto';
+import { isSafeExternalHttpUrl } from './videoExtractor.ts';
+
+export interface BrowserFingerprintProfile {
+  id: string;
+  userAgent: string;
+  secChUa?: string;
+  secChUaMobile?: string;
+  secChUaPlatform?: string;
+  acceptLanguage: string;
+  acceptHtml: string;
+  acceptJson: string;
+}
+
+const FINGERPRINT_PROFILES: BrowserFingerprintProfile[] = [
+  {
+    id: 'chrome-win-133',
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+    secChUa: '"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"',
+    secChUaMobile: '?0',
+    secChUaPlatform: '"Windows"',
+    acceptLanguage: 'en-US,en;q=0.9,ta;q=0.8',
+    acceptHtml:
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+  {
+    id: 'chrome-mac-132',
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36',
+    secChUa: '"Not A(Brand";v="8", "Chromium";v="132", "Google Chrome";v="132"',
+    secChUaMobile: '?0',
+    secChUaPlatform: '"macOS"',
+    acceptLanguage: 'en-GB,en-US;q=0.9,en;q=0.8',
+    acceptHtml:
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+  {
+    id: 'edge-win-133',
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0',
+    secChUa: '"Not(A:Brand";v="99", "Microsoft Edge";v="133", "Chromium";v="133"',
+    secChUaMobile: '?0',
+    secChUaPlatform: '"Windows"',
+    acceptLanguage: 'en-US,en;q=0.9',
+    acceptHtml:
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+  {
+    id: 'chrome-android-133',
+    userAgent:
+      'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.89 Mobile Safari/537.36',
+    secChUa: '"Not(A:Brand";v="99", "Google Chrome";v="133", "Chromium";v="133"',
+    secChUaMobile: '?1',
+    secChUaPlatform: '"Android"',
+    acceptLanguage: 'en-IN,en-US;q=0.9,en;q=0.8,ta;q=0.7',
+    acceptHtml:
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+  {
+    id: 'firefox-win-135',
+    userAgent:
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0',
+    acceptLanguage: 'en-US,en;q=0.8',
+    acceptHtml: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+  {
+    id: 'chrome-linux-131',
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    secChUa: '"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"',
+    secChUaMobile: '?0',
+    secChUaPlatform: '"Linux"',
+    acceptLanguage: 'en-US,en;q=0.9',
+    acceptHtml:
+      'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    acceptJson: 'application/json, text/plain, */*',
+  },
+];
+
+const TRACKING_QUERY_PARAMS = new Set([
+  'utm_source',
+  'utm_medium',
+  'utm_campaign',
+  'utm_term',
+  'utm_content',
+  'utm_id',
+  'fbclid',
+  'gclid',
+  'dclid',
+  'yclid',
+  'mc_cid',
+  'mc_eid',
+  '_ga',
+  '_gl',
+  'igshid',
+]);
+
+export function stripTrackingParams(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    let mutated = false;
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      const lower = key.toLowerCase();
+      if (TRACKING_QUERY_PARAMS.has(lower) || lower.startsWith('utm_')) {
+        parsed.searchParams.delete(key);
+        mutated = true;
+      }
+    }
+    return mutated ? parsed.toString() : rawUrl;
+  } catch {
+    return rawUrl;
+  }
+}
+
+/**
+ * Picks a coherent browser fingerprint. When a host is provided, binds a rotating
+ * session fingerprint per host for a short window so requests within the same
+ * browsing burst look like one real visitor instead of flipping OS every millisecond.
+ */
+const hostProfileCache = new Map<
+  string,
+  { profile: BrowserFingerprintProfile; expiresAt: number }
+>();
+
+export function pickBrowserProfile(hostHint?: string): BrowserFingerprintProfile {
+  if (!hostHint) {
+    const idx = crypto.randomInt(0, FINGERPRINT_PROFILES.length);
+    return FINGERPRINT_PROFILES[idx];
+  }
+  const cleanHost = hostHint.toLowerCase();
+  const now = Date.now();
+  const existing = hostProfileCache.get(cleanHost);
+  if (existing && existing.expiresAt > now) {
+    return existing.profile;
+  }
+  const idx = crypto.randomInt(0, FINGERPRINT_PROFILES.length);
+  const profile = FINGERPRINT_PROFILES[idx];
+  if (hostProfileCache.size > 250) hostProfileCache.clear();
+  // Rotate persona naturally every 12-20 minutes per host
+  hostProfileCache.set(cleanHost, {
+    profile,
+    expiresAt: now + (12 + crypto.randomInt(0, 9)) * 60 * 1000,
+  });
+  return profile;
+}
+
+export function buildStealthHeaders(options: {
+  url: string;
+  referer?: string;
+  kind?: 'html' | 'json' | 'binary';
+  profile?: BrowserFingerprintProfile;
+  extraHeaders?: Record<string, string>;
+}): Record<string, string> {
+  const parsed = new URL(options.url);
+  const profile = options.profile || pickBrowserProfile(parsed.hostname);
+  const kind = options.kind || 'html';
+
+  let secFetchSite = 'none';
+  if (options.referer) {
+    try {
+      const refOrigin = new URL(options.referer).origin;
+      secFetchSite = refOrigin === parsed.origin ? 'same-origin' : 'cross-site';
+    } catch {
+      secFetchSite = 'none';
+    }
+  }
+
+  const headers: Record<string, string> = {
+    'User-Agent': profile.userAgent,
+    Accept:
+      kind === 'json'
+        ? profile.acceptJson
+        : kind === 'binary'
+          ? 'application/x-bittorrent,application/octet-stream,*/*;q=0.8'
+          : profile.acceptHtml,
+    'Accept-Language': profile.acceptLanguage,
+    'Cache-Control': 'no-cache',
+  };
+
+  if (profile.secChUa) {
+    headers['Sec-Ch-Ua'] = profile.secChUa;
+    headers['Sec-Ch-Ua-Mobile'] = profile.secChUaMobile || '?0';
+    headers['Sec-Ch-Ua-Platform'] = profile.secChUaPlatform || '"Windows"';
+  }
+
+  if (kind === 'html') {
+    headers['Sec-Fetch-Dest'] = 'document';
+    headers['Sec-Fetch-Mode'] = 'navigate';
+    headers['Sec-Fetch-Site'] = secFetchSite;
+    headers['Sec-Fetch-User'] = '?1';
+    headers['Upgrade-Insecure-Requests'] = '1';
+  } else {
+    headers['Sec-Fetch-Dest'] = 'empty';
+    headers['Sec-Fetch-Mode'] = 'cors';
+    headers['Sec-Fetch-Site'] = secFetchSite;
+  }
+
+  if (options.referer && isSafeExternalHttpUrl(options.referer)) {
+    headers.Referer = options.referer;
+  }
+
+  if (options.extraHeaders) {
+    for (const [k, v] of Object.entries(options.extraHeaders)) {
+      if (k && v) headers[k] = v;
+    }
+  }
+  return headers;
+}
+
+interface StoredCookie {
+  value: string;
+  domain: string;
+  expiresAt?: number;
+}
+
+class DomainCookieJar {
+  private readonly store = new Map<string, Map<string, StoredCookie>>();
+
+  ingest(headers: Headers, requestUrl: string): void {
+    let host = '';
+    try {
+      host = new URL(requestUrl).hostname.toLowerCase();
+    } catch {
+      return;
+    }
+    if (!host) return;
+
+    const hdrs = headers as Headers & { getSetCookie?: () => string[] };
+    const setCookies: string[] =
+      typeof hdrs.getSetCookie === 'function'
+        ? hdrs.getSetCookie()
+        : headers.get('set-cookie')
+          ? [headers.get('set-cookie') as string]
+          : [];
+
+    if (setCookies.length === 0) return;
+    if (this.store.size > 200) {
+      this.store.clear();
+    }
+
+    for (const raw of setCookies) {
+      const parts = raw.split(';').map((p) => p.trim());
+      const first = parts[0];
+      if (!first) continue;
+      const eq = first.indexOf('=');
+      if (eq <= 0) continue;
+      const name = first.slice(0, eq).trim();
+      const val = first.slice(eq + 1).trim();
+      if (!name) continue;
+
+      let domainKey = host;
+      let expiresAt: number | undefined;
+      for (let i = 1; i < parts.length; i++) {
+        const attr = parts[i];
+        const lower = attr.toLowerCase();
+        if (lower.startsWith('domain=')) {
+          const d = attr.slice(7).trim().replace(/^\./, '').toLowerCase();
+          if (d && (host === d || host.endsWith(`.${d}`))) {
+            domainKey = d;
+          }
+        } else if (lower.startsWith('max-age=')) {
+          const secs = Number(attr.slice(8).trim());
+          if (Number.isFinite(secs)) {
+            expiresAt = Date.now() + secs * 1000;
+          }
+        }
+      }
+
+      let jar = this.store.get(domainKey);
+      if (!jar) {
+        jar = new Map<string, StoredCookie>();
+        this.store.set(domainKey, jar);
+      }
+      if (!val || (expiresAt !== undefined && expiresAt <= Date.now())) {
+        jar.delete(name);
+      } else {
+        jar.set(name, { value: val, domain: domainKey, expiresAt });
+      }
+    }
+  }
+
+  getCookieHeader(requestUrl: string): string {
+    let host = '';
+    try {
+      host = new URL(requestUrl).hostname.toLowerCase();
+    } catch {
+      return '';
+    }
+    if (!host) return '';
+    const now = Date.now();
+    const matched = new Map<string, string>();
+    for (const [domain, cookies] of this.store.entries()) {
+      if (host === domain || host.endsWith(`.${domain}`)) {
+        for (const [name, entry] of cookies.entries()) {
+          if (entry.expiresAt !== undefined && entry.expiresAt <= now) {
+            cookies.delete(name);
+            continue;
+          }
+          matched.set(name, entry.value);
+        }
+      }
+    }
+    if (matched.size === 0) return '';
+    return Array.from(matched.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  }
+}
+
+const sharedCookieJar = new DomainCookieJar();
+
+interface HostLimiterState {
+  active: number;
+  lastRequestAt: number;
+  cooldownUntil: number;
+  queue: Array<() => void>;
+}
+
+const hostLimiterMap = new Map<string, HostLimiterState>();
+const inFlightRequests = new Map<string, Promise<unknown>>();
+
+function getHostLimiter(host: string): HostLimiterState {
+  const key = host.toLowerCase();
+  let state = hostLimiterMap.get(key);
+  if (!state) {
+    if (hostLimiterMap.size > 300) hostLimiterMap.clear();
+    state = { active: 0, lastRequestAt: 0, cooldownUntil: 0, queue: [] };
+    hostLimiterMap.set(key, state);
+  }
+  return state;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+async function acquireHostSlot(host: string, maxConcurrent = 3, minSpacingMs = 90): Promise<void> {
+  const state = getHostLimiter(host);
+  if (state.active >= maxConcurrent) {
+    await new Promise<void>((resolve) => state.queue.push(resolve));
+  }
+  state.active++;
+
+  const now = Date.now();
+  if (state.cooldownUntil > now) {
+    const waitMs = Math.min(4000, state.cooldownUntil - now);
+    await sleepMs(waitMs);
+  }
+
+  const elapsed = Date.now() - state.lastRequestAt;
+  const jitter = minSpacingMs > 0 ? crypto.randomInt(30, minSpacingMs + 95) : 0;
+  if (elapsed < jitter) {
+    await sleepMs(jitter - elapsed);
+  }
+  state.lastRequestAt = Date.now();
+}
+
+function releaseHostSlot(host: string): void {
+  const state = getHostLimiter(host);
+  state.active = Math.max(0, state.active - 1);
+  const next = state.queue.shift();
+  if (next) next();
+}
+
+function markHostRateLimited(host: string, retryAfterHeader: string | null, status: number): number {
+  const state = getHostLimiter(host);
+  const parsedSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
+  const backoffMs =
+    Number.isFinite(parsedSec) && parsedSec > 0
+      ? Math.min(8000, parsedSec * 1000)
+      : status === 429
+        ? 1800 + crypto.randomInt(200, 900)
+        : 900 + crypto.randomInt(150, 600);
+  state.cooldownUntil = Math.max(state.cooldownUntil, Date.now() + backoffMs);
+  return backoffMs;
+}
+
+export interface StealthFetchOptions {
+  timeoutMs?: number;
+  referer?: string;
+  kind?: 'html' | 'json' | 'binary';
+  maxRetries?: number;
+  maxRedirects?: number;
+  extraHeaders?: Record<string, string>;
+  coalesceKey?: string;
+  skipPacing?: boolean;
+}
+
+async function executeStealthRequest(
+  rawUrl: string,
+  responseMode: 'text' | 'buffer',
+  options: StealthFetchOptions = {}
+): Promise<{
+  status: number;
+  finalUrl: string;
+  headers: Headers;
+  text?: string;
+  buffer?: Buffer;
+}> {
+  const cleanInitialUrl = stripTrackingParams(rawUrl);
+  if (!isSafeExternalHttpUrl(cleanInitialUrl)) {
+    throw new Error('Blocked unsafe upstream URL');
+  }
+
+  const timeoutMs = options.timeoutMs ?? 9500;
+  const maxRetries = options.maxRetries ?? 1;
+  const maxRedirects = options.maxRedirects ?? 4;
+  const kind = options.kind ?? (responseMode === 'buffer' ? 'binary' : 'html');
+
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let currentUrl = cleanInitialUrl;
+    let currentReferer = options.referer;
+    const parsedStart = new URL(currentUrl);
+    const profile =
+      attempt === 0 ? pickBrowserProfile(parsedStart.hostname) : pickBrowserProfile();
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+    try {
+      for (let hop = 0; hop <= maxRedirects; hop++) {
+        const parsedHop = new URL(currentUrl);
+        if (!options.skipPacing) {
+          await acquireHostSlot(parsedHop.hostname, kind === 'json' ? 4 : 2, kind === 'json' ? 40 : 110);
+        }
+
+        let res: Response;
+        try {
+          const reqHeaders = buildStealthHeaders({
+            url: currentUrl,
+            referer: currentReferer,
+            kind,
+            profile,
+            extraHeaders: options.extraHeaders,
+          });
+          const cookieHeader = sharedCookieJar.getCookieHeader(currentUrl);
+          if (cookieHeader) {
+            reqHeaders.Cookie = cookieHeader;
+          }
+
+          res = await fetch(currentUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: reqHeaders,
+          });
+        } finally {
+          if (!options.skipPacing) {
+            releaseHostSlot(parsedHop.hostname);
+          }
+        }
+
+        sharedCookieJar.ingest(res.headers, currentUrl);
+
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          await res.body?.cancel().catch(() => {});
+          if (!loc) {
+            throw new Error(`HTTP ${res.status} without Location`);
+          }
+          const nextUrl = stripTrackingParams(new URL(loc, currentUrl).toString());
+          if (!isSafeExternalHttpUrl(nextUrl)) {
+            throw new Error('Blocked unsafe redirect');
+          }
+          currentReferer = currentUrl;
+          currentUrl = nextUrl;
+          continue;
+        }
+
+        if (res.status === 429 || res.status === 503 || res.status === 502 || res.status === 403) {
+          await res.body?.cancel().catch(() => {});
+          const backoffMs = markHostRateLimited(
+            parsedHop.hostname,
+            res.headers.get('retry-after'),
+            res.status
+          );
+          if (attempt < maxRetries && res.status !== 403) {
+            await sleepMs(backoffMs);
+            break;
+          }
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          throw new Error(`HTTP ${res.status}`);
+        }
+
+        if (responseMode === 'buffer') {
+          const ab = await res.arrayBuffer();
+          return {
+            status: res.status,
+            finalUrl: currentUrl,
+            headers: res.headers,
+            buffer: Buffer.from(ab),
+          };
+        }
+
+        const text = await res.text();
+        return {
+          status: res.status,
+          finalUrl: currentUrl,
+          headers: res.headers,
+          text,
+        };
+      }
+    } catch (err) {
+      lastError = err;
+      if (attempt >= maxRetries) {
+        throw err;
+      }
+      await sleepMs(250 + crypto.randomInt(80, 320));
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Upstream request failed');
+}
+
+export async function stealthFetchText(
+  url: string,
+  options: StealthFetchOptions = {}
+): Promise<string> {
+  const key = options.coalesceKey ?? `txt:${options.kind || 'html'}:${stripTrackingParams(url)}`;
+  const existing = inFlightRequests.get(key) as Promise<string> | undefined;
+  if (existing) return existing;
+
+  const task = executeStealthRequest(url, 'text', options)
+    .then((r) => r.text ?? '')
+    .finally(() => {
+      inFlightRequests.delete(key);
+    });
+  inFlightRequests.set(key, task);
+  return task;
+}
+
+export async function stealthFetchJson<T>(
+  url: string,
+  options: StealthFetchOptions = {}
+): Promise<T> {
+  const text = await stealthFetchText(url, {
+    ...options,
+    kind: options.kind ?? 'json',
+  });
+  return JSON.parse(text) as T;
+}
+
+export async function stealthFetchBuffer(
+  url: string,
+  options: StealthFetchOptions = {}
+): Promise<Buffer> {
+  const res = await executeStealthRequest(url, 'buffer', {
+    ...options,
+    kind: options.kind ?? 'binary',
+  });
+  return res.buffer ?? Buffer.alloc(0);
+}

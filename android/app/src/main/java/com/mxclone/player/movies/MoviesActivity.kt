@@ -21,6 +21,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import coil.dispose
 import coil.load
 import com.google.android.material.bottomsheet.BottomSheetBehavior
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -206,6 +207,15 @@ class MoviesActivity : AppCompatActivity() {
             styleCatChip(binding.chipCatPreDvd, activeCategoryFilter == "predvd")
             styleCatChip(binding.chipCatClassics, activeCategoryFilter == "classics")
             styleCatChip(binding.chipCatSeries, activeCategoryFilter == "series")
+            styleCatChip(binding.chipCatMarvelMovies, activeCategoryFilter == "marvel_movies")
+            styleCatChip(binding.chipCatMarvelSeries, activeCategoryFilter == "marvel_series")
+            styleCatChip(binding.chipCatAction, activeCategoryFilter == "action")
+            styleCatChip(binding.chipCatDrama, activeCategoryFilter == "drama")
+            styleCatChip(binding.chipCatComedy, activeCategoryFilter == "comedy")
+            styleCatChip(binding.chipCatThriller, activeCategoryFilter == "thriller")
+            styleCatChip(binding.chipCatSciFi, activeCategoryFilter == "scifi")
+            styleCatChip(binding.chipCatHorror, activeCategoryFilter == "horror")
+            styleCatChip(binding.chipCatRomance, activeCategoryFilter == "romance")
 
             binding.chipTamilOnlyToggle.text = if (tamilAudioOnly) "Tamil Only ✓" else "All Languages"
             binding.chipTamilOnlyToggle.setTextColor(
@@ -246,6 +256,15 @@ class MoviesActivity : AppCompatActivity() {
         binding.chipCatPreDvd.setOnClickListener { selectCategory("predvd") }
         binding.chipCatClassics.setOnClickListener { selectCategory("classics") }
         binding.chipCatSeries.setOnClickListener { selectCategory("series") }
+        binding.chipCatMarvelMovies.setOnClickListener { selectCategory("marvel_movies") }
+        binding.chipCatMarvelSeries.setOnClickListener { selectCategory("marvel_series") }
+        binding.chipCatAction.setOnClickListener { selectCategory("action") }
+        binding.chipCatDrama.setOnClickListener { selectCategory("drama") }
+        binding.chipCatComedy.setOnClickListener { selectCategory("comedy") }
+        binding.chipCatThriller.setOnClickListener { selectCategory("thriller") }
+        binding.chipCatSciFi.setOnClickListener { selectCategory("scifi") }
+        binding.chipCatHorror.setOnClickListener { selectCategory("horror") }
+        binding.chipCatRomance.setOnClickListener { selectCategory("romance") }
 
         binding.chipTamilOnlyToggle.setOnClickListener {
             tamilAudioOnly = !tamilAudioOnly
@@ -588,7 +607,17 @@ class MoviesActivity : AppCompatActivity() {
                     "series" -> sec.id == "tmv_series" ||
                         sec.id == "tmv_dubbed_series" ||
                         sec.id == "mf_tamil_series" ||
-                        sec.id == "mf_dubbed_series"
+                        sec.id == "mf_dubbed_series" ||
+                        sec.id == "marvel_series"
+                    "marvel_movies" -> sec.id == "marvel_movies"
+                    "marvel_series" -> sec.id == "marvel_series"
+                    "action" -> sec.id == "genre_action"
+                    "drama" -> sec.id == "genre_drama"
+                    "comedy" -> sec.id == "genre_comedy"
+                    "thriller" -> sec.id == "genre_thriller"
+                    "scifi" -> sec.id == "genre_scifi"
+                    "horror" -> sec.id == "genre_horror"
+                    "romance" -> sec.id == "genre_romance"
                     else -> true
                 }
             }
@@ -651,7 +680,12 @@ class MoviesActivity : AppCompatActivity() {
         styleSlideTab(binding.tabSlideDubbed, activeSlideTab == "dubbed")
 
         val slides = getSlideMoviesForTab(activeSlideTab)
-        if (slides.isEmpty() || activeCategoryFilter in setOf("dubbed_series", "webhd", "predvd", "classics", "series")) {
+        if (slides.isEmpty() || activeCategoryFilter in setOf(
+                "dubbed_series", "webhd", "predvd", "classics", "series",
+                "marvel_movies", "marvel_series", "action", "drama", "comedy",
+                "thriller", "scifi", "horror", "romance"
+            )
+        ) {
             binding.cardHeroBanner.visibility = View.GONE
             currentSlideMovie = null
             return
@@ -690,6 +724,7 @@ class MoviesActivity : AppCompatActivity() {
         }
 
         val heroImg = candidate.backgroundUrl ?: candidate.posterUrl
+        binding.ivHeroBackdrop.dispose()
         if (!heroImg.isNullOrBlank()) {
             binding.ivHeroBackdrop.load(heroImg, MoviesNetworkClient.imageLoader(this)) {
                 crossfade(true)

@@ -2,6 +2,11 @@ import crypto from 'crypto';
 import dns from 'dns';
 import * as cheerio from 'cheerio';
 import { isPrivateOrReservedIp, isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
+import {
+  buildStealthHeaders,
+  pickBrowserProfile,
+  stripTrackingParams,
+} from '../utils/stealthHttpClient.ts';
 
 const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
 
@@ -37,8 +42,7 @@ export async function assertSafeExternalUrlWithDns(rawUrl: string): Promise<bool
   }
 }
 
-const DEFAULT_UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
+const getSessionDefaultUa = () => pickBrowserProfile().userAgent;
 
 const VIDEO_EXT_REGEX = /\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$)/i;
 const RESOLUTION_REGEX = /\b(4k|2160p|1440p|1080p|720p|576p|480p|360p)\b/i;
@@ -1072,10 +1076,12 @@ export async function resolveMultiHopDirectUrl(
     }
   }
 
+  const sessionProfile = pickBrowserProfile();
+  const sessionUa = sessionProfile.userAgent || getSessionDefaultUa();
   const jar = new SimpleCookieJar();
   const visited = new Set<string>();
   const hops: string[] = [];
-  let currentUrl = initialUrl;
+  let currentUrl = stripTrackingParams(initialUrl);
   let currentReferer = referer && (await verifySafeUrl(referer)) ? referer : undefined;
   let pendingPost: { url: string; body: string } | null = null;
   let usedGDrive = false;
@@ -1090,18 +1096,19 @@ export async function resolveMultiHopDirectUrl(
     contentLength?: number,
     explicitFilename?: string
   ): MultiHopResolveResult => {
+    const cleanFinalUrl = stripTrackingParams(finalUrl);
     const finalName = explicitFilename || detectedFilename;
-    const lowerName = (finalName || finalUrl).toLowerCase();
+    const lowerName = (finalName || cleanFinalUrl).toLowerCase();
     const needsRemux =
       lowerName.includes('.mkv') ||
       lowerName.includes('.avi') ||
       (contentType || '').toLowerCase().includes('matroska');
 
     const session = registerDirectStreamSession({
-      finalUrl,
-      cookieHeader: jar.toHeader(finalUrl),
+      finalUrl: cleanFinalUrl,
+      cookieHeader: jar.toHeader(cleanFinalUrl),
       referer: currentReferer,
-      userAgent: DEFAULT_UA,
+      userAgent: sessionUa,
       filename: finalName,
       contentType,
       contentLength,
@@ -1110,7 +1117,7 @@ export async function resolveMultiHopDirectUrl(
 
     const result: MultiHopResolveResult = {
       ok: true,
-      finalUrl,
+      finalUrl: cleanFinalUrl,
       streamUrl: `/api/movies/direct-stream/${session.token}`,
       token: session.token,
       filename: finalName,
@@ -1219,16 +1226,14 @@ export async function resolveMultiHopDirectUrl(
 
     let res: MockableFetchResponse;
     try {
-      const reqHeaders: Record<string, string> = {
-        'User-Agent': DEFAULT_UA,
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'Accept-Language': 'en-US,en;q=0.9',
-      };
+      const reqHeaders = buildStealthHeaders({
+        url: activeTargetUrl,
+        referer: currentReferer,
+        kind: 'html',
+        profile: sessionProfile,
+      });
       const cookieHdr = jar.toHeader(activeTargetUrl);
       if (cookieHdr) reqHeaders.Cookie = cookieHdr;
-      if (currentReferer && isSafeExternalHttpUrl(currentReferer)) {
-        reqHeaders.Referer = currentReferer;
-      }
       if (pendingPost) {
         reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded';
         res = await fetcher(pendingPost.url, {

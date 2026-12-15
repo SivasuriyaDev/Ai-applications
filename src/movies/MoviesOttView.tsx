@@ -55,6 +55,15 @@ interface MoviesOttViewProps {
 type StreamFilter = 'all' | 'direct' | 'fast' | 'pure_tamil' | 'multi_audio' | '1080p' | '4k';
 type HomeCategoryFilter =
   | 'all'
+  | 'marvel_movies'
+  | 'marvel_series'
+  | 'action'
+  | 'drama'
+  | 'comedy'
+  | 'thriller'
+  | 'scifi'
+  | 'horror'
+  | 'romance'
   | '1tamilmv'
   | 'tmv_hollywood'
   | 'tmv_dubbed'
@@ -98,11 +107,15 @@ function MoviePosterCard({
 }) {
   const [imgFailed, setImgFailed] = useState(false);
   const poster = movie.posterUrl || movie.backgroundUrl;
+  useEffect(() => {
+    setImgFailed(false);
+  }, [poster, movie.id]);
   const audioLabel =
     movie.audioBadge || (movie.isMultiAudio ? 'Tamil Multi' : 'Tamil');
   const sourceShort = movie.catalogSource
     .replace('1TamilMV · ', '1TMV ')
-    .replace('MediaFusion · ', '');
+    .replace('MediaFusion · ', '')
+    .replace(' · Tamil / Multi', '');
 
   return (
     <button
@@ -127,6 +140,7 @@ function MoviePosterCard({
           </div>
         ) : (
           <img
+            key={poster}
             src={poster}
             alt={movie.name}
             loading="lazy"
@@ -1104,6 +1118,24 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       .filter((sec) => {
         if (sec.isContinueWatching) return categoryFilter === 'all';
         switch (categoryFilter) {
+          case 'marvel_movies':
+            return sec.id === 'marvel_movies';
+          case 'marvel_series':
+            return sec.id === 'marvel_series';
+          case 'action':
+            return sec.id === 'genre_action';
+          case 'drama':
+            return sec.id === 'genre_drama';
+          case 'comedy':
+            return sec.id === 'genre_comedy';
+          case 'thriller':
+            return sec.id === 'genre_thriller';
+          case 'scifi':
+            return sec.id === 'genre_scifi';
+          case 'horror':
+            return sec.id === 'genre_horror';
+          case 'romance':
+            return sec.id === 'genre_romance';
           case '1tamilmv':
             return sec.id.startsWith('tmv_');
           case 'tmv_hollywood':
@@ -1123,7 +1155,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               sec.id === 'tmv_series' ||
               sec.id === 'tmv_dubbed_series' ||
               sec.id === 'mf_tamil_series' ||
-              sec.id === 'mf_dubbed_series'
+              sec.id === 'mf_dubbed_series' ||
+              sec.id === 'marvel_series'
             );
           case 'mediafusion':
             return sec.sourceTag === 'MediaFusion';
@@ -1416,6 +1449,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           {(
             [
               { id: 'all', label: 'All Categories' },
+              { id: 'marvel_movies', label: 'Marvel Movies' },
+              { id: 'marvel_series', label: 'Marvel Series' },
+              { id: 'action', label: 'Action' },
+              { id: 'drama', label: 'Drama' },
+              { id: 'comedy', label: 'Comedy' },
+              { id: 'thriller', label: 'Thriller' },
+              { id: 'scifi', label: 'Sci-Fi' },
+              { id: 'horror', label: 'Horror' },
+              { id: 'romance', label: 'Romance' },
               { id: '1tamilmv', label: '1TamilMV Latest' },
               { id: 'tmv_hollywood', label: 'Hollywood' },
               { id: 'tmv_dubbed', label: 'Tamil Dubbed' },

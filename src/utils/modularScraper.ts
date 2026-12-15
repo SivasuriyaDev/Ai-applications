@@ -2,6 +2,11 @@ import axios, { type AxiosRequestConfig } from 'axios';
 import * as cheerio from 'cheerio';
 import fs from 'fs';
 import path from 'path';
+import {
+  buildStealthHeaders,
+  pickBrowserProfile,
+  stripTrackingParams,
+} from './stealthHttpClient.ts';
 
 export interface ScraperSourceConfig {
   name?: string;
@@ -99,11 +104,12 @@ export function loadScraperConfig(): ScraperConfig {
   } catch (_e) {
     // fallback config
   }
+  const profile = pickBrowserProfile();
   return {
     name: 'Multi-Site Media Scraper Config',
     timeoutMs: 15000,
     maxRetries: 3,
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    userAgent: profile.userAgent,
     defaultReferer: 'https://www.tamilmv.net',
     sources: [
       {
@@ -123,13 +129,20 @@ export function loadScraperConfig(): ScraperConfig {
 }
 
 async function fetchWithRetry(url: string, config: ScraperConfig, options?: AxiosRequestConfig, retriesLeft = config.maxRetries): Promise<any> {
+  const cleanUrl = stripTrackingParams(url);
+  const parsed = new URL(cleanUrl);
+  const profile = pickBrowserProfile(parsed.hostname);
   const headers = {
-    'User-Agent': config.userAgent,
-    'Referer': config.defaultReferer,
+    ...buildStealthHeaders({
+      url: cleanUrl,
+      referer: config.defaultReferer,
+      kind: 'html',
+      profile,
+    }),
     ...(options?.headers || {}),
   };
   try {
-    return await axios.get(url, {
+    return await axios.get(cleanUrl, {
       timeout: config.timeoutMs,
       maxRedirects: 5,
       ...options,
@@ -137,8 +150,9 @@ async function fetchWithRetry(url: string, config: ScraperConfig, options?: Axio
     });
   } catch (err: any) {
     if (retriesLeft > 0) {
-      await new Promise((r) => setTimeout(r, 1500 * (config.maxRetries - retriesLeft + 1)));
-      return fetchWithRetry(url, config, options, retriesLeft - 1);
+      const jitter = Math.floor(Math.random() * 450);
+      await new Promise((r) => setTimeout(r, 1200 * (config.maxRetries - retriesLeft + 1) + jitter));
+      return fetchWithRetry(cleanUrl, config, options, retriesLeft - 1);
     }
     throw err;
   }

@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.ImageLoader
+import coil.dispose
 import coil.load
 import com.mxclone.player.R
 import com.mxclone.player.databinding.MoviesItemCategoryRowBinding
@@ -78,6 +79,7 @@ class MoviesPosterAdapter(
                 val cleanSource = item.catalogSource
                     .replace("1TamilMV · ", "")
                     .replace("MediaFusion · ", "")
+                    .replace(" · Tamil / Multi", "")
                 val metaParts = listOfNotNull(
                     yearText.takeIf { it.isNotEmpty() },
                     ratingText?.let { "★ $it" },
@@ -129,13 +131,15 @@ class MoviesPosterAdapter(
             }
 
             val imageUrl = item.posterUrl ?: item.backgroundUrl
+            binding.ivMoviePoster.dispose()
+            binding.ivMoviePoster.setImageDrawable(null)
             if (!imageUrl.isNullOrBlank()) {
                 binding.ivMoviePoster.load(imageUrl, imageLoader) {
                     crossfade(true)
-                    error(R.drawable.movies_bg_poster_placeholder)
+                    listener(onError = { _, _ ->
+                        binding.ivMoviePoster.setImageDrawable(null)
+                    })
                 }
-            } else {
-                binding.ivMoviePoster.setImageDrawable(null)
             }
 
             binding.root.setOnClickListener {
