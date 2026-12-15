@@ -297,10 +297,17 @@ object StremioMoviesRepository {
         return -1000
     }
 
+    @Volatile
+    private var cachedHomeResult: Pair<Long, MoviesHomeResult>? = null
+
     suspend fun loadHomeCatalogs(
         context: Context,
         forceRefresh: Boolean = false
     ): MoviesHomeResult = withContext(Dispatchers.IO) {
+        val existingHome = cachedHomeResult
+        if (!forceRefresh && existingHome != null && existingHome.first > System.currentTimeMillis()) {
+            return@withContext existingHome.second
+        }
         coroutineScope {
             val tmvDeferred = async { fetchLiveTamilMvBundle(forceRefresh) }
             val mfDeferred = async { loadMediaFusionSections(forceRefresh) }
@@ -329,7 +336,7 @@ object StremioMoviesRepository {
 
                 val finalSections = deduplicateSharedPosters(ordered)
 
-                return@coroutineScope MoviesHomeResult(
+                val result = MoviesHomeResult(
                     sections = finalSections,
                     activeSourceSummary = if (tmvBundle.mirrorUsed != null) {
                         "1TamilMV + MediaFusion + Marvel + Genres"
@@ -341,6 +348,8 @@ object StremioMoviesRepository {
                     tamilmvSignature = tmvBundle.signature,
                     tamilmvSyncedAt = tmvBundle.syncedAt
                 )
+                cachedHomeResult = (System.currentTimeMillis() + 3 * 60_000L) to result
+                return@coroutineScope result
             }
 
             // Silent Cinemeta fallback
@@ -402,17 +411,17 @@ object StremioMoviesRepository {
 
         coroutineScope {
             val (mirrorHome, homeEntries) = fetchTamilMvHomeStructuredEntries()
-            val webHdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/", pages = 4, allowSeries = false) }
-            val hollywoodDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/", pages = 4, allowSeries = false) }
-            val hdRipsDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/", pages = 4, allowSeries = false) }
-            val preDvdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/10-predvd-dvdscr-cam-tc/", pages = 3, allowSeries = false) }
-            val hdtvDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/", pages = 2, allowSeries = false) }
-            val dvd9Def = async { fetchTamilMvForumEntries("/index.php?/forums/forum/13-dvd9-dvd5/", pages = 2, allowSeries = false) }
-            val seriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/19-web-series-tv-shows/", pages = 4, allowSeries = true) }
-            val engSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/55-web-series-tv-shows/", pages = 3, allowSeries = true) }
-            val hinSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/66-web-series-tv-shows/", pages = 3, allowSeries = true) }
-            val telSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/33-web-series-tv-shows/", pages = 2, allowSeries = true) }
-            val malSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/44-web-series-tv-shows/", pages = 2, allowSeries = true) }
+            val webHdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
+            val hollywoodDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
+            val hdRipsDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
+            val preDvdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/10-predvd-dvdscr-cam-tc/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
+            val hdtvDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/", pages = 1, allowSeries = false, preferredMirror = mirrorHome) }
+            val dvd9Def = async { fetchTamilMvForumEntries("/index.php?/forums/forum/13-dvd9-dvd5/", pages = 1, allowSeries = false, preferredMirror = mirrorHome) }
+            val seriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/19-web-series-tv-shows/", pages = 2, allowSeries = true, preferredMirror = mirrorHome) }
+            val engSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/55-web-series-tv-shows/", pages = 2, allowSeries = true, preferredMirror = mirrorHome) }
+            val hinSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/66-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
+            val telSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/33-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
+            val malSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/44-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
 
             val (mirrorWebHd, webHdEntries) = webHdDef.await()
             val (mirrorHollywood, hollywoodEntries) = hollywoodDef.await()
@@ -472,14 +481,14 @@ object StremioMoviesRepository {
                 )
             )
 
-            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 120, 36, "movie") }
-            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 100, 30, "movie") }
-            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 110, 30, "movie") }
-            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 120, 38, "series") }
-            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 110, 28, "movie") }
-            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 80, 22, "movie") }
-            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 75, 22, "movie") }
-            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 90, 26, "series") }
+            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 22, "movie") }
+            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 20, "movie") }
+            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 18, "movie") }
+            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 22, "series") }
+            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 16, "movie") }
+            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 14, "movie") }
+            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 12, "movie") }
+            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 18, "series") }
 
             val tamilMovies = tamilDef.await()
             val hollywoodMovies = hollywoodMoviesDef.await()
@@ -829,14 +838,21 @@ object StremioMoviesRepository {
     private suspend fun fetchTamilMvForumEntries(
         forumPath: String,
         pages: Int = 2,
-        allowSeries: Boolean = false
+        allowSeries: Boolean = false,
+        preferredMirror: String? = null
     ): Pair<String?, List<TamilMvParsedEntry>> = coroutineScope {
         val cleanBase = if (forumPath.endsWith("/")) forumPath else "$forumPath/"
         val pagePaths = (1..maxOf(1, pages)).map { p ->
             if (p == 1) cleanBase else "${cleanBase}page/$p/"
         }
 
-        for (base in TAMILMV_MIRRORS) {
+        val orderedMirrors = if (!preferredMirror.isNullOrBlank()) {
+            listOf(preferredMirror) + TAMILMV_MIRRORS.filter { it != preferredMirror }
+        } else {
+            TAMILMV_MIRRORS
+        }
+
+        for (base in orderedMirrors) {
             try {
                 val htmls = pagePaths.map { path ->
                     async<String> {
@@ -853,15 +869,17 @@ object StremioMoviesRepository {
 
                 val merged = ArrayList<TamilMvParsedEntry>()
                 val seen = HashSet<String>()
+                var anyValidForumHtml = false
                 for (html in htmls) {
                     if (!html.contains("/forums/topic/")) continue
+                    anyValidForumHtml = true
                     for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true)) {
                         if (seen.add(item.topicId)) {
                             merged.add(item)
                         }
                     }
                 }
-                if (merged.isNotEmpty()) return@coroutineScope base to merged
+                if (merged.isNotEmpty() || anyValidForumHtml) return@coroutineScope base to merged
             } catch (_: Exception) {
             }
         }
@@ -891,12 +909,12 @@ object StremioMoviesRepository {
         entries: List<TamilMvParsedEntry>,
         catalogSource: String,
         limit: Int,
-        maxPosterLookups: Int = 32,
+        maxPosterLookups: Int = 22,
         mediaType: String = "movie"
     ): List<MovieCatalogItem> = coroutineScope {
         val slice = entries.take(limit)
         val out = ArrayList<MovieCatalogItem>(slice.size)
-        val batchSize = 10
+        val batchSize = 24
         var start = 0
         while (start < slice.size) {
             val end = minOf(start + batchSize, slice.size)
@@ -1020,12 +1038,18 @@ object StremioMoviesRepository {
         cleanTitle: String,
         year: String?,
         mediaType: String = "movie"
-    ): PosterLookupMeta {
+    ): PosterLookupMeta = coroutineScope {
         val key = "$mediaType|${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}"
-        posterCache[key]?.let { return it }
+        posterCache[key]?.let { return@coroutineScope it }
 
-        val best = queryCinemetaCatalog(mediaType, cleanTitle, year)
-            ?: if (mediaType == "series") queryCinemetaCatalog("movie", cleanTitle, year) else null
+        val cinemetaDef = async { queryCinemetaCatalog(mediaType, cleanTitle, year) }
+        val imdbSugDef = async { lookupImdbSuggestion(cleanTitle, year, mediaType) }
+
+        var best = cinemetaDef.await()
+        val (imdbSugId, imdbSugImg) = imdbSugDef.await()
+        if (best == null && mediaType == "series" && imdbSugImg == null) {
+            best = queryCinemetaCatalog("movie", cleanTitle, year)
+        }
 
         var posterUrl = sanitizePosterUrl(best?.optString("poster", ""))
         val backgroundUrl = sanitizePosterUrl(best?.optString("background", ""))
@@ -1042,11 +1066,8 @@ object StremioMoviesRepository {
             }
         }
 
-        if (best == null || posterUrl == null) {
-            val (imdbSugId, imdbSugImg) = lookupImdbSuggestion(cleanTitle, year, mediaType)
-            if (imdbId == null && imdbSugId != null) imdbId = imdbSugId
-            if (posterUrl == null && imdbSugImg != null) posterUrl = imdbSugImg
-        }
+        if (imdbId == null && imdbSugId != null) imdbId = imdbSugId
+        if (posterUrl == null && imdbSugImg != null) posterUrl = imdbSugImg
 
         val meta = PosterLookupMeta(
             posterUrl = posterUrl,
@@ -1108,16 +1129,10 @@ object StremioMoviesRepository {
                 }
             }
         }
-        val entries = toEnrich.entries.toList().take(120)
-        val batchSize = 30
-        var i = 0
-        while (i < entries.size) {
-            val end = minOf(i + batchSize, entries.size)
-            entries.subList(i, end).map { (id, isSeries) ->
-                async { fetchCinemetaImdbMeta(id, isSeries) }
-            }.awaitAll()
-            i = end
-        }
+        val entries = toEnrich.entries.toList().take(75)
+        entries.map { (id, isSeries) ->
+            async { fetchCinemetaImdbMeta(id, isSeries) }
+        }.awaitAll()
         sections.map { sec ->
             sec.copy(
                 movies = sec.movies.map { m ->

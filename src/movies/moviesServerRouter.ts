@@ -464,8 +464,12 @@ async function lookupPosterMetaByTitle(
   };
 
   try {
-    let best = await tryCatalog(mediaType).catch(() => undefined);
-    if (!best && mediaType === 'series') {
+    const [primaryMeta, imdbFallback] = await Promise.all([
+      tryCatalog(mediaType).catch(() => undefined),
+      lookupImdbSuggestion(cleanTitle, year, mediaType).catch(() => ({} as { imdbId?: string; posterUrl?: string })),
+    ]);
+    let best = primaryMeta;
+    if (!best && mediaType === 'series' && !imdbFallback.posterUrl) {
       best = await tryCatalog('movie').catch(() => undefined);
     }
 
@@ -475,12 +479,8 @@ async function lookupPosterMetaByTitle(
     const rawGenres = best ? (Array.isArray(best.genres) ? best.genres : Array.isArray(best.genre) ? best.genre : undefined) : undefined;
     const genres = rawGenres?.map((g) => String(g).trim()).filter(Boolean);
 
-    // If Cinemeta didn't find a strict match or lacks a valid poster, verify via IMDb suggestion API
-    if (!best || !posterUrl) {
-      const imdbHit = await lookupImdbSuggestion(cleanTitle, year, mediaType);
-      if (!imdbId && imdbHit.imdbId) imdbId = imdbHit.imdbId;
-      if (!posterUrl && imdbHit.posterUrl) posterUrl = imdbHit.posterUrl;
-    }
+    if (!imdbId && imdbFallback.imdbId) imdbId = imdbFallback.imdbId;
+    if (!posterUrl && imdbFallback.posterUrl) posterUrl = imdbFallback.posterUrl;
 
     const result =
       best || posterUrl || imdbId
@@ -610,24 +610,31 @@ function parseTopicsFromHtml(
 async function fetchTamilMvForumEntries(
   forumPath: string,
   pages = 2,
-  allowSeries = false
+  allowSeries = false,
+  preferredMirror?: string | null
 ): Promise<{ entries: TamilMvParsedEntry[]; mirrorUsed: string | null }> {
   const cleanBasePath = forumPath.endsWith('/') ? forumPath : `${forumPath}/`;
   const pageUrls = Array.from({ length: Math.max(1, pages) }, (_, i) =>
     i === 0 ? cleanBasePath : `${cleanBasePath}page/${i + 1}/`
   );
 
-  for (const base of TAMILMV_MIRRORS) {
+  const orderedMirrors = preferredMirror
+    ? [preferredMirror, ...TAMILMV_MIRRORS.filter((m) => m !== preferredMirror)]
+    : TAMILMV_MIRRORS;
+
+  for (const base of orderedMirrors) {
     try {
       const htmls = await Promise.all(
         pageUrls.map((p) =>
-          fetchTextWithTimeout(`${base}${p}`, 8500, `${base}/`).catch(() => '')
+          fetchTextWithTimeout(`${base}${p}`, 6000, `${base}/`).catch(() => '')
         )
       );
       const merged: TamilMvParsedEntry[] = [];
       const seen = new Set<string>();
+      let anyValidForumHtml = false;
       for (const html of htmls) {
         if (!html || !html.includes('/forums/topic/')) continue;
+        anyValidForumHtml = true;
         for (const item of parseTopicsFromHtml(html, { allowSeries, requireTamil: true })) {
           if (!seen.has(item.topicId)) {
             seen.add(item.topicId);
@@ -635,7 +642,7 @@ async function fetchTamilMvForumEntries(
           }
         }
       }
-      if (merged.length > 0) {
+      if (merged.length > 0 || anyValidForumHtml) {
         return { entries: merged, mirrorUsed: base };
       }
     } catch {
@@ -732,7 +739,7 @@ async function enrichTamilMvEntriesToMovies(
 ): Promise<MovieCatalogItem[]> {
   const slice = entries.slice(0, limit);
   const out: MovieCatalogItem[] = new Array(slice.length);
-  const BATCH_SIZE = 10;
+  const BATCH_SIZE = 24;
 
   for (let start = 0; start < slice.length; start += BATCH_SIZE) {
     const batch = slice.slice(start, start + BATCH_SIZE);
@@ -1970,6 +1977,7 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
   const run: Promise<TamilMvLiveBundle> = (async (): Promise<TamilMvLiveBundle> => {
     // Warm session cookies & pick active mirror first before paced forum fetches
     const homeRes = await fetchTamilMvHomeStructuredEntries();
+    const activeMirror = homeRes.mirrorUsed;
     const [
       webHdRes,
       hollywoodRes,
@@ -1983,17 +1991,17 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
       telSeriesRes,
       malSeriesRes,
     ] = await Promise.all([
-      fetchTamilMvForumEntries('/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/', 4),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/', 4),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/', 4),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/10-predvd-dvdscr-cam-tc/', 3),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/', 2),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/13-dvd9-dvd5/', 2),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/19-web-series-tv-shows/', 4, true),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/55-web-series-tv-shows/', 3, true),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/66-web-series-tv-shows/', 3, true),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/33-web-series-tv-shows/', 2, true),
-      fetchTamilMvForumEntries('/index.php?/forums/forum/44-web-series-tv-shows/', 2, true),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/', 2, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/', 2, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/', 2, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/10-predvd-dvdscr-cam-tc/', 2, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/', 1, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/13-dvd9-dvd5/', 1, false, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/19-web-series-tv-shows/', 2, true, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/55-web-series-tv-shows/', 2, true, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/66-web-series-tv-shows/', 1, true, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/33-web-series-tv-shows/', 1, true, activeMirror),
+      fetchTamilMvForumEntries('/index.php?/forums/forum/44-web-series-tv-shows/', 1, true, activeMirror),
     ]);
 
   const hollywoodIds = new Set(hollywoodRes.entries.map((e) => e.topicId));
@@ -2047,14 +2055,14 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
     rawDubbedSeries,
     rawSeries,
   ] = await Promise.all([
-    enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 130, 36, 'movie'),
-    enrichTamilMvEntriesToMovies(rawHollywoodEntries, '1TamilMV · Hollywood', 110, 30, 'movie'),
-    enrichTamilMvEntriesToMovies(rawDubbedEntries, '1TamilMV · Dubbed', 120, 30, 'movie'),
-    enrichTamilMvEntriesToMovies(webHdRes.entries, '1TamilMV · WEB-HD', 120, 28, 'movie'),
-    enrichTamilMvEntriesToMovies(preDvdRes.entries, '1TamilMV · PreDVD', 85, 24, 'movie'),
-    enrichTamilMvEntriesToMovies(rawClassicsEntries, '1TamilMV · HDTV & DVD', 80, 20, 'movie'),
-    enrichTamilMvEntriesToMovies(rawDubbedSeriesEntries, '1TamilMV · Dubbed Series', 130, 38, 'series'),
-    enrichTamilMvEntriesToMovies(seriesRes.entries, '1TamilMV · Series', 95, 28, 'series'),
+    enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 90, 22, 'movie'),
+    enrichTamilMvEntriesToMovies(rawHollywoodEntries, '1TamilMV · Hollywood', 80, 20, 'movie'),
+    enrichTamilMvEntriesToMovies(rawDubbedEntries, '1TamilMV · Dubbed', 80, 18, 'movie'),
+    enrichTamilMvEntriesToMovies(webHdRes.entries, '1TamilMV · WEB-HD', 80, 16, 'movie'),
+    enrichTamilMvEntriesToMovies(preDvdRes.entries, '1TamilMV · PreDVD', 60, 14, 'movie'),
+    enrichTamilMvEntriesToMovies(rawClassicsEntries, '1TamilMV · HDTV & DVD', 60, 12, 'movie'),
+    enrichTamilMvEntriesToMovies(rawDubbedSeriesEntries, '1TamilMV · Dubbed Series', 90, 22, 'series'),
+    enrichTamilMvEntriesToMovies(seriesRes.entries, '1TamilMV · Series', 70, 18, 'series'),
   ]);
 
   const tamilMovies = dedupeMoviesByTitle(rawTamil);
@@ -2438,13 +2446,22 @@ async function batchEnrichSectionsMetadata(sections: MovieCategorySection[]): Pr
     }
   }
 
-  const ids = Array.from(toEnrich.entries()).slice(0, 150);
-  const BATCH = 35;
-  for (let i = 0; i < ids.length; i += BATCH) {
-    const chunk = ids.slice(i, i + BATCH);
-    await Promise.all(
-      chunk.map(([imdbId, isSeries]) => fetchCinemetaImdbMeta(imdbId, isSeries).catch(() => null))
-    );
+  const allIds = Array.from(toEnrich.entries());
+  const immediateIds = allIds.slice(0, 75);
+  const deferredIds = allIds.slice(75, 180);
+
+  await Promise.all(
+    immediateIds.map(([imdbId, isSeries]) => fetchCinemetaImdbMeta(imdbId, isSeries).catch(() => null))
+  );
+
+  if (deferredIds.length > 0) {
+    setTimeout(() => {
+      void Promise.all(
+        deferredIds.map(([imdbId, isSeries]) =>
+          fetchCinemetaImdbMeta(imdbId, isSeries).catch(() => null)
+        )
+      );
+    }, 50);
   }
 
   return sections.map((sec) => ({
@@ -2655,7 +2672,119 @@ function deduplicateSharedPosters(sections: MovieCategorySection[]): MovieCatego
   }));
 }
 
+let cachedHomeResponse: { data: MoviesHomeResponse; freshUntil: number; staleUntil: number } | null = null;
+let inFlightHomeBuild: Promise<MoviesHomeResponse> | null = null;
+
+async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
+  const [tmvResult, mfSections] = await Promise.all([
+    fetchLiveTamilMvBundle(forceRefresh),
+    fetchMediaFusionDeepSections(forceRefresh),
+  ]);
+  const baseCombined = [...tmvResult.sections, ...mfSections];
+
+  if (baseCombined.length > 0) {
+    const enrichedBase = await batchEnrichSectionsMetadata(baseCombined);
+    const [{ marvelMovies, marvelSeries }, genreSections] = await Promise.all([
+      buildMarvelSections(enrichedBase),
+      Promise.resolve(buildGenreCategorySections(enrichedBase)),
+    ]);
+
+    const orderedSections: MovieCategorySection[] = [];
+    const tmvTopIds = new Set(['tmv_tamil', 'tmv_hollywood', 'tmv_dubbed']);
+    for (const sec of enrichedBase) {
+      if (tmvTopIds.has(sec.id)) orderedSections.push(sec);
+    }
+    if (marvelMovies) orderedSections.push(marvelMovies);
+    if (marvelSeries) orderedSections.push(marvelSeries);
+    orderedSections.push(...genreSections);
+    for (const sec of enrichedBase) {
+      if (!tmvTopIds.has(sec.id)) orderedSections.push(sec);
+    }
+
+    const finalSections = deduplicateSharedPosters(orderedSections);
+
+    const payload: MoviesHomeResponse = {
+      sections: finalSections,
+      activeSourceSummary: tmvResult.mirrorUsed
+        ? '1TamilMV + MediaFusion + Marvel + Genres'
+        : 'MediaFusion + Marvel + Genres',
+      usedFallbackOnly: false,
+      tamilmvActiveMirror: tmvResult.mirrorUsed || undefined,
+      tamilmvSignature: tmvResult.signature,
+      tamilmvSyncedAt: tmvResult.syncedAt,
+    };
+    const now = Date.now();
+    cachedHomeResponse = {
+      data: payload,
+      freshUntil: now + 3 * 60 * 1000,
+      staleUntil: now + 15 * 60 * 1000,
+    };
+    return payload;
+  }
+
+  // Silent Cinemeta fallback
+  const fallback = await Promise.all(
+    [
+      { id: 'top', title: 'Popular Movies (Cinemeta)', subtitle: 'Trending worldwide' },
+      { id: 'year', title: 'New Releases (Cinemeta)', subtitle: 'Latest hits' },
+    ].map(async (c): Promise<MovieCategorySection | null> => {
+      try {
+        const payload = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(
+          `${CINEMETA_BASE}/catalog/movie/${c.id}.json`
+        );
+        const movies = parseMetasStrictTamil(payload.metas, 'Cinemeta', false);
+        return movies.length > 0
+          ? { id: `cinemeta_${c.id}`, title: c.title, subtitle: c.subtitle, movies }
+          : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const fallbackSections = fallback.filter((s): s is MovieCategorySection => s !== null);
+  if (fallbackSections.length === 0) {
+    throw new Error('Unable to fetch movie catalogs right now.');
+  }
+
+  return {
+    sections: fallbackSections,
+    activeSourceSummary: 'Cinemeta Fallback + TorrentsDB + Torrentio',
+    usedFallbackOnly: true,
+  };
+}
+
+async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
+  const now = Date.now();
+  if (!forceRefresh && cachedHomeResponse) {
+    if (cachedHomeResponse.freshUntil > now) {
+      return cachedHomeResponse.data;
+    }
+    if (cachedHomeResponse.staleUntil > now) {
+      if (!inFlightHomeBuild) {
+        inFlightHomeBuild = buildMoviesHomePayload(false).finally(() => {
+          inFlightHomeBuild = null;
+        });
+      }
+      return cachedHomeResponse.data;
+    }
+  }
+  if (!forceRefresh && inFlightHomeBuild) {
+    return inFlightHomeBuild;
+  }
+  const job = buildMoviesHomePayload(forceRefresh).finally(() => {
+    if (inFlightHomeBuild === job) inFlightHomeBuild = null;
+  });
+  inFlightHomeBuild = job;
+  return job;
+}
+
 export function registerMoviesRoutes(app: Express): void {
+  // Background warm-up on server boot so first Movies page open is instant
+  setTimeout(() => {
+    void getMoviesHomePayload(false).catch(() => {});
+  }, 1500);
+
   // 0. Live 1TamilMV 3-Category Auto-Update Endpoint (Tamil, Hollywood, Tamil Dubbed)
   app.get('/api/movies/tamilmv-latest', async (req: Request, res: Response) => {
     const forceRefresh = String(req.query.refresh || '') === '1';
@@ -2684,79 +2813,12 @@ export function registerMoviesRoutes(app: Express): void {
   app.get('/api/movies/home', async (req: Request, res: Response) => {
     const forceRefresh = String(req.query.refresh || '') === '1';
     try {
-      const [tmvResult, mfSections] = await Promise.all([
-        fetchLiveTamilMvBundle(forceRefresh),
-        fetchMediaFusionDeepSections(forceRefresh),
-      ]);
-      const baseCombined = [...tmvResult.sections, ...mfSections];
-
-      if (baseCombined.length > 0) {
-        const enrichedBase = await batchEnrichSectionsMetadata(baseCombined);
-        const [{ marvelMovies, marvelSeries }, genreSections] = await Promise.all([
-          buildMarvelSections(enrichedBase),
-          Promise.resolve(buildGenreCategorySections(enrichedBase)),
-        ]);
-
-        const orderedSections: MovieCategorySection[] = [];
-        const tmvTopIds = new Set(['tmv_tamil', 'tmv_hollywood', 'tmv_dubbed']);
-        for (const sec of enrichedBase) {
-          if (tmvTopIds.has(sec.id)) orderedSections.push(sec);
-        }
-        if (marvelMovies) orderedSections.push(marvelMovies);
-        if (marvelSeries) orderedSections.push(marvelSeries);
-        orderedSections.push(...genreSections);
-        for (const sec of enrichedBase) {
-          if (!tmvTopIds.has(sec.id)) orderedSections.push(sec);
-        }
-
-        const finalSections = deduplicateSharedPosters(orderedSections);
-
-        res.json({
-          sections: finalSections,
-          activeSourceSummary: tmvResult.mirrorUsed
-            ? '1TamilMV + MediaFusion + Marvel + Genres'
-            : 'MediaFusion + Marvel + Genres',
-          usedFallbackOnly: false,
-          tamilmvActiveMirror: tmvResult.mirrorUsed || undefined,
-          tamilmvSignature: tmvResult.signature,
-          tamilmvSyncedAt: tmvResult.syncedAt,
-        } satisfies MoviesHomeResponse);
-        return;
-      }
-
-      // Silent Cinemeta fallback
-      const fallback = await Promise.all(
-        [
-          { id: 'top', title: 'Popular Movies (Cinemeta)', subtitle: 'Trending worldwide' },
-          { id: 'year', title: 'New Releases (Cinemeta)', subtitle: 'Latest hits' },
-        ].map(async (c): Promise<MovieCategorySection | null> => {
-          try {
-            const payload = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(
-              `${CINEMETA_BASE}/catalog/movie/${c.id}.json`
-            );
-            const movies = parseMetasStrictTamil(payload.metas, 'Cinemeta', false);
-            return movies.length > 0
-              ? { id: `cinemeta_${c.id}`, title: c.title, subtitle: c.subtitle, movies }
-              : null;
-          } catch {
-            return null;
-          }
-        })
-      );
-
-      const fallbackSections = fallback.filter((s): s is MovieCategorySection => s !== null);
-      if (fallbackSections.length === 0) {
-        res.status(503).json({ error: 'Unable to fetch movie catalogs right now.' });
-        return;
-      }
-
-      res.json({
-        sections: fallbackSections,
-        activeSourceSummary: 'Cinemeta Fallback + TorrentsDB + Torrentio',
-        usedFallbackOnly: true,
-      } satisfies MoviesHomeResponse);
+      const payload = await getMoviesHomePayload(forceRefresh);
+      res.json(payload);
     } catch (err) {
-      res.status(500).json({
+      const statusCode =
+        err instanceof Error && err.message.includes('right now') ? 503 : 500;
+      res.status(statusCode).json({
         error: err instanceof Error ? err.message : 'Failed to load movies catalog.',
       });
     }

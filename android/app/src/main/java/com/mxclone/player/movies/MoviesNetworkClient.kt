@@ -232,14 +232,33 @@ object MoviesNetworkClient {
         return hostSemaphores.getOrPut(host.lowercase(Locale.US)) { Semaphore(maxConcurrent) }
     }
 
+    private val FAST_CDN_HOSTS = setOf(
+        "v3-cinemeta.strem.io",
+        "v3.sg.media-imdb.com",
+        "images.metahub.space",
+        "mediafusion.elfhosted.com",
+        "torrentsdb.com",
+        "torrentio.strem.fun",
+        "comet.elfhosted.com"
+    )
+
     private suspend fun <T> withHostPacing(
         url: String,
         kind: String,
         block: (BrowserProfile) -> T
     ): T {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "default"
-        val maxConcurrent = if (kind == "json") 4 else 2
-        val minSpacingMs = if (kind == "json") 40L else 100L
+        val isFastCdn = FAST_CDN_HOSTS.contains(host)
+        val maxConcurrent = when {
+            isFastCdn -> 16
+            kind == "json" -> 8
+            else -> 4
+        }
+        val minSpacingMs = when {
+            isFastCdn -> 0L
+            kind == "json" -> 10L
+            else -> 25L
+        }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
             val now = System.currentTimeMillis()
@@ -247,13 +266,15 @@ object MoviesNetworkClient {
             if (cooldown > now) {
                 delay(minOf(4000L, cooldown - now))
             }
-            val last = hostLastRequestAt[host] ?: 0L
-            val targetGap = minSpacingMs + Random.nextLong(25L, 120L)
-            val elapsed = System.currentTimeMillis() - last
-            if (elapsed < targetGap) {
-                delay(targetGap - elapsed)
+            if (minSpacingMs > 0L) {
+                val last = hostLastRequestAt[host] ?: 0L
+                val targetGap = minSpacingMs + Random.nextLong(10L, 45L)
+                val elapsed = System.currentTimeMillis() - last
+                if (elapsed < targetGap) {
+                    delay(targetGap - elapsed)
+                }
+                hostLastRequestAt[host] = System.currentTimeMillis()
             }
-            hostLastRequestAt[host] = System.currentTimeMillis()
             val profile = pickProfile(host)
             block(profile)
         }

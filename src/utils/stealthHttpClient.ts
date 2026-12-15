@@ -392,6 +392,16 @@ export interface StealthFetchOptions {
   skipPacing?: boolean;
 }
 
+const FAST_CDN_HOSTS = new Set([
+  'v3-cinemeta.strem.io',
+  'v3.sg.media-imdb.com',
+  'images.metahub.space',
+  'mediafusion.elfhosted.com',
+  'torrentsdb.com',
+  'torrentio.strem.fun',
+  'comet.elfhosted.com',
+]);
+
 async function executeStealthRequest(
   rawUrl: string,
   responseMode: 'text' | 'buffer',
@@ -428,8 +438,14 @@ async function executeStealthRequest(
     try {
       for (let hop = 0; hop <= maxRedirects; hop++) {
         const parsedHop = new URL(currentUrl);
-        if (!options.skipPacing) {
-          await acquireHostSlot(parsedHop.hostname, kind === 'json' ? 4 : 2, kind === 'json' ? 40 : 110);
+        const isFastCdn = FAST_CDN_HOSTS.has(parsedHop.hostname.toLowerCase());
+        const usePacing = !options.skipPacing;
+        if (usePacing) {
+          await acquireHostSlot(
+            parsedHop.hostname,
+            isFastCdn ? 18 : kind === 'json' ? 10 : 4,
+            isFastCdn ? 0 : kind === 'json' ? 10 : 25
+          );
         }
 
         let res: Response;
@@ -453,7 +469,7 @@ async function executeStealthRequest(
             headers: reqHeaders,
           });
         } finally {
-          if (!options.skipPacing) {
+          if (usePacing) {
             releaseHostSlot(parsedHop.hostname);
           }
         }

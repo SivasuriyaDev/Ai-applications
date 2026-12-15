@@ -204,14 +204,63 @@ function MoviePosterCard({
   );
 }
 
+const MOVIES_HOME_CACHE_KEY = 'mx_movies_home_cache_v1';
+const MOVIES_HOME_FRESH_MS = 2 * 60 * 1000;
+const MOVIES_HOME_STALE_MS = 12 * 60 * 1000;
+let memoryMoviesHomeCache: { data: MoviesHomeResponse; savedAt: number } | null = null;
+
+function readMoviesHomeCache(): { data: MoviesHomeResponse; savedAt: number } | null {
+  if (
+    memoryMoviesHomeCache &&
+    Date.now() - memoryMoviesHomeCache.savedAt < MOVIES_HOME_STALE_MS &&
+    memoryMoviesHomeCache.data.sections.length > 0
+  ) {
+    return memoryMoviesHomeCache;
+  }
+  try {
+    const raw = sessionStorage.getItem(MOVIES_HOME_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data?: MoviesHomeResponse; savedAt?: number };
+    if (
+      parsed?.data &&
+      Array.isArray(parsed.data.sections) &&
+      parsed.data.sections.length > 0 &&
+      typeof parsed.savedAt === 'number' &&
+      Date.now() - parsed.savedAt < MOVIES_HOME_STALE_MS
+    ) {
+      memoryMoviesHomeCache = { data: parsed.data, savedAt: parsed.savedAt };
+      return memoryMoviesHomeCache;
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+  return null;
+}
+
+function writeMoviesHomeCache(data: MoviesHomeResponse): void {
+  if (!Array.isArray(data.sections) || data.sections.length === 0) return;
+  const entry = { data, savedAt: Date.now() };
+  memoryMoviesHomeCache = entry;
+  try {
+    sessionStorage.setItem(MOVIES_HOME_CACHE_KEY, JSON.stringify(entry));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
   activeMovieId,
   onPlayMovie,
 }) => {
-  const [sections, setSections] = useState<MovieCategorySection[]>([]);
-  const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCachedHome = useRef(readMoviesHomeCache());
+  const [sections, setSections] = useState<MovieCategorySection[]>(
+    () => initialCachedHome.current?.data.sections || []
+  );
+  const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(
+    () => initialCachedHome.current?.data.tamilmvActiveMirror || null
+  );
+  const [loading, setLoading] = useState(() => !initialCachedHome.current);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [continueItems, setContinueItems] = useState<MovieCatalogItem[]>(() =>
@@ -281,7 +330,22 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const loadHome = useCallback(
     async (forceRefresh = false) => {
-      setLoading(true);
+      const cached = !forceRefresh ? readMoviesHomeCache() : null;
+      const hasCachedSections = Boolean(cached && cached.data.sections.length > 0);
+      if (cached && hasCachedSections) {
+        setSections(cached.data.sections);
+        setTamilMvMirror(cached.data.tamilmvActiveMirror || null);
+        if (cached.data.tamilmvSignature) lastSignatureRef.current = cached.data.tamilmvSignature;
+        if (cached.data.tamilmvSyncedAt) setLastSyncedAt(cached.data.tamilmvSyncedAt);
+        recordKnownTmvIds(cached.data.sections);
+        setLoading(false);
+        if (Date.now() - cached.savedAt < MOVIES_HOME_FRESH_MS) {
+          return;
+        }
+      } else {
+        setLoading(true);
+      }
+
       setErrorMsg(null);
       try {
         const res = await fetch(forceRefresh ? '/api/movies/home?refresh=1' : '/api/movies/home');
@@ -296,10 +360,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         if (data.tamilmvSyncedAt) setLastSyncedAt(data.tamilmvSyncedAt);
         lastSyncAttemptRef.current = Date.now();
         recordKnownTmvIds(loadedSections);
+        writeMoviesHomeCache(data);
       } catch (err) {
-        setErrorMsg(
-          err instanceof Error ? err.message : 'Unable to load movie catalogs. Check internet.'
-        );
+        if (!hasCachedSections) {
+          setErrorMsg(
+            err instanceof Error ? err.message : 'Unable to load movie catalogs. Check internet.'
+          );
+        }
       } finally {
         setLoading(false);
       }
