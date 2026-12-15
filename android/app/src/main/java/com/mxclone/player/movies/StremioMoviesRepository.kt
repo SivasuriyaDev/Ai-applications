@@ -1078,7 +1078,7 @@ object StremioMoviesRepository {
             genres = genresList
         )
         posterCache[key] = meta
-        return meta
+        meta
     }
 
     private suspend fun fetchCinemetaImdbMeta(imdbId: String, isSeries: Boolean): ImdbMetaRecord? {
