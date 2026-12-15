@@ -56,6 +56,10 @@ import {
   stealthFetchJson,
   stealthFetchText,
 } from '../utils/stealthHttpClient.ts';
+import {
+  handleGetMovieTrailers,
+  resolveTrailersForMovie,
+} from './movieTrailersServer.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -2909,7 +2913,10 @@ export function registerMoviesRoutes(app: Express): void {
     res.json({ metas: ranked });
   });
 
-  // 3. Movie & Series Meta Enrichment (supports tt... IMDb IDs and tmv:... 1TamilMV topics)
+  // 3. Movie Trailers & Teasers Integration (YouTube InnerTube + Cinemeta)
+  app.get('/api/movies/trailer', handleGetMovieTrailers);
+
+  // 4. Movie & Series Meta Enrichment (supports tt... IMDb IDs and tmv:... 1TamilMV topics)
   app.get('/api/movies/meta/:id', async (req: Request, res: Response) => {
     const id = String(req.params.id || '').trim();
     const imdbParam = String(req.query.imdbId || '').trim();
@@ -2941,6 +2948,15 @@ export function registerMoviesRoutes(app: Express): void {
         res.json({ meta: null });
         return;
       }
+
+      // Concurrently resolve official trailers
+      const trailers = await resolveTrailersForMovie({
+        rawTitle: m.name || '',
+        year: m.releaseInfo || (m.year ? String(m.year) : undefined),
+        imdbId: targetImdb,
+        isSeries: isSeriesReq,
+      }).catch(() => []);
+
       res.json({
         meta: {
           id,
@@ -2953,6 +2969,8 @@ export function registerMoviesRoutes(app: Express): void {
           imdbRating: m.imdbRating ? String(m.imdbRating) : undefined,
           runtime: m.runtime,
           genres: Array.isArray(m.genre) ? m.genre : Array.isArray(m.genres) ? m.genres : [],
+          trailers,
+          primaryTrailerYtId: trailers[0]?.ytId || null,
         },
       });
     } catch {

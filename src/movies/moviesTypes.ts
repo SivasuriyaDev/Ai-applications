@@ -1,3 +1,15 @@
+export interface MovieTrailerItem {
+  id: string;
+  ytId: string;
+  title: string;
+  thumbnailUrl: string;
+  duration?: string;
+  type?: 'Trailer' | 'Teaser' | 'Glimpse' | 'Clip' | 'Promo';
+  embedUrl: string;
+  watchUrl: string;
+  quality?: string;
+}
+
 export interface MovieCatalogItem {
   id: string;
   imdbId?: string;
@@ -19,6 +31,8 @@ export interface MovieCatalogItem {
   progressPercent?: number;
   resumeSec?: number;
   durationSec?: number;
+  trailers?: MovieTrailerItem[];
+  primaryTrailerYtId?: string;
 }
 
 export interface MovieCategorySection {

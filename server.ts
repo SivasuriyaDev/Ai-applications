@@ -855,7 +855,7 @@ async function startServer() {
   // Baseline HTTP security headers (iframe-compatible for embedded preview)
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
     res.setHeader(
       'Permissions-Policy',

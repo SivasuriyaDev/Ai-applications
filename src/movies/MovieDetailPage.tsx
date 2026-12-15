@@ -1,0 +1,1184 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  AlertTriangle,
+  ArrowLeft,
+  AudioLines,
+  ChevronLeft,
+  ChevronRight,
+  Download,
+  ExternalLink,
+  Film,
+  Loader2,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  Sparkles,
+  Youtube,
+  Zap,
+} from 'lucide-react';
+import type {
+  MovieCatalogItem,
+  MovieStreamOption,
+  MovieTrailerItem,
+  SeriesEpisodeOption,
+  SeriesEpisodesResponse,
+} from './moviesTypes';
+
+export type DetailStreamFilter =
+  | 'all'
+  | 'direct'
+  | 'fast'
+  | 'pure_tamil'
+  | 'multi_audio'
+  | '1080p'
+  | '4k';
+
+const LANG_LABEL_COLORS: Record<string, string> = {
+  Tamil: 'text-emerald-300',
+  Telugu: 'text-amber-300',
+  Hindi: 'text-sky-300',
+  Malayalam: 'text-teal-300',
+  Kannada: 'text-orange-300',
+  English: 'text-indigo-300',
+};
+
+interface MovieDetailPageProps {
+  movie: MovieCatalogItem;
+  isSeries: boolean;
+  trailers: MovieTrailerItem[];
+  trailersLoading: boolean;
+  initialTrailerId?: string;
+  autoplayTrailer?: boolean;
+  streams: MovieStreamOption[];
+  filteredStreams: MovieStreamOption[];
+  totalStreamsBeforeFilter: number;
+  streamsLoading: boolean;
+  streamFilter: DetailStreamFilter;
+  showNonTamilStreams: boolean;
+  smartDefaultStream: MovieStreamOption | null;
+  seriesEpisodesData: SeriesEpisodesResponse | null;
+  visibleSeriesEpisodes: SeriesEpisodeOption[];
+  seriesEpisodesLoading: boolean;
+  seriesEpisodesError: string | null;
+  selectedSeriesSeason: number;
+  showRawSourcesForSeries: boolean;
+  preparingStreamLabel: string | null;
+  prepareError: string | null;
+  downloadingStreamId: string | null;
+  onBack: () => void;
+  onDismissPrepareError: () => void;
+  onSelectStreamFilter: (filter: DetailStreamFilter) => void;
+  onToggleNonTamilStreams: (includeAll: boolean) => void;
+  onRefreshStreams: () => void;
+  onPlayStream: (stream: MovieStreamOption) => void;
+  onDownloadDirectStream: (stream: MovieStreamOption) => void;
+  onSelectSeriesSeason: (seasonNum: number) => void;
+  onFetchSeriesEpisodes: (quality: string) => void;
+  onToggleRawSourcesForSeries: (showRaw: boolean) => void;
+  onPlaySeriesEpisode: (ep: SeriesEpisodeOption) => void;
+}
+
+export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
+  movie,
+  isSeries,
+  trailers,
+  trailersLoading,
+  initialTrailerId,
+  autoplayTrailer = true,
+  streams,
+  filteredStreams,
+  totalStreamsBeforeFilter,
+  streamsLoading,
+  streamFilter,
+  showNonTamilStreams,
+  smartDefaultStream,
+  seriesEpisodesData,
+  visibleSeriesEpisodes,
+  seriesEpisodesLoading,
+  seriesEpisodesError,
+  selectedSeriesSeason,
+  showRawSourcesForSeries,
+  preparingStreamLabel,
+  prepareError,
+  downloadingStreamId,
+  onBack,
+  onDismissPrepareError,
+  onSelectStreamFilter,
+  onToggleNonTamilStreams,
+  onRefreshStreams,
+  onPlayStream,
+  onDownloadDirectStream,
+  onSelectSeriesSeason,
+  onFetchSeriesEpisodes,
+  onToggleRawSourcesForSeries,
+  onPlaySeriesEpisode,
+}) => {
+  const [selectedYtId, setSelectedYtId] = useState<string>(() => {
+    if (initialTrailerId && trailers.some((t) => t.ytId === initialTrailerId)) {
+      return initialTrailerId;
+    }
+    return trailers[0]?.ytId || '';
+  });
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [useNoCookie, setUseNoCookie] = useState(false);
+  const [retriedMirrorForId, setRetriedMirrorForId] = useState<string | null>(null);
+  const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
+
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const lastInitSyncKeyRef = useRef<string>('');
+  const pageTopRef = useRef<HTMLDivElement | null>(null);
+  const sourcesSectionRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll cleanly to top when opening a movie page
+  useEffect(() => {
+    pageTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [movie.id]);
+
+  // Sync selected trailer ONLY when movie / initialTrailerId changes or initial trailers load
+  useEffect(() => {
+    if (trailers.length === 0) {
+      setSelectedYtId('');
+      return;
+    }
+    const syncKey = `${movie.id}::${initialTrailerId || ''}`;
+    if (lastInitSyncKeyRef.current !== syncKey) {
+      lastInitSyncKeyRef.current = syncKey;
+      const nextId =
+        initialTrailerId && trailers.some((t) => t.ytId === initialTrailerId)
+          ? initialTrailerId
+          : trailers[0].ytId;
+      setSelectedYtId(nextId);
+      setIframeLoaded(false);
+      setEmbedErrorCode(null);
+      setRetriedMirrorForId(null);
+    } else if (!selectedYtId || !trailers.some((t) => t.ytId === selectedYtId)) {
+      setSelectedYtId(trailers[0].ytId);
+      setIframeLoaded(false);
+      setEmbedErrorCode(null);
+    }
+  }, [movie.id, trailers, initialTrailerId, selectedYtId]);
+
+  const activeIndex = useMemo(() => {
+    const idx = trailers.findIndex((t) => t.ytId === selectedYtId);
+    return idx >= 0 ? idx : 0;
+  }, [trailers, selectedYtId]);
+
+  const activeTrailer = trailers[activeIndex] || trailers[0];
+
+  const handleSelectTrailer = useCallback(
+    (ytId: string) => {
+      if (!ytId || ytId === selectedYtId) return;
+      setIframeLoaded(false);
+      setEmbedErrorCode(null);
+      setRetriedMirrorForId(null);
+      setSelectedYtId(ytId);
+    },
+    [selectedYtId]
+  );
+
+  const handleStepTrailer = useCallback(
+    (delta: number) => {
+      if (trailers.length <= 1) return;
+      const nextIdx = (activeIndex + delta + trailers.length) % trailers.length;
+      const next = trailers[nextIdx];
+      if (next) handleSelectTrailer(next.ytId);
+    },
+    [trailers, activeIndex, handleSelectTrailer]
+  );
+
+  // Safety timeout so loading overlay never stays stuck
+  useEffect(() => {
+    if (!activeTrailer || iframeLoaded) return;
+    const timer = window.setTimeout(() => {
+      setIframeLoaded(true);
+    }, 2600);
+    return () => window.clearTimeout(timer);
+  }, [activeTrailer, iframeLoaded, useNoCookie]);
+
+  // Listen for YouTube embed errors (101 / 150 / 153)
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (
+        typeof event.origin !== 'string' ||
+        (!event.origin.includes('youtube.com') && !event.origin.includes('youtube-nocookie.com'))
+      ) {
+        return;
+      }
+      let data: unknown = event.data;
+      if (typeof data === 'string') {
+        try {
+          data = JSON.parse(data);
+        } catch {
+          return;
+        }
+      }
+      if (!data || typeof data !== 'object') return;
+      const payload = data as { event?: string; info?: unknown };
+      if (payload.event === 'onError' && typeof payload.info === 'number') {
+        const errCode = payload.info;
+        if (activeTrailer && retriedMirrorForId !== activeTrailer.ytId) {
+          setRetriedMirrorForId(activeTrailer.ytId);
+          setUseNoCookie((prev) => !prev);
+          setIframeLoaded(false);
+          return;
+        }
+        setEmbedErrorCode(errCode);
+        setIframeLoaded(true);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [activeTrailer, retriedMirrorForId]);
+
+  // Escape goes back to catalog; Left/Right switches trailers
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') {
+        onBack();
+      } else if (e.key === 'ArrowRight') {
+        handleStepTrailer(1);
+      } else if (e.key === 'ArrowLeft') {
+        handleStepTrailer(-1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onBack, handleStepTrailer]);
+
+  const handleIframeLoad = () => {
+    setIframeLoaded(true);
+    try {
+      iframeRef.current?.contentWindow?.postMessage(
+        JSON.stringify({ event: 'listening', id: activeTrailer?.ytId || 'trailer' }),
+        '*'
+      );
+    } catch {
+      // Ignore cross-origin postMessage restrictions
+    }
+  };
+
+  const poster = movie.posterUrl || movie.backgroundUrl;
+  const backdrop = movie.backgroundUrl || movie.posterUrl;
+  const embedHost = useNoCookie ? 'https://www.youtube-nocookie.com' : 'https://www.youtube.com';
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const embedSrc = activeTrailer
+    ? `${embedHost}/embed/${activeTrailer.ytId}?autoplay=${autoplayTrailer ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&enablejsapi=1${
+        currentOrigin ? `&origin=${encodeURIComponent(currentOrigin)}` : ''
+      }`
+    : '';
+  const youtubeSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    `${movie.name} ${movie.releaseYear || ''} official trailer`.trim()
+  )}`;
+
+  const isSeriesSheet = isSeries && !showRawSourcesForSeries;
+  const activeQuality = seriesEpisodesData?.selectedQuality || '1080p';
+  const availableQualities = seriesEpisodesData?.availableQualities || [];
+  const seasons = seriesEpisodesData?.seasons || [];
+  const firstEpisode = visibleSeriesEpisodes[0] || seriesEpisodesData?.episodes?.[0] || null;
+
+  return (
+    <div ref={pageTopRef} className="space-y-6">
+      {/* Top Full-Page Navigation Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-white transition-colors hover:border-white/25 hover:bg-white/10 cursor-pointer"
+          >
+            <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+            <span>Back to Movies</span>
+          </button>
+
+          <div className="hidden min-w-0 items-center gap-2 sm:flex">
+            <span className="truncate text-sm font-bold text-slate-300">{movie.name}</span>
+            {movie.releaseYear && (
+              <span className="shrink-0 font-mono text-xs text-slate-500">
+                ({movie.releaseYear})
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {!isSeriesSheet && smartDefaultStream && (
+            <button
+              type="button"
+              onClick={() => onPlayStream(smartDefaultStream)}
+              disabled={Boolean(preparingStreamLabel)}
+              className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+            >
+              <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              <span>Play Movie ({smartDefaultStream.qualityLabel})</span>
+            </button>
+          )}
+          {isSeriesSheet && firstEpisode && (
+            <button
+              type="button"
+              onClick={() => onPlaySeriesEpisode(firstEpisode)}
+              disabled={Boolean(preparingStreamLabel)}
+              className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+            >
+              <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              <span>Play {firstEpisode.label}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Live Playback Preparation Status or Error */}
+      {preparingStreamLabel && (
+        <div className="flex items-center gap-3 rounded-2xl border border-rose-500/40 bg-[#10131C] px-4 py-3.5 shadow-lg">
+          <Loader2 className="h-5 w-5 shrink-0 animate-spin text-rose-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-white">Starting Fast Multi-Audio Stream...</p>
+            <p className="truncate text-[11px] text-slate-300">{preparingStreamLabel}</p>
+          </div>
+        </div>
+      )}
+
+      {prepareError && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/40 px-4 py-3 text-xs text-rose-200">
+          <span>{prepareError}</span>
+          <button
+            type="button"
+            onClick={onDismissPrepareError}
+            className="h-8 shrink-0 rounded-full bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Cinema Hero Stage: Inline Trailer Player + Full Movie Metadata & Quick Play */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* Left/Main Column: Inline 16:9 Trailer Theater + Trailer Switcher */}
+        <div className="space-y-3 lg:col-span-7">
+          <div className="overflow-hidden rounded-2xl border border-white/[0.1] bg-black shadow-2xl">
+            <div className="relative aspect-video w-full bg-black">
+              {trailersLoading && !activeTrailer ? (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden text-slate-300">
+                  {backdrop && (
+                    <img
+                      src={backdrop}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full object-cover opacity-25 blur-sm"
+                    />
+                  )}
+                  <div className="relative z-10 flex flex-col items-center gap-2.5 rounded-2xl border border-white/10 bg-black/75 px-6 py-4 backdrop-blur-md">
+                    <Loader2 className="h-8 w-8 animate-spin text-rose-500" />
+                    <p className="text-xs font-semibold tracking-wide">
+                      Loading official trailer &amp; teasers...
+                    </p>
+                  </div>
+                </div>
+              ) : activeTrailer && embedErrorCode === null ? (
+                <>
+                  {!iframeLoaded && (
+                    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm">
+                      <Loader2 className="h-8 w-8 animate-spin text-rose-500" />
+                      <span className="mt-2 text-xs font-medium text-slate-300">
+                        Loading HD trailer...
+                      </span>
+                    </div>
+                  )}
+                  <iframe
+                    ref={iframeRef}
+                    key={`${movie.id}_${activeTrailer.ytId}_${useNoCookie ? 'nc' : 'yt'}`}
+                    src={embedSrc}
+                    title={activeTrailer.title || `${movie.name} Trailer`}
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allowFullScreen
+                    onLoad={handleIframeLoad}
+                    className="h-full w-full border-0"
+                  />
+                </>
+              ) : activeTrailer && embedErrorCode !== null ? (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden p-5 text-center">
+                  <img
+                    src={activeTrailer.thumbnailUrl}
+                    alt={activeTrailer.title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover opacity-25 blur-sm"
+                  />
+                  <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/85 p-5 backdrop-blur-md">
+                    <AlertCircle className="h-8 w-8 text-amber-400" />
+                    <div>
+                      <p className="text-sm font-bold text-white">
+                        Studio blocked embedded playback (Error {embedErrorCode})
+                      </p>
+                      <p className="mt-1 text-xs text-slate-300">
+                        Try the next trailer or watch it directly on YouTube, or start the full movie below.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {trailers.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => handleStepTrailer(1)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
+                        >
+                          <ChevronRight className="h-3.5 w-3.5" />
+                          <span>Try Next Trailer</span>
+                        </button>
+                      )}
+                      <a
+                        href={activeTrailer.watchUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20"
+                      >
+                        <Youtube className="h-3.5 w-3.5 fill-rose-500" />
+                        <span>Open on YouTube</span>
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden p-6 text-center">
+                  {backdrop && (
+                    <img
+                      src={backdrop}
+                      alt={movie.name}
+                      referrerPolicy="no-referrer"
+                      className="absolute inset-0 h-full w-full object-cover opacity-35"
+                    />
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black via-black/60 to-black/40" />
+                  <div className="relative z-10 flex max-w-md flex-col items-center gap-3">
+                    <Film className="h-9 w-9 text-slate-300" />
+                    <div>
+                      <p className="text-sm font-bold text-white">
+                        No official trailer matched automatically
+                      </p>
+                      <p className="mt-1 text-xs text-slate-300">
+                        Search directly on YouTube or pick a stream source below to watch now.
+                      </p>
+                    </div>
+                    <a
+                      href={youtubeSearchUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/20 px-4 py-2 text-xs font-bold text-rose-100 hover:bg-rose-500/35"
+                    >
+                      <Youtube className="h-3.5 w-3.5 fill-rose-500" />
+                      <span>Search Trailer on YouTube</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Trailer Info & Controls Bar */}
+            {activeTrailer && (
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#080B12] px-4 py-2.5">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-400">
+                    <Youtube className="h-3 w-3 fill-rose-500" />
+                    {activeTrailer.type || 'Trailer'}
+                  </span>
+                  <p className="truncate text-xs font-semibold text-slate-200">
+                    {activeTrailer.title}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEmbedErrorCode(null);
+                      setIframeLoaded(false);
+                      setUseNoCookie((prev) => !prev);
+                    }}
+                    title="Switch YouTube embed player host if video shows an error"
+                    className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    <span>{useNoCookie ? 'Standard Player' : 'Privacy Mirror'}</span>
+                  </button>
+                  <a
+                    href={activeTrailer.watchUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:text-white"
+                  >
+                    <span>YouTube</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Multi-Trailer Switcher Strip */}
+          {trailers.length > 1 && (
+            <div className="rounded-2xl border border-white/[0.07] bg-[#07090F] p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+                  <span>
+                    Trailers &amp; Teasers ({activeIndex + 1}/{trailers.length})
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => handleStepTrailer(-1)}
+                    aria-label="Previous trailer"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStepTrailer(1)}
+                    aria-label="Next trailer"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg border border-white/10 bg-white/5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1">
+                {trailers.map((t, idx) => {
+                  const isSelected = t.ytId === (activeTrailer?.ytId || selectedYtId);
+                  return (
+                    <button
+                      key={t.ytId || idx}
+                      type="button"
+                      onClick={() => handleSelectTrailer(t.ytId)}
+                      className={`group relative flex w-44 shrink-0 flex-col overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+                        isSelected
+                          ? 'border-rose-500 bg-rose-500/10 ring-2 ring-rose-500/40'
+                          : 'border-white/[0.08] bg-[#0E121A] hover:border-white/20 hover:bg-[#121622]'
+                      }`}
+                    >
+                      <div className="relative aspect-video w-full overflow-hidden bg-black/60">
+                        <img
+                          src={t.thumbnailUrl}
+                          alt={t.title}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+                        />
+                        <div className="absolute inset-0 flex items-center justify-center bg-black/25">
+                          <div
+                            className={`flex h-7 w-7 items-center justify-center rounded-full ${
+                              isSelected ? 'bg-rose-600 text-white' : 'bg-black/70 text-white/90'
+                            }`}
+                          >
+                            <Play className="ml-0.5 h-3.5 w-3.5 fill-current" />
+                          </div>
+                        </div>
+                        <span className="absolute top-1 left-1 rounded bg-black/75 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-rose-300">
+                          {t.type || 'Trailer'}
+                        </span>
+                        {t.duration && (
+                          <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-100">
+                            {t.duration}
+                          </span>
+                        )}
+                      </div>
+                      <div className="p-2">
+                        <p className="line-clamp-1 text-[11px] font-semibold text-slate-200 group-hover:text-white">
+                          {t.title}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Right Column: Poster, Movie Metadata, Synopsis & Instant 1-Click Play */}
+        <div className="flex flex-col justify-between gap-5 rounded-2xl border border-white/[0.08] bg-[#080B12] p-5 lg:col-span-5">
+          <div className="space-y-4">
+            <div className="flex gap-4">
+              <div className="h-36 w-[98px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#10131C] shadow-lg">
+                {poster ? (
+                  <img
+                    src={poster}
+                    alt={movie.name}
+                    referrerPolicy="no-referrer"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center">
+                    <Film className="h-8 w-8 text-slate-500" />
+                  </div>
+                )}
+              </div>
+
+              <div className="min-w-0 flex-1 space-y-1.5">
+                {isSeries && (
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
+                    Web Series · {activeQuality}
+                  </p>
+                )}
+                <h2 className="font-display text-xl font-extrabold leading-tight text-white sm:text-2xl">
+                  {movie.name}
+                </h2>
+                <p className="text-xs leading-relaxed text-slate-300 tabular-nums">
+                  {[
+                    movie.audioBadge || 'Tamil Audio',
+                    isSeriesSheet
+                      ? `${seriesEpisodesData?.episodes.length ?? 0} Episodes`
+                      : movie.qualityBadge,
+                    movie.releaseYear,
+                    movie.runtime,
+                    movie.imdbRating ? `IMDb ★ ${movie.imdbRating}` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ') || movie.catalogSource}
+                </p>
+                {movie.genres && movie.genres.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {movie.genres.slice(0, 4).map((g) => (
+                      <span
+                        key={g}
+                        className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold text-slate-300"
+                      >
+                        {g}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs leading-relaxed text-slate-400 sm:text-sm">
+              {movie.description ||
+                (isSeries
+                  ? 'Select an episode below to play instantly in Full HD with Tamil & Multi-Audio track switching.'
+                  : 'Click Play Movie for instant smart HD playback, or pick any stream source below.')}
+            </p>
+          </div>
+
+          {/* Primary Instant Play & Quick Actions */}
+          <div className="space-y-3 border-t border-white/[0.08] pt-4">
+            {!isSeriesSheet ? (
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                {smartDefaultStream ? (
+                  <button
+                    type="button"
+                    onClick={() => onPlayStream(smartDefaultStream)}
+                    disabled={Boolean(preparingStreamLabel)}
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-white" aria-hidden="true" />
+                    <span>
+                      Play Movie · {smartDefaultStream.qualityLabel}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+                    }
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-5 text-sm font-bold text-white hover:bg-white/15 cursor-pointer"
+                  >
+                    {streamsLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
+                        <span>Loading Fast Sources...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-4 w-4 fill-white" />
+                        <span>Browse Sources Below</span>
+                      </>
+                    )}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+                  }
+                  className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <span>
+                    {streamsLoading
+                      ? 'Sources...'
+                      : `${filteredStreams.length} Sources`}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2.5 sm:flex-row">
+                {firstEpisode ? (
+                  <button
+                    type="button"
+                    onClick={() => onPlaySeriesEpisode(firstEpisode)}
+                    disabled={Boolean(preparingStreamLabel)}
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] disabled:opacity-60 cursor-pointer"
+                  >
+                    <Play className="h-4 w-4 fill-white" aria-hidden="true" />
+                    <span>
+                      Play {firstEpisode.label} · {firstEpisode.qualityLabel}
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+                    }
+                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-5 text-sm font-bold text-white cursor-pointer"
+                  >
+                    {seriesEpisodesLoading ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
+                        <span>Loading Episodes...</span>
+                      </>
+                    ) : (
+                      <span>Select Episode Below</span>
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {smartDefaultStream && !isSeriesSheet && (
+              <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span className="truncate">
+                  Recommended: {smartDefaultStream.audioLabel} ·{' '}
+                  {smartDefaultStream.sizeLabel || smartDefaultStream.providerName}
+                </span>
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Full-Width Sources / Web Series Episodes Section */}
+      <div
+        ref={sourcesSectionRef}
+        className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#080B12]"
+      >
+        {isSeriesSheet ? (
+          <>
+            <div className="space-y-3 border-b border-white/[0.08] px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="font-display text-base font-bold text-white sm:text-lg">
+                  Episodes ({visibleSeriesEpisodes.length})
+                </h3>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-1 font-mono text-xs font-extrabold text-emerald-300">
+                    {activeQuality} {activeQuality === '1080p' ? 'Full HD' : ''}
+                  </span>
+                  {availableQualities.length > 1 &&
+                    availableQualities.map((q) => {
+                      const isSelectedQ = q.toLowerCase() === activeQuality.toLowerCase();
+                      return (
+                        <button
+                          key={`sq_${q}`}
+                          type="button"
+                          onClick={() => onFetchSeriesEpisodes(q)}
+                          className={`h-8 rounded-lg px-2.5 font-mono text-xs font-bold transition-colors cursor-pointer ${
+                            isSelectedQ
+                              ? 'bg-rose-600 text-white'
+                              : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10 hover:text-white'
+                          }`}
+                        >
+                          {q}
+                        </button>
+                      );
+                    })}
+                  <button
+                    type="button"
+                    onClick={() => onToggleRawSourcesForSeries(true)}
+                    className="h-8 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                  >
+                    All Raw Sources
+                  </button>
+                </div>
+              </div>
+
+              {seriesEpisodesData?.usedFallbackQuality && seriesEpisodesData.fallbackMessage && (
+                <div className="flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 py-2 text-xs font-semibold text-amber-200">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
+                  <span>{seriesEpisodesData.fallbackMessage}</span>
+                </div>
+              )}
+
+              {seasons.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {seasons.map((seasonNum) => (
+                    <button
+                      key={`season_${seasonNum}`}
+                      type="button"
+                      onClick={() => onSelectSeriesSeason(seasonNum)}
+                      className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
+                        selectedSeriesSeason === seasonNum
+                          ? 'bg-rose-600 text-white'
+                          : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      Season {seasonNum}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="p-5">
+              {seriesEpisodesLoading ? (
+                <div className="flex items-center gap-3 py-8 text-xs text-slate-300">
+                  <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
+                  Loading 1080p episodes from 1TamilMV...
+                </div>
+              ) : seriesEpisodesError ? (
+                <div className="space-y-3 py-8 text-center">
+                  <p className="text-xs text-rose-300">{seriesEpisodesError}</p>
+                  <div className="flex items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onFetchSeriesEpisodes('1080p')}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" />
+                      Retry Episodes
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleRawSourcesForSeries(true)}
+                      className="inline-flex h-9 items-center rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-slate-200 hover:bg-white/10 cursor-pointer"
+                    >
+                      View Raw Sources
+                    </button>
+                  </div>
+                </div>
+              ) : visibleSeriesEpisodes.length === 0 ? (
+                <div className="space-y-3 py-8 text-center">
+                  <p className="text-xs text-slate-400">
+                    No individual episode files were found for this release.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onToggleRawSourcesForSeries(true)}
+                    className="inline-flex h-9 items-center rounded-lg bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
+                  >
+                    Open All Available Sources
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                  {visibleSeriesEpisodes.map((ep) => {
+                    const epNumPadded = String(ep.episode).padStart(2, '0');
+                    const qColor =
+                      ep.qualityLabel === '4K' || ep.qualityLabel === '1440p'
+                        ? 'text-amber-300'
+                        : ep.qualityLabel === '1080p' || ep.qualityLabel === 'HD'
+                        ? 'text-emerald-300'
+                        : ep.qualityLabel === '720p'
+                        ? 'text-cyan-300'
+                        : 'text-slate-300';
+
+                    return (
+                      <button
+                        key={ep.id}
+                        type="button"
+                        onClick={() => onPlaySeriesEpisode(ep)}
+                        className="group flex w-full items-center gap-3.5 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-3 text-left transition-colors hover:border-rose-400/55 hover:bg-white/[0.06] cursor-pointer"
+                      >
+                        <div className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-lg bg-[#161D2F] font-mono">
+                          <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                            EP
+                          </span>
+                          <span className="text-sm font-black leading-none text-white tabular-nums">
+                            {epNumPadded}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-bold text-white group-hover:text-rose-200">
+                              {ep.label}
+                            </span>
+                            {ep.episodeTitle && (
+                              <span className="truncate text-xs font-medium text-slate-300">
+                                · {ep.episodeTitle}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                            <span className={`font-mono font-bold ${qColor}`}>
+                              {ep.qualityLabel}
+                            </span>
+                            {ep.sizeLabel && (
+                              <span className="text-slate-400">· {ep.sizeLabel}</span>
+                            )}
+                            <span className="font-semibold text-slate-200">
+                              ·{' '}
+                              {ep.audioLanguages.length > 0
+                                ? ep.audioLanguages.map((lang, idx) => (
+                                    <span key={`${ep.id}_${lang}`}>
+                                      {idx > 0 && ' + '}
+                                      <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
+                                        {lang}
+                                      </span>
+                                    </span>
+                                  ))
+                                : ep.audioLabel}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 transition-colors group-hover:bg-rose-600 group-hover:text-white">
+                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Movie Sources Header + Quality Filters */}
+            <div className="space-y-3 border-b border-white/[0.08] px-5 py-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-base font-bold text-white sm:text-lg">
+                    Playable Stream Sources{' '}
+                    {!streamsLoading && `(${filteredStreams.length})`}
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Click any source below for instant playback with Multi-Audio support
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleNonTamilStreams(!showNonTamilStreams)}
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold cursor-pointer ${
+                      showNonTamilStreams
+                        ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
+                        : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <AudioLines className="h-3.5 w-3.5" />
+                    {showNonTamilStreams ? 'All Audio' : 'Other Audio'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onRefreshStreams}
+                    aria-label="Refresh streams"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
+                  >
+                    <RefreshCw className={`h-4 w-4 ${streamsLoading ? 'animate-spin' : ''}`} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isSeries && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleRawSourcesForSeries(false)}
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" />
+                    Episodes
+                  </button>
+                )}
+                {(
+                  [
+                    { id: 'all', label: 'All Tamil' },
+                    { id: 'direct', label: 'Direct / GDrive' },
+                    { id: 'fast', label: 'Fast Play' },
+                    { id: 'pure_tamil', label: 'Pure Tamil' },
+                    { id: 'multi_audio', label: 'Multi-Audio' },
+                    { id: '1080p', label: '1080p' },
+                    { id: '4k', label: '4K' },
+                  ] as { id: DetailStreamFilter; label: string }[]
+                ).map((chip) => {
+                  const active = streamFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => onSelectStreamFilter(chip.id)}
+                      className={`h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-white text-slate-950'
+                          : 'border border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Sources List Grid */}
+            <div className="p-5">
+              {streamsLoading ? (
+                <div className="space-y-3 py-4">
+                  <div className="flex items-center gap-3 text-xs text-slate-300">
+                    <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
+                    Fetching fast Tamil &amp; Multi-Audio streams from 1TamilMV, TorrentsDB, Torrentio &amp; MediaFusion...
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                    {[1, 2, 3, 4].map((k) => (
+                      <div
+                        key={k}
+                        className="h-16 animate-pulse rounded-2xl border border-white/[0.06] bg-white/[0.03]"
+                      />
+                    ))}
+                  </div>
+                </div>
+              ) : filteredStreams.length === 0 ? (
+                <div className="space-y-3 py-8 text-center">
+                  <p className="text-xs text-slate-400">
+                    {streams.length === 0
+                      ? totalStreamsBeforeFilter > 0
+                        ? `${totalStreamsBeforeFilter} non-Tamil streams were filtered out.`
+                        : 'No streams returned for this movie.'
+                      : `No streams match "${streamFilter.replace('_', ' ')}".`}
+                  </p>
+                  {streams.length === 0 && totalStreamsBeforeFilter > 0 && !showNonTamilStreams && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleNonTamilStreams(true)}
+                      className="rounded-full border border-cyan-400/40 bg-cyan-500/15 px-4 py-2 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 cursor-pointer"
+                    >
+                      Show All {totalStreamsBeforeFilter} Available Streams
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                  {filteredStreams.map((stream) => {
+                    const qColor =
+                      stream.qualityLabel === '4K' || stream.qualityLabel === '1440p'
+                        ? 'text-amber-300'
+                        : stream.qualityLabel === '1080p' || stream.qualityLabel === 'HD'
+                        ? 'text-emerald-300'
+                        : stream.qualityLabel === '720p'
+                        ? 'text-cyan-300'
+                        : 'text-slate-300';
+
+                    const isDirectDownloadable =
+                      !stream.infoHash &&
+                      (Boolean(stream.directUrl) || Boolean(stream.pendingResolveUrl));
+                    const isDownloadingThis = downloadingStreamId === stream.id;
+
+                    return (
+                      <div
+                        key={stream.id}
+                        className="flex w-full items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#050608] px-3.5 py-3 transition-colors hover:border-rose-400/50 hover:bg-white/[0.05]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onPlayStream(stream)}
+                          className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                        >
+                          <div
+                            className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-xl bg-[#10131C] font-mono text-xs font-extrabold ${qColor}`}
+                          >
+                            {stream.qualityLabel}
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="line-clamp-1 text-xs font-bold text-white">
+                              {stream.displayTitle}
+                            </p>
+
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                              {stream.isFastRecommended && (
+                                <span className="inline-flex items-center gap-0.5 font-bold text-emerald-300">
+                                  <Zap className="h-3 w-3" aria-hidden="true" />
+                                  Fast Smooth
+                                </span>
+                              )}
+                              <span className="font-semibold text-slate-200">
+                                {stream.audioLanguages.map((lang, idx) => (
+                                  <span key={`${stream.id}_${lang}`}>
+                                    {idx > 0 && ' + '}
+                                    <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
+                                      {lang}
+                                    </span>
+                                  </span>
+                                ))}
+                              </span>
+                              {stream.sizeLabel && (
+                                <span className="text-slate-400">· {stream.sizeLabel}</span>
+                              )}
+                              <span
+                                className={
+                                  stream.directUrl
+                                    ? 'font-semibold text-emerald-300'
+                                    : stream.pendingResolveUrl
+                                    ? 'font-semibold text-cyan-300'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                ·{' '}
+                                {stream.directUrl
+                                  ? stream.isGoogleDrive
+                                    ? 'GDrive Direct'
+                                    : 'Direct Ready'
+                                  : stream.pendingResolveUrl
+                                  ? stream.isGoogleDrive
+                                    ? 'GDrive (Auto-Unwrap)'
+                                    : stream.isMultiHopAdLink
+                                    ? 'Ad-Cross -> Direct'
+                                    : 'Direct (Auto-Unwrap)'
+                                  : `${stream.seeders} peers`}
+                              </span>
+                              <span className="text-rose-300">· {stream.providerName}</span>
+                            </div>
+                          </div>
+
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                          </div>
+                        </button>
+
+                        {isDirectDownloadable && (
+                          <button
+                            type="button"
+                            onClick={() => onDownloadDirectStream(stream)}
+                            disabled={Boolean(downloadingStreamId)}
+                            aria-label={`Download ${stream.displayTitle}`}
+                            title="Download movie file"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isDownloadingThis ? (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

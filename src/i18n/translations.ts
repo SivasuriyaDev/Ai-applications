@@ -38,6 +38,7 @@ export interface TranslationStrings {
   settingsSubtitle: string;
   loadAudioFileBtn: string;
   audioTracksHeading: string;
+  watchTrailer?: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
@@ -67,6 +68,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
       'Configure multi-language UI, dubbed external audio tracks, smooth zero-lag decoding, and persistent storage scanning.',
     loadAudioFileBtn: 'Select Audio File (Dubbed Language)',
     audioTracksHeading: 'Audio Language Tracks & Sync',
+    watchTrailer: 'Watch Trailer',
   },
   ta: {
     navFolders: 'கோப்புறை',
@@ -94,6 +96,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationStrings> = {
       'பல மொழிகள், வெளிப்புற ஆடியோ ஃபைல் தேர்வு, ஸ்மூத் பிளேபேக் மற்றும் ஆட்டோ போல்டர் ஸ்கேன் அமைக்கவும்.',
     loadAudioFileBtn: 'வெளிப்புற ஆடியோ ஃபைல் தேர்வு செய்',
     audioTracksHeading: 'ஆடியோ மொழி டிராக் & Sync',
+    watchTrailer: 'டிரெய்லர் காண்க',
   },
   hi: {
     navFolders: 'फ़ोल्डर',

@@ -1,5 +1,5 @@
 import type { MediaItem } from '../types/media';
-import { isSafeExternalHttpUrl } from './videoExtractor';
+import { isSafeExternalHttpUrl } from './videoExtractor.ts';
 
 export interface LiveTvSourcePreset {
   id: string;
