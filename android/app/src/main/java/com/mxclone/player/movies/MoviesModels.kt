@@ -126,6 +126,17 @@ data class TamilMvLiveBundle(
     val mirrorUsed: String? = null
 )
 
+data class MovieTrailerItem(
+    val id: String,
+    val ytId: String,
+    val title: String,
+    val thumbnailUrl: String,
+    val duration: String? = null,
+    val type: String = "Trailer",
+    val watchUrl: String,
+    val isTamilTagged: Boolean = false
+)
+
 data class SeriesEpisodeOption(
     val id: String,
     val season: Int,

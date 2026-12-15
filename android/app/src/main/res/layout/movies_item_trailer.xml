@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/trailerItemRoot"
+    android:layout_width="168dp"
+    android:layout_height="wrap_content"
+    android:layout_marginEnd="10dp"
+    android:background="@drawable/movies_bg_trailer_card"
+    android:clickable="true"
+    android:focusable="true"
+    android:orientation="vertical"
+    android:padding="6dp">
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="88dp"
+        android:background="@drawable/movies_bg_poster_placeholder"
+        android:clipToOutline="true">
+
+        <ImageView
+            android:id="@+id/ivTrailerThumb"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:contentDescription="Trailer Thumbnail"
+            android:scaleType="centerCrop" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#38000000" />
+
+        <ImageView
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_gravity="center"
+            android:background="#AA000000"
+            android:contentDescription="Play Trailer"
+            android:padding="6dp"
+            android:src="@drawable/ic_play"
+            app:tint="#FFFFFF" />
+
+        <TextView
+            android:id="@+id/tvTrailerType"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="5dp"
+            android:background="#CC0B0F1A"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="2dp"
+            android:text="TRAILER"
+            android:textColor="#F8FAFC"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvTrailerDuration"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="5dp"
+            android:background="#CC07090F"
+            android:fontFamily="monospace"
+            android:paddingHorizontal="5dp"
+            android:paddingVertical="1.5dp"
+            android:text="02:15"
+            android:textColor="#E2E8F0"
+            android:textSize="9.5sp"
+            android:visibility="gone" />
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/tvTrailerTitle"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:ellipsize="end"
+        android:maxLines="2"
+        android:textColor="#F8FAFC"
+        android:textSize="11.5sp"
+        android:textStyle="bold" />
+
+</LinearLayout>

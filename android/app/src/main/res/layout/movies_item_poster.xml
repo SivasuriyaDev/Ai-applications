@@ -59,6 +59,20 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
+        <TextView
+            android:id="@+id/tvPosterTrailerBadge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|end"
+            android:layout_margin="6dp"
+            android:background="#CC0B0F1A"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="2dp"
+            android:text="▶ TRAILER"
+            android:textColor="#FDA4AF"
+            android:textSize="8.5sp"
+            android:textStyle="bold" />
+
         <ProgressBar
             android:id="@+id/pbContinueProgress"
             style="?android:attr/progressBarStyleHorizontal"

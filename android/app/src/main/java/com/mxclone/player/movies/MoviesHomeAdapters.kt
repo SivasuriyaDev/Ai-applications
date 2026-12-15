@@ -14,6 +14,7 @@ import com.mxclone.player.databinding.MoviesItemCategoryRowBinding
 import com.mxclone.player.databinding.MoviesItemEpisodeBinding
 import com.mxclone.player.databinding.MoviesItemPosterBinding
 import com.mxclone.player.databinding.MoviesItemStreamBinding
+import com.mxclone.player.databinding.MoviesItemTrailerBinding
 
 class MoviesPosterAdapter(
     private val imageLoader: ImageLoader,
@@ -105,12 +106,14 @@ class MoviesPosterAdapter(
             }
 
             if (isContinueWatching && item.progressPercent > 0) {
+                binding.tvPosterTrailerBadge.visibility = View.GONE
                 binding.pbContinueProgress.visibility = View.VISIBLE
                 binding.pbContinueProgress.progress = item.progressPercent.coerceIn(1, 100)
                 binding.tvPosterBadge.visibility = View.VISIBLE
                 binding.tvPosterBadge.text = "RESUME"
                 binding.tvPosterBadge.setTextColor(Color.parseColor("#22D3EE"))
             } else {
+                binding.tvPosterTrailerBadge.visibility = View.VISIBLE
                 binding.pbContinueProgress.visibility = View.GONE
                 val qBadge = item.qualityBadge?.takeIf { it.isNotBlank() }
                 when {
@@ -375,6 +378,74 @@ class MoviesEpisodeAdapter(
 
             binding.root.setOnClickListener {
                 onEpisodeClick(ep)
+            }
+        }
+    }
+}
+
+class MoviesTrailerAdapter(
+    private val imageLoader: ImageLoader,
+    private val onTrailerClick: (MovieTrailerItem) -> Unit
+) : RecyclerView.Adapter<MoviesTrailerAdapter.TrailerVH>() {
+
+    private val items = ArrayList<MovieTrailerItem>()
+    private var selectedYtId: String? = null
+
+    fun submitList(newItems: List<MovieTrailerItem>, activeYtId: String?) {
+        items.clear()
+        items.addAll(newItems)
+        selectedYtId = activeYtId
+        notifyDataSetChanged()
+    }
+
+    fun setSelectedYtId(ytId: String?) {
+        if (selectedYtId == ytId) return
+        selectedYtId = ytId
+        notifyDataSetChanged()
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): TrailerVH {
+        val binding = MoviesItemTrailerBinding.inflate(
+            LayoutInflater.from(parent.context),
+            parent,
+            false
+        )
+        return TrailerVH(binding)
+    }
+
+    override fun onBindViewHolder(holder: TrailerVH, position: Int) {
+        holder.bind(items[position])
+    }
+
+    override fun getItemCount(): Int = items.size
+
+    inner class TrailerVH(
+        private val binding: MoviesItemTrailerBinding
+    ) : RecyclerView.ViewHolder(binding.root) {
+
+        fun bind(item: MovieTrailerItem) {
+            val isSelected = item.ytId == selectedYtId
+            binding.trailerItemRoot.setBackgroundResource(
+                if (isSelected) R.drawable.movies_bg_trailer_selected else R.drawable.movies_bg_trailer_card
+            )
+            binding.tvTrailerType.text = item.type.uppercase()
+            binding.tvTrailerTitle.text = item.title
+
+            if (!item.duration.isNullOrBlank()) {
+                binding.tvTrailerDuration.visibility = View.VISIBLE
+                binding.tvTrailerDuration.text = item.duration
+            } else {
+                binding.tvTrailerDuration.visibility = View.GONE
+            }
+
+            binding.ivTrailerThumb.dispose()
+            binding.ivTrailerThumb.load(item.thumbnailUrl, imageLoader) {
+                crossfade(true)
+                error(R.drawable.movies_bg_poster_placeholder)
+            }
+
+            binding.root.setOnClickListener {
+                onTrailerClick(item)
             }
         }
     }

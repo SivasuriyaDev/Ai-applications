@@ -1,5 +1,6 @@
 package com.mxclone.player.movies
 
+import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
@@ -13,6 +14,12 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -23,14 +30,12 @@ import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import coil.dispose
 import coil.load
-import com.google.android.material.bottomsheet.BottomSheetBehavior
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.mxclone.player.R
 import com.mxclone.player.databinding.MoviesActivityHomeBinding
-import com.mxclone.player.databinding.MoviesBottomSheetDetailBinding
 import com.mxclone.player.ui.PlayerActivity
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,15 +46,27 @@ class MoviesActivity : AppCompatActivity() {
     private lateinit var categoryAdapter: MoviesCategoryAdapter
     private lateinit var searchPosterAdapter: MoviesPosterAdapter
     private lateinit var expandedGridAdapter: MoviesPosterAdapter
+    private lateinit var trailerAdapter: MoviesTrailerAdapter
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingSearchRunnable: Runnable? = null
     private var searchJob: Job? = null
     private var homeLoadJob: Job? = null
     private var autoSyncJob: Job? = null
+    private var detailMetaJob: Job? = null
+    private var detailTrailerJob: Job? = null
+    private var detailStreamsJob: Job? = null
+    private var detailEpisodesJob: Job? = null
 
     private var remoteSections: List<MovieCategorySection> = emptyList()
     private var expandedSection: MovieCategorySection? = null
+    private var isDetailPageOpen: Boolean = false
+    private var detailSessionToken: Int = 0
+    private var activeTrailerItem: MovieTrailerItem? = null
+    private var activeTrailerList: List<MovieTrailerItem> = emptyList()
+    private var trailerUseNoCookieMirror: Boolean = false
+    private var trailerAutoTriedMirrorForYtId: String? = null
+    private var trailerWebViewConfigured: Boolean = false
 
     private var activeCategoryFilter: String = "all" // "all" | "1tamilmv" | "hollywood" | "dubbed" | "webhd" | "predvd" | "classics" | "series"
     private var expandedSortMode: String = "latest" // "latest" | "year" | "alpha"
@@ -67,7 +84,7 @@ class MoviesActivity : AppCompatActivity() {
 
     private val slideAutoRunnable = object : Runnable {
         override fun run() {
-            if (expandedSection == null && binding.cardHeroBanner.visibility == View.VISIBLE) {
+            if (!isDetailPageOpen && expandedSection == null && binding.cardHeroBanner.visibility == View.VISIBLE) {
                 val list = getSlideMoviesForTab(activeSlideTab)
                 if (list.size > 1) {
                     slideIndex = (slideIndex + 1) % list.size
@@ -101,7 +118,7 @@ class MoviesActivity : AppCompatActivity() {
         val imageLoader = MoviesNetworkClient.imageLoader(this)
         categoryAdapter = MoviesCategoryAdapter(
             imageLoader = imageLoader,
-            onMovieClick = { movie -> showMovieDetailBottomSheet(movie) },
+            onMovieClick = { movie -> openMovieDetail(movie) },
             onCategorySeeAll = { section -> openCategoryGrid(section) }
         )
         searchPosterAdapter = MoviesPosterAdapter(
@@ -109,14 +126,17 @@ class MoviesActivity : AppCompatActivity() {
             isContinueWatching = false,
             gridMode = false
         ) { movie ->
-            showMovieDetailBottomSheet(movie)
+            openMovieDetail(movie)
         }
         expandedGridAdapter = MoviesPosterAdapter(
             imageLoader = imageLoader,
             isContinueWatching = false,
             gridMode = true
         ) { movie ->
-            showMovieDetailBottomSheet(movie)
+            openMovieDetail(movie)
+        }
+        trailerAdapter = MoviesTrailerAdapter(imageLoader = imageLoader) { trailer ->
+            playTrailerInWebView(trailer, resetMirror = true)
         }
 
         binding.rvMovieCategories.layoutManager = LinearLayoutManager(this)
@@ -131,22 +151,29 @@ class MoviesActivity : AppCompatActivity() {
         binding.rvExpandedGrid.layoutManager = GridLayoutManager(this, 3)
         binding.rvExpandedGrid.adapter = expandedGridAdapter
 
+        binding.detailPage.rvTrailers.layoutManager =
+            LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
+        binding.detailPage.rvTrailers.adapter = trailerAdapter
+        binding.detailPage.rvTrailers.isNestedScrollingEnabled = false
+
         binding.btnMoviesBack.setOnClickListener {
-            if (expandedSection != null) {
-                closeCategoryGrid()
-            } else {
-                finish()
+            when {
+                isDetailPageOpen -> closeMovieDetail()
+                expandedSection != null -> closeCategoryGrid()
+                else -> finish()
             }
         }
         binding.btnMoviesRetry.setOnClickListener { loadMoviesHome(forceRefresh = true) }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (expandedSection != null) {
-                    closeCategoryGrid()
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
+                when {
+                    isDetailPageOpen -> closeMovieDetail()
+                    expandedSection != null -> closeCategoryGrid()
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
                 }
             }
         })
@@ -161,6 +188,9 @@ class MoviesActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         isLaunchingPlayer = false
+        if (isDetailPageOpen) {
+            binding.detailPage.webTrailerPlayer.onResume()
+        }
         if (remoteSections.isNotEmpty()) {
             renderCombinedSections()
             if (System.currentTimeMillis() - lastSyncedAtMs > 45_000L) {
@@ -176,6 +206,9 @@ class MoviesActivity : AppCompatActivity() {
     override fun onPause() {
         mainHandler.removeCallbacks(slideAutoRunnable)
         mainHandler.removeCallbacks(autoSyncRunnable)
+        if (trailerWebViewConfigured) {
+            binding.detailPage.webTrailerPlayer.onPause()
+        }
         super.onPause()
     }
 
@@ -186,6 +219,18 @@ class MoviesActivity : AppCompatActivity() {
         searchJob?.cancel()
         homeLoadJob?.cancel()
         autoSyncJob?.cancel()
+        detailMetaJob?.cancel()
+        detailTrailerJob?.cancel()
+        detailStreamsJob?.cancel()
+        detailEpisodesJob?.cancel()
+        if (trailerWebViewConfigured) {
+            binding.detailPage.webTrailerPlayer.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                removeJavascriptInterface("AndroidTrailerBridge")
+                destroy()
+            }
+        }
         super.onDestroy()
     }
 
@@ -735,13 +780,13 @@ class MoviesActivity : AppCompatActivity() {
         }
 
         binding.btnHeroInfo.setOnClickListener {
-            showMovieDetailBottomSheet(candidate)
+            openMovieDetail(candidate)
         }
         binding.btnHeroPlay.setOnClickListener {
             quickPlayHeroMovie(candidate)
         }
         binding.cardHeroBanner.setOnClickListener {
-            showMovieDetailBottomSheet(candidate)
+            openMovieDetail(candidate)
         }
     }
 
@@ -769,7 +814,7 @@ class MoviesActivity : AppCompatActivity() {
             if (best != null) {
                 launchMoviePlayer(movie, best, streams)
             } else {
-                showMovieDetailBottomSheet(movie)
+                openMovieDetail(movie)
             }
         }
     }
@@ -783,13 +828,228 @@ class MoviesActivity : AppCompatActivity() {
             Regex("""\b(s\d{1,2}\s*ep|season\s*\d+|web\s*series|ep\s*\(\d+)\b""").containsMatchIn("$name $desc")
     }
 
-    private fun showMovieDetailBottomSheet(initialMovie: MovieCatalogItem) {
+    private inner class TrailerJsBridge(private val expectedSession: Int) {
+        @JavascriptInterface
+        fun onPlayerReady() {
+            mainHandler.post {
+                if (!isDetailPageOpen || detailSessionToken != expectedSession || isFinishing || isDestroyed) return@post
+                binding.detailPage.layoutTrailerLoading.visibility = View.GONE
+            }
+        }
+
+        @JavascriptInterface
+        fun onPlayerError(code: Int) {
+            mainHandler.post {
+                if (!isDetailPageOpen || detailSessionToken != expectedSession || isFinishing || isDestroyed) return@post
+                handleTrailerEmbedError(code)
+            }
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun ensureTrailerWebViewConfigured() {
+        if (trailerWebViewConfigured) return
+        trailerWebViewConfigured = true
+        val webView = binding.detailPage.webTrailerPlayer
+        webView.setBackgroundColor(Color.parseColor("#020307"))
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            loadWithOverviewMode = true
+            useWideViewPort = true
+        }
+        webView.webChromeClient = WebChromeClient()
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                val url = request?.url?.toString().orEmpty()
+                if (url.startsWith("https://www.youtube.com/embed/") ||
+                    url.startsWith("https://www.youtube-nocookie.com/embed/")
+                ) {
+                    return false
+                }
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    openExternalYoutubeUrl(url)
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
+    private fun openExternalYoutubeUrl(url: String) {
+        val safeUrl = url.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No app found to open YouTube link.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun stopTrailerPlayback() {
+        activeTrailerItem = null
+        if (trailerWebViewConfigured) {
+            binding.detailPage.webTrailerPlayer.apply {
+                stopLoading()
+                loadUrl("about:blank")
+                onPause()
+                visibility = View.GONE
+            }
+        } else {
+            binding.detailPage.webTrailerPlayer.visibility = View.GONE
+        }
+    }
+
+    private fun handleTrailerEmbedError(errorCode: Int) {
+        val current = activeTrailerItem ?: return
+        // Auto-retry once on youtube-nocookie mirror before showing the YouTube external fallback card
+        if (!trailerUseNoCookieMirror && trailerAutoTriedMirrorForYtId != current.ytId) {
+            trailerAutoTriedMirrorForYtId = current.ytId
+            trailerUseNoCookieMirror = true
+            playTrailerInWebView(current, resetMirror = false)
+            return
+        }
+        binding.detailPage.layoutTrailerLoading.visibility = View.GONE
+        binding.detailPage.webTrailerPlayer.visibility = View.GONE
+        binding.detailPage.layoutTrailerFallback.visibility = View.VISIBLE
+        binding.detailPage.tvTrailerFallbackTitle.text = if (errorCode == 101 || errorCode == 150) {
+            "Studio restricted in-app playback for this trailer"
+        } else {
+            "Trailer preview unavailable in embedded player"
+        }
+        binding.detailPage.tvTrailerFallbackSub.text =
+            "Watch it directly in the YouTube app or start streaming the movie right below."
+        binding.detailPage.btnTrailerFallbackMirror.visibility = View.VISIBLE
+    }
+
+    private fun playTrailerInWebView(trailer: MovieTrailerItem, resetMirror: Boolean) {
+        if (!isDetailPageOpen || isFinishing || isDestroyed) return
+        val safeYtId = trailer.ytId.trim()
+        if (!Regex("^[A-Za-z0-9_-]{11}$").matches(safeYtId)) return
+
+        if (resetMirror) {
+            trailerUseNoCookieMirror = false
+            trailerAutoTriedMirrorForYtId = null
+        }
+
+        activeTrailerItem = trailer
+        trailerAdapter.setSelectedYtId(safeYtId)
+
+        val detail = binding.detailPage
+        detail.layoutTrailerFallback.visibility = View.GONE
+        detail.layoutTrailerLoading.visibility = View.VISIBLE
+        detail.tvTrailerLoadingMsg.text = "Loading ${trailer.type.lowercase(Locale.US)}..."
+
+        detail.layoutTrailerInfoBar.visibility = View.VISIBLE
+        detail.tvTrailerActiveType.text = trailer.type.uppercase(Locale.US)
+        detail.tvTrailerActiveTamil.visibility = if (trailer.isTamilTagged) View.VISIBLE else View.GONE
+        detail.tvTrailerActiveTitle.text = trailer.title
+        detail.btnTrailerMirrorToggle.text =
+            if (trailerUseNoCookieMirror) "Mirror: No-Cookie ✓" else "Mirror: Standard"
+
+        ensureTrailerWebViewConfigured()
+        val host = if (trailerUseNoCookieMirror) "www.youtube-nocookie.com" else "www.youtube.com"
+        val baseUrl = "https://$host"
+        val embedSrc =
+            "https://$host/embed/$safeYtId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1&origin=https://$host"
+
+        detail.webTrailerPlayer.removeJavascriptInterface("AndroidTrailerBridge")
+        detail.webTrailerPlayer.addJavascriptInterface(
+            TrailerJsBridge(detailSessionToken),
+            "AndroidTrailerBridge"
+        )
+        detail.webTrailerPlayer.onResume()
+        detail.webTrailerPlayer.visibility = View.VISIBLE
+
+        val html = """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"/>
+              <style>
+                html, body { margin:0; padding:0; width:100%; height:100%; background:#020307; overflow:hidden; }
+                iframe { border:0; width:100%; height:100%; display:block; }
+              </style>
+            </head>
+            <body>
+              <iframe id="ytplayer"
+                src="$embedSrc"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                allowfullscreen
+                referrerpolicy="strict-origin-when-cross-origin">
+              </iframe>
+              <script src="https://www.youtube.com/iframe_api"></script>
+              <script>
+                var player;
+                function onYouTubeIframeAPIReady() {
+                  try {
+                    player = new YT.Player('ytplayer', {
+                      events: {
+                        onReady: function() {
+                          try { AndroidTrailerBridge.onPlayerReady(); } catch(e) {}
+                        },
+                        onError: function(ev) {
+                          try { AndroidTrailerBridge.onPlayerError(ev && ev.data ? ev.data : 150); } catch(e) {}
+                        }
+                      }
+                    });
+                  } catch(e) {
+                    try { AndroidTrailerBridge.onPlayerReady(); } catch(_) {}
+                  }
+                }
+                setTimeout(function() {
+                  try { AndroidTrailerBridge.onPlayerReady(); } catch(e) {}
+                }, 3200);
+              </script>
+            </body>
+            </html>
+        """.trimIndent()
+
+        detail.webTrailerPlayer.loadDataWithBaseURL(
+            baseUrl,
+            html,
+            "text/html",
+            "utf-8",
+            null
+        )
+    }
+
+    private fun closeMovieDetail() {
+        detailSessionToken++
+        isDetailPageOpen = false
+        detailMetaJob?.cancel()
+        detailTrailerJob?.cancel()
+        detailStreamsJob?.cancel()
+        detailEpisodesJob?.cancel()
+        stopTrailerPlayback()
+        binding.detailPage.root.visibility = View.GONE
+        binding.layoutHomeHeader.visibility = View.VISIBLE
+        if (expandedSection != null) {
+            binding.layoutExpandedCategory.visibility = View.VISIBLE
+        } else {
+            binding.scrollMoviesContent.visibility = View.VISIBLE
+        }
+    }
+
+    private fun openMovieDetail(initialMovie: MovieCatalogItem) {
         if (isFinishing || isDestroyed) return
-        val dialog = BottomSheetDialog(this)
-        val sheetBinding = MoviesBottomSheetDetailBinding.inflate(layoutInflater)
-        dialog.setContentView(sheetBinding.root)
-        dialog.behavior.state = BottomSheetBehavior.STATE_EXPANDED
-        dialog.behavior.skipCollapsed = true
+
+        detailMetaJob?.cancel()
+        detailTrailerJob?.cancel()
+        detailStreamsJob?.cancel()
+        detailEpisodesJob?.cancel()
+        stopTrailerPlayback()
+
+        val session = ++detailSessionToken
+        isDetailPageOpen = true
+
+        val detail = binding.detailPage
+        binding.layoutHomeHeader.visibility = View.GONE
+        binding.scrollMoviesContent.visibility = View.GONE
+        binding.layoutExpandedCategory.visibility = View.GONE
+        detail.root.visibility = View.VISIBLE
+        detail.scrollMovieDetail.scrollTo(0, 0)
 
         val imageLoader = MoviesNetworkClient.imageLoader(this)
         val isSeries = isSeriesItem(initialMovie) &&
@@ -804,9 +1064,14 @@ class MoviesActivity : AppCompatActivity() {
         var seriesResult: SeriesEpisodesResult? = null
         var requestedSeriesQuality = "1080p"
         var selectedSeriesSeason: Int? = null
+        activeTrailerList = emptyList()
+        activeTrailerItem = null
+        trailerUseNoCookieMirror = false
+        trailerAutoTriedMirrorForYtId = null
 
         fun bindMovieHeader(movie: MovieCatalogItem) {
-            sheetBinding.tvDetailTitle.text = movie.name
+            detail.tvDetailTopTitle.text = movie.name
+            detail.tvDetailTitle.text = movie.name
             val metaParts = ArrayList<String>(5)
             if (isSeries) metaParts.add("Web Series")
             movie.audioBadge?.takeIf { it.isNotBlank() }?.let { metaParts.add(it) }
@@ -822,8 +1087,8 @@ class MoviesActivity : AppCompatActivity() {
                 val mins = resumeMs / 60_000L
                 metaParts.add("Resume at ${mins}m")
             }
-            sheetBinding.tvDetailMeta.text = metaParts.joinToString(" · ").ifBlank { movie.catalogSource }
-            sheetBinding.tvDetailOverview.text = movie.description?.takeIf { it.isNotBlank() }
+            detail.tvDetailMeta.text = metaParts.joinToString(" · ").ifBlank { movie.catalogSource }
+            detail.tvDetailOverview.text = movie.description?.takeIf { it.isNotBlank() }
                 ?: if (isSeries) {
                     "Episode-wise 1080p Tamil Web Series playback ready (auto-fallback if 1080p unavailable)."
                 } else {
@@ -832,10 +1097,19 @@ class MoviesActivity : AppCompatActivity() {
 
             val poster = movie.posterUrl ?: movie.backgroundUrl
             if (!poster.isNullOrBlank()) {
-                sheetBinding.ivDetailPoster.load(poster, imageLoader) {
+                detail.ivDetailPoster.load(poster, imageLoader) {
                     crossfade(true)
                     error(R.drawable.movies_bg_poster_placeholder)
                 }
+            }
+            val backdrop = movie.backgroundUrl ?: movie.posterUrl
+            if (!backdrop.isNullOrBlank()) {
+                detail.ivTrailerBackdrop.load(backdrop, imageLoader) {
+                    crossfade(true)
+                    error(R.drawable.movies_bg_poster_placeholder)
+                }
+            } else {
+                detail.ivTrailerBackdrop.setImageResource(R.drawable.movies_bg_poster_placeholder)
             }
         }
 
@@ -844,7 +1118,7 @@ class MoviesActivity : AppCompatActivity() {
                 startDirectMovieDownload(currentMovie, chosenStream)
             },
             onStreamClick = { chosenStream ->
-                runCatching { if (dialog.isShowing) dialog.dismiss() }
+                stopTrailerPlayback()
                 launchMoviePlayer(currentMovie, chosenStream, allStreams)
             }
         )
@@ -854,7 +1128,7 @@ class MoviesActivity : AppCompatActivity() {
                 name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
             )
             if (!ep.resolveOnPlay) {
-                runCatching { if (dialog.isShowing) dialog.dismiss() }
+                stopTrailerPlayback()
                 launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
                 return@MoviesEpisodeAdapter
             }
@@ -901,7 +1175,7 @@ class MoviesActivity : AppCompatActivity() {
                     it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
                 } ?: finalStreams.firstOrNull()
                 if (chosen != null) {
-                    runCatching { if (dialog.isShowing) dialog.dismiss() }
+                    stopTrailerPlayback()
                     launchMoviePlayer(epMovie, chosen, finalStreams)
                 } else {
                     Toast.makeText(
@@ -912,8 +1186,8 @@ class MoviesActivity : AppCompatActivity() {
                 }
             }
         }
-        sheetBinding.rvMovieStreams.layoutManager = LinearLayoutManager(this)
-        sheetBinding.rvMovieStreams.adapter = if (showRawSourcesMode) streamAdapter else episodeAdapter
+        detail.rvMovieStreams.layoutManager = LinearLayoutManager(this)
+        detail.rvMovieStreams.adapter = if (showRawSourcesMode) streamAdapter else episodeAdapter
 
         fun updateFilterChipsUi() {
             val activeText = Color.parseColor("#FFFFFF")
@@ -926,23 +1200,23 @@ class MoviesActivity : AppCompatActivity() {
                 view.setTextColor(if (selected) activeText else mutedText)
             }
 
-            styleChip(sheetBinding.chipStreamAll, activeFilter == "all")
-            styleChip(sheetBinding.chipStreamFast, activeFilter == "fast")
-            styleChip(sheetBinding.chipStreamPureTamil, activeFilter == "pure_tamil")
-            styleChip(sheetBinding.chipStreamMultiAudio, activeFilter == "multi_audio")
-            styleChip(sheetBinding.chipStream1080p, activeFilter == "1080p")
-            styleChip(sheetBinding.chipStream4k, activeFilter == "4k")
+            styleChip(detail.chipStreamAll, activeFilter == "all")
+            styleChip(detail.chipStreamFast, activeFilter == "fast")
+            styleChip(detail.chipStreamPureTamil, activeFilter == "pure_tamil")
+            styleChip(detail.chipStreamMultiAudio, activeFilter == "multi_audio")
+            styleChip(detail.chipStream1080p, activeFilter == "1080p")
+            styleChip(detail.chipStream4k, activeFilter == "4k")
 
-            sheetBinding.chipToggleAllLangs.text =
+            detail.chipToggleAllLangs.text =
                 if (includeOtherAudio) "Showing All Audio ✓" else "Include Other Audio"
-            sheetBinding.chipToggleAllLangs.setTextColor(
+            detail.chipToggleAllLangs.setTextColor(
                 Color.parseColor(if (includeOtherAudio) "#34D399" else "#22D3EE")
             )
         }
 
         fun applyStreamFilter() {
             updateFilterChipsUi()
-            sheetBinding.rvMovieStreams.adapter = streamAdapter
+            detail.rvMovieStreams.adapter = streamAdapter
             val filtered = when (activeFilter) {
                 "fast" -> allStreams.filter { it.isFastRecommended || it.fastPlayScore >= 260 }
                     .sortedByDescending { it.fastPlayScore }
@@ -956,9 +1230,9 @@ class MoviesActivity : AppCompatActivity() {
                 else -> allStreams
             }
             if (filtered.isEmpty()) {
-                sheetBinding.rvMovieStreams.visibility = View.GONE
-                sheetBinding.layoutStreamsEmpty.visibility = View.VISIBLE
-                sheetBinding.tvStreamsEmptyMsg.text = if (allStreams.isEmpty()) {
+                detail.rvMovieStreams.visibility = View.GONE
+                detail.layoutStreamsEmpty.visibility = View.VISIBLE
+                detail.tvStreamsEmptyMsg.text = if (allStreams.isEmpty()) {
                     if (totalBeforeFilter > 0 && !includeOtherAudio) {
                         "$totalBeforeFilter non-Tamil streams hidden. Tap 'Include Other Audio' above or Retry."
                     } else {
@@ -968,20 +1242,21 @@ class MoviesActivity : AppCompatActivity() {
                     "No streams match the selected filter. Tap All Tamil."
                 }
             } else {
-                sheetBinding.layoutStreamsEmpty.visibility = View.GONE
-                sheetBinding.rvMovieStreams.visibility = View.VISIBLE
+                detail.layoutStreamsEmpty.visibility = View.GONE
+                detail.rvMovieStreams.visibility = View.VISIBLE
                 streamAdapter.submitList(filtered)
             }
         }
 
         fun fetchStreams() {
-            sheetBinding.tvStreamsLoadingMsg.text =
+            detailStreamsJob?.cancel()
+            detail.tvStreamsLoadingMsg.text =
                 "Fetching Tamil & Multi-Audio streams from 1TamilMV, TorrentsDB, Torrentio & MediaFusion..."
-            sheetBinding.layoutStreamsLoading.visibility = View.VISIBLE
-            sheetBinding.layoutStreamsEmpty.visibility = View.GONE
-            sheetBinding.rvMovieStreams.visibility = View.GONE
+            detail.layoutStreamsLoading.visibility = View.VISIBLE
+            detail.layoutStreamsEmpty.visibility = View.GONE
+            detail.rvMovieStreams.visibility = View.GONE
 
-            lifecycleScope.launch {
+            detailStreamsJob = lifecycleScope.launch {
                 val (streams, rawTotal) = try {
                     StremioMoviesRepository.fetchStreamsForMovie(
                         context = this@MoviesActivity,
@@ -995,10 +1270,10 @@ class MoviesActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
                 }
-                if (!dialog.isShowing) return@launch
+                if (!isDetailPageOpen || detailSessionToken != session) return@launch
                 allStreams = streams
                 totalBeforeFilter = rawTotal
-                sheetBinding.layoutStreamsLoading.visibility = View.GONE
+                detail.layoutStreamsLoading.visibility = View.GONE
                 if (showRawSourcesMode) {
                     applyStreamFilter()
                 }
@@ -1034,15 +1309,16 @@ class MoviesActivity : AppCompatActivity() {
 
         fun renderSeriesEpisodesUi() {
             val res = seriesResult
-            sheetBinding.layoutSeriesControls.visibility = if (isSeries) View.VISIBLE else View.GONE
-            sheetBinding.scrollStreamFilters.visibility = if (showRawSourcesMode) View.VISIBLE else View.GONE
-            sheetBinding.btnSeriesToggleMode.text = if (showRawSourcesMode) "Episodes List" else "All Sources"
+            detail.layoutSeriesControls.visibility = if (isSeries) View.VISIBLE else View.GONE
+            detail.scrollStreamFilters.visibility =
+                if (showRawSourcesMode) View.VISIBLE else View.GONE
+            detail.btnSeriesToggleMode.text = if (showRawSourcesMode) "Episodes List" else "All Sources"
 
             if (showRawSourcesMode) {
-                sheetBinding.tvSeriesFallbackMsg.visibility = View.GONE
-                sheetBinding.scrollSeriesQualities.visibility = View.GONE
-                sheetBinding.scrollSeriesSeasons.visibility = View.GONE
-                sheetBinding.tvSeriesQualityStatus.text = "All Raw Sources"
+                detail.tvSeriesFallbackMsg.visibility = View.GONE
+                detail.scrollSeriesQualities.visibility = View.GONE
+                detail.scrollSeriesSeasons.visibility = View.GONE
+                detail.tvSeriesQualityStatus.text = "All Raw Sources"
                 return
             }
 
@@ -1053,23 +1329,23 @@ class MoviesActivity : AppCompatActivity() {
             } else {
                 res.selectedQuality
             }
-            sheetBinding.tvSeriesQualityStatus.text =
+            detail.tvSeriesQualityStatus.text =
                 "Episodes (${res.episodes.size}) · $defaultTag"
 
             if (res.usedFallbackQuality && !res.fallbackMessage.isNullOrBlank()) {
-                sheetBinding.tvSeriesFallbackMsg.visibility = View.VISIBLE
-                sheetBinding.tvSeriesFallbackMsg.text = "⚠ ${res.fallbackMessage}"
+                detail.tvSeriesFallbackMsg.visibility = View.VISIBLE
+                detail.tvSeriesFallbackMsg.text = "⚠ ${res.fallbackMessage}"
             } else {
-                sheetBinding.tvSeriesFallbackMsg.visibility = View.GONE
+                detail.tvSeriesFallbackMsg.visibility = View.GONE
             }
 
-            sheetBinding.llSeriesQualityChips.removeAllViews()
+            detail.llSeriesQualityChips.removeAllViews()
             if (res.availableQualities.isNotEmpty()) {
-                sheetBinding.scrollSeriesQualities.visibility = View.VISIBLE
+                detail.scrollSeriesQualities.visibility = View.VISIBLE
                 for (q in res.availableQualities) {
                     val isSelected = q.equals(res.selectedQuality, ignoreCase = true)
                     val label = if (q.equals("1080p", ignoreCase = true)) "1080p ★" else q
-                    sheetBinding.llSeriesQualityChips.addView(
+                    detail.llSeriesQualityChips.addView(
                         createSmallPillChip(label, isSelected) {
                             if (!q.equals(res.selectedQuality, ignoreCase = true)) {
                                 requestedSeriesQuality = q
@@ -1079,7 +1355,7 @@ class MoviesActivity : AppCompatActivity() {
                     )
                 }
             } else {
-                sheetBinding.scrollSeriesQualities.visibility = View.GONE
+                detail.scrollSeriesQualities.visibility = View.GONE
             }
 
             val seasons = res.seasons
@@ -1087,10 +1363,10 @@ class MoviesActivity : AppCompatActivity() {
                 if (selectedSeriesSeason == null || !seasons.contains(selectedSeriesSeason)) {
                     selectedSeriesSeason = seasons.first()
                 }
-                sheetBinding.llSeriesSeasonChips.removeAllViews()
-                sheetBinding.scrollSeriesSeasons.visibility = View.VISIBLE
+                detail.llSeriesSeasonChips.removeAllViews()
+                detail.scrollSeriesSeasons.visibility = View.VISIBLE
                 for (s in seasons) {
-                    sheetBinding.llSeriesSeasonChips.addView(
+                    detail.llSeriesSeasonChips.addView(
                         createSmallPillChip("Season $s", s == selectedSeriesSeason) {
                             selectedSeriesSeason = s
                             renderSeriesEpisodesUi()
@@ -1099,7 +1375,7 @@ class MoviesActivity : AppCompatActivity() {
                 }
             } else {
                 selectedSeriesSeason = seasons.firstOrNull()
-                sheetBinding.scrollSeriesSeasons.visibility = View.GONE
+                detail.scrollSeriesSeasons.visibility = View.GONE
             }
 
             val visibleEpisodes = if (selectedSeriesSeason != null && seasons.size > 1) {
@@ -1108,29 +1384,30 @@ class MoviesActivity : AppCompatActivity() {
                 res.episodes
             }
 
-            sheetBinding.rvMovieStreams.adapter = episodeAdapter
+            detail.rvMovieStreams.adapter = episodeAdapter
             if (visibleEpisodes.isEmpty()) {
-                sheetBinding.rvMovieStreams.visibility = View.GONE
-                sheetBinding.layoutStreamsEmpty.visibility = View.VISIBLE
-                sheetBinding.tvStreamsEmptyMsg.text =
+                detail.rvMovieStreams.visibility = View.GONE
+                detail.layoutStreamsEmpty.visibility = View.VISIBLE
+                detail.tvStreamsEmptyMsg.text =
                     res.fallbackMessage ?: "No episode pack found. Tap 'All Sources' above to view all torrent links."
             } else {
-                sheetBinding.layoutStreamsEmpty.visibility = View.GONE
-                sheetBinding.rvMovieStreams.visibility = View.VISIBLE
+                detail.layoutStreamsEmpty.visibility = View.GONE
+                detail.rvMovieStreams.visibility = View.VISIBLE
                 episodeAdapter.submitList(visibleEpisodes)
             }
         }
 
         fetchSeriesEpisodes = { quality ->
-            sheetBinding.layoutSeriesControls.visibility = View.VISIBLE
-            sheetBinding.scrollStreamFilters.visibility = View.GONE
-            sheetBinding.tvStreamsLoadingMsg.text =
+            detailEpisodesJob?.cancel()
+            detail.layoutSeriesControls.visibility = View.VISIBLE
+            detail.scrollStreamFilters.visibility = View.GONE
+            detail.tvStreamsLoadingMsg.text =
                 "Loading $quality episodes (Episode 1, 2, 3...) from 1TamilMV..."
-            sheetBinding.layoutStreamsLoading.visibility = View.VISIBLE
-            sheetBinding.layoutStreamsEmpty.visibility = View.GONE
-            sheetBinding.rvMovieStreams.visibility = View.GONE
+            detail.layoutStreamsLoading.visibility = View.VISIBLE
+            detail.layoutStreamsEmpty.visibility = View.GONE
+            detail.rvMovieStreams.visibility = View.GONE
 
-            lifecycleScope.launch {
+            detailEpisodesJob = lifecycleScope.launch {
                 val res = try {
                     StremioMoviesRepository.fetchSeriesEpisodes(
                         seriesId = currentMovie.id,
@@ -1146,16 +1423,128 @@ class MoviesActivity : AppCompatActivity() {
                         fallbackMessage = "Unable to load episode pack. Tap All Sources or Retry."
                     )
                 }
-                if (!dialog.isShowing) return@launch
+                if (!isDetailPageOpen || detailSessionToken != session) return@launch
                 seriesResult = res
-                sheetBinding.layoutStreamsLoading.visibility = View.GONE
+                detail.layoutStreamsLoading.visibility = View.GONE
                 if (!showRawSourcesMode) {
                     renderSeriesEpisodesUi()
                 }
             }
         }
 
-        sheetBinding.btnSeriesToggleMode.setOnClickListener {
+        fun fetchAndPlayTrailers(movieForTrailer: MovieCatalogItem) {
+            detailTrailerJob?.cancel()
+            detail.layoutTrailerLoading.visibility = View.VISIBLE
+            detail.layoutTrailerFallback.visibility = View.GONE
+            detail.layoutTrailerInfoBar.visibility = View.GONE
+            detail.layoutTrailerSwitcher.visibility = View.GONE
+            detail.webTrailerPlayer.visibility = View.GONE
+            detail.tvTrailerLoadingMsg.text = if (tamilAudioOnly || movieForTrailer.hasTamilAudio) {
+                "Finding official Tamil trailer..."
+            } else {
+                "Finding official trailer..."
+            }
+
+            detailTrailerJob = lifecycleScope.launch {
+                val trailers = try {
+                    MovieTrailersRepository.resolveTrailersForMovie(
+                        movie = movieForTrailer,
+                        requireTamilOnly = tamilAudioOnly || movieForTrailer.hasTamilAudio
+                    )
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                if (!isDetailPageOpen || detailSessionToken != session) return@launch
+
+                activeTrailerList = trailers
+                if (trailers.isEmpty()) {
+                    detail.layoutTrailerLoading.visibility = View.GONE
+                    detail.webTrailerPlayer.visibility = View.GONE
+                    detail.layoutTrailerInfoBar.visibility = View.GONE
+                    detail.layoutTrailerSwitcher.visibility = View.GONE
+                    detail.layoutTrailerFallback.visibility = View.VISIBLE
+                    detail.tvTrailerFallbackTitle.text = "No Tamil trailer found on YouTube"
+                    detail.tvTrailerFallbackSub.text =
+                        "Search manually on YouTube or start streaming the movie right below."
+                    detail.btnTrailerFallbackMirror.visibility = View.GONE
+                    return@launch
+                }
+
+                val first = trailers.first()
+                if (trailers.size > 1) {
+                    detail.layoutTrailerSwitcher.visibility = View.VISIBLE
+                    detail.tvTrailerSwitcherHeader.text = "Trailers & Teasers (${trailers.size})"
+                } else {
+                    detail.layoutTrailerSwitcher.visibility = View.GONE
+                }
+                trailerAdapter.submitList(trailers, first.ytId)
+                playTrailerInWebView(first, resetMirror = true)
+            }
+        }
+
+        val quickPlayHandler = View.OnClickListener {
+            stopTrailerPlayback()
+            val best = TorrentTrackersConfig.selectSmartDefaultStream(
+                streams = allStreams,
+                preferTamil = true
+            )
+            if (best != null) {
+                launchMoviePlayer(currentMovie, best, allStreams)
+            } else if (isSeries) {
+                val ep = seriesResult?.episodes?.firstOrNull()
+                if (ep != null && !ep.resolveOnPlay) {
+                    val epMovie = currentMovie.copy(
+                        id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
+                        name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
+                    )
+                    launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
+                } else {
+                    quickPlayHeroMovie(currentMovie)
+                }
+            } else {
+                quickPlayHeroMovie(currentMovie)
+            }
+        }
+
+        detail.btnDetailBack.setOnClickListener { closeMovieDetail() }
+        detail.btnDetailQuickPlayTop.setOnClickListener(quickPlayHandler)
+        detail.btnDetailQuickPlayMain.setOnClickListener(quickPlayHandler)
+
+        detail.btnTrailerReload.setOnClickListener {
+            activeTrailerItem?.let { playTrailerInWebView(it, resetMirror = false) }
+        }
+        detail.btnTrailerMirrorToggle.setOnClickListener {
+            val cur = activeTrailerItem ?: return@setOnClickListener
+            trailerUseNoCookieMirror = !trailerUseNoCookieMirror
+            playTrailerInWebView(cur, resetMirror = false)
+        }
+        detail.btnTrailerOpenYoutube.setOnClickListener {
+            val url = activeTrailerItem?.watchUrl ?: run {
+                val q = URLEncoder.encode(
+                    "${MovieTrailersRepository.cleanMovieTitleForTrailer(currentMovie.name)} tamil official trailer",
+                    "UTF-8"
+                )
+                "https://www.youtube.com/results?search_query=$q"
+            }
+            openExternalYoutubeUrl(url)
+        }
+        detail.btnTrailerFallbackMirror.setOnClickListener {
+            val cur = activeTrailerItem ?: return@setOnClickListener
+            trailerUseNoCookieMirror = !trailerUseNoCookieMirror
+            playTrailerInWebView(cur, resetMirror = false)
+        }
+        detail.btnTrailerFallbackYoutube.setOnClickListener {
+            val url = activeTrailerItem?.watchUrl ?: run {
+                val q = URLEncoder.encode(
+                    "${MovieTrailersRepository.cleanMovieTitleForTrailer(currentMovie.name)} tamil official trailer",
+                    "UTF-8"
+                )
+                "https://www.youtube.com/results?search_query=$q"
+            }
+            openExternalYoutubeUrl(url)
+        }
+
+        detail.btnSeriesToggleMode.setOnClickListener {
             showRawSourcesMode = !showRawSourcesMode
             if (showRawSourcesMode) {
                 renderSeriesEpisodesUi()
@@ -1173,36 +1562,36 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
 
-        sheetBinding.chipStreamAll.setOnClickListener {
+        detail.chipStreamAll.setOnClickListener {
             activeFilter = "all"
             applyStreamFilter()
         }
-        sheetBinding.chipStreamFast.setOnClickListener {
+        detail.chipStreamFast.setOnClickListener {
             activeFilter = "fast"
             applyStreamFilter()
         }
-        sheetBinding.chipStreamPureTamil.setOnClickListener {
+        detail.chipStreamPureTamil.setOnClickListener {
             activeFilter = "pure_tamil"
             applyStreamFilter()
         }
-        sheetBinding.chipStreamMultiAudio.setOnClickListener {
+        detail.chipStreamMultiAudio.setOnClickListener {
             activeFilter = "multi_audio"
             applyStreamFilter()
         }
-        sheetBinding.chipStream1080p.setOnClickListener {
+        detail.chipStream1080p.setOnClickListener {
             activeFilter = "1080p"
             applyStreamFilter()
         }
-        sheetBinding.chipStream4k.setOnClickListener {
+        detail.chipStream4k.setOnClickListener {
             activeFilter = "4k"
             applyStreamFilter()
         }
-        sheetBinding.chipToggleAllLangs.setOnClickListener {
+        detail.chipToggleAllLangs.setOnClickListener {
             includeOtherAudio = !includeOtherAudio
             updateFilterChipsUi()
             fetchStreams()
         }
-        sheetBinding.btnRetryStreams.setOnClickListener {
+        detail.btnRetryStreams.setOnClickListener {
             if (isSeries && !showRawSourcesMode) {
                 fetchSeriesEpisodes?.invoke(requestedSeriesQuality)
             } else {
@@ -1213,16 +1602,16 @@ class MoviesActivity : AppCompatActivity() {
 
         bindMovieHeader(initialMovie)
         updateFilterChipsUi()
-        dialog.show()
 
-        // Enrich metadata from Cinemeta while fetching episodes or multi-source streams in parallel
-        lifecycleScope.launch {
+        // Enrich metadata from Cinemeta while loading trailers & multi-source streams in parallel
+        detailMetaJob = lifecycleScope.launch {
             val enriched = StremioMoviesRepository.fetchMovieDetails(initialMovie)
-            if (dialog.isShowing) {
+            if (isDetailPageOpen && detailSessionToken == session) {
                 currentMovie = enriched
                 bindMovieHeader(enriched)
             }
         }
+        fetchAndPlayTrailers(initialMovie)
         if (isSeries) {
             fetchSeriesEpisodes?.invoke("1080p")
         } else {
@@ -1236,6 +1625,7 @@ class MoviesActivity : AppCompatActivity() {
         backupPool: List<MovieStreamOption> = emptyList()
     ) {
         if (isFinishing || isDestroyed || isLaunchingPlayer) return
+        stopTrailerPlayback()
         val orderedCandidates = buildList {
             val seen = HashSet<String>()
             fun push(opt: MovieStreamOption) {

@@ -8,6 +8,7 @@
 
     <!-- Dark OTT Top Header + Search Bar -->
     <LinearLayout
+        android:id="@+id/layoutHomeHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#0B0F1A"
@@ -811,7 +812,7 @@
                                 android:focusable="true"
                                 android:gravity="center"
                                 android:paddingHorizontal="15dp"
-                                android:text="Audio &amp; Sources"
+                                android:text="Trailer &amp; Sources"
                                 android:textColor="#F8FAFC"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -1009,6 +1010,14 @@
                 android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
+
+        <!-- Full-Page Movie Detail + Inline Trailer Player -->
+        <include
+            android:id="@+id/detailPage"
+            layout="@layout/movies_detail_page"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
     </FrameLayout>
 
 </LinearLayout>
