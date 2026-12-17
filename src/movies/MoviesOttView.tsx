@@ -38,17 +38,7 @@ import {
   getContinueWatchingMovies,
   getMovieResumeSec,
   mergeTamilMvSectionsIncremental,
-  readCachedMovieSearch,
-  readCachedMovieStreams,
-  readCachedMovieTrailers,
-  readCachedMoviesHome,
-  readCachedSeriesEpisodes,
-  updateCachedMovieStreamItem,
-  writeCachedMovieSearch,
-  writeCachedMovieStreams,
-  writeCachedMovieTrailers,
-  writeCachedMoviesHome,
-  writeCachedSeriesEpisodes,
+  purgeLegacyMovieCaches,
 } from './moviesStorage';
 import {
   buildOrderedMovieFallbackCandidates,
@@ -239,21 +229,15 @@ function MoviePosterCard({
 }
 
 const MOVIES_HOME_INCREMENTAL_SYNC_MS = 90 * 1000;
-const MOVIES_OPEN_REVALIDATE_MS = 45 * 1000;
 
 export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
   activeMovieId,
   onPlayMovie,
 }) => {
-  const initialCachedHome = useRef(readCachedMoviesHome());
-  const [sections, setSections] = useState<MovieCategorySection[]>(
-    () => initialCachedHome.current?.data.sections || []
-  );
-  const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(
-    () => initialCachedHome.current?.data.tamilmvActiveMirror || null
-  );
-  const [loading, setLoading] = useState(() => !initialCachedHome.current);
+  const [sections, setSections] = useState<MovieCategorySection[]>([]);
+  const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [continueItems, setContinueItems] = useState<MovieCatalogItem[]>(() =>
@@ -280,13 +264,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [slidePaused, setSlidePaused] = useState(false);
 
   // Live Auto-Update state when 1TamilMV posts new movies
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(
-    () => initialCachedHome.current?.data.tamilmvSyncedAt || initialCachedHome.current?.savedAt || null
-  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [autoUpdateBanner, setAutoUpdateBanner] = useState<string | null>(null);
-  const lastSignatureRef = useRef<string>(
-    initialCachedHome.current?.data.tamilmvSignature || ''
-  );
+  const lastSignatureRef = useRef<string>('');
   const knownTmvIdsRef = useRef<Set<string>>(new Set());
   const lastSyncAttemptRef = useRef<number>(0);
 
@@ -315,11 +295,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [selectedMovieTrailersLoading, setSelectedMovieTrailersLoading] = useState(false);
   const [preferredDetailTrailerId, setPreferredDetailTrailerId] = useState<string | undefined>(undefined);
 
-  const trailerCacheRef = useRef<Map<string, MovieTrailerItem[]>>(new Map());
   const selectedDetailMovieIdRef = useRef<string | null>(null);
 
   const searchTimerRef = useRef<number | null>(null);
   const effectiveSearch = (localSearch || globalSearchQuery).trim();
+
+  useEffect(() => {
+    purgeLegacyMovieCaches();
+  }, []);
 
   // Refresh Continue Watching row whenever player closes / activeMovieId updates
   useEffect(() => {
@@ -336,7 +319,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     knownTmvIdsRef.current = ids;
   }, []);
 
-  // Incremental 1TamilMV new-change sync (only merges new items into already-saved catalog!)
+  // Incremental 1TamilMV new-change sync (merges new items into JSON-backed catalog)
   const checkTamilMvIncrementalUpdate = useCallback(
     async (force = false) => {
       if (loading) return;
@@ -358,22 +341,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLastSyncedAt(data.syncedAt || Date.now());
         if (data.mirrorUsed) setTamilMvMirror(data.mirrorUsed);
 
-        const cached = readCachedMoviesHome();
         const isUnchanged =
           Boolean(data.unchanged) ||
           (Boolean(lastSignatureRef.current) &&
             data.signature === lastSignatureRef.current &&
             knownTmvIdsRef.current.size > 0);
-        if (isUnchanged) {
-          if (cached?.data) {
-            writeCachedMoviesHome({
-              ...cached.data,
-              tamilmvActiveMirror: data.mirrorUsed || cached.data.tamilmvActiveMirror,
-              tamilmvSyncedAt: data.syncedAt || Date.now(),
-            });
-          }
-          return;
-        }
+        if (isUnchanged) return;
         if (!Array.isArray(data.sections) || data.sections.length === 0) return;
 
         lastSignatureRef.current = data.signature;
@@ -383,19 +356,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             data.sections
           );
           recordKnownTmvIds(mergedSections);
-          const cachedHome = readCachedMoviesHome();
-          writeCachedMoviesHome({
-            sections: mergedSections,
-            activeSourceSummary:
-              cachedHome?.data.activeSourceSummary || '1TamilMV + MediaFusion + Genres',
-            usedFallbackOnly: Boolean(cachedHome?.data.usedFallbackOnly),
-            tamilmvActiveMirror: data.mirrorUsed || cachedHome?.data.tamilmvActiveMirror,
-            tamilmvSignature: data.signature,
-            tamilmvSyncedAt: data.syncedAt || Date.now(),
-          });
           if (newMoviesCount > 0) {
             setAutoUpdateBanner(
-              `Synced ${newMoviesCount} new release${newMoviesCount > 1 ? 's' : ''} into saved catalog`
+              `Synced ${newMoviesCount} new release${newMoviesCount > 1 ? 's' : ''} into JSON catalog`
             );
           }
           return mergedSections;
@@ -409,23 +372,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const loadHome = useCallback(
     async (forceRefresh = false) => {
-      const cached = !forceRefresh ? readCachedMoviesHome() : null;
-      const hasCachedSections = Boolean(cached && cached.data.sections.length > 0);
-      if (cached && hasCachedSections) {
-        setSections(cached.data.sections);
-        setTamilMvMirror(cached.data.tamilmvActiveMirror || null);
-        if (cached.data.tamilmvSignature) lastSignatureRef.current = cached.data.tamilmvSignature;
-        setLastSyncedAt(cached.data.tamilmvSyncedAt || cached.savedAt);
-        recordKnownTmvIds(cached.data.sections);
-        setLoading(false);
-        const hasTmv = cached.data.sections.some((s) => s.id.startsWith('tmv_'));
-        const ageMs = Date.now() - cached.savedAt;
-        if (!hasTmv || ageMs >= MOVIES_OPEN_REVALIDATE_MS) {
-          void checkTamilMvIncrementalUpdate(!hasTmv);
-        }
-        return;
-      }
-
       setLoading(true);
       setErrorMsg(null);
       try {
@@ -441,21 +387,18 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLastSyncedAt(data.tamilmvSyncedAt || Date.now());
         lastSyncAttemptRef.current = Date.now();
         recordKnownTmvIds(loadedSections);
-        writeCachedMoviesHome(data);
         if (forceRefresh) {
           setAutoUpdateBanner('Movies catalog refreshed with latest releases');
         }
       } catch (err) {
-        if (!hasCachedSections) {
-          setErrorMsg(
-            err instanceof Error ? err.message : 'Unable to load movie catalogs. Check internet.'
-          );
-        }
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Unable to load movie catalogs. Check internet.'
+        );
       } finally {
         setLoading(false);
       }
     },
-    [recordKnownTmvIds, checkTamilMvIncrementalUpdate]
+    [recordKnownTmvIds]
   );
 
   useEffect(() => {
@@ -494,21 +437,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         return;
       }
 
-      if (!forceRefresh) {
-        const cached = readCachedMovieSearch(trimmed);
-        if (cached) {
-          setSearchResults(
-            tamilAudioOnly
-              ? cached.metas.filter((m) => m.hasTamilAudio !== false)
-              : cached.metas
-          );
-          setSearchSavedAt(cached.savedAt);
-          setSearching(false);
-          return;
-        }
-      }
-
-      // Show instant local catalog matches while live search runs
+      // Show instant local catalog matches while JSON-backed server search runs
       const qLower = trimmed.toLowerCase();
       const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
       const localSeen = new Map<string, MovieCatalogItem>();
@@ -535,9 +464,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         );
         const data = (await res.json()) as { metas?: MovieCatalogItem[]; fetchedAt?: number };
         const rawList = Array.isArray(data.metas) ? data.metas : [];
-        if (rawList.length > 0) {
-          writeCachedMovieSearch(trimmed, rawList);
-        }
         setSearchResults(
           tamilAudioOnly ? rawList.filter((m) => m.hasTamilAudio !== false) : rawList
         );
@@ -557,16 +483,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       setSearchResults(null);
       setSearching(false);
       setSearchSavedAt(null);
-      return;
-    }
-
-    const cached = readCachedMovieSearch(effectiveSearch);
-    if (cached) {
-      setSearchResults(
-        tamilAudioOnly ? cached.metas.filter((m) => m.hasTamilAudio !== false) : cached.metas
-      );
-      setSearchSavedAt(cached.savedAt);
-      setSearching(false);
       return;
     }
 
@@ -613,28 +529,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const fetchSeriesEpisodes = useCallback(
     async (movie: MovieCatalogItem, quality = '1080p', forceRefresh = false) => {
-      if (!forceRefresh) {
-        const cached = readCachedSeriesEpisodes(movie.id, quality);
-        if (cached) {
-          setSeriesEpisodesData(cached.data);
-          setSeriesSavedAt(cached.savedAt);
-          setSeriesEpisodesError(null);
-          setSeriesEpisodesLoading(false);
-          if (Array.isArray(cached.data.seasons) && cached.data.seasons.length > 0) {
-            setSelectedSeriesSeason((prev) =>
-              cached.data.seasons.includes(prev) ? prev : cached.data.seasons[0]
-            );
-          } else {
-            setSelectedSeriesSeason(1);
-          }
-          const firstEp = cached.data.episodes?.[0];
-          if (firstEp && !firstEp.resolveOnPlay && firstEp.infoHash) {
-            prewarmTorrentStream(firstEp.stream, firstEp.fileIdx);
-          }
-          return;
-        }
-      }
-
       setSeriesEpisodesLoading(true);
       setSeriesEpisodesError(null);
       try {
@@ -650,8 +544,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           throw new Error(data.error || `Failed (${res.status})`);
         }
         setSeriesEpisodesData(data);
-        const saved = writeCachedSeriesEpisodes(movie.id, quality, data);
-        setSeriesSavedAt(saved?.savedAt || Date.now());
+        setSeriesSavedAt(Date.now());
         if (Array.isArray(data.seasons) && data.seasons.length > 0) {
           setSelectedSeriesSeason((prev) =>
             data.seasons.includes(prev) ? prev : data.seasons[0]
@@ -695,14 +588,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       setShowRawSourcesForSeries(false);
 
       selectedDetailMovieIdRef.current = movie.id;
-      const cachedTrailers =
-        trailerCacheRef.current.get(movie.id) ||
-        (movie.trailers && movie.trailers.length > 0 ? movie.trailers : null) ||
-        readCachedMovieTrailers(movie.id) ||
-        [];
-      setSelectedMovieTrailers(cachedTrailers);
-      if (cachedTrailers.length > 0) {
-        trailerCacheRef.current.set(movie.id, cachedTrailers);
+      const embeddedTrailers =
+        movie.trailers && movie.trailers.length > 0 ? movie.trailers : [];
+      setSelectedMovieTrailers(embeddedTrailers);
+      if (embeddedTrailers.length > 0) {
         setSelectedMovieTrailersLoading(false);
       } else {
         setSelectedMovieTrailersLoading(true);
@@ -725,8 +614,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
             if (tData.ok && Array.isArray(tData.trailers) && tData.trailers.length > 0) {
               const firstYtId = tData.trailers[0]?.ytId;
-              trailerCacheRef.current.set(movie.id, tData.trailers);
-              writeCachedMovieTrailers(movie.id, tData.trailers);
               setSelectedMovieTrailers(tData.trailers);
               setSelectedMovie((prev) =>
                 prev && prev.id === movie.id
@@ -791,25 +678,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         return;
       }
 
-      const cachedStreams = readCachedMovieStreams(movie.id, false);
-      if (cachedStreams && cachedStreams.streams.length > 0) {
-        setStreams(cachedStreams.streams);
-        setTotalStreamsBeforeFilter(cachedStreams.totalBeforeTamilFilter);
-        setStreamsSavedAt(cachedStreams.savedAt);
-        setStreamsLoading(false);
-        const smartDefault = selectSmartDefaultMovieStream(cachedStreams.streams, {
-          preferTamil: tamilAudioOnly,
-        });
-        const topFastTorrent =
-          (smartDefault && !smartDefault.directUrl && smartDefault.infoHash ? smartDefault : null) ??
-          cachedStreams.streams.find((s) => !s.directUrl && s.infoHash && s.seeders > 0) ??
-          cachedStreams.streams.find((s) => !s.directUrl && s.infoHash);
-        if (topFastTorrent) {
-          prewarmTorrentStream(topFastTorrent);
-        }
-        return;
-      }
-
       setStreamsLoading(true);
       try {
         const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
@@ -823,10 +691,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
         setStreams(fetchedList);
         setTotalStreamsBeforeFilter(totalBefore);
-        if (fetchedList.length > 0) {
-          const saved = writeCachedMovieStreams(movie.id, false, fetchedList, totalBefore);
-          setStreamsSavedAt(saved?.savedAt || sPayload.fetchedAt || Date.now());
-        }
+        setStreamsSavedAt(fetchedList.length > 0 ? sPayload.fetchedAt || Date.now() : null);
         const smartDefault = selectSmartDefaultMovieStream(fetchedList, {
           preferTamil: tamilAudioOnly,
         });
@@ -864,17 +729,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     async (includeAllLanguages: boolean, forceRefresh = false) => {
       if (!selectedMovie) return;
       setShowNonTamilStreams(includeAllLanguages);
-      if (!forceRefresh) {
-        const cached = readCachedMovieStreams(selectedMovie.id, includeAllLanguages);
-        if (cached && cached.streams.length > 0) {
-          setStreams(cached.streams);
-          setTotalStreamsBeforeFilter(cached.totalBeforeTamilFilter);
-          setStreamsSavedAt(cached.savedAt);
-          setStreamsLoading(false);
-          return;
-        }
-      }
-
       setStreamsLoading(true);
       try {
         const sRes = await fetch(buildStreamsApiUrl(selectedMovie, includeAllLanguages, forceRefresh));
@@ -887,17 +741,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
         setStreams(fetchedList);
         setTotalStreamsBeforeFilter(totalBefore);
-        if (fetchedList.length > 0) {
-          const saved = writeCachedMovieStreams(
-            selectedMovie.id,
-            includeAllLanguages,
-            fetchedList,
-            totalBefore
-          );
-          setStreamsSavedAt(saved?.savedAt || sPayload.fetchedAt || Date.now());
-        } else {
-          setStreamsSavedAt(null);
-        }
+        setStreamsSavedAt(fetchedList.length > 0 ? sPayload.fetchedAt || Date.now() : null);
       } catch {
         setStreams([]);
       } finally {
@@ -1083,11 +927,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                   : s
               )
             );
-            updateCachedMovieStreamItem(movie.id, {
-              ...activeStream,
-              directUrl: resolvedUrl,
-              needsResolve: false,
-            });
 
             launchPlayer(
               resolvedUrl,
@@ -1421,15 +1260,6 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 : s
             )
           );
-          updateCachedMovieStreamItem(movie.id, {
-            ...stream,
-            directUrl: resolveData.streamUrl,
-            needsResolve: false,
-            needsRemux: resolveData.needsRemux,
-            isGoogleDrive: Boolean(resolveData.usedGDrive || stream.isGoogleDrive),
-            sourceHops: resolveData.hops?.length ? resolveData.hops : stream.sourceHops,
-            filename: updatedName,
-          });
           return { baseStreamPath: resolvedPath, resolvedFilename: updatedName };
         };
 
@@ -1742,19 +1572,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       setPreparingStreamLabel(`Selecting best 1080p stream for ${movie.name}...`);
       setPrepareError(null);
       try {
-        const cached = readCachedMovieStreams(movie.id, false);
-        let list = cached?.streams || [];
-        if (list.length === 0) {
-          const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
-          const sPayload = (await sRes.json()) as {
-            streams?: MovieStreamOption[];
-            totalBeforeTamilFilter?: number;
-          };
-          list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
-          if (list.length > 0) {
-            writeCachedMovieStreams(movie.id, false, list, sPayload.totalBeforeTamilFilter ?? 0);
-          }
-        }
+        const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
+        const sPayload = (await sRes.json()) as {
+          streams?: MovieStreamOption[];
+          totalBeforeTamilFilter?: number;
+        };
+        const list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
         const best = selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly });
         if (best) {
           const backups = list.filter((s) => s.id !== best.id);
@@ -2074,7 +1897,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               {!searching && (
                 <p className="mt-0.5 text-xs text-slate-400">
                   {searchSavedAt
-                    ? `Saved results (${new Date(searchSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Matches from 1TamilMV, MediaFusion & catalogs`
+                    ? `JSON results (${new Date(searchSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Matches from 1TamilMV, MediaFusion & catalogs`
                     : 'Matches from live 1TamilMV search, MediaFusion Tamil & global metadata'}
                 </p>
               )}

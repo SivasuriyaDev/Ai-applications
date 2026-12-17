@@ -42,6 +42,7 @@ import {
   type LiveTvChannel,
 } from './src/utils/liveTv.ts';
 import { registerMoviesRoutes } from './src/movies/moviesServerRouter.ts';
+import { readJsonRecordEntry, writeJsonRecordEntry } from './src/utils/jsonStore.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -1134,11 +1135,12 @@ async function startServer() {
     });
   });
 
-  const liveTvCache = new Map<
-    string,
-    { channels: LiveTvChannel[]; fetchedAt: number; sourceUrl: string }
-  >();
-  const LIVE_TV_CACHE_TTL_MS = 15 * 60 * 1000;
+  const LIVE_TV_JSON_FILE = 'live-tv-channels.json';
+  interface LiveTvJsonEntry {
+    channels: LiveTvChannel[];
+    fetchedAt: number;
+    sourceUrl: string;
+  }
 
   async function fetchLiveTvPlaylistText(url: string, parentSignal: AbortSignal): Promise<string | null> {
     if (!isSafeExternalHttpUrl(url)) return null;
@@ -1198,13 +1200,13 @@ async function startServer() {
       return;
     }
 
-    const cached = liveTvCache.get(requestedUrl);
-    if (!forceRefresh && cached && Date.now() - cached.fetchedAt < LIVE_TV_CACHE_TTL_MS) {
+    const savedJson = readJsonRecordEntry<LiveTvJsonEntry>(LIVE_TV_JSON_FILE, requestedUrl);
+    if (!forceRefresh && savedJson && savedJson.channels.length > 0) {
       res.json({
-        sourceUrl: cached.sourceUrl,
-        fetchedAt: cached.fetchedAt,
-        count: cached.channels.length,
-        channels: cached.channels,
+        sourceUrl: savedJson.sourceUrl,
+        fetchedAt: savedJson.fetchedAt,
+        count: savedJson.channels.length,
+        channels: savedJson.channels,
       });
       return;
     }
@@ -1392,13 +1394,12 @@ async function startServer() {
             : merged;
 
         if (finalChannels.length === 0) {
-          if (cached) {
+          if (savedJson) {
             res.json({
-              sourceUrl: cached.sourceUrl,
-              fetchedAt: cached.fetchedAt,
-              count: cached.channels.length,
-              channels: cached.channels,
-              stale: true,
+              sourceUrl: savedJson.sourceUrl,
+              fetchedAt: savedJson.fetchedAt,
+              count: savedJson.channels.length,
+              channels: savedJson.channels,
             });
             return;
           }
@@ -1407,11 +1408,16 @@ async function startServer() {
         }
 
         const fetchedAt = Date.now();
-        liveTvCache.set(requestedUrl, {
-          channels: finalChannels,
-          fetchedAt,
-          sourceUrl: requestedUrl,
-        });
+        writeJsonRecordEntry<LiveTvJsonEntry>(
+          LIVE_TV_JSON_FILE,
+          requestedUrl,
+          {
+            channels: finalChannels,
+            fetchedAt,
+            sourceUrl: requestedUrl,
+          },
+          20
+        );
 
         res.json({
           sourceUrl: requestedUrl,
@@ -1434,13 +1440,12 @@ async function startServer() {
 
       if (!upstream.ok) {
         await upstream.body?.cancel();
-        if (cached) {
+        if (savedJson) {
           res.json({
-            sourceUrl: cached.sourceUrl,
-            fetchedAt: cached.fetchedAt,
-            count: cached.channels.length,
-            channels: cached.channels,
-            stale: true,
+            sourceUrl: savedJson.sourceUrl,
+            fetchedAt: savedJson.fetchedAt,
+            count: savedJson.channels.length,
+            channels: savedJson.channels,
           });
           return;
         }
@@ -1457,11 +1462,16 @@ async function startServer() {
       );
       const fetchedAt = Date.now();
       if (channels.length > 0) {
-        liveTvCache.set(requestedUrl, {
-          channels,
-          fetchedAt,
-          sourceUrl: upstream.url || requestedUrl,
-        });
+        writeJsonRecordEntry<LiveTvJsonEntry>(
+          LIVE_TV_JSON_FILE,
+          requestedUrl,
+          {
+            channels,
+            fetchedAt,
+            sourceUrl: upstream.url || requestedUrl,
+          },
+          20
+        );
       }
 
       res.json({
@@ -1472,13 +1482,12 @@ async function startServer() {
       });
     } catch {
       clearTimeout(timeout);
-      if (cached) {
+      if (savedJson) {
         res.json({
-          sourceUrl: cached.sourceUrl,
-          fetchedAt: cached.fetchedAt,
-          count: cached.channels.length,
-          channels: cached.channels,
-          stale: true,
+          sourceUrl: savedJson.sourceUrl,
+          fetchedAt: savedJson.fetchedAt,
+          count: savedJson.channels.length,
+          channels: savedJson.channels,
         });
         return;
       }

@@ -29,19 +29,12 @@ import {
 } from '../utils/liveTv';
 
 const STORAGE_LIVETV_PLAYLIST_URL_KEY = 'mx_studio_livetv_playlist_url_v1';
-const STORAGE_LIVETV_CHANNELS_CACHE_KEY = 'mx_livetv_channels_cache_v1';
-const LIVETV_CACHE_FRESH_MS = 30 * 60 * 1000;
+const LEGACY_LIVETV_CACHE_KEY = 'mx_livetv_channels_cache_v1';
 
 type QualityFilterMode = 'all' | 'fhd' | 'hd';
 type LiveTvViewMode = 'rows' | 'grid';
 type SpotlightTab = 'featured' | 'networks' | 'favorites';
 type ExpandedSort = 'default' | 'fhd' | 'az';
-
-interface LiveTvCacheEntry {
-  playlistUrl: string;
-  channels: LiveTvChannel[];
-  fetchedAt: number;
-}
 
 interface LiveTvSection {
   id: string;
@@ -83,40 +76,6 @@ function getChannelInitials(name: string): string {
     .map((w) => w[0] ?? '')
     .join('')
     .toUpperCase();
-}
-
-function readCachedLiveTvChannels(playlistUrl: string): LiveTvCacheEntry | null {
-  try {
-    const raw = localStorage.getItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, LiveTvCacheEntry>;
-    const entry = parsed?.[playlistUrl];
-    if (!entry || !Array.isArray(entry.channels) || entry.channels.length === 0) return null;
-    return entry;
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedLiveTvChannels(
-  playlistUrl: string,
-  channels: LiveTvChannel[],
-  fetchedAt: number
-): void {
-  if (channels.length === 0) return;
-  try {
-    const raw = localStorage.getItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY);
-    const parsed: Record<string, LiveTvCacheEntry> = raw ? JSON.parse(raw) : {};
-    parsed[playlistUrl] = { playlistUrl, channels, fetchedAt };
-    const entries = Object.values(parsed)
-      .sort((a, b) => b.fetchedAt - a.fetchedAt)
-      .slice(0, 5);
-    const trimmed: Record<string, LiveTvCacheEntry> = {};
-    for (const item of entries) trimmed[item.playlistUrl] = item;
-    localStorage.setItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // Ignore storage quota errors
-  }
 }
 
 function ChannelOttPosterCard({
@@ -283,14 +242,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     }
   });
 
-  const initialCache = readCachedLiveTvChannels(playlistUrl);
   const [customUrlInput, setCustomUrlInput] = useState('');
   const [showCustomUrlForm, setShowCustomUrlForm] = useState(false);
-  const [channels, setChannels] = useState<LiveTvChannel[]>(() => initialCache?.channels || []);
-  const [loading, setLoading] = useState(!initialCache);
+  const [channels, setChannels] = useState<LiveTvChannel[]>([]);
+  const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<number | null>(() => initialCache?.fetchedAt ?? null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [qualityFilter, setQualityFilter] = useState<QualityFilterMode>('all');
   const [localSearch, setLocalSearch] = useState('');
@@ -302,21 +260,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [expandedSort, setExpandedSort] = useState<ExpandedSort>('default');
   const [categoryInternalFilter, setCategoryInternalFilter] = useState('');
 
+  useEffect(() => {
+    try {
+      localStorage.removeItem(LEGACY_LIVETV_CACHE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const fetchChannels = useCallback(async (targetUrl: string, forceRefresh = false) => {
-    const cached = !forceRefresh ? readCachedLiveTvChannels(targetUrl) : null;
-    if (cached && cached.channels.length > 0) {
-      setChannels(cached.channels);
-      setFetchedAt(cached.fetchedAt);
-      setLoading(false);
-      setErrorMsg(null);
-      if (Date.now() - cached.fetchedAt < LIVETV_CACHE_FRESH_MS) {
-        return;
-      }
+    if (forceRefresh) {
       setSyncing(true);
     } else {
       setLoading(true);
-      setErrorMsg(null);
     }
+    setErrorMsg(null);
 
     try {
       const params = new URLSearchParams();
@@ -341,11 +299,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       setChannels(list);
       setFetchedAt(ts);
       setErrorMsg(null);
-      writeCachedLiveTvChannels(targetUrl, list, ts);
     } catch (err) {
-      if (!cached || cached.channels.length === 0) {
-        setErrorMsg(err instanceof Error ? err.message : 'Unable to load Tamil Live TV channels.');
-      }
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load Tamil Live TV channels.');
     } finally {
       setLoading(false);
       setSyncing(false);
@@ -911,7 +866,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 Channels matching "{effectiveSearch}" ({filteredChannels.length})
               </h3>
               <p className="mt-0.5 text-xs text-slate-400">
-                Instant filter across {channels.length} cached Tamil live streams
+                Instant filter across {channels.length} Tamil live streams
               </p>
             </div>
             <button

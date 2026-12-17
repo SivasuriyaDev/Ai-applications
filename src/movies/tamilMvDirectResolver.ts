@@ -7,6 +7,10 @@ import {
   pickBrowserProfile,
   stripTrackingParams,
 } from '../utils/stealthHttpClient.ts';
+import {
+  readJsonRecordMetaEntry,
+  writeJsonRecordEntry,
+} from '../utils/jsonStore.ts';
 
 export { assertSafeExternalUrlWithDns };
 
@@ -172,14 +176,24 @@ export type HopFetcher = (
   }
 ) => Promise<MockableFetchResponse>;
 
-const directStreamTokenMap = new Map<string, DirectStreamSession>();
-const resolvedDirectCache = new Map<
-  string,
-  { result: MultiHopResolveResult; expiresAt: number }
->();
+interface SavedDirectLinkEntry {
+  finalUrl: string;
+  cookieHeader?: string;
+  referer?: string;
+  userAgent: string;
+  filename?: string;
+  sizeLabel?: string;
+  contentType?: string;
+  contentLength?: number;
+  usedGDrive: boolean;
+  needsRemux: boolean;
+  hops: string[];
+}
 
+const directStreamTokenMap = new Map<string, DirectStreamSession>();
+const DIRECT_LINKS_JSON_FILE = 'movies-direct-links.json';
 const DIRECT_TOKEN_TTL_MS = 45 * 60 * 1000;
-const RESOLVE_CACHE_TTL_MS = 25 * 60 * 1000;
+const DIRECT_LINK_JSON_MAX_AGE_MS = 25 * 60 * 1000;
 
 export function getDirectStreamSession(token: string): DirectStreamSession | undefined {
   const entry = directStreamTokenMap.get(token);
@@ -1037,10 +1051,40 @@ export async function resolveMultiHopDirectUrl(
     };
   }
 
-  if (!skipCache) {
-    const cached = resolvedDirectCache.get(initialUrl);
-    if (cached && cached.expiresAt > Date.now() && cached.result.ok) {
-      return cached.result;
+  if (!skipCache && fetcher === defaultHopFetcher) {
+    const saved = readJsonRecordMetaEntry<SavedDirectLinkEntry>(
+      DIRECT_LINKS_JSON_FILE,
+      initialUrl
+    );
+    if (
+      saved &&
+      saved.value?.finalUrl &&
+      Date.now() - saved.savedAt < DIRECT_LINK_JSON_MAX_AGE_MS &&
+      (await verifySafeUrl(saved.value.finalUrl))
+    ) {
+      const session = registerDirectStreamSession({
+        finalUrl: saved.value.finalUrl,
+        cookieHeader: saved.value.cookieHeader,
+        referer: saved.value.referer,
+        userAgent: saved.value.userAgent,
+        filename: saved.value.filename,
+        contentType: saved.value.contentType,
+        contentLength: saved.value.contentLength,
+        needsRemux: saved.value.needsRemux,
+      });
+      return {
+        ok: true,
+        finalUrl: saved.value.finalUrl,
+        streamUrl: `/api/movies/direct-stream/${session.token}`,
+        token: session.token,
+        filename: saved.value.filename,
+        sizeLabel: saved.value.sizeLabel,
+        contentType: saved.value.contentType,
+        contentLength: saved.value.contentLength,
+        usedGDrive: saved.value.usedGDrive,
+        needsRemux: saved.value.needsRemux,
+        hops: saved.value.hops,
+      };
     }
   }
 
@@ -1096,11 +1140,26 @@ export async function resolveMultiHopDirectUrl(
       needsRemux,
       hops,
     };
-    if (resolvedDirectCache.size > 300) resolvedDirectCache.clear();
-    resolvedDirectCache.set(initialUrl, {
-      result,
-      expiresAt: Date.now() + RESOLVE_CACHE_TTL_MS,
-    });
+    if (!skipCache && fetcher === defaultHopFetcher) {
+      writeJsonRecordEntry<SavedDirectLinkEntry>(
+        DIRECT_LINKS_JSON_FILE,
+        initialUrl,
+        {
+          finalUrl: cleanFinalUrl,
+          cookieHeader: jar.toHeader(cleanFinalUrl),
+          referer: currentReferer,
+          userAgent: sessionUa,
+          filename: finalName,
+          sizeLabel: detectedSizeLabel,
+          contentType,
+          contentLength,
+          usedGDrive,
+          needsRemux,
+          hops,
+        },
+        120
+      );
+    }
     return result;
   };
 

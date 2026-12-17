@@ -62,6 +62,13 @@ import {
   handleGetMovieTrailers,
   resolveTrailersForMovie,
 } from './movieTrailersServer.ts';
+import {
+  readJsonFile,
+  readJsonRecordEntry,
+  writeJsonFile,
+  writeJsonRecordEntry,
+  type JsonRecordItem,
+} from '../utils/jsonStore.ts';
 
 function isValidTorrentInfoHash(hash: string): boolean {
   return /^[a-f0-9]{32,40}$/i.test(hash);
@@ -273,31 +280,36 @@ interface RawStremioMeta {
   language?: string;
 }
 
-// Lightweight in-memory caches for Cinemeta/IMDb poster & genre enrichment
-const posterLookupCache = new Map<
-  string,
-  {
-    posterUrl?: string;
-    backgroundUrl?: string;
-    imdbId?: string;
-    imdbRating?: string;
-    description?: string;
-    genres?: string[];
-  }
->();
+// Persistent JSON files for Cinemeta/IMDb poster & genre enrichment
+const POSTER_LOOKUP_JSON_FILE = 'poster-lookup.json';
+const IMDB_META_JSON_FILE = 'imdb-meta.json';
+const TOPIC_PAGES_JSON_FILE = 'topic-pages.json';
+const TAMILMV_HOME_JSON_FILE = 'tamilmv-home.json';
+const MEDIAFUSION_JSON_FILE = 'mediafusion-sections.json';
+const MARVEL_JSON_FILE = 'marvel-bundle.json';
+const MOVIES_HOME_JSON_FILE = 'movies-home.json';
+const MOVIES_SEARCH_JSON_FILE = 'movies-search.json';
+const MOVIES_STREAMS_JSON_FILE = 'movies-streams.json';
+const MOVIES_SERIES_JSON_FILE = 'movies-series.json';
 
-const imdbMetaCache = new Map<
-  string,
-  {
-    posterUrl?: string;
-    backgroundUrl?: string;
-    releaseYear?: string;
-    description?: string;
-    imdbRating?: string;
-    runtime?: string;
-    genres?: string[];
-  }
->();
+interface PosterLookupEntry {
+  posterUrl?: string;
+  backgroundUrl?: string;
+  imdbId?: string;
+  imdbRating?: string;
+  description?: string;
+  genres?: string[];
+}
+
+interface ImdbMetaEntry {
+  posterUrl?: string;
+  backgroundUrl?: string;
+  releaseYear?: string;
+  description?: string;
+  imdbRating?: string;
+  runtime?: string;
+  genres?: string[];
+}
 
 const BROKEN_POSTER_REGEX = /\[redacted\]|placeholder|no[-_]?poster|default[-_]?poster/i;
 
@@ -447,8 +459,8 @@ async function lookupPosterMetaByTitle(
   genres?: string[];
 }> {
   const key = `${mediaType}|${cleanTitle.toLowerCase()}|${year || ''}`;
-  const cached = posterLookupCache.get(key);
-  if (cached) return cached;
+  const saved = readJsonRecordEntry<PosterLookupEntry>(POSTER_LOOKUP_JSON_FILE, key);
+  if (saved) return saved;
 
   const tryCatalog = async (type: 'movie' | 'series') => {
     const data = await fetchJsonWithTimeout<{ metas?: RawStremioMeta[] }>(
@@ -503,15 +515,12 @@ async function lookupPosterMetaByTitle(
             genres: genres && genres.length > 0 ? genres : undefined,
           }
         : {};
-    if (posterLookupCache.size > 1500) {
-      posterLookupCache.clear();
+    if (best || posterUrl || imdbId) {
+      writeJsonRecordEntry<PosterLookupEntry>(POSTER_LOOKUP_JSON_FILE, key, result, 1500);
     }
-    posterLookupCache.set(key, result);
     return result;
   } catch {
-    const empty = {};
-    posterLookupCache.set(key, empty);
-    return empty;
+    return {};
   }
 }
 
@@ -758,7 +767,7 @@ async function enrichTamilMvEntriesToMovies(
         const idx = start + offset;
         const key = `${mediaType}|${entry.cleanName.toLowerCase()}|${entry.year || ''}`;
         const meta =
-          posterLookupCache.get(key) ??
+          readJsonRecordEntry<PosterLookupEntry>(POSTER_LOOKUP_JSON_FILE, key) ??
           (idx < maxPosterLookups
             ? await lookupPosterMetaByTitle(entry.cleanName, entry.year, mediaType)
             : {});
@@ -794,12 +803,10 @@ async function enrichTamilMvEntriesToMovies(
   return out;
 }
 
-// Topic cache for fast stream scraping on click
-const topicHtmlCache = new Map<string, { html: string; topicUrl: string; fetchedAt: number }>();
-
 async function fetchTamilMvTopicStreamsAndPoster(
   topicId: string,
-  preferredTopicUrl?: string
+  preferredTopicUrl?: string,
+  forceRefresh = false
 ): Promise<{
   streams: MovieStreamOption[];
   posterUrl?: string;
@@ -812,10 +819,15 @@ async function fetchTamilMvTopicStreamsAndPoster(
 
   let html: string | null = null;
   let resolvedTopicUrl = safePreferredUrl || `${TAMILMV_MIRRORS[0]}/index.php?/forums/topic/${topicId}-release/`;
-  const cached = topicHtmlCache.get(topicId);
-  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
-    html = cached.html;
-    resolvedTopicUrl = cached.topicUrl;
+  if (!forceRefresh) {
+    const savedTopic = readJsonRecordEntry<{ html: string; topicUrl: string }>(
+      TOPIC_PAGES_JSON_FILE,
+      topicId
+    );
+    if (savedTopic?.html) {
+      html = savedTopic.html;
+      resolvedTopicUrl = savedTopic.topicUrl;
+    }
   }
 
   if (!html) {
@@ -835,8 +847,12 @@ async function fetchTamilMvTopicStreamsAndPoster(
         if (hasTopicPostContent) {
           html = resHtml;
           resolvedTopicUrl = u;
-          if (topicHtmlCache.size > 120) topicHtmlCache.clear();
-          topicHtmlCache.set(topicId, { html: resHtml, topicUrl: u, fetchedAt: Date.now() });
+          writeJsonRecordEntry(
+            TOPIC_PAGES_JSON_FILE,
+            topicId,
+            { html: resHtml, topicUrl: u },
+            120
+          );
           break;
         }
       } catch {
@@ -1937,8 +1953,7 @@ interface TamilMvLiveBundle {
   mirrorUsed: string | null;
 }
 
-// Live 1TamilMV cache (90 seconds TTL) for instant navigation + fast auto-update when 1TamilMV posts new movies
-let cachedTamilMvHome: TamilMvLiveBundle | null = null;
+// Stored in data/tamilmv-home.json
 
 const DUBBED_ORIGIN_REGEX =
   /\b(hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|spanish|japanese|dubbed|original\s*audios|multi[\s._-]*audios?)\b/i;
@@ -1977,8 +1992,11 @@ function dedupeEntries(lists: TamilMvParsedEntry[][]): TamilMvParsedEntry[] {
 let inFlightTamilMvBundle: Promise<TamilMvLiveBundle> | null = null;
 
 async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLiveBundle> {
-  if (!forceRefresh && cachedTamilMvHome && cachedTamilMvHome.expiresAt > Date.now()) {
-    return cachedTamilMvHome;
+  if (!forceRefresh) {
+    const saved = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
+    if (saved && Array.isArray(saved.sections) && saved.sections.length > 0) {
+      return saved;
+    }
   }
   if (!forceRefresh && inFlightTamilMvBundle) {
     return inFlightTamilMvBundle;
@@ -2186,7 +2204,7 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
     mirrorUsed,
   };
     if (built.length > 0) {
-      cachedTamilMvHome = bundle;
+      writeJsonFile(TAMILMV_HOME_JSON_FILE, bundle);
     }
     return bundle;
   })();
@@ -2196,8 +2214,6 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
   });
   return inFlightTamilMvBundle;
 }
-
-let cachedMediaFusionSections: { sections: MovieCategorySection[]; fetchedAt: number } | null = null;
 
 async function fetchMediaFusionPagedCatalog(
   mediaType: 'movie' | 'series',
@@ -2233,13 +2249,13 @@ async function fetchMediaFusionPagedCatalog(
 }
 
 async function fetchMediaFusionDeepSections(forceRefresh = false): Promise<MovieCategorySection[]> {
-  if (
-    !forceRefresh &&
-    cachedMediaFusionSections &&
-    Date.now() - cachedMediaFusionSections.fetchedAt < 5 * 60 * 1000 &&
-    cachedMediaFusionSections.sections.length > 0
-  ) {
-    return cachedMediaFusionSections.sections;
+  if (!forceRefresh) {
+    const saved = readJsonFile<{ sections: MovieCategorySection[]; fetchedAt: number }>(
+      MEDIAFUSION_JSON_FILE
+    );
+    if (saved && Array.isArray(saved.sections) && saved.sections.length > 0) {
+      return saved.sections;
+    }
   }
 
   const [
@@ -2325,7 +2341,7 @@ async function fetchMediaFusionDeepSections(forceRefresh = false): Promise<Movie
   }
 
   if (sections.length > 0) {
-    cachedMediaFusionSections = { sections, fetchedAt: Date.now() };
+    writeJsonFile(MEDIAFUSION_JSON_FILE, { sections, fetchedAt: Date.now() });
   }
   return sections;
 }
@@ -2408,9 +2424,9 @@ async function fetchCinemetaImdbMeta(
   name?: string;
 } | null> {
   if (!/^tt\d{5,12}$/.test(imdbId)) return null;
-  const cacheKey = `${isSeries ? 'series' : 'movie'}:${imdbId}`;
-  const cached = imdbMetaCache.get(cacheKey);
-  if (cached) return cached;
+  const recordKey = `${isSeries ? 'series' : 'movie'}:${imdbId}`;
+  const saved = readJsonRecordEntry<ImdbMetaEntry>(IMDB_META_JSON_FILE, recordKey);
+  if (saved) return saved;
 
   const typesToTry: Array<'movie' | 'series'> = isSeries ? ['series', 'movie'] : ['movie', 'series'];
   for (const t of typesToTry) {
@@ -2423,7 +2439,7 @@ async function fetchCinemetaImdbMeta(
       if (!m) continue;
       const rawGenres = Array.isArray(m.genres) ? m.genres : Array.isArray(m.genre) ? m.genre : undefined;
       const genres = rawGenres?.map((g) => String(g).trim()).filter(Boolean);
-      const parsed = {
+      const parsed: ImdbMetaEntry = {
         posterUrl: sanitizePosterUrl(m.poster),
         backgroundUrl: sanitizePosterUrl(m.background),
         releaseYear: m.releaseInfo ? String(m.releaseInfo).trim() : m.year ? String(m.year) : undefined,
@@ -2432,8 +2448,7 @@ async function fetchCinemetaImdbMeta(
         runtime: m.runtime?.trim() || undefined,
         genres: genres && genres.length > 0 ? genres : undefined,
       };
-      if (imdbMetaCache.size > 2500) imdbMetaCache.clear();
-      imdbMetaCache.set(cacheKey, parsed);
+      writeJsonRecordEntry<ImdbMetaEntry>(IMDB_META_JSON_FILE, recordKey, parsed, 2500);
       return { ...parsed, name: m.name };
     } catch {
       // Try next type
@@ -2474,35 +2489,32 @@ async function batchEnrichSectionsMetadata(sections: MovieCategorySection[]): Pr
     }, 50);
   }
 
+  const allMetaRecords =
+    readJsonFile<Record<string, JsonRecordItem<ImdbMetaEntry>>>(IMDB_META_JSON_FILE) || {};
+
   return sections.map((sec) => ({
     ...sec,
     movies: sec.movies.map((m) => {
       const imdbId = m.imdbId || (m.id.startsWith('tt') ? m.id : undefined);
       if (!imdbId) return m;
-      const cached =
-        imdbMetaCache.get(`${m.isSeries ? 'series' : 'movie'}:${imdbId}`) ||
-        imdbMetaCache.get(`movie:${imdbId}`) ||
-        imdbMetaCache.get(`series:${imdbId}`);
-      if (!cached) return m;
+      const saved =
+        allMetaRecords[`${m.isSeries ? 'series' : 'movie'}:${imdbId}`]?.value ||
+        allMetaRecords[`movie:${imdbId}`]?.value ||
+        allMetaRecords[`series:${imdbId}`]?.value;
+      if (!saved) return m;
       return {
         ...m,
-        posterUrl: m.posterUrl || cached.posterUrl,
-        backgroundUrl: m.backgroundUrl || cached.backgroundUrl || m.posterUrl || cached.posterUrl,
-        releaseYear: m.releaseYear || cached.releaseYear,
-        description: m.description || cached.description,
-        imdbRating: m.imdbRating || cached.imdbRating,
-        runtime: m.runtime || cached.runtime,
-        genres: m.genres && m.genres.length > 0 ? m.genres : cached.genres,
+        posterUrl: m.posterUrl || saved.posterUrl,
+        backgroundUrl: m.backgroundUrl || saved.backgroundUrl || m.posterUrl || saved.posterUrl,
+        releaseYear: m.releaseYear || saved.releaseYear,
+        description: m.description || saved.description,
+        imdbRating: m.imdbRating || saved.imdbRating,
+        runtime: m.runtime || saved.runtime,
+        genres: m.genres && m.genres.length > 0 ? m.genres : saved.genres,
       };
     }),
   }));
 }
-
-let cachedMarvelBundle: {
-  expiresAt: number;
-  movies: MovieCatalogItem[];
-  series: MovieCatalogItem[];
-} | null = null;
 
 async function buildMarvelSections(
   baseSections: MovieCategorySection[]
@@ -2536,19 +2548,25 @@ async function buildMarvelSections(
   let curatedMovies: MovieCatalogItem[];
   let curatedSeries: MovieCatalogItem[];
 
-  if (cachedMarvelBundle && cachedMarvelBundle.expiresAt > Date.now()) {
-    curatedMovies = cachedMarvelBundle.movies;
-    curatedSeries = cachedMarvelBundle.series;
+  const savedMarvel = readJsonFile<{
+    movies: MovieCatalogItem[];
+    series: MovieCatalogItem[];
+    savedAt: number;
+  }>(MARVEL_JSON_FILE);
+
+  if (savedMarvel && Array.isArray(savedMarvel.movies) && savedMarvel.movies.length > 0) {
+    curatedMovies = savedMarvel.movies;
+    curatedSeries = savedMarvel.series || [];
   } else {
     [curatedMovies, curatedSeries] = await Promise.all([
       buildFromSeed(CURATED_MARVEL_MOVIES, false),
       buildFromSeed(CURATED_MARVEL_SERIES, true),
     ]);
-    cachedMarvelBundle = {
-      expiresAt: Date.now() + 6 * 60 * 60 * 1000,
+    writeJsonFile(MARVEL_JSON_FILE, {
+      savedAt: Date.now(),
       movies: curatedMovies,
       series: curatedSeries,
-    };
+    });
   }
 
   // Merge any live 1TamilMV / MediaFusion Marvel releases at the front
@@ -2682,7 +2700,6 @@ function deduplicateSharedPosters(sections: MovieCategorySection[]): MovieCatego
   }));
 }
 
-let cachedHomeResponse: { data: MoviesHomeResponse; freshUntil: number; staleUntil: number } | null = null;
 let inFlightHomeBuild: Promise<MoviesHomeResponse> | null = null;
 
 async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
@@ -2723,12 +2740,7 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
       tamilmvSignature: tmvResult.signature,
       tamilmvSyncedAt: tmvResult.syncedAt,
     };
-    const now = Date.now();
-    cachedHomeResponse = {
-      data: payload,
-      freshUntil: now + 3 * 60 * 1000,
-      staleUntil: now + 15 * 60 * 1000,
-    };
+    writeJsonFile(MOVIES_HOME_JSON_FILE, payload);
     return payload;
   }
 
@@ -2765,18 +2777,10 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
 }
 
 async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
-  const now = Date.now();
-  if (!forceRefresh && cachedHomeResponse) {
-    if (cachedHomeResponse.freshUntil > now) {
-      return cachedHomeResponse.data;
-    }
-    if (cachedHomeResponse.staleUntil > now) {
-      if (!inFlightHomeBuild) {
-        inFlightHomeBuild = buildMoviesHomePayload(false).finally(() => {
-          inFlightHomeBuild = null;
-        });
-      }
-      return cachedHomeResponse.data;
+  if (!forceRefresh) {
+    const saved = readJsonFile<MoviesHomeResponse>(MOVIES_HOME_JSON_FILE);
+    if (saved && Array.isArray(saved.sections) && saved.sections.length > 0) {
+      return saved;
     }
   }
   if (!forceRefresh && inFlightHomeBuild) {
@@ -2798,11 +2802,45 @@ export function registerMoviesRoutes(app: Express): void {
   // 0. Live 1TamilMV 3-Category Auto-Update Endpoint (Tamil, Hollywood, Tamil Dubbed)
   app.get('/api/movies/tamilmv-latest', async (req: Request, res: Response) => {
     const forceRefresh = String(req.query.refresh || '') === '1';
+    const sinceSignature = String(req.query.sinceSignature || '').trim();
     try {
-      const bundle = await fetchLiveTamilMvBundle(forceRefresh);
+      const bundle = await fetchLiveTamilMvBundle(forceRefresh || Boolean(sinceSignature));
+      if (sinceSignature && bundle.signature === sinceSignature && !forceRefresh) {
+        res.json({
+          unchanged: true,
+          signature: bundle.signature,
+          syncedAt: bundle.syncedAt,
+          mirrorUsed: bundle.mirrorUsed || undefined,
+          tamil: [],
+          hollywood: [],
+          dubbed: [],
+          sections: [],
+        });
+        return;
+      }
       const enrichedSections = deduplicateSharedPosters(
         await batchEnrichSectionsMetadata(bundle.sections)
       );
+      const savedHome = readJsonFile<MoviesHomeResponse>(MOVIES_HOME_JSON_FILE);
+      if (savedHome && Array.isArray(savedHome.sections) && enrichedSections.length > 0) {
+        const nonTmv = savedHome.sections.filter((s) => !s.id.startsWith('tmv_'));
+        const tmvTopIds = new Set(['tmv_tamil', 'tmv_hollywood', 'tmv_dubbed']);
+        const topTmv = enrichedSections.filter((s) => tmvTopIds.has(s.id));
+        const otherTmv = enrichedSections.filter((s) => !tmvTopIds.has(s.id));
+        const headNonTmv = nonTmv.filter(
+          (s) => s.id.startsWith('marvel_') || s.id.startsWith('genre_')
+        );
+        const tailNonTmv = nonTmv.filter(
+          (s) => !s.id.startsWith('marvel_') && !s.id.startsWith('genre_')
+        );
+        writeJsonFile(MOVIES_HOME_JSON_FILE, {
+          ...savedHome,
+          sections: [...topTmv, ...headNonTmv, ...otherTmv, ...tailNonTmv],
+          tamilmvActiveMirror: bundle.mirrorUsed || savedHome.tamilmvActiveMirror,
+          tamilmvSignature: bundle.signature,
+          tamilmvSyncedAt: bundle.syncedAt,
+        });
+      }
       res.json({
         tamil: enrichedSections.find((s) => s.id === 'tmv_tamil')?.movies ?? bundle.tamil,
         hollywood: enrichedSections.find((s) => s.id === 'tmv_hollywood')?.movies ?? bundle.hollywood,
@@ -2834,20 +2872,35 @@ export function registerMoviesRoutes(app: Express): void {
     }
   });
 
-  // 2. Enhanced Multi-Source Search: Live 1TamilMV Forum Search + Cached 1TamilMV + MediaFusion Tamil + Cinemeta
+  // 2. Enhanced Multi-Source Search: JSON Store + Live 1TamilMV Forum Search + MediaFusion Tamil + Cinemeta
   app.get('/api/movies/search', async (req: Request, res: Response) => {
     const query = String(req.query.q || '').trim();
+    const forceRefresh = String(req.query.refresh || '') === '1';
     if (!query) {
       res.json({ metas: [] });
       return;
     }
     const qLower = query.toLowerCase();
+    const searchKey = qLower.replace(/\s+/g, ' ');
+    if (!forceRefresh) {
+      const savedSearch = readJsonRecordEntry<{ metas: MovieCatalogItem[]; fetchedAt: number }>(
+        MOVIES_SEARCH_JSON_FILE,
+        searchKey
+      );
+      if (savedSearch && Array.isArray(savedSearch.metas)) {
+        res.json({ metas: savedSearch.metas, fetchedAt: savedSearch.fetchedAt });
+        return;
+      }
+    }
+
     const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
     const encoded = encodeURIComponent(query);
 
-    const cachedLibraryMatches = [
-      ...(cachedTamilMvHome?.sections || []),
-      ...(cachedMediaFusionSections?.sections || []),
+    const savedTmv = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
+    const savedMf = readJsonFile<{ sections: MovieCategorySection[] }>(MEDIAFUSION_JSON_FILE);
+    const libraryMatches = [
+      ...(savedTmv?.sections || []),
+      ...(savedMf?.sections || []),
     ]
       .flatMap((s) => s.movies)
       .filter((m) => {
@@ -2892,7 +2945,7 @@ export function registerMoviesRoutes(app: Express): void {
     ]);
 
     const seen = new Map<string, MovieCatalogItem>();
-    for (const item of [...liveTmvResults, ...cachedLibraryMatches]) {
+    for (const item of [...liveTmvResults, ...libraryMatches]) {
       if (!seen.has(item.id)) seen.set(item.id, item);
     }
     for (const list of stremioResults) {
@@ -2916,7 +2969,16 @@ export function registerMoviesRoutes(app: Express): void {
     };
 
     const ranked = Array.from(seen.values()).sort((a, b) => scoreMatch(b) - scoreMatch(a));
-    res.json({ metas: ranked });
+    const fetchedAt = Date.now();
+    if (ranked.length > 0) {
+      writeJsonRecordEntry(
+        MOVIES_SEARCH_JSON_FILE,
+        searchKey,
+        { metas: ranked, fetchedAt },
+        50
+      );
+    }
+    res.json({ metas: ranked, fetchedAt });
   });
 
   // 3. Movie Trailers & Teasers Integration (YouTube InnerTube + Cinemeta)
@@ -3008,6 +3070,27 @@ export function registerMoviesRoutes(app: Express): void {
       Number.isInteger(episodeNum) &&
       episodeNum > 0;
 
+    const forceRefresh = String(req.query.refresh || '') === '1';
+    const streamsRecordKey = `${rawId}::${tamilOnly ? 'ta' : 'all'}::${
+      hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : 'movie'
+    }`;
+
+    if (!forceRefresh) {
+      const savedStreams = readJsonRecordEntry<{
+        streams: MovieStreamOption[];
+        totalBeforeTamilFilter: number;
+        fetchedAt: number;
+      }>(MOVIES_STREAMS_JSON_FILE, streamsRecordKey);
+      if (savedStreams && Array.isArray(savedStreams.streams) && savedStreams.streams.length > 0) {
+        res.json({
+          streams: savedStreams.streams,
+          totalBeforeTamilFilter: savedStreams.totalBeforeTamilFilter,
+          fetchedAt: savedStreams.fetchedAt,
+        });
+        return;
+      }
+    }
+
     let tmvStreams: MovieStreamOption[] = [];
     let resolvedImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
     let primaryTopicId: string | undefined;
@@ -3016,7 +3099,7 @@ export function registerMoviesRoutes(app: Express): void {
       const topicId = rawId.slice(4);
       if (/^\d{1,12}$/.test(topicId)) {
         primaryTopicId = topicId;
-        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
+        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl, forceRefresh);
         tmvStreams = scraped.streams;
         if (!resolvedImdbId && scraped.imdbId) {
           resolvedImdbId = scraped.imdbId;
@@ -3035,19 +3118,20 @@ export function registerMoviesRoutes(app: Express): void {
     if (titleHint.length >= 2 && (!rawId.startsWith('tmv:') || !hasTmv1080pDirect)) {
       try {
         const normalizedQuery = normalizeMovieTitleForMatch(titleHint) || titleHint;
-        const cachedTmvCandidates: Array<{
+        const savedTmvBundle = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
+        const savedTmvCandidates: Array<{
           topicId: string;
           topicUrl?: string;
           rawTitle: string;
           cleanName: string;
           year?: string;
         }> = [];
-        for (const sec of cachedTamilMvHome?.sections || []) {
+        for (const sec of savedTmvBundle?.sections || []) {
           for (const m of sec.movies) {
             if (!m.id.startsWith('tmv:')) continue;
             const tid = m.id.slice(4);
             if (!/^\d{1,12}$/.test(tid) || tid === primaryTopicId) continue;
-            cachedTmvCandidates.push({
+            savedTmvCandidates.push({
               topicId: tid,
               topicUrl: m.topicUrl,
               rawTitle: m.description || m.name,
@@ -3066,7 +3150,7 @@ export function registerMoviesRoutes(app: Express): void {
             cleanName: e.cleanName,
             year: e.year,
           })),
-          ...cachedTmvCandidates,
+          ...savedTmvCandidates,
         ];
 
         const scoredMap = new Map<
@@ -3233,9 +3317,24 @@ export function registerMoviesRoutes(app: Express): void {
           (parseStreamSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
     }));
 
+    const fetchedAt = Date.now();
+    if (marked.length > 0) {
+      writeJsonRecordEntry(
+        MOVIES_STREAMS_JSON_FILE,
+        streamsRecordKey,
+        {
+          streams: marked,
+          totalBeforeTamilFilter: combined.length,
+          fetchedAt,
+        },
+        80
+      );
+    }
+
     res.json({
       streams: marked,
       totalBeforeTamilFilter: combined.length,
+      fetchedAt,
     });
   });
 
@@ -3249,7 +3348,20 @@ export function registerMoviesRoutes(app: Express): void {
     }
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
     const requestedQuality = String(req.query.quality || '1080p').trim();
+    const forceRefresh = String(req.query.refresh || '') === '1';
     const preferredQuality = '1080p';
+    const seriesRecordKey = `${rawId}::${requestedQuality.toLowerCase()}`;
+
+    if (!forceRefresh) {
+      const savedSeries = readJsonRecordEntry<SeriesEpisodesResponse>(
+        MOVIES_SERIES_JSON_FILE,
+        seriesRecordKey
+      );
+      if (savedSeries && Array.isArray(savedSeries.episodes) && savedSeries.episodes.length > 0) {
+        res.json(savedSeries);
+        return;
+      }
+    }
 
     try {
       // IMDb / MediaFusion Web Series: fetch season & episode guide from Cinemeta!
@@ -3322,7 +3434,7 @@ export function registerMoviesRoutes(app: Express): void {
         episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
         const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
 
-        res.json({
+        const payload: SeriesEpisodesResponse = {
           seriesId: rawId,
           selectedQuality,
           preferredQuality,
@@ -3330,16 +3442,25 @@ export function registerMoviesRoutes(app: Express): void {
           availableQualities: ['1080p', '720p', '480p'],
           seasons: seasons.length > 0 ? seasons : [1],
           episodes,
-        } satisfies SeriesEpisodesResponse);
+        };
+        if (episodes.length > 0) {
+          writeJsonRecordEntry(MOVIES_SERIES_JSON_FILE, seriesRecordKey, payload, 40);
+        }
+        res.json(payload);
         return;
       }
 
       let html: string | null = null;
       const topicId = rawId.startsWith('tmv:') ? rawId.slice(4) : '';
       if (topicId && /^\d{1,12}$/.test(topicId)) {
-        const cached = topicHtmlCache.get(topicId);
-        if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
-          html = cached.html;
+        if (!forceRefresh) {
+          const savedTopic = readJsonRecordEntry<{ html: string; topicUrl: string }>(
+            TOPIC_PAGES_JSON_FILE,
+            topicId
+          );
+          if (savedTopic?.html) {
+            html = savedTopic.html;
+          }
         }
         if (!html) {
           const candidateUrls = [
@@ -3352,8 +3473,12 @@ export function registerMoviesRoutes(app: Express): void {
               const fetched = await fetchTextWithTimeout(u, 9000, originReferer);
               if (fetched.includes('magnet:?xt=')) {
                 html = fetched;
-                if (topicHtmlCache.size > 120) topicHtmlCache.clear();
-                topicHtmlCache.set(topicId, { html: fetched, topicUrl: u, fetchedAt: Date.now() });
+                writeJsonRecordEntry(
+                  TOPIC_PAGES_JSON_FILE,
+                  topicId,
+                  { html: fetched, topicUrl: u },
+                  120
+                );
                 break;
               }
             } catch {
@@ -3683,7 +3808,7 @@ export function registerMoviesRoutes(app: Express): void {
       episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
       const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
 
-      res.json({
+      const payload: SeriesEpisodesResponse = {
         seriesId: rawId,
         selectedQuality: selectedQuality!,
         preferredQuality,
@@ -3694,7 +3819,11 @@ export function registerMoviesRoutes(app: Express): void {
         availableQualities,
         seasons: seasons.length > 0 ? seasons : [1],
         episodes,
-      } satisfies SeriesEpisodesResponse);
+      };
+      if (episodes.length > 0) {
+        writeJsonRecordEntry(MOVIES_SERIES_JSON_FILE, seriesRecordKey, payload, 40);
+      }
+      res.json(payload);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load series episodes.',

@@ -1,20 +1,14 @@
 import type { Request, Response } from 'express';
 import { Innertube, ClientType } from 'youtubei.js';
 import type { MovieTrailerItem } from './moviesTypes.ts';
+import { readJsonRecordEntry, writeJsonRecordEntry } from '../utils/jsonStore.ts';
 
 const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const TMDB_API_BASE = 'https://api.themoviedb.org/3';
 const YOUTUBE_DATA_API_BASE = 'https://www.googleapis.com/youtube/v3';
-const TRAILER_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for valid results
-const EMPTY_CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes for empty misses
 const YOUTUBE_ID_REGEX = /^[A-Za-z0-9_-]{11}$/;
+const TRAILERS_JSON_FILE = 'movies-trailers.json';
 
-interface CachedTrailerEntry {
-  trailers: MovieTrailerItem[];
-  expiresAt: number;
-}
-
-const trailerCache = new Map<string, CachedTrailerEntry>();
 const inFlightRequests = new Map<string, Promise<MovieTrailerItem[]>>();
 
 let innertubePromise: Promise<Innertube> | null = null;
@@ -801,18 +795,21 @@ export async function resolveTrailersForMovie(opts: {
   imdbId?: string;
   isSeries?: boolean;
   hasTamilAudio?: boolean;
+  forceRefresh?: boolean;
 }): Promise<MovieTrailerItem[]> {
-  const { rawTitle, year, imdbId, isSeries, hasTamilAudio } = opts;
+  const { rawTitle, year, imdbId, isSeries, hasTamilAudio, forceRefresh } = opts;
   const wantTamil = hasTamilAudio !== false;
   const cleanTitle = cleanMovieTitleForTrailer(rawTitle);
-  const cacheKey = `${imdbId || cleanTitle.toLowerCase()}_${year || ''}_${isSeries ? 's' : 'm'}_${wantTamil ? 'ta' : 'all'}`;
+  const recordKey = `${imdbId || cleanTitle.toLowerCase()}_${year || ''}_${isSeries ? 's' : 'm'}_${wantTamil ? 'ta' : 'all'}`;
 
-  const cached = trailerCache.get(cacheKey);
-  if (cached && cached.expiresAt > Date.now()) {
-    return cached.trailers;
+  if (!forceRefresh) {
+    const saved = readJsonRecordEntry<MovieTrailerItem[]>(TRAILERS_JSON_FILE, recordKey);
+    if (Array.isArray(saved) && saved.length > 0) {
+      return saved;
+    }
   }
 
-  const existingInFlight = inFlightRequests.get(cacheKey);
+  const existingInFlight = inFlightRequests.get(recordKey);
   if (existingInFlight) {
     return existingInFlight;
   }
@@ -892,20 +889,16 @@ export async function resolveTrailersForMovie(opts: {
     );
 
     const trimmed = finalCandidates.slice(0, 6).map((c) => c.item);
-    if (trailerCache.size > 2000) {
-      trailerCache.clear();
+    if (trimmed.length > 0) {
+      writeJsonRecordEntry<MovieTrailerItem[]>(TRAILERS_JSON_FILE, recordKey, trimmed, 2000);
     }
-    trailerCache.set(cacheKey, {
-      trailers: trimmed,
-      expiresAt: Date.now() + (trimmed.length > 0 ? TRAILER_CACHE_TTL_MS : EMPTY_CACHE_TTL_MS),
-    });
 
     return trimmed;
   })().finally(() => {
-    inFlightRequests.delete(cacheKey);
+    inFlightRequests.delete(recordKey);
   });
 
-  inFlightRequests.set(cacheKey, job);
+  inFlightRequests.set(recordKey, job);
   return job;
 }
 
@@ -916,6 +909,7 @@ export async function handleGetMovieTrailers(req: Request, res: Response): Promi
     const imdbId = typeof req.query.imdbId === 'string' ? req.query.imdbId.trim() : undefined;
     const isSeries = req.query.type === 'series' || req.query.isSeries === 'true';
     const hasTamilAudio = req.query.hasTamilAudio !== 'false';
+    const forceRefresh = req.query.refresh === '1';
 
     if (!rawTitle && !imdbId) {
       res.status(400).json({ ok: false, error: 'Movie title or imdbId is required.' });
@@ -928,6 +922,7 @@ export async function handleGetMovieTrailers(req: Request, res: Response): Promi
       imdbId,
       isSeries,
       hasTamilAudio,
+      forceRefresh,
     });
 
     res.json({
