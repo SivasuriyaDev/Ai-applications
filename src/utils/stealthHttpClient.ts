@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { assertSafeExternalUrlWithDns } from './ssrfGuard.ts';
 import { isSafeExternalHttpUrl } from './videoExtractor.ts';
 
 export interface BrowserFingerprintProfile {
@@ -207,7 +208,9 @@ export function buildStealthHeaders(options: {
 
   if (options.extraHeaders) {
     for (const [k, v] of Object.entries(options.extraHeaders)) {
-      if (k && v) headers[k] = v;
+      if (k && v && !/[\r\n\0:]/.test(k)) {
+        headers[k.trim()] = v.replace(/[\r\n\0]+/g, ' ').trim();
+      }
     }
   }
   return headers;
@@ -402,6 +405,33 @@ const FAST_CDN_HOSTS = new Set([
   'comet.elfhosted.com',
 ]);
 
+const MAX_STEALTH_TEXT_BYTES = 8 * 1024 * 1024;
+const MAX_STEALTH_BUFFER_BYTES = 25 * 1024 * 1024;
+
+async function readBoundedBody(res: Response, maxBytes: number): Promise<Buffer> {
+  if (!res.body) {
+    const ab = await res.arrayBuffer();
+    return Buffer.from(ab.slice(0, maxBytes));
+  }
+  const reader = res.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+      chunks.push(Buffer.from(slice));
+      total += slice.byteLength;
+      if (value.byteLength > remaining) break;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks);
+}
+
 async function executeStealthRequest(
   rawUrl: string,
   responseMode: 'text' | 'buffer',
@@ -414,7 +444,7 @@ async function executeStealthRequest(
   buffer?: Buffer;
 }> {
   const cleanInitialUrl = stripTrackingParams(rawUrl);
-  if (!isSafeExternalHttpUrl(cleanInitialUrl)) {
+  if (!(await assertSafeExternalUrlWithDns(cleanInitialUrl))) {
     throw new Error('Blocked unsafe upstream URL');
   }
 
@@ -437,6 +467,9 @@ async function executeStealthRequest(
 
     try {
       for (let hop = 0; hop <= maxRedirects; hop++) {
+        if (!(await assertSafeExternalUrlWithDns(currentUrl))) {
+          throw new Error('Blocked unsafe upstream destination');
+        }
         const parsedHop = new URL(currentUrl);
         const isFastCdn = FAST_CDN_HOSTS.has(parsedHop.hostname.toLowerCase());
         const usePacing = !options.skipPacing;
@@ -483,7 +516,7 @@ async function executeStealthRequest(
             throw new Error(`HTTP ${res.status} without Location`);
           }
           const nextUrl = stripTrackingParams(new URL(loc, currentUrl).toString());
-          if (!isSafeExternalHttpUrl(nextUrl)) {
+          if (!(await assertSafeExternalUrlWithDns(nextUrl))) {
             throw new Error('Blocked unsafe redirect');
           }
           currentReferer = currentUrl;
@@ -511,26 +544,29 @@ async function executeStealthRequest(
         }
 
         if (responseMode === 'buffer') {
-          const ab = await res.arrayBuffer();
+          const buffer = await readBoundedBody(res, MAX_STEALTH_BUFFER_BYTES);
           return {
             status: res.status,
             finalUrl: currentUrl,
             headers: res.headers,
-            buffer: Buffer.from(ab),
+            buffer,
           };
         }
 
-        const text = await res.text();
+        const buf = await readBoundedBody(res, MAX_STEALTH_TEXT_BYTES);
         return {
           status: res.status,
           finalUrl: currentUrl,
           headers: res.headers,
-          text,
+          text: buf.toString('utf8'),
         };
       }
     } catch (err) {
       lastError = err;
-      if (attempt >= maxRetries) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('Blocked unsafe') || attempt >= maxRetries)
+      ) {
         throw err;
       }
       await sleepMs(250 + crypto.randomInt(80, 320));

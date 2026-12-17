@@ -1,46 +1,14 @@
 import crypto from 'crypto';
-import dns from 'dns';
 import * as cheerio from 'cheerio';
-import { isPrivateOrReservedIp, isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
+import { assertSafeExternalUrlWithDns } from '../utils/ssrfGuard.ts';
+import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
 import {
   buildStealthHeaders,
   pickBrowserProfile,
   stripTrackingParams,
 } from '../utils/stealthHttpClient.ts';
 
-const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
-
-/**
- * Validates both URL syntax/IP literals and DNS resolution results so domains
- * resolving to loopback, RFC1918, link-local, metadata, or CGNAT IPs are blocked.
- */
-export async function assertSafeExternalUrlWithDns(rawUrl: string): Promise<boolean> {
-  if (!isSafeExternalHttpUrl(rawUrl)) return false;
-  let host: string;
-  try {
-    host = new URL(rawUrl.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  } catch {
-    return false;
-  }
-  if (!host) return false;
-  const now = Date.now();
-  const cached = dnsSafetyCache.get(host);
-  if (cached && cached.expiresAt > now) {
-    return cached.safe;
-  }
-  try {
-    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const safe =
-      records.length > 0 && records.every((rec) => !isPrivateOrReservedIp(rec.address));
-    if (dnsSafetyCache.size > 600) {
-      dnsSafetyCache.clear();
-    }
-    dnsSafetyCache.set(host, { safe, expiresAt: now + 60_000 });
-    return safe;
-  } catch {
-    return false;
-  }
-}
+export { assertSafeExternalUrlWithDns };
 
 const getSessionDefaultUa = () => pickBrowserProfile().userAgent;
 
@@ -122,31 +90,14 @@ const IGNORED_HOST_SUBSTRINGS = [
   'youtube.com',
   'youtu.be',
   'facebook.com',
-  'fbcdn.net',
   'twitter.com',
-  'pbs.twimg.com',
-  'twimg.com',
   'x.com',
   'instagram.com',
-  'cdninstagram.com',
   'imgur.com',
   'imgbb.com',
   'ibb.co',
   'postimg.cc',
   'postimages.org',
-  'pixelbb.com',
-  'pixhost.to',
-  'imagebam.com',
-  'imgbox.com',
-  'fastpic.ru',
-  'freeimage.host',
-  'imgtaxi.com',
-  'imgdrive.net',
-  'acidimg.cc',
-  'picstate.com',
-  'lookimg.com',
-  'giphy.com',
-  'tenor.com',
   'gravatar.com',
   'wikipedia.org',
   'themoviedb.org',
@@ -579,12 +530,7 @@ export function extractDirectLinksFromTopicHtml(
         (/(?:redirect|link|go|out)\.php/i.test(lowerUrl) || /[?&](?:url|link|go)=/i.test(lowerUrl));
       if (!isInternalRedirector) return;
     }
-    if (
-      /\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)/i.test(lowerUrl) ||
-      /[?&]format=(?:jpg|jpeg|png|webp|gif)\b/i.test(lowerUrl) ||
-      /\/image\/vlcsnap/i.test(lowerUrl) ||
-      /\bvlcsnap-\d{4}/i.test(lowerUrl)
-    ) {
+    if (/\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)/i.test(lowerUrl)) {
       return;
     }
     if (seenUrls.has(absUrl)) return;

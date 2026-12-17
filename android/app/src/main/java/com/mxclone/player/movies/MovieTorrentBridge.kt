@@ -285,28 +285,61 @@ class MovieTorrentBridge(
 
     private fun startOneShotMetaServer(torrentBytes: ByteArray, sessionId: Long): String? {
         return try {
+            val tokenBytes = ByteArray(24)
+            java.security.SecureRandom().nextBytes(tokenBytes)
+            val tokenHex = buildString(tokenBytes.size * 2) {
+                for (b in tokenBytes) append(String.format(java.util.Locale.US, "%02x", b.toInt() and 0xff))
+            }
+            val expectedPath = "/meta_$tokenHex.torrent"
+            val expectedBytes = expectedPath.toByteArray(Charsets.US_ASCII)
+
             val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
             server.soTimeout = 10_000
             localMetaServer = server
             val port = server.localPort
             val thread = Thread({
                 try {
-                    val socket = server.accept()
-                    socket.use { client ->
-                        client.soTimeout = 4_000
-                        val input = client.getInputStream()
-                        val buf = ByteArray(1024)
-                        runCatching { input.read(buf) }
-                        val out = BufferedOutputStream(client.getOutputStream())
-                        val headers = buildString {
-                            append("HTTP/1.1 200 OK\r\n")
-                            append("Content-Type: application/x-bittorrent\r\n")
-                            append("Content-Length: ${torrentBytes.size}\r\n")
-                            append("Connection: close\r\n\r\n")
+                    var served = false
+                    var attempts = 0
+                    while (!served && attempts < 4) {
+                        attempts++
+                        val socket = server.accept()
+                        socket.use { client ->
+                            client.soTimeout = 4_000
+                            val input = client.getInputStream()
+                            val buf = ByteArray(4096)
+                            val readCount = runCatching { input.read(buf) }.getOrDefault(-1)
+                            val reqText = if (readCount > 0) String(buf, 0, readCount, Charsets.ISO_8859_1) else ""
+                            val reqLine = reqText.lineSequence().firstOrNull().orEmpty().trim()
+                            val parts = reqLine.split(' ')
+                            val method = parts.getOrNull(0)?.uppercase(java.util.Locale.US).orEmpty()
+                            val reqPath = parts.getOrNull(1)?.substringBefore('?')?.trim().orEmpty()
+                            val pathMatches = reqPath.length == expectedPath.length &&
+                                java.security.MessageDigest.isEqual(
+                                    reqPath.toByteArray(Charsets.US_ASCII),
+                                    expectedBytes
+                                )
+
+                            val out = BufferedOutputStream(client.getOutputStream())
+                            if ((method == "GET" || method == "HEAD") && pathMatches) {
+                                val headers = buildString {
+                                    append("HTTP/1.1 200 OK\r\n")
+                                    append("Content-Type: application/x-bittorrent\r\n")
+                                    append("Content-Length: ${torrentBytes.size}\r\n")
+                                    append("Cache-Control: no-store\r\n")
+                                    append("Connection: close\r\n\r\n")
+                                }
+                                out.write(headers.toByteArray(Charsets.US_ASCII))
+                                if (method == "GET") {
+                                    out.write(torrentBytes)
+                                }
+                                out.flush()
+                                served = true
+                            } else {
+                                out.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                                out.flush()
+                            }
                         }
-                        out.write(headers.toByteArray(Charsets.US_ASCII))
-                        out.write(torrentBytes)
-                        out.flush()
                     }
                 } catch (_: Throwable) {
                 } finally {
@@ -318,7 +351,7 @@ class MovieTorrentBridge(
             }, "mx-meta-torrent-$sessionId")
             thread.isDaemon = true
             thread.start()
-            "http://127.0.0.1:$port/meta.torrent"
+            "http://127.0.0.1:$port$expectedPath"
         } catch (_: Throwable) {
             null
         }

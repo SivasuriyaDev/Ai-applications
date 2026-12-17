@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import androidx.annotation.OptIn
 import androidx.core.app.ServiceCompat
 import androidx.media3.common.AudioAttributes
@@ -65,6 +66,7 @@ import com.mxclone.player.audio.AtmosConfig
 import com.mxclone.player.audio.AtmosSpatialAudioProcessor
 import com.mxclone.player.audio.DspEngineHolder
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.InternalIntentGuard
 import com.mxclone.player.data.StreamClearKeyRegistry
 import com.mxclone.player.data.StreamHeadersRegistry
 import com.mxclone.player.ui.PlayerActivity
@@ -187,10 +189,10 @@ class PlaybackService : MediaSessionService() {
         val exo = buildExoPlayer(decoderMode)
         player = exo
 
-        val launchIntent = Intent(this, PlayerActivity::class.java).apply {
+        val launchIntent = InternalIntentGuard.stamp(Intent(this, PlayerActivity::class.java).apply {
             putExtra(PlayerActivity.EXTRA_RESUME_ACTIVE_SESSION, true)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
+        })
         val sessionActivityPendingIntent = PendingIntent.getActivity(
             this,
             0,
@@ -801,18 +803,21 @@ class PlaybackService : MediaSessionService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo
         ): MediaSession.ConnectionResult {
-            val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                .add(SessionCommand(ACTION_APPLY_EQ_PRESET, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_APPLY_ATMOS, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_GET_ATMOS_STATE, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_SET_BOOST, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_GET_EQ_PRESETS, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
-                .add(SessionCommand(ACTION_SWITCH_DECODER, Bundle.EMPTY))
-                .build()
+            val isSameApp = controller.uid == Process.myUid()
+            val commandBuilder = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+            if (isSameApp) {
+                commandBuilder
+                    .add(SessionCommand(ACTION_APPLY_EQ_PRESET, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_APPLY_SOUND_ALIVE, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_APPLY_ATMOS, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_GET_ATMOS_STATE, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_SET_BOOST, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_GET_EQ_PRESETS, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_STOP_PLAYBACK, Bundle.EMPTY))
+                    .add(SessionCommand(ACTION_SWITCH_DECODER, Bundle.EMPTY))
+            }
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
-                .setAvailableSessionCommands(sessionCommands)
+                .setAvailableSessionCommands(commandBuilder.build())
                 .build()
         }
 
@@ -822,6 +827,9 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
+            if (controller.uid != Process.myUid()) {
+                return Futures.immediateFuture(SessionResult(SessionResult.ERROR_PERMISSION_DENIED))
+            }
             return when (customCommand.customAction) {
                 ACTION_APPLY_EQ_PRESET -> {
                     val idx = args.getInt(ARG_EQ_PRESET_INDEX, -1)

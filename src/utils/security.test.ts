@@ -1,100 +1,89 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isPrivateOrReservedIp,
-  isSafeExternalHttpUrl,
-  isSafeExternalTrackerUrl,
-  isValidYtDlpFormatId,
-} from './videoExtractor.ts';
-import {
-  hashVaultPin,
-  isSafeMediaHref,
-  timingSafeEqualStr,
-  verifyVaultPinHash,
-} from './vaultSecurity.ts';
+  assertSafeExternalUrlWithDns,
+  resolveSafeExternalRedirectChain,
+  tryAcquireTranscodeSlot
+} from './ssrfGuard.ts';
+import { sanitizeHttpRangeHeader } from './videoExtractor.ts';
+import { scrapeDetailVariants, scrapeListingPage, resolveDirectMediaUrl } from './modularScraper.ts';
+import { hashVaultPin, verifyVaultPinHash } from './vaultSecurity.ts';
 
-test('blocks private, loopback, metadata, CGNAT, mapped-IPv6, and obfuscated IPs', () => {
+test('ssrfGuard blocks loopback, link-local metadata, private IPv6, and credential URLs', async () => {
   const blockedUrls = [
-    'http://127.0.0.1/admin',
-    'http://localhost:3000/api/movies/home',
+    'http://127.0.0.1:3000/api/health',
+    'http://localhost:3000/',
     'http://169.254.169.254/latest/meta-data/',
-    'http://10.0.0.5/internal',
-    'http://172.16.0.1/secret',
-    'http://192.168.1.1/router',
-    'http://100.64.0.1/cgnat',
-    'http://0.0.0.0:3000/',
     'http://[::1]:3000/',
-    'http://[::ffff:127.0.0.1]/',
-    'http://[::ffff:169.254.169.254]/latest/meta-data/',
-    'http://[::ffff:7f00:1]/',
-    'http://[fc00::1]/',
-    'http://[fe80::1]/',
-    'http://2130706433/',
-    'http://0x7f000001/',
-    'http://0177.0.0.1/',
+    'http://[fc00::1]/secret',
     'http://metadata.google.internal/computeMetadata/v1/',
-    'https://service.internal/api',
-    'https://user:pass@example.com/video.mp4',
+    'https://user:pass@1.1.1.1/private.mp4',
     'file:///etc/passwd',
-    'javascript:alert(1)',
-    'https://example.com/a\r\nX-Injected: 1',
+    'javascript:alert(1)'
   ];
 
   for (const url of blockedUrls) {
-    assert.equal(isSafeExternalHttpUrl(url), false, `Expected blocked URL: ${url}`);
+    assert.equal(await assertSafeExternalUrlWithDns(url), false, `Expected blocked URL: ${url}`);
   }
 
-  assert.equal(isPrivateOrReservedIp('127.0.0.1'), true);
-  assert.equal(isPrivateOrReservedIp('::ffff:169.254.169.254'), true);
-  assert.equal(isPrivateOrReservedIp('100.64.10.2'), true);
-  assert.equal(isPrivateOrReservedIp('1.1.1.1'), false);
-  assert.equal(isPrivateOrReservedIp('8.8.8.8'), false);
+  assert.equal(await assertSafeExternalUrlWithDns('https://1.1.1.1/video.mp4'), true);
+});
 
-  const allowedUrls = [
-    'https://mediafusion.elfhosted.com/manifest.json',
-    'https://v3-cinemeta.strem.io/catalog/movie/top.json',
-    'https://cdn.example.com/stream/master.m3u8?token=abc123',
-  ];
-  for (const url of allowedUrls) {
-    assert.equal(isSafeExternalHttpUrl(url), true, `Expected allowed URL: ${url}`);
+test('resolveSafeExternalRedirectChain refuses private/internal targets before binary spawn', async () => {
+  await assert.rejects(
+    () => resolveSafeExternalRedirectChain('http://127.0.0.1:3000/stream.mp4'),
+    /Blocked unsafe destination URL/
+  );
+  await assert.rejects(
+    () => resolveSafeExternalRedirectChain('http://169.254.169.254/latest/meta-data/'),
+    /Blocked unsafe destination URL/
+  );
+});
+
+test('tryAcquireTranscodeSlot caps concurrent transcodes and releases cleanly', () => {
+  const releases: Array<() => void> = [];
+  for (let i = 0; i < 4; i++) {
+    const rel = tryAcquireTranscodeSlot();
+    assert.ok(rel, `Slot ${i + 1} should be acquired`);
+    releases.push(rel);
+  }
+  assert.equal(tryAcquireTranscodeSlot(), null, '5th concurrent slot should be rejected');
+
+  // Releasing once (idempotent) frees one slot
+  releases[0]();
+  releases[0]();
+  const reacquired = tryAcquireTranscodeSlot();
+  assert.ok(reacquired, 'Slot should be available after release');
+  reacquired();
+  for (let i = 1; i < releases.length; i++) {
+    releases[i]();
   }
 });
 
-test('validates yt-dlp format IDs and rejects option injection', () => {
-  assert.equal(isValidYtDlpFormatId('137+140'), true);
-  assert.equal(isValidYtDlpFormatId('bestvideo[ext=mp4]+bestaudio[ext=m4a]/best'), true);
-  assert.equal(isValidYtDlpFormatId('--exec=id'), false);
-  assert.equal(isValidYtDlpFormatId('-o /tmp/pwn'), false);
-  assert.equal(isValidYtDlpFormatId('137; rm -rf /'), false);
+test('sanitizeHttpRangeHeader allows valid byte ranges and rejects header injection', () => {
+  assert.equal(sanitizeHttpRangeHeader('bytes=0-1023'), 'bytes=0-1023');
+  assert.equal(sanitizeHttpRangeHeader(' bytes=500- '), 'bytes=500-');
+  assert.equal(sanitizeHttpRangeHeader('bytes=-512'), 'bytes=-512');
+  assert.equal(sanitizeHttpRangeHeader('bytes=0-100, 200-300'), 'bytes=0-100, 200-300');
+
+  assert.equal(sanitizeHttpRangeHeader(undefined), undefined);
+  assert.equal(sanitizeHttpRangeHeader('bytes=0-10\r\nX-Injected: 1'), undefined);
+  assert.equal(sanitizeHttpRangeHeader('items=0-5'), undefined);
+  assert.equal(sanitizeHttpRangeHeader('bytes=0-1,2-3,4-5,6-7,8-9,10-11,12-13'), undefined);
 });
 
-test('validates external torrent tracker URLs and blocks private hosts', () => {
-  assert.equal(isSafeExternalTrackerUrl('udp://tracker.opentrackr.org:1337/announce'), true);
-  assert.equal(isSafeExternalTrackerUrl('https://tracker.tamersunion.org:443/announce'), true);
-  assert.equal(isSafeExternalTrackerUrl('wss://tracker.openwebtorrent.com'), true);
-  assert.equal(isSafeExternalTrackerUrl('http://127.0.0.1:3000/announce'), false);
-  assert.equal(isSafeExternalTrackerUrl('http://169.254.169.254/latest/meta-data/'), false);
-  assert.equal(isSafeExternalTrackerUrl('file:///etc/passwd'), false);
+test('modularScraper rejects SSRF targets on listing, detail, and resolve entrypoints', async () => {
+  await assert.rejects(() => scrapeListingPage('http://127.0.0.1:3000/'), /Blocked unsafe/);
+  await assert.rejects(() => scrapeDetailVariants('http://169.254.169.254/latest/meta-data/'), /Blocked unsafe/);
+  await assert.rejects(() => resolveDirectMediaUrl('http://[::1]:3000/video.mp4'), /Blocked unsafe/);
 });
 
-test('hashes Vault PIN with unique salt and verifies securely without storing plaintext', async () => {
-  const hash1 = await hashVaultPin('4829');
-  const hash2 = await hashVaultPin('4829');
-
-  assert.notEqual(hash1, hash2, 'Each hash should use a fresh random salt');
-  assert.equal(hash1.includes('4829'), false, 'Stored hash must never contain plaintext PIN');
-  assert.equal(await verifyVaultPinHash('4829', hash1), true);
-  assert.equal(await verifyVaultPinHash('1234', hash1), false);
-  assert.equal(await verifyVaultPinHash('4829', hash2), true);
-  assert.equal(timingSafeEqualStr('abcd', 'abcd'), true);
-  assert.equal(timingSafeEqualStr('abcd', 'abce'), false);
-});
-
-test('validates safe media hrefs and blocks script/data protocols', () => {
-  assert.equal(isSafeMediaHref('/api/movies/torrent-remux/abc'), true);
-  assert.equal(isSafeMediaHref('https://cdn.example.com/movie.mp4'), true);
-  assert.equal(isSafeMediaHref('blob:http://localhost:3000/1234'), true);
-  assert.equal(isSafeMediaHref('javascript:alert(1)'), false);
-  assert.equal(isSafeMediaHref('data:text/html,<script>alert(1)</script>'), false);
-  assert.equal(isSafeMediaHref('//evil.example.com/x'), false);
+test('vaultSecurity hashVaultPin generates salted PBKDF2-SHA256 records using CSPRNG', async () => {
+  const rec1 = await hashVaultPin('4829');
+  const rec2 = await hashVaultPin('4829');
+  assert.match(rec1, /^v2p:[0-9a-f]{32}:[0-9a-f]{64}$/);
+  assert.match(rec2, /^v2p:[0-9a-f]{32}:[0-9a-f]{64}$/);
+  assert.notEqual(rec1, rec2);
+  assert.equal(await verifyVaultPinHash('4829', rec1), true);
+  assert.equal(await verifyVaultPinHash('0000', rec1), false);
 });

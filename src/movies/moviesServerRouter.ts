@@ -24,7 +24,9 @@ import * as cheerio from 'cheerio';
 import {
   isSafeExternalHttpUrl,
   isSafeExternalTrackerUrl,
+  sanitizeHttpRangeHeader,
 } from '../utils/videoExtractor.ts';
+import { tryAcquireTranscodeSlot } from '../utils/ssrfGuard.ts';
 import {
   PUBLIC_FALLBACK_TRACKERS,
   TORRENT_ENGINE_CONFIG,
@@ -61,6 +63,10 @@ import {
   resolveTrailersForMovie,
 } from './movieTrailersServer.ts';
 
+function isValidTorrentInfoHash(hash: string): boolean {
+  return /^[a-f0-9]{32,40}$/i.test(hash);
+}
+
 const execFileAsync = promisify(execFile);
 
 const MEDIAFUSION_BASE = 'https://mediafusion.elfhosted.com';
@@ -70,38 +76,10 @@ const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const COMET_BASE = 'https://comet.elfhosted.com';
 const TAMILMV_MIRRORS = [
   'https://www.1tamilmv.de',
-  'https://www.1tamilmv.pizza',
   'https://www.1tamilmv.fi',
+  'https://www.1tamilmv.pink',
 ];
-const discoveredTamilMvMirrors = new Set<string>(TAMILMV_MIRRORS);
 const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
-
-function registerDiscoveredTamilMvMirrorsFromHtml(html: string): void {
-  const rx = /https?:\/\/(?:www\.)?1tamilmv\.[a-z]{2,10}/gi;
-  let m: RegExpExecArray | null;
-  while ((m = rx.exec(html)) !== null) {
-    try {
-      const origin = new URL(m[0].toLowerCase()).origin;
-      if (!origin.includes('1tamilmv.pink')) {
-        discoveredTamilMvMirrors.add(origin);
-      }
-    } catch {
-      // Ignore malformed origin
-    }
-  }
-}
-
-function getOrderedTamilMvMirrors(preferred?: string | null): string[] {
-  const ordered: string[] = [];
-  if (preferred) ordered.push(preferred);
-  for (const m of TAMILMV_MIRRORS) {
-    if (!ordered.includes(m)) ordered.push(m);
-  }
-  for (const m of discoveredTamilMvMirrors) {
-    if (!ordered.includes(m)) ordered.push(m);
-  }
-  return ordered;
-}
 
 function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
@@ -591,29 +569,19 @@ interface TamilMvParsedEntry {
   qualityBadge?: string;
 }
 
-function resolveTamilMvHref(rawHref: string, baseMirror = TAMILMV_MIRRORS[0]): string {
-  const clean = rawHref.split('#')[0].trim();
-  if (/^https?:\/\//i.test(clean)) return clean;
-  try {
-    return new URL(clean, baseMirror).toString().split('#')[0];
-  } catch {
-    return clean;
-  }
-}
-
 function parseTopicsFromHtml(
   html: string,
-  options: { allowSeries?: boolean; requireTamil?: boolean; baseMirror?: string } = {}
+  options: { allowSeries?: boolean; requireTamil?: boolean } = {}
 ): TamilMvParsedEntry[] {
-  const { allowSeries = false, requireTamil = true, baseMirror = TAMILMV_MIRRORS[0] } = options;
+  const { allowSeries = false, requireTamil = true } = options;
   const entries: TamilMvParsedEntry[] = [];
   const seenTopicIds = new Set<string>();
   const topicRegex =
-    /<a[^>]+href=["']((?:https?:\/\/[^"']*?|\/[^"']*?)\/forums\/topic\/(\d+)-([^"'\/]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([a-z0-9-]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = topicRegex.exec(html)) !== null) {
-    const topicUrl = resolveTamilMvHref(match[1], baseMirror);
+    const topicUrl = match[1].split('#')[0];
     const topicId = match[2];
     const slug = match[3];
     if (topicId === '183' || seenTopicIds.has(topicId)) continue;
@@ -660,13 +628,15 @@ async function fetchTamilMvForumEntries(
     i === 0 ? cleanBasePath : `${cleanBasePath}page/${i + 1}/`
   );
 
-  const orderedMirrors = getOrderedTamilMvMirrors(preferredMirror);
+  const orderedMirrors = preferredMirror
+    ? [preferredMirror, ...TAMILMV_MIRRORS.filter((m) => m !== preferredMirror)]
+    : TAMILMV_MIRRORS;
 
   for (const base of orderedMirrors) {
     try {
       const htmls = await Promise.all(
         pageUrls.map((p) =>
-          fetchTextWithTimeout(`${base}${p}`, 6500, `${base}/`).catch(() => '')
+          fetchTextWithTimeout(`${base}${p}`, 6000, `${base}/`).catch(() => '')
         )
       );
       const merged: TamilMvParsedEntry[] = [];
@@ -675,12 +645,7 @@ async function fetchTamilMvForumEntries(
       for (const html of htmls) {
         if (!html || !html.includes('/forums/topic/')) continue;
         anyValidForumHtml = true;
-        registerDiscoveredTamilMvMirrorsFromHtml(html);
-        for (const item of parseTopicsFromHtml(html, {
-          allowSeries,
-          requireTamil: true,
-          baseMirror: base,
-        })) {
+        for (const item of parseTopicsFromHtml(html, { allowSeries, requireTamil: true })) {
           if (!seen.has(item.topicId)) {
             seen.add(item.topicId);
             merged.push(item);
@@ -700,7 +665,7 @@ async function fetchTamilMvForumEntries(
 async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEntry[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  for (const base of getOrderedTamilMvMirrors()) {
+  for (const base of TAMILMV_MIRRORS) {
     try {
       const html = await fetchTextWithTimeout(
         `${base}/index.php?/search/&q=${encodeURIComponent(q)}&type=forums_topic&sortby=newest`,
@@ -708,11 +673,7 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
         `${base}/`
       );
       if (!html.includes('/forums/topic/')) continue;
-      const entries = parseTopicsFromHtml(html, {
-        allowSeries: true,
-        requireTamil: false,
-        baseMirror: base,
-      });
+      const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
       if (entries.length > 0) return entries;
     } catch {
       // Try next mirror
@@ -721,78 +682,62 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
   return [];
 }
 
-function parseTamilMvHomeHtmlEntries(html: string, base: string): TamilMvParsedEntry[] {
-  const entries: TamilMvParsedEntry[] = [];
-  const seenTopicIds = new Set<string>();
-  const rowRegex =
-    /<strong[^>]*>((?:(?!<\/strong>|<a\b)[\s\S]){3,240}?)(?:<\/strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["']((?:https?:\/\/[^"']*?|\/[^"']*?)\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
-
-  let match: RegExpExecArray | null;
-  while ((match = rowRegex.exec(html)) !== null) {
-    const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
-    const topicUrl = resolveTamilMvHref(match[2], base);
-    const topicId = match[3];
-    const slug = match[4];
-    const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
-
-    if (topicId === '183' || seenTopicIds.has(topicId)) continue;
-
-    const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
-    if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
-    if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
-
-    const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
-    if (isSeries || cleanName.length < 2) continue;
-
-    const audioLanguages = extractAudioLanguages(combinedText);
-    if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
-
-    seenTopicIds.add(topicId);
-    entries.push({
-      topicId,
-      topicUrl,
-      rawTitle: headingText,
-      specText,
-      cleanName,
-      year,
-      audioLanguages,
-      qualityBadge: extractQualityBadge(combinedText) || 'HD',
-    });
-  }
-  return entries;
-}
-
 async function fetchTamilMvHomeStructuredEntries(): Promise<{
   entries: TamilMvParsedEntry[];
   mirrorUsed: string | null;
 }> {
-  const mirrors = getOrderedTamilMvMirrors();
-  try {
-    return await Promise.any(
-      mirrors.map(async (base) => {
-        const html = await fetchTextWithTimeout(`${base}/`, 8500);
-        if (!html.includes('/forums/topic/')) {
-          throw new Error(`No topics at ${base}`);
-        }
-        registerDiscoveredTamilMvMirrorsFromHtml(html);
-        const entries = parseTamilMvHomeHtmlEntries(html, base);
-        if (entries.length > 0) {
-          return { entries, mirrorUsed: base };
-        }
-        const genericEntries = parseTopicsFromHtml(html, {
-          allowSeries: false,
-          requireTamil: true,
-          baseMirror: base,
+  for (const base of TAMILMV_MIRRORS) {
+    try {
+      const html = await fetchTextWithTimeout(`${base}/`, 8500);
+      if (!html.includes('/forums/topic/')) continue;
+
+      const entries: TamilMvParsedEntry[] = [];
+      const seenTopicIds = new Set<string>();
+      const rowRegex =
+        /<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+      let match: RegExpExecArray | null;
+      while ((match = rowRegex.exec(html)) !== null) {
+        const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
+        const topicUrl = match[2].split('#')[0];
+        const topicId = match[3];
+        const slug = match[4];
+        const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
+
+        if (topicId === '183' || seenTopicIds.has(topicId)) continue;
+
+        const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
+        if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
+        // Strict Tamil Audio filter
+        if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
+
+        const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
+        if (isSeries || cleanName.length < 2) continue;
+
+        const audioLanguages = extractAudioLanguages(combinedText);
+        if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
+
+        seenTopicIds.add(topicId);
+        entries.push({
+          topicId,
+          topicUrl,
+          rawTitle: headingText,
+          specText,
+          cleanName,
+          year,
+          audioLanguages,
+          qualityBadge: extractQualityBadge(combinedText) || 'HD',
         });
-        if (genericEntries.length > 0) {
-          return { entries: genericEntries, mirrorUsed: base };
-        }
-        throw new Error(`Parsed 0 entries from ${base}`);
-      })
-    );
-  } catch {
-    return { entries: [], mirrorUsed: null };
+      }
+
+      if (entries.length > 0) {
+        return { entries, mirrorUsed: base };
+      }
+    } catch {
+      // Try next mirror
+    }
   }
+  return { entries: [], mirrorUsed: null };
 }
 
 async function enrichTamilMvEntriesToMovies(
@@ -852,24 +797,9 @@ async function enrichTamilMvEntriesToMovies(
 // Topic cache for fast stream scraping on click
 const topicHtmlCache = new Map<string, { html: string; topicUrl: string; fetchedAt: number }>();
 
-const SEARCH_CACHE_TTL_MS = 30 * 60 * 1000;
-const STREAMS_CACHE_TTL_MS = 45 * 60 * 1000;
-const SERIES_CACHE_TTL_MS = 45 * 60 * 1000;
-
-const searchResultsCache = new Map<string, { metas: MovieCatalogItem[]; fetchedAt: number }>();
-const movieStreamsCache = new Map<
-  string,
-  { streams: MovieStreamOption[]; totalBeforeTamilFilter: number; fetchedAt: number }
->();
-const seriesEpisodesCache = new Map<
-  string,
-  { data: SeriesEpisodesResponse; fetchedAt: number }
->();
-
 async function fetchTamilMvTopicStreamsAndPoster(
   topicId: string,
-  preferredTopicUrl?: string,
-  forceRefresh = false
+  preferredTopicUrl?: string
 ): Promise<{
   streams: MovieStreamOption[];
   posterUrl?: string;
@@ -882,8 +812,8 @@ async function fetchTamilMvTopicStreamsAndPoster(
 
   let html: string | null = null;
   let resolvedTopicUrl = safePreferredUrl || `${TAMILMV_MIRRORS[0]}/index.php?/forums/topic/${topicId}-release/`;
-  const cached = !forceRefresh ? topicHtmlCache.get(topicId) : undefined;
-  if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+  const cached = topicHtmlCache.get(topicId);
+  if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
     html = cached.html;
     resolvedTopicUrl = cached.topicUrl;
   }
@@ -2237,9 +2167,13 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
     hdtvRes.mirrorUsed ||
     seriesRes.mirrorUsed;
   const syncedAt = Date.now();
-  const signature = built
-    .map((sec) => `${sec.id}:${sec.movies.slice(0, 15).map((m) => m.id).join(',')}`)
-    .join('|');
+  const signature = [
+    ...tamilMovies.slice(0, 10),
+    ...hollywoodMovies.slice(0, 10),
+    ...dubbedMovies.slice(0, 10),
+  ]
+    .map((m) => m.id)
+    .join(',');
 
   const bundle = {
     expiresAt: syncedAt + 90 * 1000,
@@ -2792,8 +2726,8 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
     const now = Date.now();
     cachedHomeResponse = {
       data: payload,
-      freshUntil: now + 10 * 60 * 1000,
-      staleUntil: now + 60 * 60 * 1000,
+      freshUntil: now + 3 * 60 * 1000,
+      staleUntil: now + 15 * 60 * 1000,
     };
     return payload;
   }
@@ -2833,8 +2767,7 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
 async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
   const now = Date.now();
   if (!forceRefresh && cachedHomeResponse) {
-    const hasTmv = cachedHomeResponse.data.sections.some((s) => s.id.startsWith('tmv_'));
-    if (hasTmv && cachedHomeResponse.freshUntil > now) {
+    if (cachedHomeResponse.freshUntil > now) {
       return cachedHomeResponse.data;
     }
     if (cachedHomeResponse.staleUntil > now) {
@@ -2857,26 +2790,16 @@ async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeRes
 }
 
 export function registerMoviesRoutes(app: Express): void {
-  // Background warm-up after server & Vite settle so first Movies page open is instant
+  // Background warm-up on server boot so first Movies page open is instant
   setTimeout(() => {
     void getMoviesHomePayload(false).catch(() => {});
-  }, 5000);
+  }, 1500);
 
   // 0. Live 1TamilMV 3-Category Auto-Update Endpoint (Tamil, Hollywood, Tamil Dubbed)
   app.get('/api/movies/tamilmv-latest', async (req: Request, res: Response) => {
     const forceRefresh = String(req.query.refresh || '') === '1';
-    const sinceSignature = String(req.query.sinceSignature || '').trim();
     try {
       const bundle = await fetchLiveTamilMvBundle(forceRefresh);
-      if (!forceRefresh && sinceSignature && bundle.signature === sinceSignature) {
-        res.json({
-          unchanged: true,
-          signature: bundle.signature,
-          syncedAt: bundle.syncedAt,
-          mirrorUsed: bundle.mirrorUsed || undefined,
-        });
-        return;
-      }
       const enrichedSections = deduplicateSharedPosters(
         await batchEnrichSectionsMetadata(bundle.sections)
       );
@@ -2911,22 +2834,14 @@ export function registerMoviesRoutes(app: Express): void {
     }
   });
 
-  // 2. Enhanced Multi-Source Search: Cached + Live 1TamilMV Forum Search + MediaFusion Tamil + Cinemeta
+  // 2. Enhanced Multi-Source Search: Live 1TamilMV Forum Search + Cached 1TamilMV + MediaFusion Tamil + Cinemeta
   app.get('/api/movies/search', async (req: Request, res: Response) => {
     const query = String(req.query.q || '').trim();
-    const forceRefresh = String(req.query.refresh || '') === '1';
     if (!query) {
       res.json({ metas: [] });
       return;
     }
     const qLower = query.toLowerCase();
-    const searchCacheKey = qLower.replace(/\s+/g, ' ');
-    const cachedSearch = !forceRefresh ? searchResultsCache.get(searchCacheKey) : undefined;
-    if (cachedSearch && Date.now() - cachedSearch.fetchedAt < SEARCH_CACHE_TTL_MS) {
-      res.json({ metas: cachedSearch.metas, cached: true, fetchedAt: cachedSearch.fetchedAt });
-      return;
-    }
-
     const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
     const encoded = encodeURIComponent(query);
 
@@ -3001,12 +2916,7 @@ export function registerMoviesRoutes(app: Express): void {
     };
 
     const ranked = Array.from(seen.values()).sort((a, b) => scoreMatch(b) - scoreMatch(a));
-    const fetchedAt = Date.now();
-    if (ranked.length > 0) {
-      if (searchResultsCache.size > 80) searchResultsCache.clear();
-      searchResultsCache.set(searchCacheKey, { metas: ranked, fetchedAt });
-    }
-    res.json({ metas: ranked, cached: false, fetchedAt });
+    res.json({ metas: ranked });
   });
 
   // 3. Movie Trailers & Teasers Integration (YouTube InnerTube + Cinemeta)
@@ -3077,7 +2987,6 @@ export function registerMoviesRoutes(app: Express): void {
   // 4. Multi-Source Streams: 1TamilMV Topic Magnets + TorrentsDB + Torrentio + MediaFusion (Movies & Series Episodes!)
   app.get('/api/movies/streams/:id', async (req: Request, res: Response) => {
     const rawId = String(req.params.id || '').trim();
-    const forceRefresh = String(req.query.refresh || '') === '1';
     const rawTopicUrl = String(req.query.topicUrl || '').trim();
     if (rawTopicUrl && !sanitizeTrustedTamilMvUrl(rawTopicUrl)) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
@@ -3099,20 +3008,6 @@ export function registerMoviesRoutes(app: Express): void {
       Number.isInteger(episodeNum) &&
       episodeNum > 0;
 
-    const streamsCacheKey = `${rawId}|${tamilOnly ? 1 : 0}|${mediaType}|${
-      hasEpisodeSpec ? `${seasonNum}x${episodeNum}` : ''
-    }|${topicUrl || ''}`;
-    const cachedStreams = !forceRefresh ? movieStreamsCache.get(streamsCacheKey) : undefined;
-    if (cachedStreams && Date.now() - cachedStreams.fetchedAt < STREAMS_CACHE_TTL_MS) {
-      res.json({
-        streams: cachedStreams.streams,
-        totalBeforeTamilFilter: cachedStreams.totalBeforeTamilFilter,
-        cached: true,
-        fetchedAt: cachedStreams.fetchedAt,
-      });
-      return;
-    }
-
     let tmvStreams: MovieStreamOption[] = [];
     let resolvedImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
     let primaryTopicId: string | undefined;
@@ -3121,7 +3016,7 @@ export function registerMoviesRoutes(app: Express): void {
       const topicId = rawId.slice(4);
       if (/^\d{1,12}$/.test(topicId)) {
         primaryTopicId = topicId;
-        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl, forceRefresh);
+        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl);
         tmvStreams = scraped.streams;
         if (!resolvedImdbId && scraped.imdbId) {
           resolvedImdbId = scraped.imdbId;
@@ -3209,7 +3104,7 @@ export function registerMoviesRoutes(app: Express): void {
         if (topMatches.length > 0) {
           const extraScraped = await Promise.all(
             topMatches.map((m) =>
-              fetchTamilMvTopicStreamsAndPoster(m.topicId, m.topicUrl, forceRefresh).catch(() => ({
+              fetchTamilMvTopicStreamsAndPoster(m.topicId, m.topicUrl).catch(() => ({
                 streams: [] as MovieStreamOption[],
                 imdbId: undefined,
               }))
@@ -3338,28 +3233,15 @@ export function registerMoviesRoutes(app: Express): void {
           (parseStreamSizeGb(st.sizeLabel) <= 4.5 && st.seeders > 0)),
     }));
 
-    const fetchedAt = Date.now();
-    if (marked.length > 0) {
-      if (movieStreamsCache.size > 160) movieStreamsCache.clear();
-      movieStreamsCache.set(streamsCacheKey, {
-        streams: marked,
-        totalBeforeTamilFilter: combined.length,
-        fetchedAt,
-      });
-    }
-
     res.json({
       streams: marked,
       totalBeforeTamilFilter: combined.length,
-      cached: false,
-      fetchedAt,
     });
   });
 
   // 4b. Series Episodes Endpoint: Fixes 1080p by default, falls back to other qualities if 1080p unavailable, returns Episode 1, Episode 2...
   app.get('/api/movies/series-episodes/:id', async (req: Request, res: Response) => {
     const rawId = String(req.params.id || '').trim();
-    const forceRefresh = String(req.query.refresh || '') === '1';
     const rawTopicUrl = String(req.query.topicUrl || '').trim();
     if (rawTopicUrl && !sanitizeTrustedTamilMvUrl(rawTopicUrl)) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
@@ -3368,12 +3250,6 @@ export function registerMoviesRoutes(app: Express): void {
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
     const requestedQuality = String(req.query.quality || '1080p').trim();
     const preferredQuality = '1080p';
-    const seriesCacheKey = `${rawId}|${requestedQuality.toLowerCase()}|${topicUrl || ''}`;
-    const cachedSeries = !forceRefresh ? seriesEpisodesCache.get(seriesCacheKey) : undefined;
-    if (cachedSeries && Date.now() - cachedSeries.fetchedAt < SERIES_CACHE_TTL_MS) {
-      res.json(cachedSeries.data);
-      return;
-    }
 
     try {
       // IMDb / MediaFusion Web Series: fetch season & episode guide from Cinemeta!
@@ -3446,7 +3322,7 @@ export function registerMoviesRoutes(app: Express): void {
         episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
         const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
 
-        const seriesPayload: SeriesEpisodesResponse = {
+        res.json({
           seriesId: rawId,
           selectedQuality,
           preferredQuality,
@@ -3454,20 +3330,15 @@ export function registerMoviesRoutes(app: Express): void {
           availableQualities: ['1080p', '720p', '480p'],
           seasons: seasons.length > 0 ? seasons : [1],
           episodes,
-        };
-        if (episodes.length > 0) {
-          if (seriesEpisodesCache.size > 80) seriesEpisodesCache.clear();
-          seriesEpisodesCache.set(seriesCacheKey, { data: seriesPayload, fetchedAt: Date.now() });
-        }
-        res.json(seriesPayload);
+        } satisfies SeriesEpisodesResponse);
         return;
       }
 
       let html: string | null = null;
       const topicId = rawId.startsWith('tmv:') ? rawId.slice(4) : '';
       if (topicId && /^\d{1,12}$/.test(topicId)) {
-        const cached = !forceRefresh ? topicHtmlCache.get(topicId) : undefined;
-        if (cached && Date.now() - cached.fetchedAt < 30 * 60 * 1000) {
+        const cached = topicHtmlCache.get(topicId);
+        if (cached && Date.now() - cached.fetchedAt < 15 * 60 * 1000) {
           html = cached.html;
         }
         if (!html) {
@@ -3812,7 +3683,7 @@ export function registerMoviesRoutes(app: Express): void {
       episodes.sort((a, b) => (a.season !== b.season ? a.season - b.season : a.episode - b.episode));
       const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
 
-      const seriesPayload: SeriesEpisodesResponse = {
+      res.json({
         seriesId: rawId,
         selectedQuality: selectedQuality!,
         preferredQuality,
@@ -3823,12 +3694,7 @@ export function registerMoviesRoutes(app: Express): void {
         availableQualities,
         seasons: seasons.length > 0 ? seasons : [1],
         episodes,
-      };
-      if (episodes.length > 0) {
-        if (seriesEpisodesCache.size > 80) seriesEpisodesCache.clear();
-        seriesEpisodesCache.set(seriesCacheKey, { data: seriesPayload, fetchedAt: Date.now() });
-      }
-      res.json(seriesPayload);
+      } satisfies SeriesEpisodesResponse);
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Unable to load series episodes.',
@@ -3941,7 +3807,6 @@ export function registerMoviesRoutes(app: Express): void {
         looksSingleAudio;
 
       const streamUrl = `/api/movies/torrent-stream/${entry.infoHash}${fileIdxQuery}`;
-      const downloadUrl = `/api/movies/torrent-stream/${entry.infoHash}?download=1${fileIdxAmp}`;
       const remuxUrl = `/api/movies/torrent-remux/${entry.infoHash}?audioIdx=${defaultAudioIdx}${fileIdxAmp}`;
 
       res.json({
@@ -3955,7 +3820,6 @@ export function registerMoviesRoutes(app: Express): void {
         downloadSpeedKb: Math.round((entry.engine.swarm?.downloadSpeed?.() || 0) / 1024),
         playUrl: browserDirectSafe ? streamUrl : remuxUrl,
         directRangeUrl: streamUrl,
-        downloadUrl,
         remuxUrl,
         audioTracks: tracks,
         defaultAudioIdx,
@@ -4017,8 +3881,12 @@ export function registerMoviesRoutes(app: Express): void {
   // 6. Query embedded audio tracks for active torrent
   app.get('/api/movies/torrent-tracks/:infoHash', async (req: Request, res: Response) => {
     const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    if (!isValidTorrentInfoHash(infoHash)) {
+      res.status(400).json({ tracks: [] });
+      return;
+    }
     const fileIdxRaw = Number(req.query.fileIdx);
-    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 && fileIdxRaw <= 1024 ? fileIdxRaw : undefined;
     const entry = activeTorrents.get(infoHash);
     if (!entry) {
       res.status(404).json({ tracks: [] });
@@ -4048,10 +3916,12 @@ export function registerMoviesRoutes(app: Express): void {
   // 7. Sequential HTTP Range endpoint for torrent video file (supports per-episode fileIdx)
   app.get('/api/movies/torrent-stream/:infoHash', async (req: Request, res: Response) => {
     const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    if (!isValidTorrentInfoHash(infoHash)) {
+      res.status(400).json({ error: 'Invalid torrent hash.' });
+      return;
+    }
     const fileIdxRaw = Number(req.query.fileIdx);
-    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
-    const wantsDownload = String(req.query.download || '') === '1';
-    const titleHint = typeof req.query.title === 'string' ? req.query.title : undefined;
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 && fileIdxRaw <= 1024 ? fileIdxRaw : undefined;
     const entry = activeTorrents.get(infoHash);
     if (!entry) {
       res.status(404).json({ error: 'Torrent session not initialized.' });
@@ -4120,7 +3990,7 @@ export function registerMoviesRoutes(app: Express): void {
           error: 'No active P2P peers delivered video data in time. Try another source.',
         });
       }
-    }, wantsDownload ? 25_000 : 12_000);
+    }, 12_000);
 
     const cleanup = () => {
       settled = true;
@@ -4143,23 +4013,8 @@ export function registerMoviesRoutes(app: Express): void {
         }
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Content-Length', String(contentLength));
-        const mimeType = detectVideoMime(file.name);
-        res.setHeader('Content-Type', mimeType);
-        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Type', detectVideoMime(file.name));
         res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-        if (wantsDownload) {
-          const safeFilename = sanitizeMovieDownloadFilename(
-            file.name,
-            `${mimeType} ${file.name}`,
-            titleHint
-          );
-          res.setHeader('Content-Security-Policy', "default-src 'none'");
-          res.setHeader(
-            'Content-Disposition',
-            `attachment; filename="${safeFilename}"; filename*=UTF-8''${encodeURIComponent(safeFilename)}`
-          );
-          res.setHeader('Cache-Control', 'no-store');
-        }
       }
       if (!res.writableEnded) {
         const ok = res.write(chunk);
@@ -4194,8 +4049,12 @@ export function registerMoviesRoutes(app: Express): void {
   // 8. Zero-Delay Low-Latency Fragmented MP4 Remux/Transcode (supports per-episode fileIdx!)
   app.get('/api/movies/torrent-remux/:infoHash', async (req: Request, res: Response) => {
     const infoHash = String(req.params.infoHash || '').trim().toLowerCase();
+    if (!isValidTorrentInfoHash(infoHash)) {
+      res.status(400).json({ error: 'Invalid torrent hash.' });
+      return;
+    }
     const fileIdxRaw = Number(req.query.fileIdx);
-    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 ? fileIdxRaw : undefined;
+    const fileIdx = Number.isInteger(fileIdxRaw) && fileIdxRaw >= 0 && fileIdxRaw <= 1024 ? fileIdxRaw : undefined;
     const entry = activeTorrents.get(infoHash);
     if (!entry) {
       res.status(404).json({ error: 'Torrent session not initialized.' });
@@ -4212,16 +4071,22 @@ export function registerMoviesRoutes(app: Express): void {
         return;
       }
       file = target;
-    } catch (err) {
-      res.status(503).json({ error: err instanceof Error ? err.message : 'Torrent unavailable' });
+    } catch {
+      res.status(503).json({ error: 'Torrent unavailable.' });
+      return;
+    }
+
+    const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+    if (!releaseTranscodeSlot) {
+      res.status(503).json({ error: 'Transcoder busy. Please retry in a few seconds.' });
       return;
     }
 
     const resolvedIdx = Math.max(0, (entry.engine.files || []).indexOf(file));
     const audioIdxRaw = Number(req.query.audioIdx);
-    const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 ? audioIdxRaw : 0;
+    const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 && audioIdxRaw <= 32 ? audioIdxRaw : 0;
     const startSecRaw = Number(req.query.startSec);
-    const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.floor(startSecRaw) : 0;
+    const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.min(86_400, Math.floor(startSecRaw)) : 0;
 
     const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
     const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/torrent-stream/${infoHash}${
@@ -4297,6 +4162,7 @@ export function registerMoviesRoutes(app: Express): void {
     let headersSent = false;
     const cleanup = () => {
       clearTimeout(startupTimer);
+      releaseTranscodeSlot();
       if (!ff.killed) ff.kill('SIGKILL');
     };
     const startupTimer = setTimeout(() => {
@@ -4311,6 +4177,12 @@ export function registerMoviesRoutes(app: Express): void {
 
     req.on('close', cleanup);
     res.on('close', cleanup);
+    ff.on('error', () => {
+      cleanup();
+      if (!res.writableEnded && !headersSent) {
+        res.status(500).json({ error: 'Transcoder unavailable.' });
+      }
+    });
 
     ff.stdout.on('data', (chunk: Buffer) => {
       entry.lastTouchedAt = Date.now();
@@ -4337,6 +4209,7 @@ export function registerMoviesRoutes(app: Express): void {
 
     ff.on('close', () => {
       clearTimeout(startupTimer);
+      releaseTranscodeSlot();
       if (!res.writableEnded) {
         if (!headersSent) res.status(502);
         res.end();
@@ -4348,47 +4221,54 @@ export function registerMoviesRoutes(app: Express): void {
   app.get('/api/scraper/config', (_req, res) => {
     try {
       res.json(loadScraperConfig());
-    } catch (err: any) {
-      res.status(500).json({ error: err.message });
+    } catch {
+      res.status(500).json({ error: 'Unable to load scraper configuration.' });
     }
   });
 
   app.get('/api/scraper/list', async (req, res) => {
     try {
       const url = typeof req.query.url === 'string' ? req.query.url.trim() : undefined;
+      if (url && !(await assertSafeExternalUrlWithDns(url))) {
+        res.status(400).json({ error: 'Invalid or restricted listing URL.' });
+        return;
+      }
       const items = await scrapeListingPage(url);
       res.json({ items });
-    } catch (err: any) {
-      res.status(502).json({ error: err.message });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch scraper listing.' });
     }
   });
 
   app.get('/api/scraper/detail', async (req, res) => {
     try {
       const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-      if (!url || !isSafeExternalHttpUrl(url)) {
-        res.status(400).json({ error: 'Invalid detail URL' });
+      if (!url || !(await assertSafeExternalUrlWithDns(url))) {
+        res.status(400).json({ error: 'Invalid or restricted detail URL.' });
         return;
       }
       const variants = await scrapeDetailVariants(url);
       res.json({ variants });
-    } catch (err: any) {
-      res.status(502).json({ error: err.message });
+    } catch {
+      res.status(502).json({ error: 'Unable to fetch detail variants.' });
     }
   });
 
   app.get('/api/scraper/resolve', async (req, res) => {
     try {
       const url = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-      const referer = typeof req.query.referer === 'string' ? req.query.referer.trim() : undefined;
-      if (!url || !isSafeExternalHttpUrl(url)) {
-        res.status(400).json({ error: 'Invalid media variant URL' });
+      const rawReferer = typeof req.query.referer === 'string' ? req.query.referer.trim() : '';
+      const isMagnet = /^magnet:\?xt=urn:btih:[a-fA-F0-9]{32,40}(?:&[^\r\n\0\s]*)?$/i.test(url);
+      if (!url || (!isMagnet && !(await assertSafeExternalUrlWithDns(url)))) {
+        res.status(400).json({ error: 'Invalid or restricted media variant URL.' });
         return;
       }
-      const result = await resolveDirectMediaUrl(url, referer);
+      const safeReferer =
+        rawReferer && (await assertSafeExternalUrlWithDns(rawReferer)) ? rawReferer : undefined;
+      const result = await resolveDirectMediaUrl(url, safeReferer);
       res.json(result);
-    } catch (err: any) {
-      res.status(502).json({ error: err.message });
+    } catch {
+      res.status(502).json({ error: 'Unable to resolve media URL.' });
     }
   });
 
@@ -4455,10 +4335,15 @@ export function registerMoviesRoutes(app: Express): void {
       String(req.query.remux || '') === '1' &&
       String(req.query.raw || '') !== '1';
     if (wantsRemux) {
+      const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+      if (!releaseTranscodeSlot) {
+        res.status(503).json({ error: 'Transcoder busy. Please retry in a few seconds.' });
+        return;
+      }
       const startSecRaw = Number(req.query.startSec);
-      const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.floor(startSecRaw) : 0;
+      const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.min(86_400, Math.floor(startSecRaw)) : 0;
       const audioIdxRaw = Number(req.query.audioIdx);
-      const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 ? audioIdxRaw : 0;
+      const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 && audioIdxRaw <= 32 ? audioIdxRaw : 0;
       const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
       const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/direct-stream/${token}?raw=1`;
 
@@ -4522,6 +4407,7 @@ export function registerMoviesRoutes(app: Express): void {
       let headersSent = false;
       const cleanup = () => {
         clearTimeout(startupTimer);
+        releaseTranscodeSlot();
         if (!ff.killed) ff.kill('SIGKILL');
       };
       const startupTimer = setTimeout(() => {
@@ -4534,6 +4420,12 @@ export function registerMoviesRoutes(app: Express): void {
 
       req.on('close', cleanup);
       res.on('close', cleanup);
+      ff.on('error', () => {
+        cleanup();
+        if (!res.writableEnded && !headersSent) {
+          res.status(500).json({ error: 'Transcoder unavailable.' });
+        }
+      });
 
       ff.stdout.on('data', (chunk: Buffer) => {
         if (!headersSent) {
@@ -4561,6 +4453,7 @@ export function registerMoviesRoutes(app: Express): void {
 
       ff.on('close', () => {
         clearTimeout(startupTimer);
+        releaseTranscodeSlot();
         if (!res.writableEnded) {
           if (!headersSent) res.status(502);
           res.end();
@@ -4677,10 +4570,11 @@ export function registerMoviesRoutes(app: Express): void {
           'User-Agent': session.userAgent || getDefaultBrowserUa(),
           Accept: '*/*',
         };
-        if (req.headers.range) headers.Range = String(req.headers.range);
+        const sanitizedRange = sanitizeHttpRangeHeader(req.headers.range);
+        if (sanitizedRange) headers.Range = sanitizedRange;
         const scopedCookie = getScopedCookieHeader(currentUrl);
         if (scopedCookie) headers.Cookie = scopedCookie;
-        if (session.referer && isSafeExternalHttpUrl(session.referer)) {
+        if (session.referer && (await assertSafeExternalUrlWithDns(session.referer))) {
           headers.Referer = session.referer;
         }
 

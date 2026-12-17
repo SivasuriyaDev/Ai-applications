@@ -22,6 +22,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.Locale
@@ -252,12 +254,12 @@ object MoviesNetworkClient {
         val maxConcurrent = when {
             isFastCdn -> 16
             kind == "json" -> 8
-            else -> 6
+            else -> 4
         }
         val minSpacingMs = when {
             isFastCdn -> 0L
             kind == "json" -> 10L
-            else -> 15L
+            else -> 25L
         }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
@@ -296,30 +298,108 @@ object MoviesNetworkClient {
         return waitMs
     }
 
-    private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
-
-    @Volatile
-    private var cfDohCooldownUntilMs: Long = 0L
-
-    @Volatile
-    private var googleDohCooldownUntilMs: Long = 0L
-
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(1800, TimeUnit.MILLISECONDS)
-            .readTimeout(2200, TimeUnit.MILLISECONDS)
-            .writeTimeout(2200, TimeUnit.MILLISECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .build()
     }
 
-    private val cloudflareDoh: DnsOverHttps? by lazy {
-        try {
+    fun isPrivateOrReservedInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress ||
+            addr.isLoopbackAddress ||
+            addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress ||
+            addr.isMulticastAddress
+        ) {
+            return true
+        }
+        val bytes = addr.address
+        if (addr is Inet4Address && bytes.size == 4) {
+            val a = bytes[0].toInt() and 0xff
+            val b = bytes[1].toInt() and 0xff
+            if (a == 0 || a == 10 || a == 127) return true
+            if (a == 169 && b == 254) return true
+            if (a == 172 && b in 16..31) return true
+            if (a == 192 && b == 168) return true
+            if (a == 100 && b in 64..127) return true
+            if (a >= 224) return true
+        } else if (addr is Inet6Address && bytes.size == 16) {
+            val b0 = bytes[0].toInt() and 0xff
+            // Unique local fc00::/7 or link-local fe80::/10
+            if ((b0 and 0xfe) == 0xfc) return true
+            if (b0 == 0xfe && (bytes[1].toInt() and 0xc0) == 0x80) return true
+            // Unwrap IPv4-mapped IPv6 ::ffff:a.b.c.d
+            val isMappedV4 = (0..9).all { bytes[it].toInt() == 0 } &&
+                (bytes[10].toInt() and 0xff) == 0xff &&
+                (bytes[11].toInt() and 0xff) == 0xff
+            if (isMappedV4) {
+                val a = bytes[12].toInt() and 0xff
+                val b = bytes[13].toInt() and 0xff
+                if (a == 0 || a == 10 || a == 127) return true
+                if (a == 169 && b == 254) return true
+                if (a == 172 && b in 16..31) return true
+                if (a == 192 && b == 168) return true
+                if (a == 100 && b in 64..127) return true
+                if (a >= 224) return true
+            }
+        }
+        return false
+    }
+
+    private fun isBlockedHostName(host: String): Boolean {
+        val h = host.lowercase(Locale.US).trimEnd('.')
+        return h.isEmpty() ||
+            h == "localhost" ||
+            h == "localhost.localdomain" ||
+            h == "ip6-localhost" ||
+            h == "ip6-loopback" ||
+            h == "metadata.google.internal" ||
+            h == "metadata" ||
+            h == "instance-data" ||
+            h.endsWith(".local") ||
+            h.endsWith(".internal") ||
+            h.endsWith(".localhost") ||
+            h.endsWith(".arpa")
+    }
+
+    fun isSafePublicHttpUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() || trimmed.length > 4096) return false
+        if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' }) return false
+        val parsed = trimmed.toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "http" && parsed.scheme != "https") return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        val host = parsed.host
+        if (isBlockedHostName(host)) return false
+        return runCatching {
+            val resolved = cloudflareDohDns.lookup(host)
+            resolved.isNotEmpty() && resolved.all { !isPrivateOrReservedInetAddress(it) }
+        }.getOrDefault(false)
+    }
+
+    private fun sanitizeHeaderName(raw: String): String? {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty() || !Regex("^[A-Za-z0-9-]+$").matches(cleaned)) return null
+        return cleaned
+    }
+
+    private fun sanitizeHeaderValue(raw: String): String? {
+        if (raw.any { it == '\r' || it == '\n' || it == '\u0000' }) return null
+        return raw.trim().takeIf { it.isNotEmpty() }
+    }
+
+    private val cloudflareDohDns: Dns by lazy {
+        val doh = try {
             DnsOverHttps.Builder()
                 .client(bootstrapClient)
                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
                 .bootstrapDnsHosts(
                     InetAddress.getByName("1.1.1.1"),
-                    InetAddress.getByName("1.0.0.1")
+                    InetAddress.getByName("1.0.0.1"),
+                    InetAddress.getByName("2606:4700:4700::1111"),
+                    InetAddress.getByName("2606:4700:4700::1001")
                 )
                 .resolvePrivateAddresses(false)
                 .resolvePublicAddresses(true)
@@ -327,84 +407,42 @@ object MoviesNetworkClient {
         } catch (_: Throwable) {
             null
         }
-    }
 
-    private val googleDoh: DnsOverHttps? by lazy {
-        try {
-            DnsOverHttps.Builder()
-                .client(bootstrapClient)
-                .url("https://dns.google/dns-query".toHttpUrl())
-                .bootstrapDnsHosts(
-                    InetAddress.getByName("8.8.8.8"),
-                    InetAddress.getByName("8.8.4.4")
-                )
-                .resolvePrivateAddresses(false)
-                .resolvePublicAddresses(true)
-                .build()
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    private val cloudflareDohDns: Dns by lazy {
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
-                val hostKey = hostname.lowercase(Locale.US)
-                if (hostKey == "127.0.0.1" || hostKey == "localhost") {
-                    return Dns.SYSTEM.lookup(hostname)
+                if (isBlockedHostName(hostname)) {
+                    throw UnknownHostException("Blocked internal host: $hostname")
                 }
-                val now = System.currentTimeMillis()
-                dnsCache[hostKey]?.let { (addrs, expiresAt) ->
-                    if (expiresAt > now && addrs.isNotEmpty()) return addrs
-                }
-                val cf = cloudflareDoh
-                if (cf != null && now >= cfDohCooldownUntilMs) {
+                if (doh != null) {
                     try {
-                        val resolved = cf.lookup(hostname)
+                        val resolved = doh.lookup(hostname)
                         if (resolved.isNotEmpty()) {
-                            if (dnsCache.size > 300) dnsCache.clear()
-                            dnsCache[hostKey] = resolved to (now + 10 * 60_000L)
+                            if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
+                                throw UnknownHostException("Blocked private address returned for $hostname")
+                            }
                             return resolved
                         }
+                    } catch (uhe: UnknownHostException) {
+                        if (uhe.message?.startsWith("Blocked") == true) throw uhe
                     } catch (_: Throwable) {
-                        cfDohCooldownUntilMs = now + 60_000L
                     }
                 }
-                val gg = googleDoh
-                if (gg != null && now >= googleDohCooldownUntilMs) {
-                    try {
-                        val resolved = gg.lookup(hostname)
-                        if (resolved.isNotEmpty()) {
-                            if (dnsCache.size > 300) dnsCache.clear()
-                            dnsCache[hostKey] = resolved to (now + 10 * 60_000L)
-                            return resolved
-                        }
-                    } catch (_: Throwable) {
-                        googleDohCooldownUntilMs = now + 60_000L
-                    }
+                val fallback = Dns.SYSTEM.lookup(hostname)
+                if (fallback.isEmpty() || fallback.any { isPrivateOrReservedInetAddress(it) }) {
+                    throw UnknownHostException("Blocked private address in fallback DNS for $hostname")
                 }
-                val sysResolved = Dns.SYSTEM.lookup(hostname)
-                if (sysResolved.isNotEmpty()) {
-                    if (dnsCache.size > 300) dnsCache.clear()
-                    dnsCache[hostKey] = sysResolved to (now + 2 * 60_000L)
-                }
-                return sysResolved
+                return fallback
             }
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
-        val dispatcher = okhttp3.Dispatcher().apply {
-            maxRequests = 96
-            maxRequestsPerHost = 16
-        }
         OkHttpClient.Builder()
-            .dispatcher(dispatcher)
             .dns(cloudflareDohDns)
             .cookieJar(sharedCookieJar)
-            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(22, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -440,6 +478,9 @@ object MoviesNetworkClient {
         headers: Map<String, String> = emptyMap()
     ): String = withContext(Dispatchers.IO) {
         val cleanUrl = stripTrackingParams(url)
+        if (!isSafePublicHttpUrl(cleanUrl)) {
+            throw IllegalArgumentException("Blocked unsafe URL")
+        }
         val acceptHdr = headers["Accept"] ?: ""
         val kind = if (acceptHdr.contains("text/html")) "html" else "json"
         val coalesceKey = "$kind:$cleanUrl"
@@ -451,7 +492,7 @@ object MoviesNetworkClient {
 
         coroutineScope {
             val deferred = async {
-                val explicitReferer = headers["Referer"] ?: headers["referer"]
+                val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
                 var lastErr: Throwable? = null
                 for (attempt in 0..1) {
                     try {
@@ -465,11 +506,17 @@ object MoviesNetworkClient {
                             )
                             val reqBuilder = Request.Builder().url(cleanUrl).get()
                             for ((k, v) in stealth) {
-                                reqBuilder.header(k, v)
+                                val sk = sanitizeHeaderName(k)
+                                val sv = sanitizeHeaderValue(v)
+                                if (sk != null && sv != null) {
+                                    reqBuilder.header(sk, sv)
+                                }
                             }
                             for ((k, v) in headers) {
-                                if (k.isNotBlank() && v.isNotBlank()) {
-                                    reqBuilder.header(k, v)
+                                val sk = sanitizeHeaderName(k)
+                                val sv = sanitizeHeaderValue(v)
+                                if (sk != null && sv != null) {
+                                    reqBuilder.header(sk, sv)
                                 }
                             }
                             okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
@@ -511,7 +558,10 @@ object MoviesNetworkClient {
         headers: Map<String, String> = emptyMap()
     ): ByteArray = withContext(Dispatchers.IO) {
         val cleanUrl = stripTrackingParams(url)
-        val explicitReferer = headers["Referer"] ?: headers["referer"]
+        if (!isSafePublicHttpUrl(cleanUrl)) {
+            throw IllegalArgumentException("Blocked unsafe URL")
+        }
+        val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
         withHostPacing(cleanUrl, "binary") { profile ->
             val stealth = buildStealthHeaders(
                 url = cleanUrl,
@@ -521,11 +571,17 @@ object MoviesNetworkClient {
             )
             val reqBuilder = Request.Builder().url(cleanUrl).get()
             for ((k, v) in stealth) {
-                reqBuilder.header(k, v)
+                val sk = sanitizeHeaderName(k)
+                val sv = sanitizeHeaderValue(v)
+                if (sk != null && sv != null) {
+                    reqBuilder.header(sk, sv)
+                }
             }
             for ((k, v) in headers) {
-                if (k.isNotBlank() && v.isNotBlank()) {
-                    reqBuilder.header(k, v)
+                val sk = sanitizeHeaderName(k)
+                val sv = sanitizeHeaderValue(v)
+                if (sk != null && sv != null) {
+                    reqBuilder.header(sk, sv)
                 }
             }
             okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
@@ -539,12 +595,19 @@ object MoviesNetworkClient {
 
     suspend fun postJson(url: String, jsonBody: String): String = withContext(Dispatchers.IO) {
         val cleanUrl = stripTrackingParams(url)
+        if (!isSafePublicHttpUrl(cleanUrl)) {
+            throw IllegalArgumentException("Blocked unsafe URL")
+        }
         val body = jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType())
         withHostPacing(cleanUrl, "json") { profile ->
             val stealth = buildStealthHeaders(url = cleanUrl, kind = "json", profile = profile)
             val reqBuilder = Request.Builder().url(cleanUrl).post(body)
             for ((k, v) in stealth) {
-                reqBuilder.header(k, v)
+                val sk = sanitizeHeaderName(k)
+                val sv = sanitizeHeaderValue(v)
+                if (sk != null && sv != null) {
+                    reqBuilder.header(sk, sv)
+                }
             }
             okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
                 if (!response.isSuccessful) {

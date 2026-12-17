@@ -3,6 +3,7 @@ package com.mxclone.player.data
 import android.content.Context
 import android.net.Uri
 import android.util.Base64
+import com.mxclone.player.movies.MoviesNetworkClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -10,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -47,8 +49,7 @@ data class LiveTvFetchResult(
     val channels: List<LiveTvChannel>,
     val sourceUrl: String,
     val fromCache: Boolean,
-    val errorMessage: String? = null,
-    val cachedAtMs: Long = 0L
+    val errorMessage: String? = null
 )
 
 data class StreamHttpHeaders(
@@ -858,8 +859,9 @@ object LiveTvRepository {
             raw == PRESET_MULTI_FHD_URL ||
                 raw == PRESET_FHD_ONLY_URL ||
                 raw == PRESET_REGIONAL_URL -> raw
-            raw.startsWith("http://", ignoreCase = true) ||
-                raw.startsWith("https://", ignoreCase = true) -> raw
+            (raw.startsWith("http://", ignoreCase = true) ||
+                raw.startsWith("https://", ignoreCase = true)) &&
+                MoviesNetworkClient.isSafePublicHttpUrl(raw) -> raw
             else -> DEFAULT_TAMIL_IPTV_URL
         }
     }
@@ -930,31 +932,6 @@ object LiveTvRepository {
         return out
     }
 
-    fun readCachedTamilChannelsSync(
-        context: Context,
-        customUrl: String? = null
-    ): LiveTvFetchResult? {
-        val targetUrl = resolveTargetSourceUrl(customUrl)
-        val cacheKey = targetUrl.hashCode().toUInt().toString()
-        val cacheFile = File(context.filesDir, "tamil_iptv_cache_v2_$cacheKey.json")
-        if (!cacheFile.exists()) return null
-        val meta = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
-        val cachedAt = meta.getLong("cached_at_$cacheKey", cacheFile.lastModified())
-        return try {
-            val cachedChannels = deserializeChannelsFromJson(cacheFile.readText())
-            if (cachedChannels.isEmpty()) return null
-            registerChannelPlaybackMetadata(cachedChannels)
-            LiveTvFetchResult(
-                channels = cachedChannels,
-                sourceUrl = targetUrl,
-                fromCache = true,
-                cachedAtMs = cachedAt
-            )
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     suspend fun fetchTamilChannels(
         context: Context,
         customUrl: String? = null,
@@ -977,8 +954,7 @@ object LiveTvRepository {
                     return@withContext LiveTvFetchResult(
                         channels = cachedChannels,
                         sourceUrl = targetUrl,
-                        fromCache = true,
-                        cachedAtMs = cachedAt
+                        fromCache = true
                     )
                 }
             } catch (_: Exception) {
@@ -1058,19 +1034,17 @@ object LiveTvRepository {
 
             if (resolvedChannels.isNotEmpty()) {
                 registerChannelPlaybackMetadata(resolvedChannels)
-                val now = System.currentTimeMillis()
                 try {
                     cacheFile.writeText(serializeChannelsToJson(resolvedChannels))
                     meta.edit()
-                        .putLong("cached_at_$cacheKey", now)
+                        .putLong("cached_at_$cacheKey", System.currentTimeMillis())
                         .apply()
                 } catch (_: Exception) {
                 }
                 return@withContext LiveTvFetchResult(
                     channels = resolvedChannels,
                     sourceUrl = targetUrl,
-                    fromCache = false,
-                    cachedAtMs = now
+                    fromCache = false
                 )
             }
             throw IllegalStateException("No playable channels found in playlist")
@@ -1084,8 +1058,7 @@ object LiveTvRepository {
                             channels = fallbackChannels,
                             sourceUrl = targetUrl,
                             fromCache = true,
-                            errorMessage = err.message ?: "Using cached channels",
-                            cachedAtMs = cachedAt
+                            errorMessage = err.message ?: "Using cached channels"
                         )
                     }
                 } catch (_: Exception) {
@@ -1101,13 +1074,17 @@ object LiveTvRepository {
     }
 
     private fun downloadTextWithRedirects(initialUrl: String, timeoutMs: Int = 15_000): String {
+        val maxPlaylistBytes = 16 * 1024 * 1024
         var currentUrl = initialUrl
         var redirects = 0
         while (redirects < 5) {
+            if (!MoviesNetworkClient.isSafePublicHttpUrl(currentUrl)) {
+                throw IllegalArgumentException("Blocked unsafe playlist URL")
+            }
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs.coerceAtMost(12_000)
                 readTimeout = timeoutMs
-                instanceFollowRedirects = true
+                instanceFollowRedirects = false
                 requestMethod = "GET"
                 setRequestProperty(
                     "User-Agent",
@@ -1120,7 +1097,11 @@ object LiveTvRepository {
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")
                     if (!location.isNullOrBlank()) {
-                        currentUrl = URL(URL(currentUrl), location).toString()
+                        val nextUrl = URL(URL(currentUrl), location).toString()
+                        if (!MoviesNetworkClient.isSafePublicHttpUrl(nextUrl)) {
+                            throw IllegalArgumentException("Blocked unsafe redirect target")
+                        }
+                        currentUrl = nextUrl
                         redirects++
                         continue
                     }
@@ -1128,7 +1109,20 @@ object LiveTvRepository {
                 if (code !in 200..299) {
                     throw IllegalStateException("HTTP $code while loading channels")
                 }
-                return conn.inputStream.bufferedReader().use { it.readText() }
+                val stream = conn.inputStream
+                val baos = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > maxPlaylistBytes) {
+                        throw IllegalStateException("Playlist response exceeded 16 MB limit")
+                    }
+                    baos.write(buf, 0, n)
+                }
+                return baos.toString(Charsets.UTF_8.name())
             } finally {
                 conn.disconnect()
             }

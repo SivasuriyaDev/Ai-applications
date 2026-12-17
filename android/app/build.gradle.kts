@@ -39,20 +39,27 @@ android {
     }
 
     val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val envKeystorePass = System.getenv("ANDROID_KEYSTORE_PASS")
+    val envKeyAlias = System.getenv("ANDROID_KEY_ALIAS")
+    val envKeyPass = System.getenv("ANDROID_KEY_PASS")
     val defaultKeystoreFile = rootProject.file("keystore/mxstudio-release.jks")
     val resolvedReleaseKeystore = when {
         !envKeystorePath.isNullOrBlank() && file(envKeystorePath).exists() -> file(envKeystorePath)
         defaultKeystoreFile.exists() -> defaultKeystoreFile
         else -> null
     }
+    val hasReleaseSigningCredentials = resolvedReleaseKeystore != null &&
+        !envKeystorePass.isNullOrBlank() &&
+        !envKeyAlias.isNullOrBlank() &&
+        !envKeyPass.isNullOrBlank()
 
     signingConfigs {
-        if (resolvedReleaseKeystore != null) {
+        if (hasReleaseSigningCredentials) {
             create("release") {
                 storeFile = resolvedReleaseKeystore
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASS") ?: "mxstudio_release_2026"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "mxstudio"
-                keyPassword = System.getenv("ANDROID_KEY_PASS") ?: "mxstudio_release_2026"
+                storePassword = envKeystorePass
+                keyAlias = envKeyAlias
+                keyPassword = envKeyPass
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -62,7 +69,7 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (resolvedReleaseKeystore != null) {
+            signingConfig = if (hasReleaseSigningCredentials) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

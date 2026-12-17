@@ -2,14 +2,11 @@ package com.mxclone.player.movies
 
 import android.content.Context
 import android.util.Base64
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
@@ -37,34 +34,9 @@ object StremioMoviesRepository {
 
     private val TAMILMV_MIRRORS = listOf(
         "https://www.1tamilmv.de",
-        "https://www.1tamilmv.pizza",
-        "https://www.1tamilmv.fi"
+        "https://www.1tamilmv.fi",
+        "https://www.1tamilmv.pink"
     )
-    private val discoveredTamilMvMirrors = ConcurrentHashMap.newKeySet<String>().apply {
-        addAll(TAMILMV_MIRRORS)
-    }
-
-    private fun registerDiscoveredMirrorsFromHtml(html: String) {
-        val rx = Regex("""https?://(?:www\.)?1tamilmv\.[a-z]{2,10}""", RegexOption.IGNORE_CASE)
-        for (m in rx.findAll(html)) {
-            val url = m.value.lowercase(Locale.US).trimEnd('/')
-            if (!url.contains("1tamilmv.pink")) {
-                discoveredTamilMvMirrors.add(url.replace("http://", "https://"))
-            }
-        }
-    }
-
-    private fun getOrderedTamilMvMirrors(preferred: String? = null): List<String> {
-        val ordered = ArrayList<String>(6)
-        if (!preferred.isNullOrBlank()) ordered.add(preferred)
-        for (m in TAMILMV_MIRRORS) {
-            if (!ordered.contains(m)) ordered.add(m)
-        }
-        for (m in discoveredTamilMvMirrors) {
-            if (!ordered.contains(m)) ordered.add(m)
-        }
-        return ordered
-    }
 
     private val DEFAULT_TAMIL_CATALOGS = listOf(
         MovieCatalogDescriptor("tamil_hdrip", "MediaFusion · Latest Tamil HD", MEDIAFUSION_BASE_URL),
@@ -96,11 +68,11 @@ object StremioMoviesRepository {
     private val YEAR_REGEX = Regex("""\((19\d{2}|20\d{2})\)""")
 
     private val TOPIC_LINK_REGEX = Regex(
-        """<a[^>]+href=["']((?:https?://[^"']*?|/[^"']*?)/forums/topic/(\d+)-([^"'/]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
+        """<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([a-z0-9-]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val HOME_ROW_REGEX = Regex(
-        """<strong[^>]*>((?:(?!</strong>|<a\b)[\s\S]){3,240}?)(?:</strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["']((?:https?://[^"']*?|/[^"']*?)/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
+        """<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val MAGNET_LINK_REGEX = Regex(
@@ -243,7 +215,6 @@ object StremioMoviesRepository {
     )
 
     private val posterCache = ConcurrentHashMap<String, PosterLookupMeta>()
-    private val inFlightPosterLookups = ConcurrentHashMap<String, Deferred<PosterLookupMeta>>()
     private val imdbMetaCache = ConcurrentHashMap<String, ImdbMetaRecord>()
     private val topicHtmlCache = ConcurrentHashMap<String, Pair<String, Long>>()
 
@@ -329,29 +300,6 @@ object StremioMoviesRepository {
     @Volatile
     private var cachedHomeResult: Pair<Long, MoviesHomeResult>? = null
 
-    data class MoviesSearchResult(
-        val items: List<MovieCatalogItem>,
-        val fromCache: Boolean,
-        val cachedAtMs: Long
-    )
-
-    data class MovieStreamsFetchResult(
-        val streams: List<MovieStreamOption>,
-        val rawTotal: Int,
-        val fromCache: Boolean,
-        val cachedAtMs: Long
-    )
-
-    data class SeriesEpisodesFetchResult(
-        val result: SeriesEpisodesResult,
-        val fromCache: Boolean,
-        val cachedAtMs: Long
-    )
-
-    fun readCachedHomeSync(context: Context): MoviesDiskCache.CachedHomePayload? {
-        return MoviesDiskCache.readHomeCacheSync(context)
-    }
-
     suspend fun loadHomeCatalogs(
         context: Context,
         forceRefresh: Boolean = false
@@ -360,60 +308,17 @@ object StremioMoviesRepository {
         if (!forceRefresh && existingHome != null && existingHome.first > System.currentTimeMillis()) {
             return@withContext existingHome.second
         }
-        val diskPayload = if (!forceRefresh) MoviesDiskCache.readHomeCacheSync(context) else null
-        if (!forceRefresh &&
-            diskPayload != null &&
-            !diskPayload.isStale &&
-            diskPayload.result.sections.any { it.id.startsWith("tmv_") }
-        ) {
-            cachedHomeResult = (diskPayload.cachedAtMs + 90_000L) to diskPayload.result
-            return@withContext diskPayload.result
-        }
         coroutineScope {
-            val tmvDeferred = async {
-                withTimeoutOrNull(22_000L) {
-                    try {
-                        fetchLiveTamilMvBundle(forceRefresh)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }
-            val mfDeferred = async {
-                withTimeoutOrNull(11_000L) {
-                    try {
-                        loadMediaFusionSections(forceRefresh)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                } ?: emptyList()
-            }
+            val tmvDeferred = async { fetchLiveTamilMvBundle(forceRefresh) }
+            val mfDeferred = async { loadMediaFusionSections(forceRefresh) }
 
-            val tmvBundle = tmvDeferred.await() ?: TamilMvLiveBundle(
-                tamil = emptyList(),
-                hollywood = emptyList(),
-                dubbed = emptyList(),
-                sections = emptyList(),
-                signature = "",
-                syncedAt = System.currentTimeMillis(),
-                mirrorUsed = null
-            )
+            val tmvBundle = tmvDeferred.await()
             val mfSections = mfDeferred.await()
             val baseCombined = tmvBundle.sections + mfSections
 
             if (baseCombined.isNotEmpty()) {
-                val enrichedBase = withTimeoutOrNull(5_500L) {
-                    batchEnrichSectionsMetadata(baseCombined)
-                } ?: baseCombined
-                val marvelDef = async {
-                    withTimeoutOrNull(5_500L) {
-                        buildMarvelSections(enrichedBase)
-                    } ?: buildInstantCuratedMarvelSections(enrichedBase)
-                }
+                val enrichedBase = batchEnrichSectionsMetadata(baseCombined)
+                val marvelDef = async { buildMarvelSections(enrichedBase) }
                 val genreSections = buildGenreCategorySections(enrichedBase)
                 val (marvelMovies, marvelSeries) = marvelDef.await()
 
@@ -443,26 +348,18 @@ object StremioMoviesRepository {
                     tamilmvSignature = tmvBundle.signature,
                     tamilmvSyncedAt = tmvBundle.syncedAt
                 )
-                cachedHomeResult = (System.currentTimeMillis() + 90_000L) to result
-                MoviesDiskCache.writeHomeCache(context, result)
+                cachedHomeResult = (System.currentTimeMillis() + 3 * 60_000L) to result
                 return@coroutineScope result
             }
 
-            // Silent Cinemeta + Curated Marvel fallback
-            val marvelFallbackDef = async {
-                withTimeoutOrNull(5_000L) {
-                    buildMarvelSections(emptyList())
-                } ?: buildInstantCuratedMarvelSections(emptyList())
-            }
+            // Silent Cinemeta fallback
             val fallbackSections = listOf(
                 Triple("top", "Popular Movies (Cinemeta)", "Trending worldwide"),
                 Triple("year", "New Releases (Cinemeta)", "Latest hits")
             ).map { (id, title, sub) ->
                 async {
                     try {
-                        val json = withTimeoutOrNull(7_000L) {
-                            MoviesNetworkClient.getString("$CINEMETA_BASE_URL/catalog/movie/$id.json")
-                        } ?: return@async null
+                        val json = MoviesNetworkClient.getString("$CINEMETA_BASE_URL/catalog/movie/$id.json")
                         val movies = parseMetasStrictTamil(JSONObject(json).optJSONArray("metas"), "Cinemeta", strictTamil = false)
                         if (movies.isNotEmpty()) {
                             MovieCategorySection(
@@ -477,23 +374,17 @@ object StremioMoviesRepository {
                         null
                     }
                 }
-            }.awaitAll().filterNotNull().toMutableList()
-
-            val (fallbackMarvelMovies, fallbackMarvelSeries) = marvelFallbackDef.await()
-            if (fallbackMarvelSeries != null) fallbackSections.add(0, fallbackMarvelSeries)
-            if (fallbackMarvelMovies != null) fallbackSections.add(0, fallbackMarvelMovies)
+            }.awaitAll().filterNotNull()
 
             if (fallbackSections.isEmpty()) {
                 throw IllegalStateException("Unable to load movie catalogs. Check your internet connection.")
             }
 
-            val fallbackResult = MoviesHomeResult(
+            MoviesHomeResult(
                 sections = fallbackSections,
-                activeSourceSummary = "Marvel + Cinemeta Fallback",
+                activeSourceSummary = "Cinemeta Fallback + TorrentsDB + Torrentio",
                 usedFallbackOnly = true
             )
-            MoviesDiskCache.writeHomeCache(context, fallbackResult)
-            fallbackResult
         }
     }
 
@@ -527,7 +418,7 @@ object StremioMoviesRepository {
             val hdtvDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/14-hdtv-sdtv-hdtv-rips/", pages = 1, allowSeries = false, preferredMirror = mirrorHome) }
             val dvd9Def = async { fetchTamilMvForumEntries("/index.php?/forums/forum/13-dvd9-dvd5/", pages = 1, allowSeries = false, preferredMirror = mirrorHome) }
             val seriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/19-web-series-tv-shows/", pages = 2, allowSeries = true, preferredMirror = mirrorHome) }
-            val engSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/55-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
+            val engSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/55-web-series-tv-shows/", pages = 2, allowSeries = true, preferredMirror = mirrorHome) }
             val hinSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/66-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
             val telSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/33-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
             val malSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/44-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = mirrorHome) }
@@ -590,14 +481,14 @@ object StremioMoviesRepository {
                 )
             )
 
-            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 10, "movie") }
-            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 8, "movie") }
-            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 8, "movie") }
-            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 8, "series") }
-            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 6, "movie") }
-            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 6, "movie") }
-            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 4, "movie") }
-            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 6, "series") }
+            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 22, "movie") }
+            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 20, "movie") }
+            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 18, "movie") }
+            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 22, "series") }
+            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 16, "movie") }
+            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 14, "movie") }
+            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 12, "movie") }
+            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 18, "series") }
 
             val tamilMovies = tamilDef.await()
             val hollywoodMovies = hollywoodMoviesDef.await()
@@ -701,9 +592,8 @@ object StremioMoviesRepository {
             val mirrorUsed = mirrorHome ?: mirrorHollywood ?: mirrorHdRips ?: mirrorWebHd
                 ?: mirrorPreDvd ?: mirrorHdtv ?: mirrorDvd9 ?: mirrorSeries
             val syncedAt = System.currentTimeMillis()
-            val signature = built.joinToString("|") { sec ->
-                "${sec.id}:${sec.movies.take(15).joinToString(",") { it.id }}"
-            }
+            val signature = (tamilMovies.take(10) + hollywoodMovies.take(10) + dubbedMovies.take(10))
+                .joinToString(",") { it.id }
 
             val bundle = TamilMvLiveBundle(
                 tamil = tamilMovies,
@@ -856,27 +746,15 @@ object StremioMoviesRepository {
         sections
     }
 
-    private fun resolveTamilMvTopicUrl(rawHref: String, baseMirror: String): String {
-        val clean = rawHref.substringBefore('#').trim()
-        return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
-            clean
-        } else {
-            val base = baseMirror.trimEnd('/')
-            val path = if (clean.startsWith("/")) clean else "/$clean"
-            "$base$path"
-        }
-    }
-
     private fun parseTopicsFromHtml(
         html: String,
         allowSeries: Boolean = false,
-        requireTamil: Boolean = true,
-        baseMirror: String = TAMILMV_MIRRORS.first()
+        requireTamil: Boolean = true
     ): List<TamilMvParsedEntry> {
         val out = ArrayList<TamilMvParsedEntry>()
         val seen = HashSet<String>()
         for (m in TOPIC_LINK_REGEX.findAll(html)) {
-            val topicUrl = resolveTamilMvTopicUrl(m.groupValues[1], baseMirror)
+            val topicUrl = m.groupValues[1].substringBefore('#')
             val topicId = m.groupValues[2]
             val slug = m.groupValues[3]
             if (topicId == "183" || !seen.add(topicId)) continue
@@ -912,77 +790,49 @@ object StremioMoviesRepository {
         return out
     }
 
-    private fun parseHomeStructuredHtml(base: String, html: String): List<TamilMvParsedEntry> {
-        val out = ArrayList<TamilMvParsedEntry>()
-        val seen = HashSet<String>()
-        for (m in HOME_ROW_REGEX.findAll(html)) {
-            val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
-            val topicUrl = resolveTamilMvTopicUrl(m.groupValues[2], base)
-            val topicId = m.groupValues[3]
-            val slug = m.groupValues[4]
-            val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
+    private suspend fun fetchTamilMvHomeStructuredEntries(): Pair<String?, List<TamilMvParsedEntry>> {
+        for (base in TAMILMV_MIRRORS) {
+            try {
+                val html = MoviesNetworkClient.getString("$base/", HTML_HEADERS)
+                if (!html.contains("/forums/topic/")) continue
 
-            if (topicId == "183" || !seen.add(topicId)) continue
-            val combined = "$heading $specText ${slug.replace('-', ' ')}"
-            if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
-            if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
+                val out = ArrayList<TamilMvParsedEntry>()
+                val seen = HashSet<String>()
+                for (m in HOME_ROW_REGEX.findAll(html)) {
+                    val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
+                    val topicUrl = m.groupValues[2].substringBefore('#')
+                    val topicId = m.groupValues[3]
+                    val slug = m.groupValues[4]
+                    val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
 
-            val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
-            if (isSeries || cleanName.length < 2) continue
+                    if (topicId == "183" || !seen.add(topicId)) continue
+                    val combined = "$heading $specText ${slug.replace('-', ' ')}"
+                    if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
+                    if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
 
-            val langs = extractAudioLanguages(combined).toMutableList()
-            if (!langs.contains("Tamil")) langs.add(0, "Tamil")
+                    val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
+                    if (isSeries || cleanName.length < 2) continue
 
-            out.add(
-                TamilMvParsedEntry(
-                    topicId = topicId,
-                    topicUrl = topicUrl,
-                    rawTitle = heading,
-                    cleanName = cleanName,
-                    year = year,
-                    audioLanguages = langs,
-                    qualityBadge = extractQualityBadge(combined) ?: "HD"
-                )
-            )
-        }
-        if (out.isNotEmpty()) return out
-        return parseTopicsFromHtml(html, allowSeries = false, requireTamil = true, baseMirror = base)
-    }
+                    val langs = extractAudioLanguages(combined).toMutableList()
+                    if (!langs.contains("Tamil")) langs.add(0, "Tamil")
 
-    private suspend fun fetchTamilMvHomeStructuredEntries(): Pair<String?, List<TamilMvParsedEntry>> = coroutineScope {
-        val mirrors = getOrderedTamilMvMirrors()
-        val firstWin = kotlinx.coroutines.CompletableDeferred<Pair<String, List<TamilMvParsedEntry>>?>()
-        val remaining = java.util.concurrent.atomic.AtomicInteger(mirrors.size)
-
-        val jobs = mirrors.map { base ->
-            async {
-                try {
-                    val html = MoviesNetworkClient.getString("$base/", HTML_HEADERS)
-                    if (html.contains("/forums/topic/")) {
-                        registerDiscoveredMirrorsFromHtml(html)
-                        val entries = parseHomeStructuredHtml(base, html)
-                        if (entries.isNotEmpty()) {
-                            firstWin.complete(base to entries)
-                        }
-                    }
-                } catch (_: Exception) {
-                } finally {
-                    if (remaining.decrementAndGet() == 0 && !firstWin.isCompleted) {
-                        firstWin.complete(null)
-                    }
+                    out.add(
+                        TamilMvParsedEntry(
+                            topicId = topicId,
+                            topicUrl = topicUrl,
+                            rawTitle = heading,
+                            cleanName = cleanName,
+                            year = year,
+                            audioLanguages = langs,
+                            qualityBadge = extractQualityBadge(combined) ?: "HD"
+                        )
+                    )
                 }
+                if (out.isNotEmpty()) return base to out
+            } catch (_: Exception) {
             }
         }
-
-        val winner = withTimeoutOrNull(10_000L) {
-            firstWin.await()
-        }
-        jobs.forEach { it.cancel() }
-        if (winner != null) {
-            winner.first to winner.second
-        } else {
-            null to emptyList()
-        }
+        return null to emptyList()
     }
 
     private suspend fun fetchTamilMvForumEntries(
@@ -996,24 +846,26 @@ object StremioMoviesRepository {
             if (p == 1) cleanBase else "${cleanBase}page/$p/"
         }
 
-        val orderedMirrors = getOrderedTamilMvMirrors(preferredMirror)
+        val orderedMirrors = if (!preferredMirror.isNullOrBlank()) {
+            listOf(preferredMirror) + TAMILMV_MIRRORS.filter { it != preferredMirror }
+        } else {
+            TAMILMV_MIRRORS
+        }
 
         for (base in orderedMirrors) {
             try {
-                val htmls = withTimeoutOrNull(9_500L) {
-                    pagePaths.map { path ->
-                        async<String> {
-                            try {
-                                MoviesNetworkClient.getString(
-                                    "$base$path",
-                                    HTML_HEADERS + ("Referer" to "$base/")
-                                )
-                            } catch (_: Exception) {
-                                ""
-                            }
+                val htmls = pagePaths.map { path ->
+                    async<String> {
+                        try {
+                            MoviesNetworkClient.getString(
+                                "$base$path",
+                                HTML_HEADERS + ("Referer" to "$base/")
+                            )
+                        } catch (_: Exception) {
+                            ""
                         }
-                    }.awaitAll()
-                }.orEmpty()
+                    }
+                }.awaitAll()
 
                 val merged = ArrayList<TamilMvParsedEntry>()
                 val seen = HashSet<String>()
@@ -1021,8 +873,7 @@ object StremioMoviesRepository {
                 for (html in htmls) {
                     if (!html.contains("/forums/topic/")) continue
                     anyValidForumHtml = true
-                    registerDiscoveredMirrorsFromHtml(html)
-                    for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true, baseMirror = base)) {
+                    for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true)) {
                         if (seen.add(item.topicId)) {
                             merged.add(item)
                         }
@@ -1039,15 +890,14 @@ object StremioMoviesRepository {
         val q = query.trim()
         if (q.length < 2) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
-        for (base in getOrderedTamilMvMirrors()) {
+        for (base in TAMILMV_MIRRORS) {
             try {
                 val html = MoviesNetworkClient.getString(
                     "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     HTML_HEADERS + ("Referer" to "$base/")
                 )
                 if (!html.contains("/forums/topic/")) continue
-                registerDiscoveredMirrorsFromHtml(html)
-                val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false, baseMirror = base)
+                val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false)
                 if (entries.isNotEmpty()) return entries
             } catch (_: Exception) {
             }
@@ -1191,63 +1041,44 @@ object StremioMoviesRepository {
     ): PosterLookupMeta = coroutineScope {
         val key = "$mediaType|${cleanTitle.lowercase(Locale.US)}|${year.orEmpty()}"
         posterCache[key]?.let { return@coroutineScope it }
-        inFlightPosterLookups[key]?.takeIf { it.isActive }?.let { active ->
-            return@coroutineScope try {
-                active.await()
-            } catch (_: Exception) {
-                PosterLookupMeta()
+
+        val cinemetaDef = async { queryCinemetaCatalog(mediaType, cleanTitle, year) }
+        val imdbSugDef = async { lookupImdbSuggestion(cleanTitle, year, mediaType) }
+
+        var best = cinemetaDef.await()
+        val (imdbSugId, imdbSugImg) = imdbSugDef.await()
+        if (best == null && mediaType == "series" && imdbSugImg == null) {
+            best = queryCinemetaCatalog("movie", cleanTitle, year)
+        }
+
+        var posterUrl = sanitizePosterUrl(best?.optString("poster", ""))
+        val backgroundUrl = sanitizePosterUrl(best?.optString("background", ""))
+        var imdbId = best?.let {
+            val idCandidate = it.optString("id", "").ifBlank { it.optString("imdb_id", "") }
+            idCandidate.takeIf { id -> id.startsWith("tt") }
+        }
+        val genresList = ArrayList<String>()
+        val gArr = best?.optJSONArray("genres") ?: best?.optJSONArray("genre")
+        if (gArr != null) {
+            for (i in 0 until gArr.length()) {
+                val g = gArr.optString(i, "").trim()
+                if (g.isNotEmpty()) genresList.add(g)
             }
         }
 
-        val job = async {
-            val resolved = withTimeoutOrNull(4_500L) {
-                val cinemetaDef = async { queryCinemetaCatalog(mediaType, cleanTitle, year) }
-                val imdbSugDef = async { lookupImdbSuggestion(cleanTitle, year, mediaType) }
+        if (imdbId == null && imdbSugId != null) imdbId = imdbSugId
+        if (posterUrl == null && imdbSugImg != null) posterUrl = imdbSugImg
 
-                var best = cinemetaDef.await()
-                val (imdbSugId, imdbSugImg) = imdbSugDef.await()
-                if (best == null && mediaType == "series" && imdbSugImg == null) {
-                    best = queryCinemetaCatalog("movie", cleanTitle, year)
-                }
-
-                var posterUrl = sanitizePosterUrl(best?.optString("poster", ""))
-                val backgroundUrl = sanitizePosterUrl(best?.optString("background", ""))
-                var imdbId = best?.let {
-                    val idCandidate = it.optString("id", "").ifBlank { it.optString("imdb_id", "") }
-                    idCandidate.takeIf { id -> id.startsWith("tt") }
-                }
-                val genresList = ArrayList<String>()
-                val gArr = best?.optJSONArray("genres") ?: best?.optJSONArray("genre")
-                if (gArr != null) {
-                    for (i in 0 until gArr.length()) {
-                        val g = gArr.optString(i, "").trim()
-                        if (g.isNotEmpty()) genresList.add(g)
-                    }
-                }
-
-                if (imdbId == null && imdbSugId != null) imdbId = imdbSugId
-                if (posterUrl == null && imdbSugImg != null) posterUrl = imdbSugImg
-
-                PosterLookupMeta(
-                    posterUrl = posterUrl,
-                    backgroundUrl = backgroundUrl,
-                    imdbId = imdbId,
-                    imdbRating = best?.optString("imdbRating", "")?.takeIf { it.isNotBlank() },
-                    description = best?.optString("description", "")?.takeIf { it.isNotBlank() },
-                    genres = genresList
-                )
-            } ?: PosterLookupMeta()
-            if (resolved.posterUrl != null || resolved.imdbId != null) {
-                posterCache[key] = resolved
-            }
-            resolved
-        }
-        inFlightPosterLookups[key] = job
-        try {
-            job.await()
-        } finally {
-            inFlightPosterLookups.remove(key, job)
-        }
+        val meta = PosterLookupMeta(
+            posterUrl = posterUrl,
+            backgroundUrl = backgroundUrl,
+            imdbId = imdbId,
+            imdbRating = best?.optString("imdbRating", "")?.takeIf { it.isNotBlank() },
+            description = best?.optString("description", "")?.takeIf { it.isNotBlank() },
+            genres = genresList
+        )
+        posterCache[key] = meta
+        meta
     }
 
     private suspend fun fetchCinemetaImdbMeta(imdbId: String, isSeries: Boolean): ImdbMetaRecord? {
@@ -1298,7 +1129,7 @@ object StremioMoviesRepository {
                 }
             }
         }
-        val entries = toEnrich.entries.toList().take(32)
+        val entries = toEnrich.entries.toList().take(75)
         entries.map { (id, isSeries) ->
             async { fetchCinemetaImdbMeta(id, isSeries) }
         }.awaitAll()
@@ -1414,80 +1245,6 @@ object StremioMoviesRepository {
         moviesSec to seriesSec
     }
 
-    private fun buildInstantCuratedMarvelSections(
-        baseSections: List<MovieCategorySection>
-    ): Pair<MovieCategorySection?, MovieCategorySection?> {
-        fun fromSeeds(seeds: List<CuratedMarvelSeed>, isSeries: Boolean): List<MovieCatalogItem> {
-            return seeds.map { seed ->
-                val fallbackPoster = "https://images.metahub.space/poster/small/${seed.imdbId}/img"
-                MovieCatalogItem(
-                    id = seed.imdbId,
-                    name = seed.fallbackName,
-                    posterUrl = fallbackPoster,
-                    backgroundUrl = fallbackPoster,
-                    releaseYear = seed.fallbackYear,
-                    description = null,
-                    imdbRating = null,
-                    genres = listOf("Action", "Adventure", "Sci-Fi"),
-                    runtime = null,
-                    catalogSource = if (isSeries) "Marvel Series · Tamil / Multi" else "Marvel · Tamil / Multi",
-                    imdbId = seed.imdbId,
-                    audioBadge = if (isSeries) "TAM SERIES" else "TAM / MULTI",
-                    isMultiAudio = true,
-                    hasTamilAudio = true,
-                    isSeries = isSeries
-                )
-            }
-        }
-
-        val liveMovies = ArrayList<MovieCatalogItem>()
-        val liveSeries = ArrayList<MovieCatalogItem>()
-        for (sec in baseSections) {
-            for (m in sec.movies) {
-                if (!MARVEL_MATCH_REGEX.containsMatchIn(m.name) || MARVEL_EXCLUDE_REGEX.containsMatchIn(m.name)) continue
-                if (m.isSeries) liveSeries.add(m) else liveMovies.add(m)
-            }
-        }
-
-        fun mergeUnique(live: List<MovieCatalogItem>, curated: List<MovieCatalogItem>, forceSeries: Boolean): List<MovieCatalogItem> {
-            val seenIds = HashSet<String>()
-            val seenNames = HashSet<String>()
-            val out = ArrayList<MovieCatalogItem>()
-            for (item in live + curated) {
-                val idKey = item.imdbId ?: item.id
-                val nameKey = normalizeTitleKey(item.name)
-                if (!seenIds.add(idKey) || !seenNames.add(nameKey)) continue
-                out.add(if (forceSeries) item.copy(isSeries = true) else item)
-            }
-            return out
-        }
-
-        val mergedMovies = mergeUnique(liveMovies, fromSeeds(CURATED_MARVEL_MOVIES, false), false)
-        val mergedSeries = mergeUnique(liveSeries, fromSeeds(CURATED_MARVEL_SERIES, true), true)
-
-        val moviesSec = if (mergedMovies.isNotEmpty()) {
-            MovieCategorySection(
-                id = "marvel_movies",
-                title = "Marvel Movies",
-                subtitle = "${mergedMovies.size} MCU & Marvel Films · Tamil / Multi-Audio",
-                sourceTag = "Marvel",
-                movies = mergedMovies
-            )
-        } else null
-
-        val seriesSec = if (mergedSeries.isNotEmpty()) {
-            MovieCategorySection(
-                id = "marvel_series",
-                title = "Marvel Series",
-                subtitle = "${mergedSeries.size} Marvel Web Series · Episode-Wise",
-                sourceTag = "Marvel",
-                movies = mergedSeries
-            )
-        } else null
-
-        return moviesSec to seriesSec
-    }
-
     private fun buildGenreCategorySections(baseSections: List<MovieCategorySection>): List<MovieCategorySection> {
         val uniqueMovies = ArrayList<MovieCatalogItem>()
         val seen = HashSet<String>()
@@ -1567,42 +1324,16 @@ object StremioMoviesRepository {
         }
     }
 
-    suspend fun searchMovies(query: String): List<MovieCatalogItem> {
-        return searchMoviesWithCacheStatus(context = null, query = query, forceRefresh = false).items
-    }
-
-    suspend fun searchMoviesWithCacheStatus(
-        context: Context?,
-        query: String,
-        forceRefresh: Boolean = false
-    ): MoviesSearchResult = withContext(Dispatchers.IO) {
+    suspend fun searchMovies(query: String): List<MovieCatalogItem> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            return@withContext MoviesSearchResult(emptyList(), fromCache = false, cachedAtMs = 0L)
-        }
-
-        if (!forceRefresh && context != null) {
-            MoviesDiskCache.getSearchCache(context, trimmed)?.let { cached ->
-                return@withContext MoviesSearchResult(
-                    items = cached.items,
-                    fromCache = true,
-                    cachedAtMs = cached.cachedAtMs
-                )
-            }
-        }
-
+        if (trimmed.isEmpty()) return@withContext emptyList()
         val qLower = trimmed.lowercase(Locale.US)
         val qTokens = qLower.split(Regex("\\s+")).filter { it.length >= 2 }
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
 
-        val diskHomeSections = if (context != null) {
-            MoviesDiskCache.readHomeCacheSync(context)?.result?.sections.orEmpty()
-        } else emptyList()
-
         val cachedLibraryMatches = (
             cachedTmvBundle?.second?.sections.orEmpty() +
-                cachedMfSections?.second.orEmpty() +
-                diskHomeSections
+                cachedMfSections?.second.orEmpty()
             )
             .flatMap { it.movies }
             .filter {
@@ -1680,12 +1411,7 @@ object StremioMoviesRepository {
             return score
         }
 
-        val sorted = merged.values.sortedByDescending { rankScore(it) }
-        val now = System.currentTimeMillis()
-        if (context != null && sorted.isNotEmpty()) {
-            MoviesDiskCache.putSearchCache(context, trimmed, sorted)
-        }
-        MoviesSearchResult(items = sorted, fromCache = false, cachedAtMs = now)
+        merged.values.sortedByDescending { rankScore(it) }
     }
 
     suspend fun fetchMovieDetails(item: MovieCatalogItem): MovieCatalogItem = withContext(Dispatchers.IO) {
@@ -1745,56 +1471,9 @@ object StremioMoviesRepository {
         season: Int? = null,
         episode: Int? = null,
         movieTitleHint: String? = null,
-        releaseYearHint: String? = null,
-        forceRefresh: Boolean = false
-    ): Pair<List<MovieStreamOption>, Int> {
-        val res = fetchStreamsWithCacheStatus(
-            context = context,
-            movieId = movieId,
-            topicUrl = topicUrl,
-            imdbIdHint = imdbIdHint,
-            tamilOnly = tamilOnly,
-            season = season,
-            episode = episode,
-            movieTitleHint = movieTitleHint,
-            releaseYearHint = releaseYearHint,
-            forceRefresh = forceRefresh
-        )
-        return res.streams to res.rawTotal
-    }
-
-    suspend fun fetchStreamsWithCacheStatus(
-        context: Context,
-        movieId: String,
-        topicUrl: String? = null,
-        imdbIdHint: String? = null,
-        tamilOnly: Boolean = true,
-        season: Int? = null,
-        episode: Int? = null,
-        movieTitleHint: String? = null,
-        releaseYearHint: String? = null,
-        forceRefresh: Boolean = false
-    ): MovieStreamsFetchResult = withContext(Dispatchers.IO) {
-        if (movieId.isBlank()) {
-            return@withContext MovieStreamsFetchResult(emptyList(), 0, fromCache = false, cachedAtMs = 0L)
-        }
-
-        val streamCacheKey = MoviesDiskCache.buildStreamsKey(movieId, season, episode, tamilOnly)
-        if (forceRefresh) {
-            MoviesDiskCache.invalidateMovieStreams(context, movieId)
-            if (movieId.startsWith("tmv:")) {
-                topicHtmlCache.remove(movieId.removePrefix("tmv:"))
-            }
-        } else {
-            MoviesDiskCache.getStreamsCache(context, streamCacheKey)?.let { cached ->
-                return@withContext MovieStreamsFetchResult(
-                    streams = cached.streams,
-                    rawTotal = cached.rawTotal,
-                    fromCache = true,
-                    cachedAtMs = cached.cachedAtMs
-                )
-            }
-        }
+        releaseYearHint: String? = null
+    ): Pair<List<MovieStreamOption>, Int> = withContext(Dispatchers.IO) {
+        if (movieId.isBlank()) return@withContext (emptyList<MovieStreamOption>() to 0)
 
         var resolvedImdbId: String? = when {
             movieId.startsWith("tt") -> movieId
@@ -1804,7 +1483,7 @@ object StremioMoviesRepository {
 
         var tmvStreams: List<MovieStreamOption> = if (movieId.startsWith("tmv:")) {
             val topicId = movieId.removePrefix("tmv:")
-            val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl, forceRefresh)
+            val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl)
             if (resolvedImdbId == null && !scrapedImdb.isNullOrBlank()) {
                 resolvedImdbId = scrapedImdb
             }
@@ -1823,11 +1502,8 @@ object StremioMoviesRepository {
         if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmv1080pDirect)) {
             try {
                 val normalizedQuery = normalizeMatchTitle(movieTitleHint).ifBlank { movieTitleHint.trim() }
-                val diskSections = MoviesDiskCache.readHomeCacheSync(context)?.result?.sections.orEmpty()
-                val tmvCandidateSections = cachedTmvBundle?.second?.sections
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: diskSections.filter { it.id.startsWith("tmv_") }
-                val cachedCandidates = tmvCandidateSections
+                val cachedCandidates = cachedTmvBundle?.second?.sections
+                    .orEmpty()
                     .flatMap { it.movies }
                     .filter { it.id.startsWith("tmv:") }
                     .mapNotNull { m ->
@@ -1868,7 +1544,7 @@ object StremioMoviesRepository {
                         scoredMatches.map { (cand, _) ->
                             async {
                                 runCatching {
-                                    fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() }, forceRefresh)
+                                    fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() })
                                 }.getOrElse { emptyList<MovieStreamOption>() to null }
                             }
                         }.awaitAll()
@@ -1997,16 +1673,7 @@ object StremioMoviesRepository {
                 st.copy(isFastRecommended = true)
             } else st
         }
-        val now = System.currentTimeMillis()
-        if (tagged.isNotEmpty()) {
-            MoviesDiskCache.putStreamsCache(context, streamCacheKey, tagged, combined.size)
-        }
-        MovieStreamsFetchResult(
-            streams = tagged,
-            rawTotal = combined.size,
-            fromCache = false,
-            cachedAtMs = now
-        )
+        tagged to combined.size
     }
 
     private fun normalizeMatchTitle(rawTitle: String): String {
@@ -2112,28 +1779,8 @@ object StremioMoviesRepository {
         return null
     }
 
-    private fun isPrivateOrReservedInetAddress(addr: InetAddress): Boolean {
-        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) {
-            return true
-        }
-        val bytes = addr.address
-        if (addr is Inet4Address && bytes.size == 4) {
-            val a = bytes[0].toInt() and 0xff
-            val b = bytes[1].toInt() and 0xff
-            if (a == 0 || a == 10 || a == 127) return true
-            if (a == 169 && b == 254) return true
-            if (a == 172 && b in 16..31) return true
-            if (a == 192 && b == 168) return true
-            if (a == 100 && b in 64..127) return true
-            if (a >= 224) return true
-        } else if (addr is Inet6Address && bytes.size == 16) {
-            val b0 = bytes[0].toInt() and 0xff
-            // Unique local fc00::/7 or link-local fe80::/10
-            if ((b0 and 0xfe) == 0xfc) return true
-            if (b0 == 0xfe && (bytes[1].toInt() and 0xc0) == 0x80) return true
-        }
-        return false
-    }
+    private fun isPrivateOrReservedInetAddress(addr: InetAddress): Boolean =
+        MoviesNetworkClient.isPrivateOrReservedInetAddress(addr)
 
     private fun isSafeExternalHttpUrlAndroid(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
@@ -2476,12 +2123,11 @@ object StremioMoviesRepository {
 
     private suspend fun fetchTamilMvTopicStreams(
         topicId: String,
-        preferredTopicUrl: String?,
-        forceRefresh: Boolean = false
+        preferredTopicUrl: String?
     ): Pair<List<MovieStreamOption>, String?> {
         var html: String? = null
         var resolvedTopicUrl: String? = preferredTopicUrl
-        val cached = if (!forceRefresh) topicHtmlCache[topicId] else null
+        val cached = topicHtmlCache[topicId]
         if (cached != null && System.currentTimeMillis() - cached.second < 15 * 60_000L) {
             html = cached.first
         }
@@ -2489,7 +2135,7 @@ object StremioMoviesRepository {
         if (html == null) {
             val candidates = ArrayList<String>(4)
             if (!preferredTopicUrl.isNullOrBlank()) candidates.add(preferredTopicUrl)
-            for (mirror in getOrderedTamilMvMirrors()) {
+            for (mirror in TAMILMV_MIRRORS) {
                 candidates.add("$mirror/index.php?/forums/topic/$topicId-release/")
             }
             for (url in candidates) {
@@ -2538,15 +2184,7 @@ object StremioMoviesRepository {
 
         val directCandidates = ArrayList<DirectCandidateInternal>()
         val anchorRx = Regex("""<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        val ignoredHosts = listOf(
-            "1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be",
-            "facebook.com", "fbcdn.net", "twitter.com", "pbs.twimg.com", "twimg.com", "x.com",
-            "instagram.com", "cdninstagram.com", "imgur.com", "imgbb.com", "ibb.co",
-            "postimg.cc", "postimages.org", "pixelbb.com", "pixhost.to", "imagebam.com",
-            "imgbox.com", "fastpic.ru", "freeimage.host", "imgtaxi.com", "imgdrive.net",
-            "acidimg.cc", "picstate.com", "lookimg.com", "giphy.com", "tenor.com",
-            "t.me", "telegram."
-        )
+        val ignoredHosts = listOf("1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com", "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co", "postimg.cc", "t.me", "telegram.")
         val directHosts = listOf("drive.google.com", "drive.usercontent.google.com", "pixeldrain.", "gofile.io", "buzzheavier.com", "archive.org", "workers.dev", "r2.dev")
         val wrapperHosts = listOf("gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress", "appdrive", "ouo.", "gplinks", "shrinkme", "droplink", "tnlink", "rocklinks", "cuty.io", "bit.ly", "tinyurl.com")
         val seenDirectUrls = HashSet<String>()
@@ -2556,7 +2194,7 @@ object StremioMoviesRepository {
             if (rawHref.isBlank() || !seenDirectUrls.add(rawHref)) continue
             val lowerHref = rawHref.lowercase(Locale.US)
             if (ignoredHosts.any { lowerHref.contains(it) }) continue
-            if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)|[?&]format=(?:jpg|jpeg|png|webp|gif)\b|/image/vlcsnap|\bvlcsnap-\d{4}""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
+            if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
 
             val text = decodeHtmlEntities(am.groupValues[2].replace(Regex("""<[^>]+>"""), " ")).replace(Regex("""\s+"""), " ").trim()
 
@@ -3249,52 +2887,12 @@ object StremioMoviesRepository {
     suspend fun fetchSeriesEpisodes(
         seriesId: String,
         topicUrl: String? = null,
-        requestedQuality: String = "1080p",
-        context: Context? = null,
-        forceRefresh: Boolean = false
-    ): SeriesEpisodesResult {
-        return fetchSeriesEpisodesWithCacheStatus(
-            context = context,
-            seriesId = seriesId,
-            topicUrl = topicUrl,
-            requestedQuality = requestedQuality,
-            forceRefresh = forceRefresh
-        ).result
-    }
-
-    suspend fun fetchSeriesEpisodesWithCacheStatus(
-        context: Context?,
-        seriesId: String,
-        topicUrl: String? = null,
-        requestedQuality: String = "1080p",
-        forceRefresh: Boolean = false
-    ): SeriesEpisodesFetchResult = withContext(Dispatchers.IO) {
+        requestedQuality: String = "1080p"
+    ): SeriesEpisodesResult = withContext(Dispatchers.IO) {
         val normRequested = normalizeQualityChoice(requestedQuality)
-        val cacheKey = MoviesDiskCache.buildSeriesKey(seriesId, normRequested)
-        if (forceRefresh) {
-            seriesEpisodesCache.remove(cacheKey)
-            if (seriesId.startsWith("tmv:")) {
-                topicHtmlCache.remove(seriesId.removePrefix("tmv:"))
-            }
-            if (context != null) {
-                MoviesDiskCache.invalidateSeriesCache(context, seriesId)
-            }
-        } else {
-            seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
-                if (System.currentTimeMillis() - ts < 15 * 60_000L) {
-                    return@withContext SeriesEpisodesFetchResult(cachedRes, fromCache = true, cachedAtMs = ts)
-                }
-            }
-            if (context != null) {
-                MoviesDiskCache.getSeriesCache(context, cacheKey)?.let { disk ->
-                    seriesEpisodesCache[cacheKey] = disk.result to disk.cachedAtMs
-                    return@withContext SeriesEpisodesFetchResult(
-                        result = disk.result,
-                        fromCache = true,
-                        cachedAtMs = disk.cachedAtMs
-                    )
-                }
-            }
+        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested"
+        seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
+            if (System.currentTimeMillis() - ts < 15 * 60_000L) return@withContext cachedRes
         }
 
         if (seriesId.startsWith("tt")) {
@@ -3346,47 +2944,35 @@ object StremioMoviesRepository {
                     seasons = seasons,
                     episodes = sortedEps
                 )
-                val now = System.currentTimeMillis()
                 if (sortedEps.isNotEmpty()) {
-                    seriesEpisodesCache[cacheKey] = result to now
-                    if (context != null) {
-                        MoviesDiskCache.putSeriesCache(context, cacheKey, result)
-                    }
+                    seriesEpisodesCache[cacheKey] = result to System.currentTimeMillis()
                 }
-                SeriesEpisodesFetchResult(result, fromCache = false, cachedAtMs = now)
+                result
             } catch (_: Exception) {
-                SeriesEpisodesFetchResult(
-                    result = SeriesEpisodesResult(
-                        seriesId = seriesId,
-                        requestedQuality = normRequested,
-                        selectedQuality = normRequested,
-                        usedFallbackQuality = false,
-                        fallbackMessage = "Unable to load episode guide right now."
-                    ),
-                    fromCache = false,
-                    cachedAtMs = 0L
+                SeriesEpisodesResult(
+                    seriesId = seriesId,
+                    requestedQuality = normRequested,
+                    selectedQuality = normRequested,
+                    usedFallbackQuality = false,
+                    fallbackMessage = "Unable to load episode guide right now."
                 )
             }
         }
 
         if (!seriesId.startsWith("tmv:")) {
-            return@withContext SeriesEpisodesFetchResult(
-                result = SeriesEpisodesResult(
-                    seriesId = seriesId,
-                    requestedQuality = normRequested,
-                    selectedQuality = normRequested,
-                    usedFallbackQuality = false,
-                    fallbackMessage = "Episode pack picker is available for web series."
-                ),
-                fromCache = false,
-                cachedAtMs = 0L
+            return@withContext SeriesEpisodesResult(
+                seriesId = seriesId,
+                requestedQuality = normRequested,
+                selectedQuality = normRequested,
+                usedFallbackQuality = false,
+                fallbackMessage = "Episode pack picker is available for web series."
             )
         }
 
         val topicId = seriesId.removePrefix("tmv:")
         var html: String? = null
         var resolvedTopicUrl: String? = topicUrl
-        val cachedHtml = if (!forceRefresh) topicHtmlCache[topicId] else null
+        val cachedHtml = topicHtmlCache[topicId]
         if (cachedHtml != null && System.currentTimeMillis() - cachedHtml.second < 15 * 60_000L) {
             html = cachedHtml.first
         }
@@ -3414,16 +3000,12 @@ object StremioMoviesRepository {
         }
 
         if (html == null) {
-            return@withContext SeriesEpisodesFetchResult(
-                result = SeriesEpisodesResult(
-                    seriesId = seriesId,
-                    requestedQuality = normRequested,
-                    selectedQuality = normRequested,
-                    usedFallbackQuality = false,
-                    fallbackMessage = "Unable to load web series topic from 1TamilMV."
-                ),
-                fromCache = false,
-                cachedAtMs = 0L
+            return@withContext SeriesEpisodesResult(
+                seriesId = seriesId,
+                requestedQuality = normRequested,
+                selectedQuality = normRequested,
+                usedFallbackQuality = false,
+                fallbackMessage = "Unable to load web series topic from 1TamilMV."
             )
         }
 
@@ -3470,16 +3052,12 @@ object StremioMoviesRepository {
         }
 
         if (candidates.isEmpty()) {
-            return@withContext SeriesEpisodesFetchResult(
-                result = SeriesEpisodesResult(
-                    seriesId = seriesId,
-                    requestedQuality = normRequested,
-                    selectedQuality = normRequested,
-                    usedFallbackQuality = false,
-                    fallbackMessage = "No streams found for this web series."
-                ),
-                fromCache = false,
-                cachedAtMs = 0L
+            return@withContext SeriesEpisodesResult(
+                seriesId = seriesId,
+                requestedQuality = normRequested,
+                selectedQuality = normRequested,
+                usedFallbackQuality = false,
+                fallbackMessage = "No streams found for this web series."
             )
         }
 
@@ -3588,11 +3166,7 @@ object StremioMoviesRepository {
             seasons = seasons,
             episodes = sortedEpisodes
         )
-        val now = System.currentTimeMillis()
-        seriesEpisodesCache[cacheKey] = result to now
-        if (context != null && sortedEpisodes.isNotEmpty()) {
-            MoviesDiskCache.putSeriesCache(context, cacheKey, result)
-        }
-        SeriesEpisodesFetchResult(result = result, fromCache = false, cachedAtMs = now)
+        seriesEpisodesCache[cacheKey] = result to System.currentTimeMillis()
+        result
     }
 }

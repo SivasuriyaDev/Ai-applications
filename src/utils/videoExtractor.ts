@@ -170,6 +170,18 @@ export function isValidYtDlpFormatId(formatId: string | undefined): boolean {
   return /^[a-zA-Z0-9_+[\]=./-]+$/.test(trimmed);
 }
 
+export function sanitizeHttpRangeHeader(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128 || /[\r\n\0]/.test(trimmed)) {
+    return undefined;
+  }
+  if (!/^bytes=(?:\d+-\d*|-\d+)(?:\s*,\s*(?:\d+-\d*|-\d+)){0,4}$/i.test(trimmed)) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function isSafeExternalTrackerUrl(raw: string): boolean {
   try {
     const trimmed = raw.trim();

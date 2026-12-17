@@ -1,12 +1,13 @@
-import axios, { type AxiosRequestConfig } from 'axios';
 import * as cheerio from 'cheerio';
 import fs from 'fs';
 import path from 'path';
+import { assertSafeExternalUrlWithDns } from './ssrfGuard.ts';
 import {
   buildStealthHeaders,
   pickBrowserProfile,
   stripTrackingParams,
 } from './stealthHttpClient.ts';
+import { isSafeExternalHttpUrl } from './videoExtractor.ts';
 
 export interface ScraperSourceConfig {
   name?: string;
@@ -60,12 +61,15 @@ export interface ResolvedMediaResult {
   finalUrl: string;
   headers: {
     'User-Agent': string;
-    'Referer': string;
+    Referer: string;
   };
   contentType?: string;
   contentLength?: number;
   isValidVideo: boolean;
 }
+
+const MAX_SCRAPER_HTML_BYTES = 4 * 1024 * 1024;
+const VALID_MAGNET_REGEX = /^magnet:\?xt=urn:btih:[a-fA-F0-9]{32,40}(?:&[^\r\n\0\s]*)?$/i;
 
 const FALLBACK_ARCHIVE_ITEMS: ScrapedItem[] = [
   {
@@ -101,7 +105,7 @@ export function loadScraperConfig(): ScraperConfig {
       const raw = fs.readFileSync(configPath, 'utf-8');
       return JSON.parse(raw) as ScraperConfig;
     }
-  } catch (_e) {
+  } catch {
     // fallback config
   }
   const profile = pickBrowserProfile();
@@ -118,7 +122,8 @@ export function loadScraperConfig(): ScraperConfig {
       },
     ],
     detail: {
-      qualityLinkSelector: 'a[href$=".mp4"], a[href$=".mkv"], a[href*="download"], a[href*="magnet:"], a[href*="pixeldrain"]',
+      qualityLinkSelector:
+        'a[href$=".mp4"], a[href$=".mkv"], a[href*="download"], a[href*="magnet:"], a[href*="pixeldrain"]',
       fallbackVideoSelector: 'video source, a[href$=".mp4"], a[href$=".mkv"], a[href*="magnet:"]',
     },
     validation: {
@@ -128,33 +133,124 @@ export function loadScraperConfig(): ScraperConfig {
   };
 }
 
-async function fetchWithRetry(url: string, config: ScraperConfig, options?: AxiosRequestConfig, retriesLeft = config.maxRetries): Promise<any> {
+interface SafeFetchResponse {
+  status: number;
+  finalUrl: string;
+  headers: Headers;
+  data: string;
+}
+
+async function fetchSafeWithRetry(
+  url: string,
+  config: ScraperConfig,
+  options: {
+    method?: 'GET' | 'HEAD';
+    headers?: Record<string, string>;
+    skipBody?: boolean;
+  } = {},
+  retriesLeft = Math.min(config.maxRetries, 2)
+): Promise<SafeFetchResponse> {
   const cleanUrl = stripTrackingParams(url);
+  if (!(await assertSafeExternalUrlWithDns(cleanUrl))) {
+    throw new Error('Blocked unsafe destination URL.');
+  }
+
+  const method = options.method || 'GET';
   const parsed = new URL(cleanUrl);
   const profile = pickBrowserProfile(parsed.hostname);
-  const headers = {
+  const safeExtra: Record<string, string> = {};
+  if (options.headers) {
+    for (const [k, v] of Object.entries(options.headers)) {
+      if (k && v && !/[\r\n\0:]/.test(k)) {
+        safeExtra[k.trim()] = v.replace(/[\r\n\0]+/g, ' ').trim();
+      }
+    }
+  }
+  const baseHeaders = {
     ...buildStealthHeaders({
       url: cleanUrl,
-      referer: config.defaultReferer,
+      referer: isSafeExternalHttpUrl(config.defaultReferer) ? config.defaultReferer : undefined,
       kind: 'html',
       profile,
     }),
-    ...(options?.headers || {}),
+    ...safeExtra,
   };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.min(config.timeoutMs || 12_000, 15_000));
+
   try {
-    return await axios.get(cleanUrl, {
-      timeout: config.timeoutMs,
-      maxRedirects: 5,
-      ...options,
-      headers,
-    });
-  } catch (err: any) {
+    let currentUrl = cleanUrl;
+    for (let hop = 0; hop <= 5; hop++) {
+      if (!(await assertSafeExternalUrlWithDns(currentUrl))) {
+        throw new Error('Blocked unsafe destination URL.');
+      }
+
+      const res = await fetch(currentUrl, {
+        method,
+        redirect: 'manual',
+        signal: controller.signal,
+        headers: baseHeaders,
+      });
+
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get('location');
+        await res.body?.cancel().catch(() => {});
+        if (!location || hop === 5) {
+          throw new Error('Too many or invalid redirects.');
+        }
+        currentUrl = stripTrackingParams(new URL(location, currentUrl).toString());
+        continue;
+      }
+
+      if (!res.ok && res.status !== 206) {
+        await res.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${res.status}`);
+      }
+
+      let data = '';
+      if (!options.skipBody && method !== 'HEAD' && res.body) {
+        const reader = res.body.getReader();
+        const chunks: Buffer[] = [];
+        let total = 0;
+        try {
+          while (total < MAX_SCRAPER_HTML_BYTES) {
+            const { done, value } = await reader.read();
+            if (done || !value) break;
+            const remaining = MAX_SCRAPER_HTML_BYTES - total;
+            const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+            chunks.push(Buffer.from(slice));
+            total += slice.byteLength;
+            if (value.byteLength > remaining) break;
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+        data = Buffer.concat(chunks).toString('utf8');
+      } else {
+        await res.body?.cancel().catch(() => {});
+      }
+
+      return {
+        status: res.status,
+        finalUrl: currentUrl,
+        headers: res.headers,
+        data,
+      };
+    }
+    throw new Error('Too many redirects.');
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Blocked unsafe')) {
+      throw err;
+    }
     if (retriesLeft > 0) {
-      const jitter = Math.floor(Math.random() * 450);
-      await new Promise((r) => setTimeout(r, 1200 * (config.maxRetries - retriesLeft + 1) + jitter));
-      return fetchWithRetry(cleanUrl, config, options, retriesLeft - 1);
+      const jitter = Math.floor(Math.random() * 350);
+      await new Promise((r) => setTimeout(r, 900 * (Math.min(config.maxRetries, 2) - retriesLeft + 1) + jitter));
+      return fetchSafeWithRetry(cleanUrl, config, options, retriesLeft - 1);
     }
     throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -168,15 +264,17 @@ async function scrapeSingleSourceUrl(
   thumbSel?: string
 ): Promise<ScrapedItem[]> {
   try {
-    const res = await fetchWithRetry(sourceUrl, config);
-    const html = typeof res.data === 'string' ? res.data : String(res.data);
+    const res = await fetchSafeWithRetry(sourceUrl, config);
+    const html = res.data;
     const $ = cheerio.load(html);
 
     const items: ScrapedItem[] = [];
-    const baseParsed = new URL(sourceUrl);
+    const baseParsed = new URL(res.finalUrl);
 
-    const itemSelector = itemSel || 'article, .ipsDataItem, .cTopicList, .row, .item, .item-ia, li, div[data-id]';
-    const titleSelector = titleSel || 'h3.ipsType_reset a, .ipsDataItem_title a, a[href*="topic"], .ttl, h2, h3, h4, a';
+    const itemSelector =
+      itemSel || 'article, .ipsDataItem, .cTopicList, .row, .item, .item-ia, li, div[data-id]';
+    const titleSelector =
+      titleSel || 'h3.ipsType_reset a, .ipsDataItem_title a, a[href*="topic"], .ttl, h2, h3, h4, a';
     const linkSelector = linkSel || 'a';
     const thumbnailSelector = thumbSel || 'img';
 
@@ -204,29 +302,31 @@ async function scrapeSingleSourceUrl(
         href = $titleEl.attr('href');
       }
 
-      if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
-
+      if (!href || href.startsWith('#')) return;
+      const trimmedHref = href.trim();
       let detailUrl = '';
-      if (href.startsWith('http://') || href.startsWith('https://')) {
-        detailUrl = href;
-      } else if (href.startsWith('/')) {
-        detailUrl = `${baseParsed.origin}${href}`;
-      } else {
-        detailUrl = `${baseParsed.origin}/${href}`;
+      try {
+        detailUrl = new URL(trimmedHref, baseParsed.href).toString();
+      } catch {
+        return;
       }
+      if (!isSafeExternalHttpUrl(detailUrl)) return;
 
       if (seenUrls.has(detailUrl)) return;
       seenUrls.add(detailUrl);
 
       const $img = $el.find(thumbnailSelector).first();
-      let thumbnailUrl = $img.attr('src') || $img.attr('data-src') || $img.attr('data-lazy-src');
-      if (thumbnailUrl && !thumbnailUrl.startsWith('http')) {
-        if (thumbnailUrl.startsWith('//')) {
-          thumbnailUrl = `${baseParsed.protocol}${thumbnailUrl}`;
-        } else if (thumbnailUrl.startsWith('/')) {
-          thumbnailUrl = `${baseParsed.origin}${thumbnailUrl}`;
-        } else {
-          thumbnailUrl = `${baseParsed.origin}/${thumbnailUrl}`;
+      const rawThumb =
+        $img.attr('src') || $img.attr('data-src') || $img.attr('data-lazy-src') || '';
+      let thumbnailUrl: string | undefined;
+      if (rawThumb.trim()) {
+        try {
+          const resolvedThumb = new URL(rawThumb.trim(), baseParsed.href).toString();
+          if (isSafeExternalHttpUrl(resolvedThumb)) {
+            thumbnailUrl = resolvedThumb;
+          }
+        } catch {
+          // Ignore malformed thumbnail URL
         }
       }
 
@@ -234,14 +334,14 @@ async function scrapeSingleSourceUrl(
         items.push({
           title: `[${sourceName}] ${title}`,
           detailUrl,
-          thumbnailUrl: thumbnailUrl || undefined,
+          thumbnailUrl,
           sourceType: sourceName,
         });
       }
     });
 
     return items;
-  } catch (_e) {
+  } catch {
     return [];
   }
 }
@@ -253,16 +353,22 @@ export async function scrapeListingPage(targetUrl?: string): Promise<ScrapedItem
   const config = loadScraperConfig();
 
   if (targetUrl) {
+    if (!(await assertSafeExternalUrlWithDns(targetUrl))) {
+      throw new Error('Blocked unsafe destination URL.');
+    }
     const customItems = await scrapeSingleSourceUrl(targetUrl, 'CustomSource', config);
     if (customItems.length > 0) return customItems;
   }
 
-  const sources = config.sources && config.sources.length > 0 ? config.sources : [
-    {
-      name: 'TamilMV Movies',
-      url: config.listing?.url || 'https://www.tamilmv.net/',
-    },
-  ];
+  const sources =
+    config.sources && config.sources.length > 0
+      ? config.sources
+      : [
+          {
+            name: 'TamilMV Movies',
+            url: config.listing?.url || 'https://www.tamilmv.net/',
+          },
+        ];
 
   const results = await Promise.allSettled(
     sources.map((src) =>
@@ -306,13 +412,17 @@ export async function scrapeListingPage(targetUrl?: string): Promise<ScrapedItem
  * Step 2: Follow detail page and auto-discover variants, explicitly labeling [Direct] vs [Torrent] and prioritizing Direct
  */
 export async function scrapeDetailVariants(detailUrl: string): Promise<ScrapedQualityOption[]> {
+  if (!(await assertSafeExternalUrlWithDns(detailUrl))) {
+    throw new Error('Blocked unsafe detail URL.');
+  }
+
   const config = loadScraperConfig();
   const variants: ScrapedQualityOption[] = [];
 
   if (detailUrl.includes('archive.org/details/')) {
     const match = detailUrl.match(/\/details\/([^/?#]+)/);
     if (match && match[1]) {
-      const identifier = match[1];
+      const identifier = encodeURIComponent(match[1]);
       variants.push(
         {
           qualityLabel: '1080p BluRay [Direct Link]',
@@ -331,19 +441,23 @@ export async function scrapeDetailVariants(detailUrl: string): Promise<ScrapedQu
   }
 
   try {
-    const res = await fetchWithRetry(detailUrl, config);
-    const html = typeof res.data === 'string' ? res.data : String(res.data);
+    const res = await fetchSafeWithRetry(detailUrl, config);
+    const html = res.data;
     const $ = cheerio.load(html);
-    const baseParsed = new URL(detailUrl);
+    const baseParsed = new URL(res.finalUrl);
 
     $('a[href], video source, source').each((_, el) => {
       const $el = $(el);
-      const href = $el.attr('href') || $el.attr('src');
+      const href = ($el.attr('href') || $el.attr('src') || '').trim();
       const text = $el.text().trim() || $el.attr('title') || $el.attr('label') || '';
       if (!href) return;
 
       const lowerHref = href.toLowerCase();
-      const isMagnet = lowerHref.startsWith('magnet:') || lowerHref.includes('xt=');
+      const isMagnet = lowerHref.startsWith('magnet:');
+      if (isMagnet) {
+        if (!VALID_MAGNET_REGEX.test(href)) return;
+      }
+
       const isMedia =
         config.validation.allowedExtensions.some((ext) => lowerHref.includes(ext)) ||
         lowerHref.includes('download') ||
@@ -357,15 +471,17 @@ export async function scrapeDetailVariants(detailUrl: string): Promise<ScrapedQu
       if (!isMedia) return;
 
       let variantUrl = '';
-      if (href.startsWith('http') || href.startsWith('magnet:')) {
+      if (isMagnet) {
         variantUrl = href;
-      } else if (href.startsWith('/')) {
-        variantUrl = `${baseParsed.origin}${href}`;
       } else {
-        variantUrl = `${baseParsed.origin}/${href}`;
+        try {
+          variantUrl = new URL(href, baseParsed.href).toString();
+        } catch {
+          return;
+        }
+        if (!isSafeExternalHttpUrl(variantUrl)) return;
       }
 
-      // Priority 1 = Direct Link, Priority 2 = Torrent Link fallback
       const priority = isMagnet ? 2 : 1;
 
       let qualityLabel = '1080p BluRay [Direct Link]';
@@ -390,11 +506,11 @@ export async function scrapeDetailVariants(detailUrl: string): Promise<ScrapedQu
         qualityLabel,
         variantUrl,
         sizeLabel: text.match(/([\d.]+\s*(?:GB|MB|GiB|MiB))/i)?.[1],
-        format: isMagnet ? 'magnet' : (href.split('.').pop()?.split('?')[0] || 'mp4'),
+        format: isMagnet ? 'magnet' : href.split('.').pop()?.split('?')[0] || 'mp4',
         priority,
       });
     });
-  } catch (_e) {
+  } catch {
     // ignore fetch error if archive fallback already populated variants
   }
 
@@ -409,60 +525,94 @@ export async function scrapeDetailVariants(detailUrl: string): Promise<ScrapedQu
 }
 
 /**
- * Step 3: Follow quality link through redirects and validate final direct video URL with headers
+ * Step 3: Follow quality link through safe validated redirects and inspect final media URL
  */
-export async function resolveDirectMediaUrl(variantUrl: string, customReferer?: string): Promise<ResolvedMediaResult> {
+export async function resolveDirectMediaUrl(
+  variantUrl: string,
+  customReferer?: string
+): Promise<ResolvedMediaResult> {
   const config = loadScraperConfig();
-  const referer = customReferer || new URL(variantUrl).origin;
+  const safeCustomReferer =
+    customReferer && (await assertSafeExternalUrlWithDns(customReferer))
+      ? customReferer
+      : undefined;
 
   if (variantUrl.startsWith('magnet:')) {
+    if (!VALID_MAGNET_REGEX.test(variantUrl)) {
+      throw new Error('Blocked invalid magnet URL.');
+    }
     return {
       finalUrl: variantUrl,
       headers: {
         'User-Agent': config.userAgent,
-        'Referer': referer,
+        Referer: safeCustomReferer || (isSafeExternalHttpUrl(config.defaultReferer) ? config.defaultReferer : ''),
       },
       isValidVideo: true,
     };
   }
 
+  if (!(await assertSafeExternalUrlWithDns(variantUrl))) {
+    throw new Error('Blocked unsafe destination URL.');
+  }
+
+  const referer = safeCustomReferer || new URL(variantUrl).origin;
+
   try {
-    const headRes = await fetchWithRetry(variantUrl, config, {
-      method: 'HEAD',
-      headers: { Referer: referer },
-    }).catch(async () => {
-      return await fetchWithRetry(variantUrl, config, {
-        method: 'GET',
-        headers: { Referer: referer, Range: 'bytes=0-1023' },
-      });
+    const headRes = await fetchSafeWithRetry(
+      variantUrl,
+      config,
+      {
+        method: 'HEAD',
+        headers: { Referer: referer },
+        skipBody: true,
+      },
+      0
+    ).catch(async () => {
+      return await fetchSafeWithRetry(
+        variantUrl,
+        config,
+        {
+          method: 'GET',
+          headers: { Referer: referer, Range: 'bytes=0-1023' },
+          skipBody: true,
+        },
+        0
+      );
     });
 
-    const finalUrl = headRes.request?.res?.responseUrl || headRes.config?.url || variantUrl;
-    const contentType = headRes.headers['content-type'] || '';
-    const contentLength = Number(headRes.headers['content-length'] || 0);
+    const finalUrl = headRes.finalUrl || variantUrl;
+    const contentType = headRes.headers.get('content-type') || '';
+    const contentLength = Number(headRes.headers.get('content-length') || 0);
 
     const lowerUrl = finalUrl.toLowerCase();
     const hasValidExt = config.validation.allowedExtensions.some((ext) => lowerUrl.includes(ext));
-    const isVideoMime = contentType.includes('video') || contentType.includes('octet-stream') || contentType.includes('mp4') || contentType.includes('matroska');
+    const isVideoMime =
+      contentType.includes('video') ||
+      contentType.includes('octet-stream') ||
+      contentType.includes('mp4') ||
+      contentType.includes('matroska');
 
-    const isValidVideo = hasValidExt || (!config.validation.checkContentType || isVideoMime);
+    const isValidVideo = hasValidExt || !config.validation.checkContentType || isVideoMime;
 
     return {
       finalUrl,
       headers: {
         'User-Agent': config.userAgent,
-        'Referer': referer,
+        Referer: referer,
       },
       contentType,
       contentLength,
       isValidVideo,
     };
-  } catch (_err: any) {
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Blocked unsafe')) {
+      throw err;
+    }
     return {
       finalUrl: variantUrl,
       headers: {
         'User-Agent': config.userAgent,
-        'Referer': referer,
+        Referer: referer,
       },
       isValidVideo: true,
     };

@@ -51,12 +51,9 @@ function generateSaltHex(byteLen = 16): string {
   const bytes = new Uint8Array(byteLen);
   if (typeof globalThis.crypto?.getRandomValues === 'function') {
     globalThis.crypto.getRandomValues(bytes);
-  } else {
-    for (let i = 0; i < byteLen; i++) {
-      bytes[i] = Math.floor(Math.random() * 256);
-    }
+    return bytesToHex(bytes);
   }
-  return bytesToHex(bytes);
+  throw new Error('Cryptographic random generator unavailable in this environment.');
 }
 
 /**

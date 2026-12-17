@@ -1,7 +1,5 @@
 import express from 'express';
-import dns from 'dns';
 import fs from 'fs';
-import http from 'http';
 import os from 'os';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
@@ -9,17 +7,22 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
-import type { ClientType as InnertubeClientType } from 'youtubei.js';
+import { Innertube, ClientType } from 'youtubei.js';
+import {
+  assertSafeExternalUrlWithDns as assertSafeExternalUrl,
+  resolveSafeExternalRedirectChain,
+  tryAcquireTranscodeSlot,
+} from './src/utils/ssrfGuard.ts';
 import {
   extractMediaFromHtml,
   extractYouTubeVideoId,
   inferQualityFromUrl,
   inferStreamFormat,
-  isPrivateOrReservedIp,
   isSafeExternalHttpUrl,
   isValidYtDlpFormatId,
   parseDownloaderInput,
   sanitizeDownloadFilenameForMode,
+  sanitizeHttpRangeHeader,
   type DownloadFormatMode,
   type ExtractedVideoStream,
 } from './src/utils/videoExtractor.ts';
@@ -113,35 +116,6 @@ function buildFfmpegHeadersArg(
   if (cookieHeader) lines.push(`Cookie: ${cookieHeader}`);
   if (authHeader) lines.push(`Authorization: ${authHeader}`);
   return `${lines.join('\r\n')}\r\n`;
-}
-
-const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
-
-async function assertSafeExternalUrl(rawUrl: string): Promise<boolean> {
-  if (!isSafeExternalHttpUrl(rawUrl)) return false;
-  let host: string;
-  try {
-    host = new URL(rawUrl.trim()).hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  } catch {
-    return false;
-  }
-  const now = Date.now();
-  const cached = dnsSafetyCache.get(host);
-  if (cached && cached.expiresAt > now) {
-    return cached.safe;
-  }
-  try {
-    const records = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const safe =
-      records.length > 0 && records.every((rec) => !isPrivateOrReservedIp(rec.address));
-    if (dnsSafetyCache.size > 600) {
-      dnsSafetyCache.clear();
-    }
-    dnsSafetyCache.set(host, { safe, expiresAt: now + 60_000 });
-    return safe;
-  } catch {
-    return false;
-  }
 }
 
 async function fetchSafeExternal(
@@ -430,8 +404,7 @@ async function extractYouTubeViaInnertube(
   videoId: string,
   pageUrl: string
 ): Promise<{ pageTitle: string; streams: ExtractedVideoStream[]; botBlocked: boolean }> {
-  const { Innertube, ClientType } = await import('youtubei.js');
-  const clientOrder: InnertubeClientType[] = [
+  const clientOrder: ClientType[] = [
     ClientType.ANDROID_VR,
     ClientType.IOS,
     ClientType.ANDROID,
@@ -586,6 +559,12 @@ function runFfmpegToResponse(
     contentType = 'video/mp4';
   }
 
+  const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+  if (!releaseTranscodeSlot) {
+    res.status(503).json({ error: 'Converter busy. Please retry in a few seconds.' });
+    return;
+  }
+
   const ff = spawn('ffmpeg', args);
   let stderrTail = '';
   let committedHeaders = false;
@@ -595,6 +574,7 @@ function runFfmpegToResponse(
   });
 
   res.on('close', () => {
+    releaseTranscodeSlot();
     if (!res.writableFinished && !ff.killed) ff.kill('SIGTERM');
   });
 
@@ -624,17 +604,19 @@ function runFfmpegToResponse(
   });
 
   ff.on('error', () => {
+    releaseTranscodeSlot();
     if (!res.headersSent && !committedHeaders) {
       res.status(500).json({ error: 'FFmpeg binary unavailable on server.' });
     }
   });
 
   ff.on('close', (code) => {
+    releaseTranscodeSlot();
     if (!committedHeaders && !res.headersSent) {
       const drmHint = /drm|widevine|sample-aes|401|403/i.test(stderrTail)
         ? ' Stream returned HTTP 401/403 or uses DRM encryption; try Optional Session Auth cookies.'
         : code !== 0
-          ? ` (${stderrTail.trim().split('\n').pop() || 'FFmpeg stream error'})`
+          ? ' Stream could not be decoded.'
           : ' (Empty media output)';
       res.status(502).json({
         error: `Could not download or convert stream.${drmHint}`,
@@ -657,6 +639,12 @@ async function runYtDlpDownloadToResponse(
   const ytDlpBin = resolveYtDlpBinary();
   if (!ytDlpBin) {
     res.status(500).json({ error: 'Multi-site yt-dlp extractor is unavailable.' });
+    return;
+  }
+
+  const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+  if (!releaseTranscodeSlot) {
+    res.status(503).json({ error: 'Downloader busy. Please retry in a few seconds.' });
     return;
   }
 
@@ -689,6 +677,7 @@ async function runYtDlpDownloadToResponse(
   args.push('--', pageUrl);
 
   const cleanup = () => {
+    releaseTranscodeSlot();
     fs.rm(tmpDir, { recursive: true, force: true }, () => {});
   };
 
@@ -761,7 +750,17 @@ async function handleDownloadRequest(
     (await assertSafeExternalUrl(sourcePageUrl)) &&
     (formatId.includes('+') || format.kind === 'ytdlp')
   ) {
-    await runYtDlpDownloadToResponse(res, req, sourcePageUrl, filename, mode, formatId, cookieHeader);
+    let resolvedSourceUrl = sourcePageUrl;
+    try {
+      const checked = await resolveSafeExternalRedirectChain(sourcePageUrl, {
+        'User-Agent': BROWSER_USER_AGENT,
+      });
+      resolvedSourceUrl = checked.finalUrl;
+    } catch {
+      res.status(400).json({ error: 'Blocked unsafe or unreachable source URL.' });
+      return;
+    }
+    await runYtDlpDownloadToResponse(res, req, resolvedSourceUrl, filename, mode, formatId, cookieHeader);
     return;
   }
 
@@ -772,8 +771,20 @@ async function handleDownloadRequest(
     /\.(ts|m2ts|flv|avi)(\?|$)/i.test(rawUrl);
 
   if (shouldUseFfmpeg) {
-    const headersArg = buildFfmpegHeadersArg(rawReferer, cookieHeader, authHeader);
-    runFfmpegToResponse(res, req, rawUrl, filename, mode, format.kind, headersArg);
+    const safeReferer = rawReferer && (await assertSafeExternalUrl(rawReferer)) ? rawReferer : undefined;
+    let resolvedMediaUrl = rawUrl;
+    try {
+      const checked = await resolveSafeExternalRedirectChain(
+        rawUrl,
+        buildUpstreamHeaders(rawUrl, safeReferer, cookieHeader, authHeader)
+      );
+      resolvedMediaUrl = checked.finalUrl;
+    } catch {
+      res.status(400).json({ error: 'Blocked unsafe redirect or invalid media URL.' });
+      return;
+    }
+    const headersArg = buildFfmpegHeadersArg(safeReferer, cookieHeader, authHeader);
+    runFfmpegToResponse(res, req, resolvedMediaUrl, filename, mode, format.kind, headersArg);
     return;
   }
 
@@ -817,11 +828,10 @@ async function handleDownloadRequest(
       if (!res.writableEnded) res.destroy();
     });
     nodeStream.pipe(res);
-  } catch (err) {
+  } catch {
     clearTimeout(connectTimeout);
     if (!res.headersSent) {
-      const message = err instanceof Error ? err.message : 'Download failed';
-      res.status(502).json({ error: message });
+      res.status(502).json({ error: 'Download failed while reaching upstream source.' });
     }
   }
 }
@@ -854,11 +864,28 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Baseline HTTP security headers (iframe-compatible for embedded preview)
+  // Baseline HTTP security headers (iframe-compatible for AI Studio preview)
+  const isProd = process.env.NODE_ENV === 'production';
+  const cspHeader = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    isProd
+      ? "script-src 'self' 'unsafe-inline'"
+      : "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' https: http: data: blob:",
+    "media-src 'self' https: http: blob:",
+    "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com",
+    "connect-src 'self' https: http: ws: wss:",
+  ].join('; ');
+
   app.use((_req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    res.setHeader('Content-Security-Policy', cspHeader);
     res.setHeader(
       'Permissions-Policy',
       'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
@@ -871,12 +898,18 @@ async function startServer() {
   // Per-route abuse & resource-exhaustion rate limits
   app.use('/api/extract-video', createRateLimiter(30, 60_000));
   app.use('/api/download-video', createRateLimiter(20, 60_000));
+  app.use('/api/live-tv/tamil', createRateLimiter(60, 60_000));
   app.use('/api/live-tv/probe', createRateLimiter(90, 60_000));
   app.use('/api/live-remux', createRateLimiter(30, 60_000));
   app.use('/api/proxy-stream', createRateLimiter(360, 60_000));
   app.use('/api/movies/torrent-prepare', createRateLimiter(30, 60_000));
   app.use('/api/movies/torrent-remux', createRateLimiter(45, 60_000));
   app.use('/api/movies/search', createRateLimiter(60, 60_000));
+  app.use('/api/movies/tamilmv-latest', createRateLimiter(30, 60_000));
+  app.use('/api/movies/streams', createRateLimiter(90, 60_000));
+  app.use('/api/movies/resolve-direct', createRateLimiter(45, 60_000));
+  app.use('/api/movies/direct-stream', createRateLimiter(240, 60_000));
+  app.use('/api/scraper', createRateLimiter(45, 60_000));
 
   // Inbuilt Video, YouTube, Multi-Site & Embedded Link Extractor
   app.post('/api/extract-video', async (req, res) => {
@@ -1114,15 +1147,14 @@ async function startServer() {
     const onParentAbort = () => ctrl.abort();
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
     try {
-      const upstream = await fetch(url, {
-        method: 'GET',
-        redirect: 'follow',
-        signal: ctrl.signal,
-        headers: {
+      const upstream = await fetchSafeExternal(
+        url,
+        {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
         },
-      });
+        ctrl.signal
+      );
       if (!upstream.ok) {
         await upstream.body?.cancel().catch(() => {});
         return null;
@@ -1161,8 +1193,8 @@ async function startServer() {
       requestedUrl === LIVE_TV_PRESET_FHD_ONLY_URL ||
       requestedUrl === LIVE_TV_PRESET_REGIONAL_URL;
 
-    if (!isPreset && !isSafeExternalHttpUrl(requestedUrl)) {
-      res.status(400).json({ error: 'Enter a valid http(s) M3U or GitHub raw playlist URL.' });
+    if (!isPreset && !(await assertSafeExternalUrl(requestedUrl))) {
+      res.status(400).json({ error: 'Enter a valid public http(s) M3U or GitHub raw playlist URL.' });
       return;
     }
 
@@ -1438,7 +1470,7 @@ async function startServer() {
         count: channels.length,
         channels,
       });
-    } catch (err) {
+    } catch {
       clearTimeout(timeout);
       if (cached) {
         res.json({
@@ -1450,8 +1482,7 @@ async function startServer() {
         });
         return;
       }
-      const message = err instanceof Error ? err.message : 'Could not fetch Tamil Live TV list';
-      res.status(502).json({ error: message });
+      res.status(502).json({ error: 'Could not fetch Tamil Live TV list' });
     }
   });
 
@@ -1479,8 +1510,9 @@ async function startServer() {
 
     try {
       const extraHeaders: Record<string, string> = {};
-      if (typeof req.headers.range === 'string') {
-        extraHeaders.Range = req.headers.range;
+      const sanitizedRange = sanitizeHttpRangeHeader(req.headers.range);
+      if (sanitizedRange) {
+        extraHeaders.Range = sanitizedRange;
       }
       if (rawUa) {
         extraHeaders['User-Agent'] = rawUa;
@@ -1770,16 +1802,45 @@ async function startServer() {
       return;
     }
 
+    const safeReferer = rawReferer && (await assertSafeExternalUrl(rawReferer)) ? rawReferer : undefined;
+    let resolvedStreamUrl = rawUrl;
+    const preflightCtrl = new AbortController();
+    const preflightTimer = setTimeout(() => preflightCtrl.abort(), 5000);
+    try {
+      const checked = await resolveSafeExternalRedirectChain(
+        rawUrl,
+        {
+          'User-Agent': rawUa || BROWSER_USER_AGENT,
+          ...(safeReferer ? { Referer: safeReferer } : {}),
+        },
+        preflightCtrl.signal
+      );
+      resolvedStreamUrl = checked.finalUrl;
+    } catch {
+      clearTimeout(preflightTimer);
+      res.status(400).json({ error: 'Blocked unsafe or unreachable stream redirect.' });
+      return;
+    } finally {
+      clearTimeout(preflightTimer);
+    }
+
+    const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+    if (!releaseTranscodeSlot) {
+      res.status(503).json({ error: 'Transcoder busy. Please retry in a few seconds.' });
+      return;
+    }
+
     let clientClosed = false;
     req.on('close', () => {
       clientClosed = true;
+      releaseTranscodeSlot();
     });
 
     const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
     const ffprobeBin = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : 'ffprobe';
     const headerLines = [`User-Agent: ${rawUa || BROWSER_USER_AGENT}`];
-    if (rawReferer && isSafeExternalHttpUrl(rawReferer)) {
-      headerLines.push(`Referer: ${rawReferer}`);
+    if (safeReferer) {
+      headerLines.push(`Referer: ${safeReferer}`);
     }
     const headersArg = `${headerLines.join('\r\n')}\r\n`;
 
@@ -1802,7 +1863,7 @@ async function startServer() {
           'stream=codec_name,codec_type,pix_fmt,width,height',
           '-of',
           'json',
-          rawUrl,
+          resolvedStreamUrl,
         ],
         { timeout: 3500, maxBuffer: 1024 * 1024 }
       );
@@ -1828,6 +1889,7 @@ async function startServer() {
     }
 
     if (clientClosed || res.writableEnded) {
+      releaseTranscodeSlot();
       return;
     }
 
@@ -1854,7 +1916,7 @@ async function startServer() {
       '-fflags',
       '+genpts+discardcorrupt',
       '-i',
-      rawUrl,
+      resolvedStreamUrl,
       '-map',
       '0:v:0?',
       '-map',
@@ -1915,6 +1977,7 @@ async function startServer() {
     let firstBytesSeen = false;
 
     const killChild = () => {
+      releaseTranscodeSlot();
       if (!child.killed) {
         child.kill('SIGKILL');
       }
@@ -1965,6 +2028,7 @@ async function startServer() {
 
     child.on('error', () => {
       clearTimeout(startupTimer);
+      releaseTranscodeSlot();
       if (!res.headersSent) {
         res.status(501).json({ error: 'FFmpeg transcoder unavailable' });
       } else if (!res.writableEnded) {
@@ -1974,6 +2038,7 @@ async function startServer() {
 
     child.on('close', () => {
       clearTimeout(startupTimer);
+      releaseTranscodeSlot();
       if (!res.headersSent) {
         res.status(502).end();
       } else if (!res.writableEnded) {
@@ -1982,13 +2047,7 @@ async function startServer() {
     });
   });
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
-  });
-
   registerMoviesRoutes(app);
-
-  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
@@ -1997,44 +2056,16 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    let resolvedVite: Awaited<ReturnType<typeof createViteServer>> | null = null;
-    const viteInitPromise = createViteServer({
-      server: {
-        middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
-      },
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
       appType: 'spa',
-    })
-      .then((vite) => {
-        resolvedVite = vite;
-        return vite;
-      })
-      .catch((err) => {
-        console.error('Failed to initialize Vite dev middleware:', err);
-        throw err;
-      });
-
-    app.use(async (req, res, next) => {
-      try {
-        const vite = resolvedVite ?? (await viteInitPromise);
-        return vite.middlewares(req, res, next);
-      } catch (err) {
-        return next(err);
-      }
     });
+    app.use(vite.middlewares);
   }
 
-  httpServer.on('error', (err) => {
-    console.error('HTTP server failed to start:', err);
-    process.exit(1);
-  });
-
-  httpServer.listen(PORT, '0.0.0.0', () => {
+  app.listen(PORT, '0.0.0.0', () => {
     console.log(`MX Studio server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer().catch((err) => {
-  console.error('Fatal server startup error:', err);
-  process.exit(1);
-});
+startServer();

@@ -66,6 +66,7 @@ import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.common.util.concurrent.ListenableFuture
 import com.mxclone.player.R
 import com.mxclone.player.data.AppPreferences
+import com.mxclone.player.data.InternalIntentGuard
 import com.mxclone.player.data.LiveTvClearKey
 import com.mxclone.player.data.StreamClearKeyRegistry
 import com.mxclone.player.data.StreamHeadersRegistry
@@ -1103,12 +1104,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun loadIntentTrackAndQueue(sourceIntent: Intent) {
-        resumeActiveSession = sourceIntent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false)
+        val isInternalCaller = InternalIntentGuard.verify(sourceIntent)
+
+        resumeActiveSession = if (isInternalCaller) {
+            sourceIntent.getBooleanExtra(EXTRA_RESUME_ACTIVE_SESSION, false)
+        } else {
+            false
+        }
         if (resumeActiveSession && sourceIntent.getStringExtra(EXTRA_MEDIA_URI) == null && sourceIntent.data == null) {
             return
         }
 
-        isMovieMode = sourceIntent.getBooleanExtra(EXTRA_IS_MOVIE_MODE, false)
+        isMovieMode = isInternalCaller && sourceIntent.getBooleanExtra(EXTRA_IS_MOVIE_MODE, false)
         if (isMovieMode) {
             isLiveTvMode = false
             currentIsAudio = false
@@ -1142,26 +1149,36 @@ class PlayerActivity : AppCompatActivity() {
         hideMovieBufferOverlay()
         updateMovieSourceButtonUi()
 
-        isLiveTvMode = sourceIntent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
-        val candidateUri = sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
+        isLiveTvMode = isInternalCaller && sourceIntent.getBooleanExtra(EXTRA_IS_LIVE_TV, false)
+        val candidateUri = if (isInternalCaller) {
+            sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) } ?: sourceIntent.data
+        } else {
+            sourceIntent.data ?: sourceIntent.getStringExtra(EXTRA_MEDIA_URI)?.let { Uri.parse(it) }
+        }
         val rawUri = if (isSafePlayableUri(candidateUri)) candidateUri else null
         if (candidateUri != null && rawUri == null) {
             Toast.makeText(this, "Blocked unsupported or restricted media path.", Toast.LENGTH_SHORT).show()
             finish()
             return
         }
+        if (!isInternalCaller && rawUri == null) {
+            Toast.makeText(this, "No playable media URI provided.", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
         val rawTitle = sourceIntent.getStringExtra(EXTRA_TITLE)
+            ?.takeIf { isInternalCaller }
             ?: rawUri?.lastPathSegment
             ?: "Media Playback"
-        val rawIsAudio = sourceIntent.getBooleanExtra(EXTRA_IS_AUDIO, false)
+        val rawIsAudio = isInternalCaller && sourceIntent.getBooleanExtra(EXTRA_IS_AUDIO, false)
 
-        val uriStrings = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_URIS)
-        val titleList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_TITLES)
-        val audioFlags = sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO)
-        val refererList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_REFERERS)
-        val userAgentList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_USER_AGENTS)
-        val clearKeyKidList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KIDS)
-        val clearKeyKeyList = sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KEYS)
+        val uriStrings = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_URIS) else null
+        val titleList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_TITLES) else null
+        val audioFlags = if (isInternalCaller) sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO) else null
+        val refererList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_REFERERS) else null
+        val userAgentList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_USER_AGENTS) else null
+        val clearKeyKidList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KIDS) else null
+        val clearKeyKeyList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KEYS) else null
 
         if (!uriStrings.isNullOrEmpty()) {
             val safeIndices = uriStrings.indices.filter { idx ->

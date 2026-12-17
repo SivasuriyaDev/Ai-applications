@@ -3,6 +3,7 @@ package com.mxclone.player.movies
 import android.content.Intent
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
+import com.mxclone.player.data.InternalIntentGuard
 import com.mxclone.player.ui.PlayerActivity
 
 /**
@@ -49,7 +50,7 @@ class MoviesPlayerActivity : AppCompatActivity() {
         )
 
         if (candidate.isPlayable) {
-            val forward = Intent(this, PlayerActivity::class.java).apply {
+            val forward = InternalIntentGuard.stamp(Intent(this, PlayerActivity::class.java).apply {
                 putExtra(PlayerActivity.EXTRA_IS_MOVIE_MODE, true)
                 putExtra(PlayerActivity.EXTRA_IS_AUDIO, false)
                 putExtra(PlayerActivity.EXTRA_IS_LIVE_TV, false)
@@ -64,7 +65,7 @@ class MoviesPlayerActivity : AppCompatActivity() {
                     PlayerActivity.EXTRA_MOVIE_CANDIDATES_JSON,
                     MoviePlaybackCandidate.toJsonArrayString(listOf(candidate))
                 )
-            }
+            })
             runCatching { startActivity(forward) }
         }
         finish()
