@@ -53,6 +53,17 @@ const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
 function resolveYtDlpBinary(): string | null {
+  if (process.platform === 'win32') {
+    const localWin = path.join(
+      process.cwd(),
+      'node_modules',
+      'youtube-dl-exec',
+      'bin',
+      'yt-dlp.exe'
+    );
+    if (fs.existsSync(localWin)) return localWin;
+    return 'yt-dlp';
+  }
   const candidates = ['/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp'];
   for (const bin of candidates) {
     if (fs.existsSync(bin)) return bin;
