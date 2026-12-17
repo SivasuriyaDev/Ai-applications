@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Grid,
+  LayoutList,
   Link2,
   Play,
   Radio,
   RefreshCw,
   RotateCcw,
   Search,
+  Sparkles,
   Star,
   Tv,
   X,
@@ -18,11 +24,31 @@ import {
   isHdOrBetterQuality,
   isSunNetworkChannel,
   isZeeNetworkChannel,
+  qualityRank,
   type LiveTvChannel,
 } from '../utils/liveTv';
 
 const STORAGE_LIVETV_PLAYLIST_URL_KEY = 'mx_studio_livetv_playlist_url_v1';
+const STORAGE_LIVETV_CHANNELS_CACHE_KEY = 'mx_livetv_channels_cache_v1';
+const LIVETV_CACHE_FRESH_MS = 30 * 60 * 1000;
+
 type QualityFilterMode = 'all' | 'fhd' | 'hd';
+type LiveTvViewMode = 'rows' | 'grid';
+type SpotlightTab = 'featured' | 'networks' | 'favorites';
+type ExpandedSort = 'default' | 'fhd' | 'az';
+
+interface LiveTvCacheEntry {
+  playlistUrl: string;
+  channels: LiveTvChannel[];
+  fetchedAt: number;
+}
+
+interface LiveTvSection {
+  id: string;
+  title: string;
+  channels: LiveTvChannel[];
+  totalChannels: number;
+}
 
 interface LiveTvViewProps {
   globalSearchQuery: string;
@@ -33,55 +59,210 @@ interface LiveTvViewProps {
   onPlayChannel: (channel: LiveTvChannel, channelList: LiveTvChannel[]) => void;
 }
 
-interface ChannelLogoTileProps {
-  channel: LiveTvChannel;
-}
-
-const CHANNEL_ACCENTS = [
-  'from-cyan-500/25 to-sky-700/35 text-cyan-200',
-  'from-amber-500/25 to-orange-700/35 text-amber-200',
-  'from-emerald-500/25 to-teal-700/35 text-emerald-200',
-  'from-rose-500/25 to-pink-700/35 text-rose-200',
-  'from-indigo-500/25 to-blue-700/35 text-indigo-200',
+const CHANNEL_CARD_GRADIENTS = [
+  'from-cyan-950/90 via-[#101829] to-[#07090E]',
+  'from-amber-950/85 via-[#1C1510] to-[#07090E]',
+  'from-violet-950/90 via-[#181229] to-[#07090E]',
+  'from-rose-950/85 via-[#1E1019] to-[#07090E]',
+  'from-emerald-950/85 via-[#0E1B1A] to-[#07090E]',
 ];
 
-function ChannelLogoTile({ channel }: ChannelLogoTileProps) {
-  const [failed, setFailed] = useState(false);
+function getChannelAccentIndex(channel: LiveTvChannel): number {
+  if (isSunNetworkChannel(channel.name) || channel.sourceLabel?.includes('Sun')) return 1;
+  if (isZeeNetworkChannel(channel.name) || channel.sourceLabel?.includes('Zee')) return 2;
+  const hash = Math.abs(
+    channel.name.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7)
+  );
+  return hash % CHANNEL_CARD_GRADIENTS.length;
+}
 
-  useEffect(() => {
-    setFailed(false);
-  }, [channel.logoUrl]);
-
-  const accentIdx =
-    Math.abs(
-      channel.name.split('').reduce((acc, ch) => acc * 31 + ch.charCodeAt(0), 7)
-    ) % CHANNEL_ACCENTS.length;
-  const initials = channel.name
+function getChannelInitials(name: string): string {
+  return name
     .split(/\s+/)
     .slice(0, 2)
     .map((w) => w[0] ?? '')
     .join('')
     .toUpperCase();
+}
+
+function readCachedLiveTvChannels(playlistUrl: string): LiveTvCacheEntry | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, LiveTvCacheEntry>;
+    const entry = parsed?.[playlistUrl];
+    if (!entry || !Array.isArray(entry.channels) || entry.channels.length === 0) return null;
+    return entry;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedLiveTvChannels(
+  playlistUrl: string,
+  channels: LiveTvChannel[],
+  fetchedAt: number
+): void {
+  if (channels.length === 0) return;
+  try {
+    const raw = localStorage.getItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY);
+    const parsed: Record<string, LiveTvCacheEntry> = raw ? JSON.parse(raw) : {};
+    parsed[playlistUrl] = { playlistUrl, channels, fetchedAt };
+    const entries = Object.values(parsed)
+      .sort((a, b) => b.fetchedAt - a.fetchedAt)
+      .slice(0, 5);
+    const trimmed: Record<string, LiveTvCacheEntry> = {};
+    for (const item of entries) trimmed[item.playlistUrl] = item;
+    localStorage.setItem(STORAGE_LIVETV_CHANNELS_CACHE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function ChannelOttPosterCard({
+  channel,
+  isFav,
+  isPlayingNow,
+  gridMode,
+  onPlay,
+  onToggleFavorite,
+}: {
+  channel: LiveTvChannel;
+  isFav: boolean;
+  isPlayingNow: boolean;
+  gridMode?: boolean;
+  onPlay: () => void;
+  onToggleFavorite: () => void;
+}) {
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [channel.logoUrl, channel.id]);
+
+  const accentIdx = getChannelAccentIndex(channel);
+  const isFhd = isFullHdQuality(channel.quality);
+  const isSun = isSunNetworkChannel(channel.name) || channel.sourceLabel?.includes('Sun');
+  const isZee = isZeeNetworkChannel(channel.name) || channel.sourceLabel?.includes('Zee');
+  const initials = getChannelInitials(channel.name);
+  const badgeText = isPlayingNow
+    ? 'PLAYING'
+    : isFhd
+      ? channel.quality || '1080p'
+      : channel.quality || 'LIVE';
+
+  const sourceShort = (
+    channel.sourceLabel ||
+    (isSun ? 'Sun Network' : isZee ? 'Zee Network' : channel.format.toUpperCase())
+  )
+    .replace(/\s*\([^)]*\)/g, '')
+    .trim();
 
   return (
     <div
-      className={`relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br ${CHANNEL_ACCENTS[accentIdx]}`}
+      data-testid={`livetv-channel-${channel.id}`}
+      className={`group flex flex-col text-left transition-transform duration-150 hover:scale-[1.02] active:scale-[0.98] ${
+        gridMode ? 'w-full' : 'w-[144px] shrink-0 sm:w-[162px]'
+      }`}
     >
-      {channel.logoUrl && !failed ? (
-        <img
-          src={channel.logoUrl}
-          alt={channel.name}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className="h-full w-full bg-white/95 object-contain p-1.5"
-        />
-      ) : (
-        <span className="font-display text-xs font-bold tracking-tight">
-          {initials || <Tv className="h-5 w-5" aria-hidden="true" />}
-        </span>
-      )}
+      <div
+        className={`relative aspect-[2/3] w-full overflow-hidden rounded-2xl border bg-[#10131C] shadow-lg shadow-black/60 transition-colors ${
+          isPlayingNow
+            ? 'border-cyan-400/80 ring-1 ring-cyan-400/40'
+            : 'border-white/[0.08] group-hover:border-rose-400/50'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={onPlay}
+          aria-label={`Watch ${channel.name}`}
+          className={`relative flex h-full w-full cursor-pointer flex-col items-center justify-center bg-gradient-to-br p-4 text-left ${CHANNEL_CARD_GRADIENTS[accentIdx]}`}
+        >
+          {channel.logoUrl && !logoFailed ? (
+            <div className="flex h-24 w-24 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/95 p-2.5 shadow-xl transition-transform duration-300 group-hover:scale-105 sm:h-28 sm:w-28">
+              <img
+                src={channel.logoUrl}
+                alt={channel.name}
+                loading="lazy"
+                decoding="async"
+                referrerPolicy="no-referrer"
+                onError={() => setLogoFailed(true)}
+                className="h-full w-full object-contain"
+              />
+            </div>
+          ) : (
+            <div className="flex h-24 w-24 flex-col items-center justify-center rounded-2xl border border-white/15 bg-white/[0.07] p-3 text-center shadow-inner sm:h-28 sm:w-28">
+              <Tv className="mb-1.5 h-6 w-6 text-rose-400/85" aria-hidden="true" />
+              <span className="font-display text-base font-black tracking-tight text-white">
+                {initials || 'TV'}
+              </span>
+            </div>
+          )}
+
+          {/* Scrim & center hover play trigger */}
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/90 via-black/15 to-transparent opacity-85 transition-opacity group-hover:opacity-100" />
+          <div className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
+            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-white text-slate-950 shadow-xl transition-transform group-hover:scale-105">
+              <Play className="ml-0.5 h-5 w-5 fill-slate-950" aria-hidden="true" />
+            </div>
+          </div>
+
+          {/* Single clean corner quality / live badge */}
+          <span
+            className={`absolute right-2 top-2 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold backdrop-blur-md ${
+              isPlayingNow
+                ? 'bg-cyan-400 text-slate-950'
+                : isFhd
+                  ? 'bg-black/75 text-amber-300'
+                  : 'bg-black/75 text-emerald-300'
+            }`}
+          >
+            {badgeText}
+          </span>
+
+          {/* Bottom inline caption inside scrim */}
+          <span className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 truncate font-mono text-[10px] font-medium text-slate-200/90">
+            {`${channel.group} · ${sourceShort}`}
+          </span>
+        </button>
+
+        {/* Favorite Star Toggle */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleFavorite();
+          }}
+          aria-label={isFav ? `Remove ${channel.name} from favorites` : `Favorite ${channel.name}`}
+          aria-pressed={isFav}
+          className={`absolute left-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-md transition-all cursor-pointer ${
+            isFav
+              ? 'border-amber-400/60 bg-black/75 text-amber-400 opacity-100'
+              : 'border-white/15 bg-black/65 text-slate-300 opacity-80 hover:border-amber-400/50 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100'
+          }`}
+        >
+          <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-amber-400 text-amber-400' : ''}`} aria-hidden="true" />
+        </button>
+      </div>
+
+      <button
+        type="button"
+        onClick={onPlay}
+        className="mt-2.5 flex w-full cursor-pointer flex-col text-left"
+      >
+        <h3 className="line-clamp-2 text-[13px] font-bold leading-snug text-slate-100 transition-colors group-hover:text-white">
+          {channel.name}
+        </h3>
+        <p className="mt-0.5 w-full truncate text-[11px] tabular-nums text-slate-400">
+          {[
+            isPlayingNow ? 'Watching Live' : channel.group,
+            channel.quality || 'Live',
+            channel.format.toUpperCase(),
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </p>
+      </button>
     </div>
   );
 }
@@ -101,19 +282,42 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       return DEFAULT_TAMIL_IPTV_SOURCE.url;
     }
   });
+
+  const initialCache = readCachedLiveTvChannels(playlistUrl);
   const [customUrlInput, setCustomUrlInput] = useState('');
   const [showCustomUrlForm, setShowCustomUrlForm] = useState(false);
-  const [channels, setChannels] = useState<LiveTvChannel[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [channels, setChannels] = useState<LiveTvChannel[]>(() => initialCache?.channels || []);
+  const [loading, setLoading] = useState(!initialCache);
+  const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<number | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<number | null>(() => initialCache?.fetchedAt ?? null);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [qualityFilter, setQualityFilter] = useState<QualityFilterMode>('all');
   const [localSearch, setLocalSearch] = useState('');
+  const [viewMode, setViewMode] = useState<LiveTvViewMode>('rows');
+  const [spotlightTab, setSpotlightTab] = useState<SpotlightTab>('featured');
+  const [slideIndex, setSlideIndex] = useState(0);
+  const [slidePaused, setSlidePaused] = useState(false);
+  const [expandedSectionId, setExpandedSectionId] = useState<string | null>(null);
+  const [expandedSort, setExpandedSort] = useState<ExpandedSort>('default');
+  const [categoryInternalFilter, setCategoryInternalFilter] = useState('');
 
   const fetchChannels = useCallback(async (targetUrl: string, forceRefresh = false) => {
-    setLoading(true);
-    setErrorMsg(null);
+    const cached = !forceRefresh ? readCachedLiveTvChannels(targetUrl) : null;
+    if (cached && cached.channels.length > 0) {
+      setChannels(cached.channels);
+      setFetchedAt(cached.fetchedAt);
+      setLoading(false);
+      setErrorMsg(null);
+      if (Date.now() - cached.fetchedAt < LIVETV_CACHE_FRESH_MS) {
+        return;
+      }
+      setSyncing(true);
+    } else {
+      setLoading(true);
+      setErrorMsg(null);
+    }
+
     try {
       const params = new URLSearchParams();
       if (targetUrl && targetUrl !== DEFAULT_TAMIL_IPTV_SOURCE.url) {
@@ -132,12 +336,19 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       if (!res.ok) {
         throw new Error(payload.error || `Request failed (${res.status})`);
       }
-      setChannels(Array.isArray(payload.channels) ? payload.channels : []);
-      setFetchedAt(payload.fetchedAt ?? Date.now());
+      const list = Array.isArray(payload.channels) ? payload.channels : [];
+      const ts = payload.fetchedAt ?? Date.now();
+      setChannels(list);
+      setFetchedAt(ts);
+      setErrorMsg(null);
+      writeCachedLiveTvChannels(targetUrl, list, ts);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to load Tamil Live TV channels.');
+      if (!cached || cached.channels.length === 0) {
+        setErrorMsg(err instanceof Error ? err.message : 'Unable to load Tamil Live TV channels.');
+      }
     } finally {
       setLoading(false);
+      setSyncing(false);
     }
   }, []);
 
@@ -207,7 +418,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
 
   const effectiveSearch = (localSearch || globalSearchQuery).trim().toLowerCase();
 
-  const filteredChannels = useMemo(() => {
+  const qualityAndCategoryChannels = useMemo(() => {
     return channels.filter((ch) => {
       if (qualityFilter === 'fhd' && !isFullHdQuality(ch.quality)) return false;
       if (qualityFilter === 'hd' && !isHdOrBetterQuality(ch.quality)) return false;
@@ -223,24 +434,207 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       ) {
         return false;
       }
-      if (!effectiveSearch) return true;
-      return (
+      return true;
+    });
+  }, [channels, qualityFilter, selectedCategory, favoriteSet]);
+
+  const filteredChannels = useMemo(() => {
+    if (!effectiveSearch) return qualityAndCategoryChannels;
+    return qualityAndCategoryChannels.filter(
+      (ch) =>
         ch.name.toLowerCase().includes(effectiveSearch) ||
         ch.group.toLowerCase().includes(effectiveSearch) ||
         (ch.quality ?? '').toLowerCase().includes(effectiveSearch) ||
         (ch.sourceLabel ?? '').toLowerCase().includes(effectiveSearch)
-      );
-    });
-  }, [channels, qualityFilter, selectedCategory, favoriteSet, effectiveSearch]);
+    );
+  }, [qualityAndCategoryChannels, effectiveSearch]);
 
   const recentChannels = useMemo(() => {
     if (recentChannelIds.length === 0 || channels.length === 0) return [];
     const byId = new Map(channels.map((c) => [c.id, c]));
     return recentChannelIds
       .map((id) => byId.get(id))
-      .filter((c): c is LiveTvChannel => Boolean(c))
-      .slice(0, 6);
+      .filter((c): c is LiveTvChannel => Boolean(c));
   }, [channels, recentChannelIds]);
+
+  const favoriteChannels = useMemo(
+    () => channels.filter((ch) => favoriteSet.has(ch.id)),
+    [channels, favoriteSet]
+  );
+
+  // Spotlight lists matching MoviesOttView 3-tab spotlight carousel
+  const spotlightLists = useMemo(() => {
+    const featured = channels
+      .slice()
+      .sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality) || Number(Boolean(b.logoUrl)) - Number(Boolean(a.logoUrl)))
+      .slice(0, 10);
+    const networks = channels
+      .filter(
+        (ch) =>
+          isSunNetworkChannel(ch.name) ||
+          isZeeNetworkChannel(ch.name) ||
+          ch.sourceLabel?.includes('Sun') ||
+          ch.sourceLabel?.includes('Zee')
+      )
+      .slice(0, 10);
+    const favorites = favoriteChannels.slice(0, 10);
+    return { featured, networks, favorites };
+  }, [channels, favoriteChannels]);
+
+  const activeSlideList = useMemo(() => {
+    if (spotlightTab === 'networks' && spotlightLists.networks.length > 0) {
+      return spotlightLists.networks;
+    }
+    if (spotlightTab === 'favorites' && spotlightLists.favorites.length > 0) {
+      return spotlightLists.favorites;
+    }
+    return spotlightLists.featured;
+  }, [spotlightTab, spotlightLists]);
+
+  useEffect(() => {
+    setSlideIndex(0);
+  }, [spotlightTab, playlistUrl]);
+
+  useEffect(() => {
+    if (slideIndex >= activeSlideList.length && activeSlideList.length > 0) {
+      setSlideIndex(0);
+    }
+  }, [activeSlideList.length, slideIndex]);
+
+  useEffect(() => {
+    if (slidePaused || activeSlideList.length <= 1 || expandedSectionId || effectiveSearch) return;
+    const timer = window.setInterval(() => {
+      setSlideIndex((prev) => (prev + 1) % activeSlideList.length);
+    }, 5200);
+    return () => window.clearInterval(timer);
+  }, [slidePaused, activeSlideList.length, expandedSectionId, effectiveSearch]);
+
+  const currentSlideChannel = activeSlideList[slideIndex] || activeSlideList[0] || null;
+
+  // Build OTT carousel sections matching MoviesOttView
+  const allSections = useMemo<LiveTvSection[]>(() => {
+    if (qualityAndCategoryChannels.length === 0) return [];
+    const base = qualityAndCategoryChannels;
+    const sections: LiveTvSection[] = [];
+
+    if (selectedCategory === 'All' && qualityFilter === 'all' && recentChannels.length > 0) {
+      sections.push({
+        id: 'recent',
+        title: 'Recently Watched',
+        channels: recentChannels,
+        totalChannels: recentChannels.length,
+      });
+    }
+
+    if (selectedCategory === 'All' && favoriteChannels.length > 0) {
+      const favFiltered = favoriteChannels.filter((ch) => {
+        if (qualityFilter === 'fhd') return isFullHdQuality(ch.quality);
+        if (qualityFilter === 'hd') return isHdOrBetterQuality(ch.quality);
+        return true;
+      });
+      if (favFiltered.length > 0) {
+        sections.push({
+          id: 'favorites',
+          title: 'Your Favorite Channels',
+          channels: favFiltered,
+          totalChannels: favFiltered.length,
+        });
+      }
+    }
+
+    if (selectedCategory === 'All') {
+      const sunList = base.filter(
+        (ch) => isSunNetworkChannel(ch.name) || ch.sourceLabel?.includes('Sun')
+      );
+      if (sunList.length > 0) {
+        sections.push({
+          id: 'sun-network',
+          title: 'Sun Network HD',
+          channels: sunList,
+          totalChannels: sunList.length,
+        });
+      }
+
+      const zeeList = base.filter(
+        (ch) => isZeeNetworkChannel(ch.name) || ch.sourceLabel?.includes('Zee')
+      );
+      if (zeeList.length > 0) {
+        sections.push({
+          id: 'zee-network',
+          title: 'Zee Network Tamil',
+          channels: zeeList,
+          totalChannels: zeeList.length,
+        });
+      }
+
+      const fhdList = base.filter((ch) => isFullHdQuality(ch.quality));
+      if (fhdList.length > 0) {
+        sections.push({
+          id: 'full-hd',
+          title: '1080p Full HD Streams',
+          channels: fhdList,
+          totalChannels: fhdList.length,
+        });
+      }
+
+      const byGroup = new Map<string, LiveTvChannel[]>();
+      for (const ch of base) {
+        const list = byGroup.get(ch.group) || [];
+        list.push(ch);
+        byGroup.set(ch.group, list);
+      }
+      const sortedGroups = Array.from(byGroup.entries()).sort(
+        (a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0])
+      );
+      for (const [groupName, list] of sortedGroups) {
+        sections.push({
+          id: `group:${groupName}`,
+          title: `Tamil ${groupName}`,
+          channels: list,
+          totalChannels: list.length,
+        });
+      }
+    } else {
+      sections.push({
+        id: `cat:${selectedCategory}`,
+        title: selectedCategory,
+        channels: base,
+        totalChannels: base.length,
+      });
+    }
+
+    return sections;
+  }, [qualityAndCategoryChannels, selectedCategory, qualityFilter, recentChannels, favoriteChannels]);
+
+  const expandedSection = useMemo(() => {
+    if (!expandedSectionId) return null;
+    const found = allSections.find((s) => s.id === expandedSectionId);
+    if (!found) return null;
+    const filterTerm = categoryInternalFilter.trim().toLowerCase();
+    let list = filterTerm
+      ? found.channels.filter(
+          (ch) =>
+            ch.name.toLowerCase().includes(filterTerm) ||
+            ch.group.toLowerCase().includes(filterTerm) ||
+            (ch.quality ?? '').toLowerCase().includes(filterTerm) ||
+            (ch.sourceLabel ?? '').toLowerCase().includes(filterTerm)
+        )
+      : [...found.channels];
+
+    if (expandedSort === 'fhd') {
+      list = list.slice().sort((a, b) => qualityRank(b.quality) - qualityRank(a.quality));
+    } else if (expandedSort === 'az') {
+      list = list.slice().sort((a, b) => a.name.localeCompare(b.name));
+    }
+
+    return { ...found, channels: list };
+  }, [allSections, expandedSectionId, categoryInternalFilter, expandedSort]);
+
+  const openCategoryGrid = useCallback((sectionId: string) => {
+    setCategoryInternalFilter('');
+    setExpandedSort('default');
+    setExpandedSectionId(sectionId);
+  }, []);
 
   const handleApplyCustomPlaylist = (e: React.FormEvent) => {
     e.preventDefault();
@@ -250,6 +644,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     setShowCustomUrlForm(false);
     setSelectedCategory('All');
     setQualityFilter('all');
+    setExpandedSectionId(null);
   };
 
   const handleSelectPreset = (presetUrl: string) => {
@@ -257,6 +652,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     setShowCustomUrlForm(false);
     setSelectedCategory('All');
     setQualityFilter('all');
+    setExpandedSectionId(null);
   };
 
   const handleResetDefaultPlaylist = () => {
@@ -265,71 +661,190 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
     setShowCustomUrlForm(false);
     setSelectedCategory('All');
     setQualityFilter('all');
+    setExpandedSectionId(null);
+  };
+
+  const cycleQualityFilter = () => {
+    setQualityFilter((prev) => (prev === 'all' ? 'fhd' : prev === 'fhd' ? 'hd' : 'all'));
   };
 
   const isCustomSource = !activePreset;
+  const activeAccent = currentSlideChannel ? getChannelAccentIndex(currentSlideChannel) : 0;
 
   return (
-    <section aria-label="Tamil Live TV Channels" className="mx-panel-enter space-y-5">
-      {/* Broadcast Control Panel */}
-      <div className="rounded-3xl border border-white/[0.08] bg-[#0B0D13] p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <Radio className="h-4 w-4 shrink-0 text-cyan-400" aria-hidden="true" />
-              <h2 className="font-display truncate text-base font-bold text-white sm:text-lg">
-                Tamil Live TV
-              </h2>
-            </div>
-            <p className="mt-1 truncate text-xs text-slate-400">
-              {activePreset ? activePreset.label : 'Custom GitHub M3U Playlist'}
-              {' · '}
-              <span className="font-mono text-slate-200 tabular-nums">{channels.length} channels</span>
-              {fhdCount > 0 ? (
-                <span className="font-mono text-cyan-300 tabular-nums">
-                  {` · ${fhdCount} Full HD`}
-                </span>
-              ) : hdOrBetterCount > 0 ? (
-                <span className="font-mono text-cyan-300 tabular-nums">
-                  {` · ${hdOrBetterCount} HD`}
-                </span>
-              ) : null}
-              {fetchedAt
-                ? ` · Updated ${new Date(fetchedAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}`
-                : ''}
-            </p>
+    <section
+      aria-label="Tamil Live TV Channels"
+      className="mx-panel-enter space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7"
+    >
+      {/* Clean Editorial Header + Search + Controls (matches MoviesOttView) */}
+      <div className="flex flex-col gap-4 border-b border-white/[0.07] pb-5 lg:flex-row lg:items-center lg:justify-between">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2.5">
+            <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+              Live TV
+            </h2>
+            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+              <Radio className="h-3 w-3" aria-hidden="true" />
+              24×7 LIVE
+            </span>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowCustomUrlForm((prev) => !prev)}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-white/20 hover:bg-white/[0.08] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Link2 className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-              GitHub M3U URL
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void fetchChannels(playlistUrl, true)}
-              disabled={loading}
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-cyan-400 px-4 text-xs font-bold text-slate-950 transition-colors hover:bg-cyan-300 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-                aria-hidden="true"
-              />
-              Refresh
-            </button>
-          </div>
+          <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-slate-400">
+            <span>{channels.length > 0 ? `${channels.length} Tamil channels` : 'Tamil Live Broadcast'}</span>
+            {fhdCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-cyan-300">{fhdCount} Full HD</span>
+              </>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>{activePreset ? activePreset.label : 'Custom GitHub M3U'}</span>
+            {fetchedAt && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>
+                  Synced {new Date(fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              </>
+            )}
+          </p>
         </div>
 
-        {/* Source Preset Selector & Quality Filter Strip */}
-        <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.07] pt-3.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[230px] flex-1 sm:w-72">
+            <Search
+              className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              aria-hidden="true"
+            />
+            <label htmlFor="livetv-channel-search" className="sr-only">
+              Search Tamil Live TV channels
+            </label>
+            <input
+              id="livetv-channel-search"
+              type="search"
+              value={localSearch}
+              onChange={(e) => setLocalSearch(e.target.value)}
+              placeholder="Search channels (Sun, Zee, News, 1080p...)"
+              className="h-11 w-full rounded-full border border-white/[0.09] bg-[#050608] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+            />
+            {localSearch && (
+              <button
+                type="button"
+                onClick={() => setLocalSearch('')}
+                aria-label="Clear channel search"
+                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={cycleQualityFilter}
+            title="Cycle stream quality filter: All -> Full HD -> HD 720p+"
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+              qualityFilter !== 'all'
+                ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
+                : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
+            }`}
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {qualityFilter === 'fhd'
+                ? `Full HD (${fhdCount})`
+                : qualityFilter === 'hd'
+                  ? `HD 720p+ (${hdOrBetterCount})`
+                  : 'All Qualities'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCustomUrlForm((prev) => !prev)}
+            title="Load custom GitHub raw M3U playlist URL"
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+              showCustomUrlForm || isCustomSource
+                ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
+                : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
+            }`}
+          >
+            <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>M3U URL</span>
+          </button>
+
+          {!expandedSectionId && (
+            <button
+              type="button"
+              onClick={() => setViewMode((m) => (m === 'rows' ? 'grid' : 'rows'))}
+              aria-label={viewMode === 'rows' ? 'Switch to grid view' : 'Switch to row view'}
+              title={viewMode === 'rows' ? 'Grid view' : 'Carousel rows view'}
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white cursor-pointer"
+            >
+              {viewMode === 'rows' ? (
+                <Grid className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <LayoutList className="h-4 w-4" aria-hidden="true" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => void fetchChannels(playlistUrl, true)}
+            disabled={loading || syncing}
+            aria-label="Refresh Live TV channels"
+            title="Reload live TV channel list"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white disabled:opacity-60 cursor-pointer"
+          >
+            <RefreshCw
+              className={`h-4 w-4 ${loading || syncing ? 'animate-spin' : ''}`}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* Custom GitHub Raw M3U URL Bar */}
+      {showCustomUrlForm && (
+        <form
+          onSubmit={handleApplyCustomPlaylist}
+          className="flex flex-col gap-2 rounded-2xl border border-white/[0.08] bg-[#050608] p-3.5 sm:flex-row"
+        >
+          <label htmlFor="custom-livetv-m3u-url" className="sr-only">
+            GitHub Raw M3U Playlist URL
+          </label>
+          <input
+            id="custom-livetv-m3u-url"
+            type="url"
+            value={customUrlInput}
+            onChange={(e) => setCustomUrlInput(e.target.value)}
+            placeholder="https://raw.githubusercontent.com/.../tamil.m3u"
+            className="h-10 flex-1 rounded-full border border-white/[0.09] bg-[#0B0D13] px-4 text-xs text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+          />
+          <div className="flex items-center gap-2">
+            <button
+              type="submit"
+              className="h-10 rounded-full bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+            >
+              Load Playlist
+            </button>
+            {isCustomSource && (
+              <button
+                type="button"
+                onClick={handleResetDefaultPlaylist}
+                className="inline-flex h-10 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-semibold text-slate-200 hover:bg-white/[0.1] whitespace-nowrap cursor-pointer"
+              >
+                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                Default
+              </button>
+            )}
+          </div>
+        </form>
+      )}
+
+      {/* Segmented Source & Category Filter Bars (matches MoviesOttView category pill strip) */}
+      {!expandedSectionId && (
+        <div className="space-y-2.5">
           <div
             role="group"
             aria-label="Tamil Live TV playlist sources"
@@ -343,10 +858,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   type="button"
                   onClick={() => handleSelectPreset(preset.url)}
                   title={preset.description}
-                  className={`inline-flex min-h-[34px] items-center rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`h-9 shrink-0 whitespace-nowrap rounded-full px-3.5 text-[11px] font-bold transition-colors cursor-pointer ${
                     active
-                      ? 'border-white bg-white text-slate-950'
-                      : 'border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-white/20 hover:text-white'
+                      ? 'border border-rose-400/45 bg-rose-500/20 text-rose-200'
+                      : 'border border-white/[0.08] bg-[#050608] text-slate-400 hover:bg-white/[0.07] hover:text-white'
                   }`}
                 >
                   {preset.label}
@@ -356,188 +871,98 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           </div>
 
           <div
-            role="group"
-            aria-label="Stream quality filter"
-            className="flex shrink-0 items-center gap-1.5"
-          >
-            {(
-              [
-                { id: 'all', label: 'All Qualities' },
-                { id: 'fhd', label: `Full HD (${fhdCount})` },
-                { id: 'hd', label: `HD 720p+ (${hdOrBetterCount})` },
-              ] as const
-            ).map((opt) => {
-              const active = qualityFilter === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setQualityFilter(opt.id)}
-                  className={`inline-flex min-h-[34px] items-center rounded-full border px-3 font-mono text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums ${
-                    active
-                      ? 'border-cyan-400 bg-cyan-400 text-slate-950'
-                      : 'border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-white/20 hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Custom GitHub Raw M3U URL Bar */}
-        {showCustomUrlForm && (
-          <form
-            onSubmit={handleApplyCustomPlaylist}
-            className="mt-3.5 flex flex-col gap-2 border-t border-white/[0.07] pt-3.5 sm:flex-row"
-          >
-            <label htmlFor="custom-livetv-m3u-url" className="sr-only">
-              GitHub Raw M3U Playlist URL
-            </label>
-            <input
-              id="custom-livetv-m3u-url"
-              type="url"
-              value={customUrlInput}
-              onChange={(e) => setCustomUrlInput(e.target.value)}
-              placeholder="https://raw.githubusercontent.com/.../tamil.m3u"
-              className="glass-input h-10 flex-1 rounded-xl px-3.5 text-xs text-white placeholder:text-slate-500 focus:outline-none"
-            />
-            <div className="flex items-center gap-2">
-              <button
-                type="submit"
-                className="min-h-[40px] rounded-xl bg-amber-400 px-4 text-xs font-bold text-slate-950 hover:bg-amber-300 whitespace-nowrap cursor-pointer"
-              >
-                Load Playlist
-              </button>
-              {isCustomSource && (
-                <button
-                  type="button"
-                  onClick={handleResetDefaultPlaylist}
-                  className="inline-flex min-h-[40px] items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-xs font-medium text-slate-200 hover:bg-white/[0.1] whitespace-nowrap cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                  Default
-                </button>
-              )}
-            </div>
-          </form>
-        )}
-
-        {/* Inline Search + Category Tabs */}
-        <div className="mt-3.5 flex flex-col gap-2.5 border-t border-white/[0.07] pt-3.5 md:flex-row md:items-center md:justify-between">
-          <div className="relative w-full md:max-w-xs">
-            <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-cyan-400"
-              aria-hidden="true"
-            />
-            <label htmlFor="livetv-channel-search" className="sr-only">
-              Search Tamil Live TV channels
-            </label>
-            <input
-              id="livetv-channel-search"
-              type="search"
-              value={localSearch}
-              onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Filter channels (News, Music, Sun, 1080p...)"
-              className="glass-input h-10 w-full rounded-xl pl-9 pr-8 text-xs text-white placeholder:text-slate-500 focus:outline-none"
-            />
-            {localSearch && (
-              <button
-                type="button"
-                onClick={() => setLocalSearch('')}
-                aria-label="Clear channel search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-400 hover:text-white cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-          </div>
-
-          <div
             role="tablist"
             aria-label="Live TV channel categories"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1"
           >
             {categories.map((cat) => {
               const active = selectedCategory === cat;
-              const isSunPill = cat === 'Sun Network';
-              const isZeePill = cat === 'Zee Network';
               return (
                 <button
                   key={cat}
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  onClick={() => setSelectedCategory(cat)}
-                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  onClick={() => {
+                    setSelectedCategory(cat);
+                    setExpandedSectionId(null);
+                  }}
+                  className={`inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-xs font-bold transition-colors cursor-pointer ${
                     active
-                      ? isSunPill
-                        ? 'border-amber-400 bg-amber-400 text-slate-950 shadow-sm'
-                        : isZeePill
-                          ? 'border-violet-400 bg-violet-400 text-slate-950 shadow-sm'
-                          : 'border-cyan-400 bg-cyan-400 text-slate-950'
-                      : isSunPill
-                        ? 'border-amber-400/30 bg-amber-500/[0.08] text-amber-200 hover:border-amber-400/50 hover:bg-amber-500/15'
-                        : isZeePill
-                          ? 'border-violet-400/30 bg-violet-500/[0.08] text-violet-200 hover:border-violet-400/50 hover:bg-violet-500/15'
-                          : 'border-white/[0.08] bg-white/[0.03] text-slate-300 hover:border-white/20 hover:text-white'
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'border border-white/[0.08] bg-[#050608] text-slate-300 hover:bg-white/[0.08] hover:text-white'
                   }`}
                 >
-                  {cat === 'Favorites' && <Star className="h-3 w-3 fill-current" aria-hidden="true" />}
-                  {isSunPill && <span className="h-1.5 w-1.5 rounded-full bg-amber-400" aria-hidden="true" />}
-                  {isZeePill && <span className="h-1.5 w-1.5 rounded-full bg-violet-400" aria-hidden="true" />}
-                  {cat}
+                  {cat === 'Favorites' && <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />}
+                  {cat === 'All' ? 'All Categories' : cat}
                 </button>
               );
             })}
           </div>
         </div>
-      </div>
+      )}
 
-      {/* Recently Watched Quick Strip */}
-      {recentChannels.length > 0 && !effectiveSearch && selectedCategory === 'All' && qualityFilter === 'all' && (
-        <div className="space-y-2.5">
-          <h3 className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-            Recently Watched
-          </h3>
-          <div className="no-scrollbar flex items-center gap-2.5 overflow-x-auto pb-1">
-            {recentChannels.map((ch) => (
-              <button
-                key={ch.id}
-                type="button"
-                onClick={() => onPlayChannel(ch, channels)}
-                className={`flex min-h-[58px] shrink-0 items-center gap-2.5 rounded-2xl border bg-[#0B0D13] px-3 py-2 text-left transition-all hover:border-cyan-400/50 hover:bg-[#10131C] cursor-pointer ${
-                  activeChannelId === ch.id ? 'border-cyan-400/70' : 'border-white/[0.08]'
-                }`}
-              >
-                <ChannelLogoTile channel={ch} />
-                <div className="min-w-0 max-w-[150px]">
-                  <div className="truncate font-display text-xs font-bold text-white">
-                    {ch.name}
-                  </div>
-                  <div className="truncate text-[11px] text-slate-400">
-                    {[ch.group, ch.quality].filter(Boolean).join(' · ')}
-                  </div>
-                </div>
-              </button>
-            ))}
+      {/* Search Results Grid */}
+      {effectiveSearch && (
+        <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-white sm:text-lg">
+                Channels matching "{effectiveSearch}" ({filteredChannels.length})
+              </h3>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Instant filter across {channels.length} cached Tamil live streams
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLocalSearch('');
+                setSelectedCategory('All');
+                setQualityFilter('all');
+              }}
+              className="h-9 rounded-full border border-white/12 bg-white/[0.05] px-3.5 text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
+            >
+              Clear Filter
+            </button>
           </div>
+
+          {filteredChannels.length === 0 ? (
+            <p className="py-8 text-center text-xs text-slate-400">
+              No Tamil live channels match "{effectiveSearch}". Try clearing filters or switching M3U source.
+            </p>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+              {filteredChannels.map((channel) => (
+                <ChannelOttPosterCard
+                  key={`search_${channel.id}`}
+                  channel={channel}
+                  isFav={favoriteSet.has(channel.id)}
+                  isPlayingNow={activeChannelId === channel.id}
+                  gridMode
+                  onPlay={() => onPlayChannel(channel, filteredChannels)}
+                  onToggleFavorite={() => onToggleFavoriteChannel(channel.id)}
+                />
+              ))}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Loading State */}
+      {/* Loading Skeleton (matches MoviesOttView OTT skeleton) */}
       {loading && channels.length === 0 && (
-        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="flex h-[84px] animate-pulse items-center gap-3 rounded-2xl border border-white/[0.06] bg-[#0B0D13] p-3.5"
-            >
-              <div className="h-12 w-12 shrink-0 rounded-xl bg-white/10" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="h-3.5 w-3/4 rounded bg-white/10" />
-                <div className="h-2.5 w-1/2 rounded bg-white/8" />
+        <div className="space-y-6 animate-pulse">
+          <div className="h-80 w-full rounded-3xl bg-[#10131C]" />
+          {[0, 1].map((row) => (
+            <div key={row} className="space-y-3">
+              <div className="h-5 w-52 rounded-lg bg-[#10131C]" />
+              <div className="flex gap-4 overflow-hidden">
+                {[0, 1, 2, 3, 4, 5].map((col) => (
+                  <div key={col} className="w-[144px] shrink-0 space-y-2 sm:w-[162px]">
+                    <div className="aspect-[2/3] w-full rounded-2xl bg-[#10131C]" />
+                    <div className="h-3.5 w-28 rounded bg-[#10131C]" />
+                  </div>
+                ))}
               </div>
             </div>
           ))}
@@ -548,31 +973,27 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
       {!loading && errorMsg && channels.length === 0 && (
         <div
           role="alert"
-          className="rounded-3xl border border-white/[0.08] bg-[#0B0D13] px-6 py-10 text-center"
+          className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#050608] px-6 py-14 text-center"
         >
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-rose-400/35 bg-rose-500/12 text-rose-300">
-            <AlertTriangle className="h-6 w-6" aria-hidden="true" />
-          </div>
-          <h3 className="mt-3 font-display text-base font-bold text-white">
+          <AlertTriangle className="h-10 w-10 text-rose-400" aria-hidden="true" />
+          <h3 className="mt-3 font-display text-lg font-bold text-white">
             Unable to Load Live TV Channels
           </h3>
-          <p className="mx-auto mt-1 max-w-md text-xs text-slate-400">
-            {errorMsg}
-          </p>
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <p className="mt-1 max-w-md text-xs text-slate-400">{errorMsg}</p>
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
               onClick={() => void fetchChannels(playlistUrl, true)}
-              className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full bg-cyan-400 px-5 text-xs font-bold text-slate-950 hover:bg-cyan-300 cursor-pointer"
+              className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-xs font-bold text-slate-950 shadow-lg hover:bg-slate-100 cursor-pointer"
             >
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
               Retry
             </button>
             {isCustomSource && (
               <button
                 type="button"
                 onClick={handleResetDefaultPlaylist}
-                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white hover:bg-white/[0.12] cursor-pointer"
+                className="inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/[0.06] px-5 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
               >
                 Use Default Tamil Repo
               </button>
@@ -581,15 +1002,15 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         </div>
       )}
 
-      {/* Empty Search / Category State */}
-      {!loading && !errorMsg && filteredChannels.length === 0 && (
-        <div className="rounded-3xl border border-white/[0.08] bg-[#0B0D13] px-6 py-10 text-center">
-          <Tv className="mx-auto h-8 w-8 text-slate-500" aria-hidden="true" />
+      {/* Empty State when filtered */}
+      {!loading && !errorMsg && !effectiveSearch && channels.length > 0 && filteredChannels.length === 0 && (
+        <div className="rounded-2xl border border-white/[0.08] bg-[#050608] px-6 py-12 text-center">
+          <Tv className="mx-auto h-9 w-9 text-slate-500" aria-hidden="true" />
           <h3 className="mt-3 font-display text-base font-bold text-white">
             No matching Tamil channels
           </h3>
           <p className="mt-1 text-xs text-slate-400">
-            Try clearing your search, quality, or category filter to view all Tamil channels.
+            Try clearing your quality or category filter to view all Tamil channels.
           </p>
           <button
             type="button"
@@ -598,107 +1019,361 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               setSelectedCategory('All');
               setQualityFilter('all');
             }}
-            className="mt-4 inline-flex min-h-[40px] items-center rounded-full bg-cyan-400 px-5 text-xs font-bold text-slate-950 hover:bg-cyan-300 cursor-pointer"
+            className="mt-4 inline-flex h-10 items-center rounded-full bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 cursor-pointer"
           >
             Show All Channels
           </button>
         </div>
       )}
 
-      {/* Channel Grid */}
-      {filteredChannels.length > 0 && (
-        <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredChannels.map((channel) => {
-            const isFav = favoriteSet.has(channel.id);
-            const isPlayingNow = activeChannelId === channel.id;
-            const isFhd = isFullHdQuality(channel.quality);
-            const isSun = isSunNetworkChannel(channel.name) || channel.sourceLabel === 'Sun Network';
-            const isZee = isZeeNetworkChannel(channel.name) || channel.sourceLabel === 'Zee Network';
-            const metaLine = [
-              channel.sourceLabel || (isSun ? 'Sun Network' : isZee ? 'Zee Network' : null),
-              channel.group,
-              isFhd ? `${channel.quality} Full HD` : channel.quality,
-            ]
-              .filter(Boolean)
-              .join(' · ');
-
-            return (
-              <div
-                key={channel.id}
-                data-testid={`livetv-channel-${channel.id}`}
-                className={`group flex min-h-[80px] items-center gap-3 rounded-2xl border bg-[#0B0D13] p-3 transition-all duration-150 hover:-translate-y-0.5 hover:bg-[#10131C] ${
-                  isPlayingNow
-                    ? 'border-cyan-400/75 bg-cyan-500/[0.06] ring-1 ring-cyan-400/30'
-                    : isSun
-                      ? 'border-white/[0.07] hover:border-amber-400/50'
-                      : isZee
-                        ? 'border-white/[0.07] hover:border-violet-400/50'
-                        : 'border-white/[0.07] hover:border-cyan-400/45'
-                }`}
+      {/* Expanded Category Grid View (opened by clicking section title or "See All") */}
+      {!loading && !errorMsg && !effectiveSearch && expandedSection && (
+        <div className="space-y-5">
+          <div className="flex flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setExpandedSectionId(null)}
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
               >
-                <button
-                  type="button"
-                  onClick={() => onPlayChannel(channel, filteredChannels)}
-                  className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
-                >
-                  <ChannelLogoTile channel={channel} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <h3 className="truncate font-display text-sm font-bold text-white group-hover:text-cyan-300">
-                        {channel.name}
-                      </h3>
-                      {isSun && (
-                        <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300 border border-amber-500/30">
-                          SUN
-                        </span>
-                      )}
-                      {isZee && (
-                        <span className="shrink-0 rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold text-violet-300 border border-violet-500/30">
-                          ZEE
-                        </span>
-                      )}
-                    </div>
-                    <p
-                      className={`mt-0.5 truncate text-xs tabular-nums ${
-                        isFhd ? 'text-cyan-300' : 'text-slate-400'
-                      }`}
-                    >
-                      {isPlayingNow ? 'Playing now · ' : ''}
-                      {metaLine}
-                    </p>
-                  </div>
-                </button>
+                <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                Back
+              </button>
+              <div className="min-w-0">
+                <h3 className="truncate font-display text-lg font-extrabold text-white sm:text-xl">
+                  {expandedSection.title}
+                </h3>
+                <p className="text-xs tabular-nums text-slate-400">
+                  Showing {expandedSection.channels.length} of {expandedSection.totalChannels} channels
+                </p>
+              </div>
+            </div>
 
-                <div className="flex shrink-0 items-center gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D13] p-1">
+                {(
+                  [
+                    { id: 'default', label: 'Featured' },
+                    { id: 'fhd', label: 'Quality' },
+                    { id: 'az', label: 'A–Z' },
+                  ] as { id: ExpandedSort; label: string }[]
+                ).map((s) => (
                   <button
+                    key={s.id}
                     type="button"
-                    onClick={() => onToggleFavoriteChannel(channel.id)}
-                    aria-label={isFav ? `Remove ${channel.name} from favorites` : `Favorite ${channel.name}`}
-                    aria-pressed={isFav}
-                    className={`inline-flex h-10 w-10 items-center justify-center rounded-xl transition-colors cursor-pointer ${
-                      isFav
-                        ? 'text-amber-400 hover:bg-amber-500/15'
-                        : 'text-slate-500 hover:bg-white/10 hover:text-amber-300'
+                    onClick={() => setExpandedSort(s.id)}
+                    className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                      expandedSort === s.id
+                        ? 'bg-white text-slate-950'
+                        : 'text-slate-300 hover:text-white'
                     }`}
                   >
-                    <Star
-                      className={`h-4 w-4 ${isFav ? 'fill-amber-400 text-amber-400' : ''}`}
-                      aria-hidden="true"
-                    />
+                    {s.label}
                   </button>
+                ))}
+              </div>
 
+              <div className="relative w-full sm:w-64">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={categoryInternalFilter}
+                  onChange={(e) => setCategoryInternalFilter(e.target.value)}
+                  placeholder="Filter inside category..."
+                  className="h-10 w-full rounded-full border border-white/[0.09] bg-[#0B0D13] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {expandedSection.channels.length === 0 ? (
+            <div className="rounded-2xl border border-white/[0.08] bg-[#050608] py-14 text-center text-xs text-slate-400">
+              No channels match "{categoryInternalFilter}" in this category.
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+              {expandedSection.channels.map((channel) => (
+                <ChannelOttPosterCard
+                  key={`exp_${expandedSection.id}_${channel.id}`}
+                  channel={channel}
+                  isFav={favoriteSet.has(channel.id)}
+                  isPlayingNow={activeChannelId === channel.id}
+                  gridMode
+                  onPlay={() => onPlayChannel(channel, expandedSection.channels)}
+                  onToggleFavorite={() => onToggleFavoriteChannel(channel.id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Main OTT Broadcast Stage: Spotlight Carousel + Category Carousels / Grid */}
+      {!loading && !errorMsg && !effectiveSearch && !expandedSection && filteredChannels.length > 0 && (
+        <div className="space-y-8">
+          {/* Live TV Spotlight Hero Carousel (mirrors MoviesOttView Spotlight) */}
+          {currentSlideChannel && (
+            <div
+              onMouseEnter={() => setSlidePaused(true)}
+              onMouseLeave={() => setSlidePaused(false)}
+              className="relative overflow-hidden rounded-3xl border border-white/[0.09] bg-[#050608] shadow-2xl"
+            >
+              {/* Switcher Toolbar */}
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050608]/85 px-4 py-2.5 backdrop-blur-md">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="mr-2 text-[11px] font-bold tracking-wide text-rose-400">
+                    Live TV Spotlight
+                  </span>
+                  {(
+                    [
+                      { id: 'featured', label: 'Top Tamil HD', count: spotlightLists.featured.length },
+                      ...(spotlightLists.networks.length > 0
+                        ? [{ id: 'networks' as const, label: 'Sun & Zee', count: spotlightLists.networks.length }]
+                        : []),
+                      ...(spotlightLists.favorites.length > 0
+                        ? [{ id: 'favorites' as const, label: 'Favorites', count: spotlightLists.favorites.length }]
+                        : []),
+                    ] as { id: SpotlightTab; label: string; count: number }[]
+                  ).map((st) => {
+                    const active = spotlightTab === st.id;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        onClick={() => setSpotlightTab(st.id)}
+                        className={`h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-slate-950'
+                            : 'bg-white/[0.06] text-slate-300 hover:bg-white/15 hover:text-white'
+                        }`}
+                      >
+                        {st.label}
+                        {st.count > 0 ? ` (${st.count})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onPlayChannel(channel, filteredChannels)}
-                    aria-label={`Watch ${channel.name}`}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-cyan-400 text-slate-950 shadow-sm transition-transform hover:bg-cyan-300 active:scale-95 cursor-pointer"
+                    onClick={() =>
+                      setSlideIndex((prev) =>
+                        activeSlideList.length > 0
+                          ? (prev - 1 + activeSlideList.length) % activeSlideList.length
+                          : 0
+                      )
+                    }
+                    aria-label="Previous channel spotlight"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/5 text-white hover:bg-white/15 cursor-pointer"
                   >
-                    <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="min-w-[40px] text-center font-mono text-[11px] tabular-nums text-slate-300">
+                    {slideIndex + 1}/{activeSlideList.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSlideIndex((prev) =>
+                        activeSlideList.length > 0 ? (prev + 1) % activeSlideList.length : 0
+                      )
+                    }
+                    aria-label="Next channel spotlight"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/5 text-white hover:bg-white/15 cursor-pointer"
+                  >
+                    <ChevronRight className="h-4 w-4" />
                   </button>
                 </div>
               </div>
-            );
-          })}
+
+              {/* Balanced 2-Column Hero Stage */}
+              <div className="relative min-h-[280px] sm:min-h-[320px]">
+                <div
+                  className={`absolute inset-0 bg-gradient-to-br opacity-80 ${CHANNEL_CARD_GRADIENTS[activeAccent]}`}
+                />
+                {currentSlideChannel.logoUrl && (
+                  <img
+                    key={currentSlideChannel.id}
+                    src={currentSlideChannel.logoUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    className="pointer-events-none absolute right-6 top-1/2 h-64 w-64 -translate-y-1/2 object-contain opacity-15 blur-sm"
+                  />
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#050608] via-[#050608]/80 to-[#050608]/30" />
+                <div className="absolute inset-0 bg-gradient-to-r from-[#050608] via-[#050608]/85 to-transparent" />
+
+                <div className="relative flex min-h-[280px] items-end justify-between gap-8 p-5 sm:min-h-[320px] sm:p-8">
+                  <div className="max-w-2xl flex-1">
+                    <p className="text-xs font-semibold tabular-nums text-emerald-300">
+                      {[
+                        'LIVE BROADCAST',
+                        currentSlideChannel.sourceLabel || currentSlideChannel.language,
+                        currentSlideChannel.group,
+                        currentSlideChannel.quality || 'HD Stream',
+                        currentSlideChannel.format.toUpperCase(),
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+
+                    <h3
+                      className="mt-2 font-display text-2xl font-black tracking-tight text-white sm:text-4xl"
+                      style={{ textWrap: 'balance' }}
+                    >
+                      {currentSlideChannel.name}
+                    </h3>
+
+                    <p className="mt-2.5 line-clamp-2 max-w-xl text-xs leading-relaxed text-slate-300 sm:text-sm">
+                      Streaming live in Tamil ({currentSlideChannel.group}) with adaptive buffer control, low-latency proxy routing &amp; studio EQ audio processing.
+                    </p>
+
+                    <div className="mt-5 flex flex-wrap items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onPlayChannel(currentSlideChannel, filteredChannels)}
+                        className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-xs font-bold text-slate-950 shadow-lg transition-colors hover:bg-slate-100 cursor-pointer"
+                      >
+                        <Play className="h-4 w-4 fill-slate-950" aria-hidden="true" />
+                        {activeChannelId === currentSlideChannel.id ? 'Watching Now' : 'Watch Live'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleFavoriteChannel(currentSlideChannel.id)}
+                        className={`inline-flex h-11 items-center gap-2 rounded-full border px-5 text-xs font-bold backdrop-blur-md transition-colors cursor-pointer ${
+                          favoriteSet.has(currentSlideChannel.id)
+                            ? 'border-amber-400/50 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                            : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+                        }`}
+                      >
+                        <Star
+                          className={`h-4 w-4 ${
+                            favoriteSet.has(currentSlideChannel.id) ? 'fill-amber-400 text-amber-400' : ''
+                          }`}
+                          aria-hidden="true"
+                        />
+                        {favoriteSet.has(currentSlideChannel.id) ? 'Favorited' : 'Add to Favorites'}
+                      </button>
+                    </div>
+
+                    {/* Slide Dots */}
+                    {activeSlideList.length > 1 && (
+                      <div className="mt-5 flex items-center gap-1.5">
+                        {activeSlideList.map((item, idx) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setSlideIndex(idx)}
+                            aria-label={`Show slide ${idx + 1}: ${item.name}`}
+                            className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                              idx === slideIndex
+                                ? 'w-7 bg-white'
+                                : 'w-2 bg-white/30 hover:bg-white/60'
+                            }`}
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Crisp Desktop Channel Card Anchor */}
+                  <button
+                    type="button"
+                    onClick={() => onPlayChannel(currentSlideChannel, filteredChannels)}
+                    className={`hidden h-56 w-40 shrink-0 flex-col items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-gradient-to-br p-4 shadow-2xl transition-transform hover:scale-[1.03] md:flex cursor-pointer ${CHANNEL_CARD_GRADIENTS[activeAccent]}`}
+                  >
+                    {currentSlideChannel.logoUrl ? (
+                      <div className="flex h-28 w-28 items-center justify-center overflow-hidden rounded-2xl border border-white/15 bg-white/95 p-2.5 shadow-lg">
+                        <img
+                          src={currentSlideChannel.logoUrl}
+                          alt={currentSlideChannel.name}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <Tv className="h-12 w-12 text-rose-400" aria-hidden="true" />
+                    )}
+                    <span className="mt-3 line-clamp-2 text-center text-xs font-bold text-white">
+                      {currentSlideChannel.name}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {viewMode === 'grid' ? (
+            <div className="space-y-4">
+              <div className="flex items-baseline justify-between">
+                <h3 className="font-display text-base font-bold text-white sm:text-lg">
+                  Tamil Channels Grid ({filteredChannels.length})
+                </h3>
+                <span className="text-xs text-emerald-300">
+                  {selectedCategory === 'All' ? 'All Tamil Channels' : selectedCategory}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+                {filteredChannels.map((channel) => (
+                  <ChannelOttPosterCard
+                    key={`grid_${channel.id}`}
+                    channel={channel}
+                    isFav={favoriteSet.has(channel.id)}
+                    isPlayingNow={activeChannelId === channel.id}
+                    gridMode
+                    onPlay={() => onPlayChannel(channel, filteredChannels)}
+                    onToggleFavorite={() => onToggleFavoriteChannel(channel.id)}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-8">
+              {allSections.map((section) => (
+                <div key={section.id} className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openCategoryGrid(section.id)}
+                      className="group flex min-w-0 items-center gap-2 text-left cursor-pointer"
+                    >
+                      <h3 className="truncate font-display text-base font-bold text-white group-hover:text-rose-300 sm:text-lg">
+                        {section.title}
+                      </h3>
+                      <ChevronRight
+                        className="h-5 w-5 shrink-0 text-rose-400 transition-transform group-hover:translate-x-0.5"
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openCategoryGrid(section.id)}
+                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.04] px-3.5 text-xs font-semibold tabular-nums text-slate-300 hover:border-white/25 hover:text-white cursor-pointer"
+                    >
+                      <span>See All ({section.channels.length})</span>
+                      <ChevronRight className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="no-scrollbar flex gap-4 overflow-x-auto pb-2">
+                    {section.channels.map((channel) => (
+                      <ChannelOttPosterCard
+                        key={`${section.id}_${channel.id}`}
+                        channel={channel}
+                        isFav={favoriteSet.has(channel.id)}
+                        isPlayingNow={activeChannelId === channel.id}
+                        onPlay={() => onPlayChannel(channel, section.channels)}
+                        onToggleFavorite={() => onToggleFavoriteChannel(channel.id)}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </section>

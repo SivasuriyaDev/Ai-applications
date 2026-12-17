@@ -37,6 +37,18 @@ import type {
 import {
   getContinueWatchingMovies,
   getMovieResumeSec,
+  mergeTamilMvSectionsIncremental,
+  readCachedMovieSearch,
+  readCachedMovieStreams,
+  readCachedMovieTrailers,
+  readCachedMoviesHome,
+  readCachedSeriesEpisodes,
+  updateCachedMovieStreamItem,
+  writeCachedMovieSearch,
+  writeCachedMovieStreams,
+  writeCachedMovieTrailers,
+  writeCachedMoviesHome,
+  writeCachedSeriesEpisodes,
 } from './moviesStorage';
 import {
   buildOrderedMovieFallbackCandidates,
@@ -226,56 +238,14 @@ function MoviePosterCard({
   );
 }
 
-const MOVIES_HOME_CACHE_KEY = 'mx_movies_home_cache_v1';
-const MOVIES_HOME_FRESH_MS = 2 * 60 * 1000;
-const MOVIES_HOME_STALE_MS = 12 * 60 * 1000;
-let memoryMoviesHomeCache: { data: MoviesHomeResponse; savedAt: number } | null = null;
-
-function readMoviesHomeCache(): { data: MoviesHomeResponse; savedAt: number } | null {
-  if (
-    memoryMoviesHomeCache &&
-    Date.now() - memoryMoviesHomeCache.savedAt < MOVIES_HOME_STALE_MS &&
-    memoryMoviesHomeCache.data.sections.length > 0
-  ) {
-    return memoryMoviesHomeCache;
-  }
-  try {
-    const raw = sessionStorage.getItem(MOVIES_HOME_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { data?: MoviesHomeResponse; savedAt?: number };
-    if (
-      parsed?.data &&
-      Array.isArray(parsed.data.sections) &&
-      parsed.data.sections.length > 0 &&
-      typeof parsed.savedAt === 'number' &&
-      Date.now() - parsed.savedAt < MOVIES_HOME_STALE_MS
-    ) {
-      memoryMoviesHomeCache = { data: parsed.data, savedAt: parsed.savedAt };
-      return memoryMoviesHomeCache;
-    }
-  } catch {
-    // Ignore storage read failure
-  }
-  return null;
-}
-
-function writeMoviesHomeCache(data: MoviesHomeResponse): void {
-  if (!Array.isArray(data.sections) || data.sections.length === 0) return;
-  const entry = { data, savedAt: Date.now() };
-  memoryMoviesHomeCache = entry;
-  try {
-    sessionStorage.setItem(MOVIES_HOME_CACHE_KEY, JSON.stringify(entry));
-  } catch {
-    // Ignore storage quota errors
-  }
-}
+const MOVIES_HOME_INCREMENTAL_SYNC_MS = 5 * 60 * 1000;
 
 export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
   activeMovieId,
   onPlayMovie,
 }) => {
-  const initialCachedHome = useRef(readMoviesHomeCache());
+  const initialCachedHome = useRef(readCachedMoviesHome());
   const [sections, setSections] = useState<MovieCategorySection[]>(
     () => initialCachedHome.current?.data.sections || []
   );
@@ -292,6 +262,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [localSearch, setLocalSearch] = useState('');
   const [searchResults, setSearchResults] = useState<MovieCatalogItem[] | null>(null);
   const [searching, setSearching] = useState(false);
+  const [searchSavedAt, setSearchSavedAt] = useState<number | null>(null);
 
   const [categoryFilter, setCategoryFilter] = useState<HomeCategoryFilter>('all');
   const [tamilAudioOnly, setTamilAudioOnly] = useState(true);
@@ -308,22 +279,28 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [slidePaused, setSlidePaused] = useState(false);
 
   // Live Auto-Update state when 1TamilMV posts new movies
-  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(
+    () => initialCachedHome.current?.data.tamilmvSyncedAt || initialCachedHome.current?.savedAt || null
+  );
   const [autoUpdateBanner, setAutoUpdateBanner] = useState<string | null>(null);
-  const lastSignatureRef = useRef<string>('');
+  const lastSignatureRef = useRef<string>(
+    initialCachedHome.current?.data.tamilmvSignature || ''
+  );
   const knownTmvIdsRef = useRef<Set<string>>(new Set());
-  const lastSyncAttemptRef = useRef<number>(0);
+  const lastSyncAttemptRef = useRef<number>(initialCachedHome.current?.savedAt || 0);
 
   const [selectedMovie, setSelectedMovie] = useState<MovieCatalogItem | null>(null);
   const [streams, setStreams] = useState<MovieStreamOption[]>([]);
   const [totalStreamsBeforeFilter, setTotalStreamsBeforeFilter] = useState(0);
   const [streamsLoading, setStreamsLoading] = useState(false);
+  const [streamsSavedAt, setStreamsSavedAt] = useState<number | null>(null);
   const [streamFilter, setStreamFilter] = useState<StreamFilter>('all');
   const [showNonTamilStreams, setShowNonTamilStreams] = useState(false);
 
   // Web Series Episode-Wise Sheet state (1080p fixed default + graceful fallback)
   const [seriesEpisodesData, setSeriesEpisodesData] = useState<SeriesEpisodesResponse | null>(null);
   const [seriesEpisodesLoading, setSeriesEpisodesLoading] = useState(false);
+  const [seriesSavedAt, setSeriesSavedAt] = useState<number | null>(null);
   const [seriesEpisodesError, setSeriesEpisodesError] = useState<string | null>(null);
   const [selectedSeriesSeason, setSelectedSeriesSeason] = useState<number>(1);
   const [showRawSourcesForSeries, setShowRawSourcesForSeries] = useState(false);
@@ -358,24 +335,83 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     knownTmvIdsRef.current = ids;
   }, []);
 
+  // Incremental 1TamilMV new-change sync (only merges new items into already-saved catalog!)
+  const checkTamilMvIncrementalUpdate = useCallback(
+    async (force = false) => {
+      if (loading) return;
+      const now = Date.now();
+      if (!force && now - lastSyncAttemptRef.current < MOVIES_HOME_INCREMENTAL_SYNC_MS) return;
+      lastSyncAttemptRef.current = now;
+
+      try {
+        const params = new URLSearchParams();
+        if (lastSignatureRef.current && !force) {
+          params.set('sinceSignature', lastSignatureRef.current);
+        }
+        if (force) params.set('refresh', '1');
+        const qs = params.toString();
+        const res = await fetch(`/api/movies/tamilmv-latest${qs ? `?${qs}` : ''}`);
+        if (!res.ok) return;
+        const data = (await res.json()) as TamilMvSlidesResponse & { unchanged?: boolean };
+
+        setLastSyncedAt(data.syncedAt || Date.now());
+        if (data.mirrorUsed) setTamilMvMirror(data.mirrorUsed);
+
+        if (data.unchanged || (lastSignatureRef.current && data.signature === lastSignatureRef.current)) {
+          return;
+        }
+        if (!Array.isArray(data.sections) || data.sections.length === 0) return;
+
+        lastSignatureRef.current = data.signature;
+        setSections((prev) => {
+          const { sections: mergedSections, newMoviesCount } = mergeTamilMvSectionsIncremental(
+            prev,
+            data.sections
+          );
+          recordKnownTmvIds(mergedSections);
+          const cachedHome = readCachedMoviesHome();
+          writeCachedMoviesHome({
+            sections: mergedSections,
+            activeSourceSummary:
+              cachedHome?.data.activeSourceSummary || '1TamilMV + MediaFusion + Genres',
+            usedFallbackOnly: Boolean(cachedHome?.data.usedFallbackOnly),
+            tamilmvActiveMirror: data.mirrorUsed || cachedHome?.data.tamilmvActiveMirror,
+            tamilmvSignature: data.signature,
+            tamilmvSyncedAt: data.syncedAt || Date.now(),
+          });
+          if (newMoviesCount > 0) {
+            setAutoUpdateBanner(
+              `Synced ${newMoviesCount} new release${newMoviesCount > 1 ? 's' : ''} into saved catalog`
+            );
+          }
+          return mergedSections;
+        });
+      } catch {
+        // Silent background incremental check failure
+      }
+    },
+    [loading, recordKnownTmvIds]
+  );
+
   const loadHome = useCallback(
     async (forceRefresh = false) => {
-      const cached = !forceRefresh ? readMoviesHomeCache() : null;
+      const cached = !forceRefresh ? readCachedMoviesHome() : null;
       const hasCachedSections = Boolean(cached && cached.data.sections.length > 0);
       if (cached && hasCachedSections) {
         setSections(cached.data.sections);
         setTamilMvMirror(cached.data.tamilmvActiveMirror || null);
         if (cached.data.tamilmvSignature) lastSignatureRef.current = cached.data.tamilmvSignature;
-        if (cached.data.tamilmvSyncedAt) setLastSyncedAt(cached.data.tamilmvSyncedAt);
+        setLastSyncedAt(cached.data.tamilmvSyncedAt || cached.savedAt);
         recordKnownTmvIds(cached.data.sections);
         setLoading(false);
-        if (Date.now() - cached.savedAt < MOVIES_HOME_FRESH_MS) {
-          return;
+        // Fast cache-first load: only run lightweight incremental check if older than 5 mins
+        if (Date.now() - cached.savedAt >= MOVIES_HOME_INCREMENTAL_SYNC_MS) {
+          void checkTamilMvIncrementalUpdate(false);
         }
-      } else {
-        setLoading(true);
+        return;
       }
 
+      setLoading(true);
       setErrorMsg(null);
       try {
         const res = await fetch(forceRefresh ? '/api/movies/home?refresh=1' : '/api/movies/home');
@@ -387,10 +423,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setSections(loadedSections);
         setTamilMvMirror(data.tamilmvActiveMirror || null);
         if (data.tamilmvSignature) lastSignatureRef.current = data.tamilmvSignature;
-        if (data.tamilmvSyncedAt) setLastSyncedAt(data.tamilmvSyncedAt);
+        setLastSyncedAt(data.tamilmvSyncedAt || Date.now());
         lastSyncAttemptRef.current = Date.now();
         recordKnownTmvIds(loadedSections);
-        writeMoviesHomeCache(data);
+        writeCachedMoviesHome(data);
+        if (forceRefresh) {
+          setAutoUpdateBanner('Movies catalog refreshed with latest releases');
+        }
       } catch (err) {
         if (!hasCachedSections) {
           setErrorMsg(
@@ -401,86 +440,19 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLoading(false);
       }
     },
-    [recordKnownTmvIds]
+    [recordKnownTmvIds, checkTamilMvIncrementalUpdate]
   );
 
   useEffect(() => {
     void loadHome(false);
   }, [loadHome]);
 
-  // Auto-sync 1TamilMV new posts silently every 90s and when tab regains focus
-  const checkTamilMvAutoUpdate = useCallback(
-    async (force = false) => {
-      if (loading) return;
-      const now = Date.now();
-      if (!force && now - lastSyncAttemptRef.current < 55_000) return;
-      lastSyncAttemptRef.current = now;
-
-      try {
-        const res = await fetch('/api/movies/tamilmv-latest');
-        if (!res.ok) return;
-        const data = (await res.json()) as TamilMvSlidesResponse;
-        if (!Array.isArray(data.sections) || data.sections.length === 0) return;
-
-        setLastSyncedAt(data.syncedAt || Date.now());
-        if (data.mirrorUsed) setTamilMvMirror(data.mirrorUsed);
-
-        if (lastSignatureRef.current && data.signature === lastSignatureRef.current) {
-          return;
-        }
-
-        const prevIds = knownTmvIdsRef.current;
-        const freshIds = new Set<string>();
-        let newCount = 0;
-        for (const sec of data.sections) {
-          for (const m of sec.movies) {
-            if (!freshIds.has(m.id)) {
-              freshIds.add(m.id);
-              if (prevIds.size > 0 && !prevIds.has(m.id)) {
-                newCount++;
-              }
-            }
-          }
-        }
-
-        lastSignatureRef.current = data.signature;
-        knownTmvIdsRef.current = freshIds;
-
-        setSections((prev) => {
-          const nonTmv = prev.filter((s) => !s.id.startsWith('tmv_'));
-          return [...data.sections, ...nonTmv];
-        });
-
-        if (newCount > 0) {
-          setAutoUpdateBanner(
-            `1TamilMV Updated · ${newCount} new movie${newCount > 1 ? 's' : ''} added`
-          );
-        }
-      } catch {
-        // Silent background poll failure
-      }
-    },
-    [loading]
-  );
-
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void checkTamilMvAutoUpdate(false);
-    }, 90_000);
-
-    const onFocusOrVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void checkTamilMvAutoUpdate(false);
-      }
-    };
-    window.addEventListener('focus', onFocusOrVisible);
-    document.addEventListener('visibilitychange', onFocusOrVisible);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocusOrVisible);
-      document.removeEventListener('visibilitychange', onFocusOrVisible);
-    };
-  }, [checkTamilMvAutoUpdate]);
+      void checkTamilMvIncrementalUpdate(false);
+    }, MOVIES_HOME_INCREMENTAL_SYNC_MS);
+    return () => window.clearInterval(timer);
+  }, [checkTamilMvIncrementalUpdate]);
 
   useEffect(() => {
     if (!autoUpdateBanner) return;
@@ -488,38 +460,104 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     return () => window.clearTimeout(t);
   }, [autoUpdateBanner]);
 
+  const runMovieSearch = useCallback(
+    async (queryText: string, forceRefresh = false) => {
+      const trimmed = queryText.trim();
+      if (!trimmed) {
+        setSearchResults(null);
+        setSearching(false);
+        setSearchSavedAt(null);
+        return;
+      }
+
+      if (!forceRefresh) {
+        const cached = readCachedMovieSearch(trimmed);
+        if (cached) {
+          setSearchResults(
+            tamilAudioOnly
+              ? cached.metas.filter((m) => m.hasTamilAudio !== false)
+              : cached.metas
+          );
+          setSearchSavedAt(cached.savedAt);
+          setSearching(false);
+          return;
+        }
+      }
+
+      // Show instant local catalog matches while live search runs
+      const qLower = trimmed.toLowerCase();
+      const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+      const localSeen = new Map<string, MovieCatalogItem>();
+      for (const sec of sections) {
+        for (const m of sec.movies) {
+          if (localSeen.has(m.id)) continue;
+          const hay = `${m.name} ${m.description || ''} ${m.releaseYear || ''}`.toLowerCase();
+          if (hay.includes(qLower) || (qTokens.length > 1 && qTokens.every((t) => hay.includes(t)))) {
+            localSeen.set(m.id, m);
+          }
+        }
+      }
+      if (localSeen.size > 0 && !forceRefresh) {
+        const localList = Array.from(localSeen.values());
+        setSearchResults(
+          tamilAudioOnly ? localList.filter((m) => m.hasTamilAudio !== false) : localList
+        );
+      }
+
+      setSearching(true);
+      try {
+        const res = await fetch(
+          `/api/movies/search?q=${encodeURIComponent(trimmed)}${forceRefresh ? '&refresh=1' : ''}`
+        );
+        const data = (await res.json()) as { metas?: MovieCatalogItem[]; fetchedAt?: number };
+        const rawList = Array.isArray(data.metas) ? data.metas : [];
+        if (rawList.length > 0) {
+          writeCachedMovieSearch(trimmed, rawList);
+        }
+        setSearchResults(
+          tamilAudioOnly ? rawList.filter((m) => m.hasTamilAudio !== false) : rawList
+        );
+        setSearchSavedAt(data.fetchedAt || Date.now());
+      } catch {
+        if (localSeen.size === 0) setSearchResults([]);
+      } finally {
+        setSearching(false);
+      }
+    },
+    [sections, tamilAudioOnly]
+  );
+
   useEffect(() => {
     if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
     if (!effectiveSearch) {
       setSearchResults(null);
       setSearching(false);
+      setSearchSavedAt(null);
       return;
     }
+
+    const cached = readCachedMovieSearch(effectiveSearch);
+    if (cached) {
+      setSearchResults(
+        tamilAudioOnly ? cached.metas.filter((m) => m.hasTamilAudio !== false) : cached.metas
+      );
+      setSearchSavedAt(cached.savedAt);
+      setSearching(false);
+      return;
+    }
+
     setSearching(true);
-    searchTimerRef.current = window.setTimeout(async () => {
-      try {
-        const res = await fetch(
-          `/api/movies/search?q=${encodeURIComponent(effectiveSearch)}`
-        );
-        const data = (await res.json()) as { metas?: MovieCatalogItem[] };
-        const rawList = Array.isArray(data.metas) ? data.metas : [];
-        setSearchResults(
-          tamilAudioOnly ? rawList.filter((m) => m.hasTamilAudio !== false) : rawList
-        );
-      } catch {
-        setSearchResults([]);
-      } finally {
-        setSearching(false);
-      }
-    }, 380);
+    searchTimerRef.current = window.setTimeout(() => {
+      void runMovieSearch(effectiveSearch, false);
+    }, 320);
 
     return () => {
       if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
     };
-  }, [effectiveSearch, tamilAudioOnly]);
+  }, [effectiveSearch, tamilAudioOnly, runMovieSearch]);
 
   const buildStreamsApiUrl = useCallback(
-    (movie: MovieCatalogItem, includeAllLanguages: boolean) => {
+    (movie: MovieCatalogItem, includeAllLanguages: boolean, forceRefresh = false) => {
       const params = new URLSearchParams({
         tamilOnly: includeAllLanguages ? '0' : '1',
       });
@@ -527,6 +565,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       if (movie.imdbId) params.set('imdbId', movie.imdbId);
       if (movie.name) params.set('title', movie.name);
       if (movie.releaseYear) params.set('year', movie.releaseYear);
+      if (forceRefresh) params.set('refresh', '1');
       return `/api/movies/streams/${encodeURIComponent(movie.id)}?${params.toString()}`;
     },
     []
@@ -549,13 +588,36 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   }, []);
 
   const fetchSeriesEpisodes = useCallback(
-    async (movie: MovieCatalogItem, quality = '1080p') => {
+    async (movie: MovieCatalogItem, quality = '1080p', forceRefresh = false) => {
+      if (!forceRefresh) {
+        const cached = readCachedSeriesEpisodes(movie.id, quality);
+        if (cached) {
+          setSeriesEpisodesData(cached.data);
+          setSeriesSavedAt(cached.savedAt);
+          setSeriesEpisodesError(null);
+          setSeriesEpisodesLoading(false);
+          if (Array.isArray(cached.data.seasons) && cached.data.seasons.length > 0) {
+            setSelectedSeriesSeason((prev) =>
+              cached.data.seasons.includes(prev) ? prev : cached.data.seasons[0]
+            );
+          } else {
+            setSelectedSeriesSeason(1);
+          }
+          const firstEp = cached.data.episodes?.[0];
+          if (firstEp && !firstEp.resolveOnPlay && firstEp.infoHash) {
+            prewarmTorrentStream(firstEp.stream, firstEp.fileIdx);
+          }
+          return;
+        }
+      }
+
       setSeriesEpisodesLoading(true);
       setSeriesEpisodesError(null);
       try {
         const params = new URLSearchParams({ quality });
         if (movie.topicUrl) params.set('topicUrl', movie.topicUrl);
         if (movie.imdbId) params.set('imdbId', movie.imdbId);
+        if (forceRefresh) params.set('refresh', '1');
         const res = await fetch(
           `/api/movies/series-episodes/${encodeURIComponent(movie.id)}?${params.toString()}`
         );
@@ -564,6 +626,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           throw new Error(data.error || `Failed (${res.status})`);
         }
         setSeriesEpisodesData(data);
+        const saved = writeCachedSeriesEpisodes(movie.id, quality, data);
+        setSeriesSavedAt(saved?.savedAt || Date.now());
         if (Array.isArray(data.seasons) && data.seasons.length > 0) {
           setSelectedSeriesSeason((prev) =>
             data.seasons.includes(prev) ? prev : data.seasons[0]
@@ -578,6 +642,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         }
       } catch (err) {
         setSeriesEpisodesData(null);
+        setSeriesSavedAt(null);
         setSeriesEpisodesError(
           err instanceof Error ? err.message : 'Unable to load episodes right now.'
         );
@@ -595,18 +660,25 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       setPreferredDetailTrailerId(preferredTrailerId);
       setStreams([]);
       setTotalStreamsBeforeFilter(0);
+      setStreamsSavedAt(null);
       setStreamFilter('all');
       setShowNonTamilStreams(false);
       setPrepareError(null);
       setSeriesEpisodesData(null);
+      setSeriesSavedAt(null);
       setSeriesEpisodesError(null);
       setSelectedSeriesSeason(1);
       setShowRawSourcesForSeries(false);
 
       selectedDetailMovieIdRef.current = movie.id;
-      const cachedTrailers = trailerCacheRef.current.get(movie.id) || movie.trailers || [];
+      const cachedTrailers =
+        trailerCacheRef.current.get(movie.id) ||
+        (movie.trailers && movie.trailers.length > 0 ? movie.trailers : null) ||
+        readCachedMovieTrailers(movie.id) ||
+        [];
       setSelectedMovieTrailers(cachedTrailers);
       if (cachedTrailers.length > 0) {
+        trailerCacheRef.current.set(movie.id, cachedTrailers);
         setSelectedMovieTrailersLoading(false);
       } else {
         setSelectedMovieTrailersLoading(true);
@@ -630,6 +702,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             if (tData.ok && Array.isArray(tData.trailers) && tData.trailers.length > 0) {
               const firstYtId = tData.trailers[0]?.ytId;
               trailerCacheRef.current.set(movie.id, tData.trailers);
+              writeCachedMovieTrailers(movie.id, tData.trailers);
               setSelectedMovieTrailers(tData.trailers);
               setSelectedMovie((prev) =>
                 prev && prev.id === movie.id
@@ -651,7 +724,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         })();
       }
 
-      if (movie.id.startsWith('tt') || movie.imdbId) {
+      if ((movie.id.startsWith('tt') || movie.imdbId) && (!movie.description || !movie.runtime)) {
         void (async () => {
           try {
             const metaParams = new URLSearchParams();
@@ -690,21 +763,46 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       if (seriesMode) {
         setStreamsLoading(false);
-        await fetchSeriesEpisodes(movie, '1080p');
+        await fetchSeriesEpisodes(movie, '1080p', false);
+        return;
+      }
+
+      const cachedStreams = readCachedMovieStreams(movie.id, false);
+      if (cachedStreams && cachedStreams.streams.length > 0) {
+        setStreams(cachedStreams.streams);
+        setTotalStreamsBeforeFilter(cachedStreams.totalBeforeTamilFilter);
+        setStreamsSavedAt(cachedStreams.savedAt);
+        setStreamsLoading(false);
+        const smartDefault = selectSmartDefaultMovieStream(cachedStreams.streams, {
+          preferTamil: tamilAudioOnly,
+        });
+        const topFastTorrent =
+          (smartDefault && !smartDefault.directUrl && smartDefault.infoHash ? smartDefault : null) ??
+          cachedStreams.streams.find((s) => !s.directUrl && s.infoHash && s.seeders > 0) ??
+          cachedStreams.streams.find((s) => !s.directUrl && s.infoHash);
+        if (topFastTorrent) {
+          prewarmTorrentStream(topFastTorrent);
+        }
         return;
       }
 
       setStreamsLoading(true);
       try {
-        const sRes = await fetch(buildStreamsApiUrl(movie, false));
+        const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
         const sPayload = (await sRes.json()) as {
           streams?: MovieStreamOption[];
           totalBeforeTamilFilter?: number;
+          fetchedAt?: number;
         };
         if (selectedDetailMovieIdRef.current !== movie.id) return;
         const fetchedList = Array.isArray(sPayload.streams) ? sPayload.streams : [];
+        const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
         setStreams(fetchedList);
-        setTotalStreamsBeforeFilter(sPayload.totalBeforeTamilFilter ?? 0);
+        setTotalStreamsBeforeFilter(totalBefore);
+        if (fetchedList.length > 0) {
+          const saved = writeCachedMovieStreams(movie.id, false, fetchedList, totalBefore);
+          setStreamsSavedAt(saved?.savedAt || sPayload.fetchedAt || Date.now());
+        }
         const smartDefault = selectSmartDefaultMovieStream(fetchedList, {
           preferTamil: tamilAudioOnly,
         });
@@ -739,18 +837,43 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   );
 
   const fetchStreamsForSelected = useCallback(
-    async (includeAllLanguages: boolean) => {
+    async (includeAllLanguages: boolean, forceRefresh = false) => {
       if (!selectedMovie) return;
-      setStreamsLoading(true);
       setShowNonTamilStreams(includeAllLanguages);
+      if (!forceRefresh) {
+        const cached = readCachedMovieStreams(selectedMovie.id, includeAllLanguages);
+        if (cached && cached.streams.length > 0) {
+          setStreams(cached.streams);
+          setTotalStreamsBeforeFilter(cached.totalBeforeTamilFilter);
+          setStreamsSavedAt(cached.savedAt);
+          setStreamsLoading(false);
+          return;
+        }
+      }
+
+      setStreamsLoading(true);
       try {
-        const sRes = await fetch(buildStreamsApiUrl(selectedMovie, includeAllLanguages));
+        const sRes = await fetch(buildStreamsApiUrl(selectedMovie, includeAllLanguages, forceRefresh));
         const sPayload = (await sRes.json()) as {
           streams?: MovieStreamOption[];
           totalBeforeTamilFilter?: number;
+          fetchedAt?: number;
         };
-        setStreams(Array.isArray(sPayload.streams) ? sPayload.streams : []);
-        setTotalStreamsBeforeFilter(sPayload.totalBeforeTamilFilter ?? 0);
+        const fetchedList = Array.isArray(sPayload.streams) ? sPayload.streams : [];
+        const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
+        setStreams(fetchedList);
+        setTotalStreamsBeforeFilter(totalBefore);
+        if (fetchedList.length > 0) {
+          const saved = writeCachedMovieStreams(
+            selectedMovie.id,
+            includeAllLanguages,
+            fetchedList,
+            totalBefore
+          );
+          setStreamsSavedAt(saved?.savedAt || sPayload.fetchedAt || Date.now());
+        } else {
+          setStreamsSavedAt(null);
+        }
       } catch {
         setStreams([]);
       } finally {
@@ -936,6 +1059,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                   : s
               )
             );
+            updateCachedMovieStreamItem(movie.id, {
+              ...activeStream,
+              directUrl: resolvedUrl,
+              needsResolve: false,
+            });
 
             launchPlayer(
               resolvedUrl,
@@ -1076,12 +1204,159 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     [seriesEpisodesData, startPlaybackWithStream]
   );
 
+  const triggerBrowserFileDownload = useCallback(
+    async (
+      downloadHref: string,
+      fallbackFilename: string,
+      totalBytesHint: number | null = null,
+      skipPreflight = false
+    ) => {
+      let totalBytes = totalBytesHint;
+      let finalFilename = fallbackFilename;
+
+      if (!skipPreflight) {
+        const runPreflight = async (href: string) => {
+          const ctrl = new AbortController();
+          const timer = window.setTimeout(() => ctrl.abort(), 14_000);
+          try {
+            return await fetch(href, {
+              headers: { Range: 'bytes=0-0' },
+              credentials: 'same-origin',
+              signal: ctrl.signal,
+            });
+          } finally {
+            window.clearTimeout(timer);
+          }
+        };
+
+        const preflightRes = await runPreflight(downloadHref);
+        const preflightCt = (preflightRes.headers.get('content-type') || '').toLowerCase();
+        if (!preflightRes.ok || preflightCt.includes('text/html') || preflightCt.includes('application/json')) {
+          let errMsg = 'Host did not return a valid video stream. Try another mirror.';
+          if (preflightCt.includes('application/json')) {
+            const errJson = (await preflightRes.json().catch(() => null)) as { error?: string } | null;
+            if (errJson?.error) errMsg = errJson.error;
+          } else {
+            await preflightRes.body?.cancel?.().catch(() => {});
+          }
+          const err = new Error(errMsg) as Error & { status?: number };
+          err.status = preflightRes.status;
+          throw err;
+        }
+
+        const contentRange = preflightRes.headers.get('content-range') || '';
+        const rangeTotalMatch = /\/(\d+)$/.exec(contentRange);
+        const rawLenHeader = preflightRes.headers.get('content-length');
+        totalBytes = rangeTotalMatch
+          ? Number(rangeTotalMatch[1])
+          : preflightRes.status === 200 && rawLenHeader
+          ? Number(rawLenHeader)
+          : totalBytesHint;
+
+        const dispHeader = preflightRes.headers.get('content-disposition') || '';
+        const dispNameMatch = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i.exec(dispHeader);
+        const headerFilename = dispNameMatch?.[1]
+          ? decodeURIComponent(dispNameMatch[1].replace(/^["']|["']$/g, '').trim())
+          : undefined;
+        if (headerFilename) finalFilename = headerFilename;
+
+        await preflightRes.body?.cancel?.().catch(() => {});
+      }
+
+      const isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
+      const maxIframeBlobBytes = 450 * 1024 * 1024;
+
+      if (isEmbeddedIframe && totalBytes !== null && totalBytes > 0 && totalBytes <= maxIframeBlobBytes) {
+        const fullRes = await fetch(downloadHref, { credentials: 'same-origin' });
+        const fullCt = (fullRes.headers.get('content-type') || '').toLowerCase();
+        if (!fullRes.ok || fullCt.includes('text/html') || fullCt.includes('application/json')) {
+          throw new Error('Download returned non-video response inside preview. Open in new tab to download.');
+        }
+        const blob = await fullRes.blob();
+        const blobUrl = URL.createObjectURL(blob);
+        const linkEl = document.createElement('a');
+        linkEl.href = blobUrl;
+        linkEl.download = finalFilename;
+        document.body.appendChild(linkEl);
+        linkEl.click();
+        linkEl.remove();
+        window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        return;
+      }
+
+      const linkEl = document.createElement('a');
+      linkEl.href = downloadHref;
+      linkEl.download = finalFilename;
+      document.body.appendChild(linkEl);
+      linkEl.click();
+      linkEl.remove();
+
+      if (isEmbeddedIframe && /run\.app$/i.test(window.location.hostname)) {
+        setPrepareError(
+          'Preview iframe sandbox-la Chrome native download Google auth `.html` page-aa save panna chance iruku. Full `.mp4`/`.mkv` download-ku top-right "Open in new tab" icon click panni download pannunga, illana Android APK use pannunga.'
+        );
+      }
+    },
+    []
+  );
+
   const handleDownloadDirectStream = useCallback(
-    async (movie: MovieCatalogItem, stream: MovieStreamOption) => {
+    async (movie: MovieCatalogItem, stream: MovieStreamOption, overrideDownloadId?: string) => {
       if (downloadingStreamId) return;
       setPrepareError(null);
-      setDownloadingStreamId(stream.id);
+      setDownloadingStreamId(overrideDownloadId || stream.id);
       try {
+        // 1. Torrent P2P file download support
+        if (stream.infoHash && !stream.directUrl && !stream.pendingResolveUrl) {
+          const titleHint = `${movie.name} ${stream.qualityLabel}`.trim();
+          setPreparingStreamLabel(
+            `${titleHint} — Connecting P2P peers to start file download...`
+          );
+          const params = new URLSearchParams({
+            infoHash: stream.infoHash,
+            dn: stream.filename || titleHint,
+          });
+          if (typeof stream.fileIdx === 'number' && stream.fileIdx >= 0) {
+            params.set('fileIdx', String(stream.fileIdx));
+          }
+          if (stream.sourcesTrackers.length > 0) {
+            params.set('trackers', stream.sourcesTrackers.slice(0, 16).join(','));
+          }
+          const prepRes = await fetch(`/api/movies/torrent-prepare?${params.toString()}`);
+          const prepData = (await prepRes.json()) as {
+            infoHash?: string;
+            fileIdx?: number;
+            fileName?: string;
+            fileLength?: number;
+            downloadUrl?: string;
+            directRangeUrl?: string;
+            error?: string;
+          };
+          if (!prepRes.ok || (!prepData.downloadUrl && !prepData.directRangeUrl)) {
+            throw new Error(
+              prepData.error || 'Unable to connect to torrent peers for download. Try another source.'
+            );
+          }
+
+          const baseTorrentPath =
+            prepData.downloadUrl ||
+            `/api/movies/torrent-stream/${prepData.infoHash || stream.infoHash}?download=1${
+              typeof prepData.fileIdx === 'number' ? `&fileIdx=${prepData.fileIdx}` : ''
+            }`;
+          const downloadHref = `${baseTorrentPath}${
+            baseTorrentPath.includes('?') ? '&' : '?'
+          }title=${encodeURIComponent(titleHint)}`;
+          const fallbackName = prepData.fileName || stream.filename || `${titleHint}.mkv`;
+          await triggerBrowserFileDownload(
+            downloadHref,
+            fallbackName,
+            typeof prepData.fileLength === 'number' ? prepData.fileLength : null,
+            true
+          );
+          return;
+        }
+
+        // 2. Direct / GDrive / Multi-Hop stream download
         const resolveFreshStreamPath = async (sourceUrl: string) => {
           const resolveRes = await fetch('/api/movies/resolve-direct', {
             method: 'POST',
@@ -1122,6 +1397,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 : s
             )
           );
+          updateCachedMovieStreamItem(movie.id, {
+            ...stream,
+            directUrl: resolveData.streamUrl,
+            needsResolve: false,
+            needsRemux: resolveData.needsRemux,
+            isGoogleDrive: Boolean(resolveData.usedGDrive || stream.isGoogleDrive),
+            sourceHops: resolveData.hops?.length ? resolveData.hops : stream.sourceHops,
+            filename: updatedName,
+          });
           return { baseStreamPath: resolvedPath, resolvedFilename: updatedName };
         };
 
@@ -1147,108 +1431,108 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         const titleHint = `${movie.name} ${stream.qualityLabel}`.trim();
         let downloadHref = `${baseStreamPath}?download=1&title=${encodeURIComponent(titleHint)}`;
 
-        // Preflight 1-byte Range check so expired tokens auto-refresh and HTML/JSON errors never download as movie files
-        const runPreflight = async (href: string) => {
-          const ctrl = new AbortController();
-          const timer = window.setTimeout(() => ctrl.abort(), 14_000);
-          try {
-            return await fetch(href, {
-              headers: { Range: 'bytes=0-0' },
-              credentials: 'same-origin',
-              signal: ctrl.signal,
-            });
-          } finally {
-            window.clearTimeout(timer);
-          }
-        };
-
-        let preflightRes = await runPreflight(downloadHref);
-        if (preflightRes.status === 404) {
-          await preflightRes.body?.cancel?.().catch(() => {});
+        try {
+          await triggerBrowserFileDownload(
+            downloadHref,
+            resolvedFilename || `${movie.name}.mp4`,
+            null,
+            false
+          );
+        } catch (err) {
+          const status = (err as { status?: number })?.status;
           const fallbackSource = stream.pendingResolveUrl || stream.fallbackOpenUrl;
-          if (fallbackSource && /^https?:\/\//i.test(fallbackSource)) {
+          if (status === 404 && fallbackSource && /^https?:\/\//i.test(fallbackSource)) {
             const refreshed = await resolveFreshStreamPath(fallbackSource);
             baseStreamPath = refreshed.baseStreamPath;
             resolvedFilename = refreshed.resolvedFilename;
             downloadHref = `${baseStreamPath}?download=1&title=${encodeURIComponent(titleHint)}`;
-            preflightRes = await runPreflight(downloadHref);
-          }
-        }
-
-        const preflightCt = (preflightRes.headers.get('content-type') || '').toLowerCase();
-        if (!preflightRes.ok || preflightCt.includes('text/html') || preflightCt.includes('application/json')) {
-          let errMsg = 'Direct host did not return a valid video stream. Try another mirror.';
-          if (preflightCt.includes('application/json')) {
-            const errJson = (await preflightRes.json().catch(() => null)) as { error?: string } | null;
-            if (errJson?.error) errMsg = errJson.error;
+            await triggerBrowserFileDownload(
+              downloadHref,
+              resolvedFilename || `${movie.name}.mp4`,
+              null,
+              false
+            );
           } else {
-            await preflightRes.body?.cancel?.().catch(() => {});
+            throw err;
           }
-          throw new Error(errMsg);
-        }
-
-        const contentRange = preflightRes.headers.get('content-range') || '';
-        const rangeTotalMatch = /\/(\d+)$/.exec(contentRange);
-        const rawLenHeader = preflightRes.headers.get('content-length');
-        const totalBytes = rangeTotalMatch
-          ? Number(rangeTotalMatch[1])
-          : preflightRes.status === 200 && rawLenHeader
-          ? Number(rawLenHeader)
-          : null;
-
-        const dispHeader = preflightRes.headers.get('content-disposition') || '';
-        const dispNameMatch = /filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i.exec(dispHeader);
-        const headerFilename = dispNameMatch?.[1]
-          ? decodeURIComponent(dispNameMatch[1].replace(/^["']|["']$/g, '').trim())
-          : undefined;
-        const finalFilename = headerFilename || resolvedFilename || `${movie.name}.mp4`;
-
-        await preflightRes.body?.cancel?.().catch(() => {});
-
-        const isEmbeddedIframe = typeof window !== 'undefined' && window.self !== window.top;
-        const maxIframeBlobBytes = 450 * 1024 * 1024;
-
-        // Inside AI Studio Preview's cross-origin iframe, native <a download> hits the auth gateway HTML page.
-        // For files <= 450 MB, fetch() inside the iframe preserves session auth and saves the true video Blob!
-        if (isEmbeddedIframe && totalBytes !== null && totalBytes > 0 && totalBytes <= maxIframeBlobBytes) {
-          const fullRes = await fetch(downloadHref, { credentials: 'same-origin' });
-          const fullCt = (fullRes.headers.get('content-type') || '').toLowerCase();
-          if (!fullRes.ok || fullCt.includes('text/html') || fullCt.includes('application/json')) {
-            throw new Error('Download returned non-video response inside preview. Open in new tab to download.');
-          }
-          const blob = await fullRes.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          const linkEl = document.createElement('a');
-          linkEl.href = blobUrl;
-          linkEl.download = finalFilename;
-          document.body.appendChild(linkEl);
-          linkEl.click();
-          linkEl.remove();
-          window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
-          return;
-        }
-
-        const linkEl = document.createElement('a');
-        linkEl.href = downloadHref;
-        linkEl.download = finalFilename;
-        document.body.appendChild(linkEl);
-        linkEl.click();
-        linkEl.remove();
-
-        if (isEmbeddedIframe && /run\.app$/i.test(window.location.hostname)) {
-          setPrepareError(
-            'Preview iframe sandbox-la Chrome native download Google auth `.html` page-aa save panna chance iruku. Full `.mp4`/`.mkv` download-ku top-right "Open in new tab" icon click panni download pannunga, illana Android APK use pannunga.'
-          );
         }
       } catch (err) {
         setPrepareError(
-          err instanceof Error ? err.message : 'Unable to start direct movie download.'
+          err instanceof Error ? err.message : 'Unable to start movie download.'
         );
       } finally {
+        setPreparingStreamLabel(null);
         setDownloadingStreamId(null);
       }
     },
-    [downloadingStreamId]
+    [downloadingStreamId, triggerBrowserFileDownload]
+  );
+
+  const handleDownloadSeriesEpisode = useCallback(
+    async (movie: MovieCatalogItem, ep: SeriesEpisodeOption) => {
+      if (downloadingStreamId) return;
+      if (!ep.resolveOnPlay) {
+        await handleDownloadDirectStream(
+          {
+            ...movie,
+            name: `${movie.name} S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`,
+          },
+          ep.stream,
+          ep.id
+        );
+        return;
+      }
+
+      setPrepareError(null);
+      setDownloadingStreamId(ep.id);
+      setPreparingStreamLabel(
+        `Finding best source to download ${movie.name} S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}...`
+      );
+      try {
+        const buildEpUrl = (tamilOnly: string) => {
+          const p = new URLSearchParams({
+            type: 'series',
+            season: String(ep.season),
+            episode: String(ep.episode),
+            tamilOnly,
+          });
+          if (movie.imdbId) p.set('imdbId', movie.imdbId);
+          return `/api/movies/streams/${encodeURIComponent(movie.id)}?${p.toString()}`;
+        };
+
+        let res = await fetch(buildEpUrl('1'));
+        let payload = (await res.json()) as { streams?: MovieStreamOption[] };
+        let list = Array.isArray(payload.streams) ? payload.streams : [];
+        if (list.length === 0) {
+          res = await fetch(buildEpUrl('0'));
+          payload = (await res.json()) as { streams?: MovieStreamOption[] };
+          list = Array.isArray(payload.streams) ? payload.streams : [];
+        }
+        if (list.length === 0) {
+          throw new Error(
+            `No downloadable sources found for S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}.`
+          );
+        }
+        const targetQ = (seriesEpisodesData?.selectedQuality || ep.qualityLabel).toLowerCase();
+        const preferred = list.find((s) => s.qualityLabel.toLowerCase() === targetQ) ?? list[0];
+        setDownloadingStreamId(null);
+        await handleDownloadDirectStream(
+          {
+            ...movie,
+            name: `${movie.name} S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}`,
+          },
+          preferred,
+          ep.id
+        );
+      } catch (err) {
+        setPreparingStreamLabel(null);
+        setDownloadingStreamId(null);
+        setPrepareError(
+          err instanceof Error ? err.message : 'Unable to download this episode right now.'
+        );
+      }
+    },
+    [downloadingStreamId, handleDownloadDirectStream, seriesEpisodesData]
   );
 
   // Total unique catalog movies count for header summary
@@ -1424,7 +1708,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     return Array.from(seen.values());
   }, [visibleSections]);
 
-  // Smart Quick Play: for web series open Episode List; for movies launch fastest smooth HD stream
+  // Smart Quick Play: for web series open Episode List; for movies reuse saved streams or launch fastest smooth HD stream
   const handleQuickPlayMovie = useCallback(
     async (movie: MovieCatalogItem) => {
       if (isWebSeriesItem(movie)) {
@@ -1434,9 +1718,19 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       setPreparingStreamLabel(`Selecting best 1080p stream for ${movie.name}...`);
       setPrepareError(null);
       try {
-        const sRes = await fetch(buildStreamsApiUrl(movie, false));
-        const sPayload = (await sRes.json()) as { streams?: MovieStreamOption[] };
-        const list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
+        const cached = readCachedMovieStreams(movie.id, false);
+        let list = cached?.streams || [];
+        if (list.length === 0) {
+          const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
+          const sPayload = (await sRes.json()) as {
+            streams?: MovieStreamOption[];
+            totalBeforeTamilFilter?: number;
+          };
+          list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
+          if (list.length > 0) {
+            writeCachedMovieStreams(movie.id, false, list, sPayload.totalBeforeTamilFilter ?? 0);
+          }
+        }
         const best = selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly });
         if (best) {
           const backups = list.filter((s) => s.id !== best.id);
@@ -1518,12 +1812,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           filteredStreams={filteredStreams}
           totalStreamsBeforeFilter={totalStreamsBeforeFilter}
           streamsLoading={streamsLoading}
+          streamsSavedAt={streamsSavedAt}
           streamFilter={streamFilter}
           showNonTamilStreams={showNonTamilStreams}
           smartDefaultStream={smartDefaultStream}
           seriesEpisodesData={seriesEpisodesData}
           visibleSeriesEpisodes={visibleSeriesEpisodes}
           seriesEpisodesLoading={seriesEpisodesLoading}
+          seriesSavedAt={seriesSavedAt}
           seriesEpisodesError={seriesEpisodesError}
           selectedSeriesSeason={selectedSeriesSeason}
           showRawSourcesForSeries={showRawSourcesForSeries}
@@ -1537,19 +1833,22 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           }}
           onDismissPrepareError={() => setPrepareError(null)}
           onSelectStreamFilter={setStreamFilter}
-          onToggleNonTamilStreams={(includeAll) => void fetchStreamsForSelected(includeAll)}
-          onRefreshStreams={() => void fetchStreamsForSelected(showNonTamilStreams)}
+          onToggleNonTamilStreams={(includeAll) => void fetchStreamsForSelected(includeAll, false)}
+          onRefreshStreams={() => void fetchStreamsForSelected(showNonTamilStreams, true)}
           onPlayStream={(stream) =>
             void startPlaybackWithStream(selectedMovie, stream, { fallbackStreams: streams })
           }
           onDownloadDirectStream={(stream) => void handleDownloadDirectStream(selectedMovie, stream)}
           onSelectSeriesSeason={setSelectedSeriesSeason}
-          onFetchSeriesEpisodes={(q) => void fetchSeriesEpisodes(selectedMovie, q)}
+          onFetchSeriesEpisodes={(q, forceRefresh) =>
+            void fetchSeriesEpisodes(selectedMovie, q, Boolean(forceRefresh))
+          }
           onToggleRawSourcesForSeries={(showRaw) => {
             setShowRawSourcesForSeries(showRaw);
-            if (showRaw) void fetchStreamsForSelected(false);
+            if (showRaw) void fetchStreamsForSelected(false, false);
           }}
           onPlaySeriesEpisode={(ep) => void handlePlaySeriesEpisode(selectedMovie, ep)}
+          onDownloadSeriesEpisode={(ep) => void handleDownloadSeriesEpisode(selectedMovie, ep)}
         />
       </section>
     );
@@ -1741,7 +2040,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       {/* Search Results Grid */}
       {effectiveSearch && (
         <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:p-5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-base font-bold text-white sm:text-lg">
                 {searching
@@ -1750,11 +2049,25 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               </h3>
               {!searching && (
                 <p className="mt-0.5 text-xs text-slate-400">
-                  Matches from live 1TamilMV search, MediaFusion Tamil & global metadata
+                  {searchSavedAt
+                    ? `Saved results (${new Date(searchSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Matches from 1TamilMV, MediaFusion & catalogs`
+                    : 'Matches from live 1TamilMV search, MediaFusion Tamil & global metadata'}
                 </p>
               )}
             </div>
-            {searching && <Loader2 className="h-5 w-5 animate-spin text-rose-400" />}
+            <div className="flex items-center gap-2">
+              {searching && <Loader2 className="h-5 w-5 animate-spin text-rose-400" />}
+              <button
+                type="button"
+                onClick={() => void runMovieSearch(effectiveSearch, true)}
+                disabled={searching}
+                title="Refresh search from source websites"
+                className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.05] px-3.5 text-xs font-semibold text-slate-200 hover:border-white/25 hover:text-white disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${searching ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
           </div>
           {!searching && searchResults && searchResults.length === 0 ? (
             <p className="py-6 text-center text-xs text-slate-400">

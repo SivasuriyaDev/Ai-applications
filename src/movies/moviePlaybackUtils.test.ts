@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { MovieStreamOption } from './moviesTypes.ts';
+import type { MovieCatalogItem, MovieCategorySection, MovieStreamOption } from './moviesTypes.ts';
 import {
   buildOrderedMovieFallbackCandidates,
   computeSequentialPieceRanges,
@@ -10,6 +10,7 @@ import {
   resolveNextMovieCandidateIndex,
   selectSmartDefaultMovieStream,
 } from './moviePlaybackUtils.ts';
+import { mergeTamilMvSectionsIncremental } from './moviesStorage.ts';
 import {
   PUBLIC_FALLBACK_TRACKERS,
   TORRENT_ENGINE_CONFIG,
@@ -301,4 +302,54 @@ test('buildOrderedMovieFallbackCandidates keeps distinct pendingResolveUrl direc
     formatMovieSourceShortLabel(pendingGDrive, 0, 2),
     '1080p · Tamil · 1.4 GB · GDrive (Unwrap) (1/2)'
   );
+});
+
+test('mergeTamilMvSectionsIncremental merges only new 1TamilMV items while preserving existing sections and order', () => {
+  const mkMovie = (id: string, name: string): MovieCatalogItem => ({
+    id,
+    name,
+    isMultiAudio: false,
+    hasTamilAudio: true,
+    catalogSource: '1TamilMV · Tamil',
+  });
+
+  const existing: MovieCategorySection[] = [
+    {
+      id: 'tmv_tamil',
+      title: 'Tamil Movies',
+      sourceTag: '1TamilMV Live',
+      movies: [mkMovie('tmv:100', 'Old Movie 100'), mkMovie('tmv:99', 'Old Movie 99')],
+    },
+    {
+      id: 'genre_action',
+      title: 'Action',
+      sourceTag: 'TMDB / Catalog',
+      movies: [mkMovie('tmdb:1', 'Action Hero')],
+    },
+  ];
+
+  const incoming: MovieCategorySection[] = [
+    {
+      id: 'tmv_tamil',
+      title: 'Tamil Movies',
+      sourceTag: '1TamilMV Live',
+      movies: [mkMovie('tmv:101', 'New Release 101'), mkMovie('tmv:100', 'Old Movie 100')],
+    },
+    {
+      id: 'tmv_dubbed',
+      title: 'Tamil Dubbed',
+      sourceTag: '1TamilMV Live',
+      movies: [mkMovie('tmv:200', 'Dubbed Hit 200')],
+    },
+  ];
+
+  const result = mergeTamilMvSectionsIncremental(existing, incoming);
+  assert.equal(result.newMoviesCount, 2);
+  assert.equal(result.sections[0].id, 'tmv_tamil');
+  assert.deepEqual(
+    result.sections[0].movies.map((m) => m.id),
+    ['tmv:101', 'tmv:100', 'tmv:99']
+  );
+  assert.ok(result.sections.some((s) => s.id === 'genre_action'));
+  assert.ok(result.sections.some((s) => s.id === 'tmv_dubbed'));
 });

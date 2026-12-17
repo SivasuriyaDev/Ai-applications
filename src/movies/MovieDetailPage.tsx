@@ -54,12 +54,14 @@ interface MovieDetailPageProps {
   filteredStreams: MovieStreamOption[];
   totalStreamsBeforeFilter: number;
   streamsLoading: boolean;
+  streamsSavedAt?: number | null;
   streamFilter: DetailStreamFilter;
   showNonTamilStreams: boolean;
   smartDefaultStream: MovieStreamOption | null;
   seriesEpisodesData: SeriesEpisodesResponse | null;
   visibleSeriesEpisodes: SeriesEpisodeOption[];
   seriesEpisodesLoading: boolean;
+  seriesSavedAt?: number | null;
   seriesEpisodesError: string | null;
   selectedSeriesSeason: number;
   showRawSourcesForSeries: boolean;
@@ -74,9 +76,10 @@ interface MovieDetailPageProps {
   onPlayStream: (stream: MovieStreamOption) => void;
   onDownloadDirectStream: (stream: MovieStreamOption) => void;
   onSelectSeriesSeason: (seasonNum: number) => void;
-  onFetchSeriesEpisodes: (quality: string) => void;
+  onFetchSeriesEpisodes: (quality: string, forceRefresh?: boolean) => void;
   onToggleRawSourcesForSeries: (showRaw: boolean) => void;
   onPlaySeriesEpisode: (ep: SeriesEpisodeOption) => void;
+  onDownloadSeriesEpisode?: (ep: SeriesEpisodeOption) => void;
 }
 
 export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
@@ -90,12 +93,14 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   filteredStreams,
   totalStreamsBeforeFilter,
   streamsLoading,
+  streamsSavedAt,
   streamFilter,
   showNonTamilStreams,
   smartDefaultStream,
   seriesEpisodesData,
   visibleSeriesEpisodes,
   seriesEpisodesLoading,
+  seriesSavedAt,
   seriesEpisodesError,
   selectedSeriesSeason,
   showRawSourcesForSeries,
@@ -113,6 +118,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   onFetchSeriesEpisodes,
   onToggleRawSourcesForSeries,
   onPlaySeriesEpisode,
+  onDownloadSeriesEpisode,
 }) => {
   const [selectedYtId, setSelectedYtId] = useState<string>(() => {
     if (initialTrailerId && trailers.some((t) => t.ytId === initialTrailerId)) {
@@ -773,9 +779,16 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           <>
             <div className="space-y-3 border-b border-white/[0.08] px-5 py-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="font-display text-base font-bold text-white sm:text-lg">
-                  Episodes ({visibleSeriesEpisodes.length})
-                </h3>
+                <div>
+                  <h3 className="font-display text-base font-bold text-white sm:text-lg">
+                    Episodes ({visibleSeriesEpisodes.length})
+                  </h3>
+                  {seriesSavedAt && !seriesEpisodesLoading && (
+                    <p className="text-[11px] text-emerald-300/90">
+                      Saved episodes · {new Date(seriesSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · Refresh if links expire
+                    </p>
+                  )}
+                </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="mr-1 font-mono text-xs font-extrabold text-emerald-300">
                     {activeQuality} {activeQuality === '1080p' ? 'Full HD' : ''}
@@ -787,7 +800,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         <button
                           key={`sq_${q}`}
                           type="button"
-                          onClick={() => onFetchSeriesEpisodes(q)}
+                          onClick={() => onFetchSeriesEpisodes(q, false)}
                           className={`h-8 rounded-lg px-2.5 font-mono text-xs font-bold transition-colors cursor-pointer ${
                             isSelectedQ
                               ? 'bg-rose-600 text-white'
@@ -798,6 +811,16 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         </button>
                       );
                     })}
+                  <button
+                    type="button"
+                    onClick={() => onFetchSeriesEpisodes(activeQuality, true)}
+                    disabled={seriesEpisodesLoading}
+                    title="Refresh episode links from source websites"
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-slate-200 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${seriesEpisodesLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onToggleRawSourcesForSeries(true)}
@@ -889,59 +912,80 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         : 'text-slate-300';
 
                     return (
-                      <button
+                      <div
                         key={ep.id}
-                        type="button"
-                        onClick={() => onPlaySeriesEpisode(ep)}
-                        className="group flex w-full items-center gap-3.5 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-3 text-left transition-colors hover:border-rose-400/55 hover:bg-white/[0.06] cursor-pointer"
+                        className="group flex w-full items-center gap-2 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-3 transition-colors hover:border-rose-400/55 hover:bg-white/[0.06]"
                       >
-                        <div className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-lg bg-[#161D2F] font-mono">
-                          <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
-                            EP
-                          </span>
-                          <span className="text-sm font-black leading-none text-white tabular-nums">
-                            {epNumPadded}
-                          </span>
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-white group-hover:text-rose-200">
-                              {ep.label}
+                        <button
+                          type="button"
+                          onClick={() => onPlaySeriesEpisode(ep)}
+                          className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
+                        >
+                          <div className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-lg bg-[#161D2F] font-mono">
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                              EP
                             </span>
-                            {ep.episodeTitle && (
-                              <span className="truncate text-xs font-medium text-slate-300">
-                                · {ep.episodeTitle}
+                            <span className="text-sm font-black leading-none text-white tabular-nums">
+                              {epNumPadded}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-bold text-white group-hover:text-rose-200">
+                                {ep.label}
                               </span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
-                            <span className={`font-mono font-bold ${qColor}`}>
-                              {ep.qualityLabel}
-                            </span>
-                            {ep.sizeLabel && (
-                              <span className="text-slate-400">· {ep.sizeLabel}</span>
-                            )}
-                            <span className="font-semibold text-slate-200">
-                              ·{' '}
-                              {ep.audioLanguages.length > 0
-                                ? ep.audioLanguages.map((lang, idx) => (
-                                    <span key={`${ep.id}_${lang}`}>
-                                      {idx > 0 && ' + '}
-                                      <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
-                                        {lang}
+                              {ep.episodeTitle && (
+                                <span className="truncate text-xs font-medium text-slate-300">
+                                  · {ep.episodeTitle}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                              <span className={`font-mono font-bold ${qColor}`}>
+                                {ep.qualityLabel}
+                              </span>
+                              {ep.sizeLabel && (
+                                <span className="text-slate-400">· {ep.sizeLabel}</span>
+                              )}
+                              <span className="font-semibold text-slate-200">
+                                ·{' '}
+                                {ep.audioLanguages.length > 0
+                                  ? ep.audioLanguages.map((lang, idx) => (
+                                      <span key={`${ep.id}_${lang}`}>
+                                        {idx > 0 && ' + '}
+                                        <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
+                                          {lang}
+                                        </span>
                                       </span>
-                                    </span>
-                                  ))
-                                : ep.audioLabel}
-                            </span>
+                                    ))
+                                  : ep.audioLabel}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 transition-colors group-hover:bg-rose-600 group-hover:text-white">
-                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                        </div>
-                      </button>
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 transition-colors group-hover:bg-rose-600 group-hover:text-white">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                          </div>
+                        </button>
+
+                        {onDownloadSeriesEpisode && (
+                          <button
+                            type="button"
+                            onClick={() => onDownloadSeriesEpisode(ep)}
+                            disabled={Boolean(downloadingStreamId)}
+                            aria-label={`Download ${ep.label}`}
+                            title="Download episode file"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {downloadingStreamId === ep.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>
@@ -959,7 +1003,13 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     {!streamsLoading && `(${filteredStreams.length})`}
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Click any source below for instant playback with Multi-Audio support
+                    {streamsSavedAt && !streamsLoading ? (
+                      <span className="text-emerald-300/90">
+                        Saved links loaded from cache ({new Date(streamsSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Click Refresh if a link expired
+                      </span>
+                    ) : (
+                      'Click any source below to stream or download (Direct & Torrent supported)'
+                    )}
                   </p>
                 </div>
 
@@ -980,10 +1030,13 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={onRefreshStreams}
+                    disabled={streamsLoading}
                     aria-label="Refresh streams"
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
+                    title="Re-fetch fresh links if any saved link expired"
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-white/12 bg-white/[0.06] px-3.5 text-xs font-semibold text-slate-200 hover:border-white/25 hover:text-white disabled:opacity-50 cursor-pointer"
                   >
-                    <RefreshCw className={`h-4 w-4 ${streamsLoading ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`h-3.5 w-3.5 ${streamsLoading ? 'animate-spin' : ''}`} />
+                    <span>Refresh Links</span>
                   </button>
                 </div>
               </div>
@@ -1077,9 +1130,11 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         ? 'text-cyan-300'
                         : 'text-slate-300';
 
-                    const isDirectDownloadable =
-                      !stream.infoHash &&
-                      (Boolean(stream.directUrl) || Boolean(stream.pendingResolveUrl));
+                    const isDownloadable =
+                      Boolean(stream.directUrl) ||
+                      Boolean(stream.pendingResolveUrl) ||
+                      Boolean(stream.infoHash);
+                    const isTorrentSource = Boolean(stream.infoHash) && !stream.directUrl && !stream.pendingResolveUrl;
                     const isDownloadingThis = downloadingStreamId === stream.id;
 
                     return (
@@ -1154,14 +1209,22 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                           </div>
                         </button>
 
-                        {isDirectDownloadable && (
+                        {isDownloadable && (
                           <button
                             type="button"
                             onClick={() => onDownloadDirectStream(stream)}
                             disabled={Boolean(downloadingStreamId)}
                             aria-label={`Download ${stream.displayTitle}`}
-                            title="Download movie file"
-                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                            title={
+                              isTorrentSource
+                                ? 'Download torrent movie file'
+                                : 'Download movie file'
+                            }
+                            className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border transition-colors disabled:opacity-50 cursor-pointer ${
+                              isTorrentSource
+                                ? 'border-cyan-400/35 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/30 hover:text-white'
+                                : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/30 hover:text-white'
+                            }`}
                           >
                             {isDownloadingThis ? (
                               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
