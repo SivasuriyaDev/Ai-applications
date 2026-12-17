@@ -296,11 +296,16 @@ object MoviesNetworkClient {
         return waitMs
     }
 
+    private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+
+    @Volatile
+    private var dohCooldownUntilMs: Long = 0L
+
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(4, TimeUnit.SECONDS)
+            .writeTimeout(4, TimeUnit.SECONDS)
             .build()
     }
 
@@ -311,9 +316,7 @@ object MoviesNetworkClient {
                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
                 .bootstrapDnsHosts(
                     InetAddress.getByName("1.1.1.1"),
-                    InetAddress.getByName("1.0.0.1"),
-                    InetAddress.getByName("2606:4700:4700::1111"),
-                    InetAddress.getByName("2606:4700:4700::1001")
+                    InetAddress.getByName("1.0.0.1")
                 )
                 .resolvePrivateAddresses(false)
                 .resolvePublicAddresses(true)
@@ -324,29 +327,48 @@ object MoviesNetworkClient {
 
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
-                if (hostname == "127.0.0.1" || hostname.equals("localhost", ignoreCase = true)) {
+                val hostKey = hostname.lowercase(Locale.US)
+                if (hostKey == "127.0.0.1" || hostKey == "localhost") {
                     return Dns.SYSTEM.lookup(hostname)
                 }
-                if (doh != null) {
+                val now = System.currentTimeMillis()
+                dnsCache[hostKey]?.let { (addrs, expiresAt) ->
+                    if (expiresAt > now && addrs.isNotEmpty()) return addrs
+                }
+                if (doh != null && now >= dohCooldownUntilMs) {
                     try {
                         val resolved = doh.lookup(hostname)
-                        if (resolved.isNotEmpty()) return resolved
-                    } catch (_: UnknownHostException) {
+                        if (resolved.isNotEmpty()) {
+                            if (dnsCache.size > 300) dnsCache.clear()
+                            dnsCache[hostKey] = resolved to (now + 10 * 60_000L)
+                            return resolved
+                        }
                     } catch (_: Throwable) {
+                        dohCooldownUntilMs = now + 60_000L
                     }
                 }
-                return Dns.SYSTEM.lookup(hostname)
+                val sysResolved = Dns.SYSTEM.lookup(hostname)
+                if (sysResolved.isNotEmpty()) {
+                    if (dnsCache.size > 300) dnsCache.clear()
+                    dnsCache[hostKey] = sysResolved to (now + 2 * 60_000L)
+                }
+                return sysResolved
             }
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
+        val dispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 96
+            maxRequestsPerHost = 16
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
             .dns(cloudflareDohDns)
             .cookieJar(sharedCookieJar)
-            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(22, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(16, 2, TimeUnit.MINUTES))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()

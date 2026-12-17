@@ -33,6 +33,7 @@ import coil.load
 import com.mxclone.player.R
 import com.mxclone.player.databinding.MoviesActivityHomeBinding
 import com.mxclone.player.ui.PlayerActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.net.URLEncoder
@@ -577,9 +578,15 @@ class MoviesActivity : AppCompatActivity() {
             return
         }
 
-        binding.scrollMoviesContent.visibility = View.GONE
-        binding.shimmerMoviesHome.visibility = View.VISIBLE
-        binding.shimmerMoviesHome.startShimmer()
+        val keepExistingVisible = forceRefresh && remoteSections.isNotEmpty()
+        if (keepExistingVisible) {
+            binding.tvMoviesSourceBadge.text = "Refreshing..."
+            Toast.makeText(this, "Refreshing latest Tamil movies...", Toast.LENGTH_SHORT).show()
+        } else {
+            binding.scrollMoviesContent.visibility = View.GONE
+            binding.shimmerMoviesHome.visibility = View.VISIBLE
+            binding.shimmerMoviesHome.startShimmer()
+        }
 
         homeLoadJob = lifecycleScope.launch {
             try {
@@ -587,6 +594,7 @@ class MoviesActivity : AppCompatActivity() {
                     context = this@MoviesActivity,
                     forceRefresh = forceRefresh
                 )
+                if (isFinishing || isDestroyed) return@launch
                 val finalSections = if (forceRefresh && remoteSections.isNotEmpty()) {
                     val freshTmv = homeResult.sections.filter { it.id.startsWith("tmv_") }
                     if (freshTmv.isNotEmpty()) {
@@ -624,13 +632,30 @@ class MoviesActivity : AppCompatActivity() {
                 binding.shimmerMoviesHome.visibility = View.GONE
                 binding.layoutMoviesError.visibility = View.GONE
                 binding.scrollMoviesContent.visibility = View.VISIBLE
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (isFinishing || isDestroyed) return@launch
                 binding.shimmerMoviesHome.stopShimmer()
                 binding.shimmerMoviesHome.visibility = View.GONE
-                binding.scrollMoviesContent.visibility = View.GONE
-                binding.layoutMoviesError.visibility = View.VISIBLE
-                binding.tvMoviesErrorMsg.text = e.message?.takeIf { it.isNotBlank() }
-                    ?: "Unable to load movie catalogs. Check your internet connection."
+                if (keepExistingVisible && remoteSections.isNotEmpty()) {
+                    updateSourceBadge(
+                        hasTmv = remoteSections.any { it.id.startsWith("tmv_") },
+                        usedFallbackOnly = false,
+                        syncedAtMs = lastSyncedAtMs,
+                        isSaved = true
+                    )
+                    Toast.makeText(
+                        this@MoviesActivity,
+                        "Refresh failed — showing saved catalog",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    binding.scrollMoviesContent.visibility = View.GONE
+                    binding.layoutMoviesError.visibility = View.VISIBLE
+                    binding.tvMoviesErrorMsg.text = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Unable to load movie catalogs. Check your internet connection."
+                }
             }
         }
     }
