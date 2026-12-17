@@ -54,12 +54,14 @@ interface MovieDetailPageProps {
   filteredStreams: MovieStreamOption[];
   totalStreamsBeforeFilter: number;
   streamsLoading: boolean;
+  streamsSavedAt?: number | null;
   streamFilter: DetailStreamFilter;
   showNonTamilStreams: boolean;
   smartDefaultStream: MovieStreamOption | null;
   seriesEpisodesData: SeriesEpisodesResponse | null;
   visibleSeriesEpisodes: SeriesEpisodeOption[];
   seriesEpisodesLoading: boolean;
+  seriesSavedAt?: number | null;
   seriesEpisodesError: string | null;
   selectedSeriesSeason: number;
   showRawSourcesForSeries: boolean;
@@ -74,9 +76,10 @@ interface MovieDetailPageProps {
   onPlayStream: (stream: MovieStreamOption) => void;
   onDownloadDirectStream: (stream: MovieStreamOption) => void;
   onSelectSeriesSeason: (seasonNum: number) => void;
-  onFetchSeriesEpisodes: (quality: string) => void;
+  onFetchSeriesEpisodes: (quality: string, forceRefresh?: boolean) => void;
   onToggleRawSourcesForSeries: (showRaw: boolean) => void;
   onPlaySeriesEpisode: (ep: SeriesEpisodeOption) => void;
+  onDownloadSeriesEpisode?: (ep: SeriesEpisodeOption) => void;
 }
 
 export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({

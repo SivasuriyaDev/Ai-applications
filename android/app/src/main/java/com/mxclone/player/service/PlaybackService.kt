@@ -828,7 +828,7 @@ class PlaybackService : MediaSessionService() {
             args: Bundle
         ): ListenableFuture<SessionResult> {
             if (controller.uid != Process.myUid()) {
-                return Futures.immediateFuture(SessionResult(SessionResult.ERROR_PERMISSION_DENIED))
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED))
             }
             return when (customCommand.customAction) {
                 ACTION_APPLY_EQ_PRESET -> {
