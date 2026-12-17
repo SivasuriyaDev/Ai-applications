@@ -122,14 +122,31 @@ const IGNORED_HOST_SUBSTRINGS = [
   'youtube.com',
   'youtu.be',
   'facebook.com',
+  'fbcdn.net',
   'twitter.com',
+  'pbs.twimg.com',
+  'twimg.com',
   'x.com',
   'instagram.com',
+  'cdninstagram.com',
   'imgur.com',
   'imgbb.com',
   'ibb.co',
   'postimg.cc',
   'postimages.org',
+  'pixelbb.com',
+  'pixhost.to',
+  'imagebam.com',
+  'imgbox.com',
+  'fastpic.ru',
+  'freeimage.host',
+  'imgtaxi.com',
+  'imgdrive.net',
+  'acidimg.cc',
+  'picstate.com',
+  'lookimg.com',
+  'giphy.com',
+  'tenor.com',
   'gravatar.com',
   'wikipedia.org',
   'themoviedb.org',
@@ -562,7 +579,12 @@ export function extractDirectLinksFromTopicHtml(
         (/(?:redirect|link|go|out)\.php/i.test(lowerUrl) || /[?&](?:url|link|go)=/i.test(lowerUrl));
       if (!isInternalRedirector) return;
     }
-    if (/\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)/i.test(lowerUrl)) {
+    if (
+      /\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)/i.test(lowerUrl) ||
+      /[?&]format=(?:jpg|jpeg|png|webp|gif)\b/i.test(lowerUrl) ||
+      /\/image\/vlcsnap/i.test(lowerUrl) ||
+      /\bvlcsnap-\d{4}/i.test(lowerUrl)
+    ) {
       return;
     }
     if (seenUrls.has(absUrl)) return;

@@ -291,6 +291,13 @@ class MoviesActivity : AppCompatActivity() {
             refreshFilterChips()
             renderHeroBanner()
             renderCombinedSections()
+
+            if ((filter == "1tamilmv" || filter == "hollywood" || filter == "dubbed" || filter == "webhd" || filter == "predvd" || filter == "classics" || filter == "dubbed_series") &&
+                remoteSections.none { it.id.startsWith("tmv_") }
+            ) {
+                binding.tvMoviesSourceBadge.text = "Syncing 1TamilMV..."
+                syncTamilMvUpdates(silent = false)
+            }
         }
 
         binding.chipCatAll.setOnClickListener { selectCategory("all") }
@@ -667,7 +674,17 @@ class MoviesActivity : AppCompatActivity() {
         autoSyncJob = lifecycleScope.launch {
             try {
                 val bundle = StremioMoviesRepository.fetchLiveTamilMvBundle(forceRefresh = true)
-                if (bundle.sections.isEmpty()) return@launch
+                if (bundle.sections.isEmpty()) {
+                    if (!silent && remoteSections.none { it.id.startsWith("tmv_") }) {
+                        binding.tvMoviesSourceBadge.text = "1TamilMV unreachable · Tap Refresh"
+                        Toast.makeText(
+                            this@MoviesActivity,
+                            "Unable to reach 1TamilMV right now — try Refresh",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@launch
+                }
 
                 lastSyncedAtMs = bundle.syncedAt
                 val (mergedSections, newCount) = MoviesDiskCache.mergeTamilMvSectionsIncremental(
@@ -744,7 +761,9 @@ class MoviesActivity : AppCompatActivity() {
                     )
                 }
             } catch (_: Exception) {
-                // Silent background auto-update failure should never interrupt playback/browsing
+                if (!silent && remoteSections.none { it.id.startsWith("tmv_") }) {
+                    binding.tvMoviesSourceBadge.text = "1TamilMV sync failed · Tap Refresh"
+                }
             }
         }
     }

@@ -252,12 +252,12 @@ object MoviesNetworkClient {
         val maxConcurrent = when {
             isFastCdn -> 16
             kind == "json" -> 8
-            else -> 4
+            else -> 6
         }
         val minSpacingMs = when {
             isFastCdn -> 0L
             kind == "json" -> 10L
-            else -> 25L
+            else -> 15L
         }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
@@ -299,18 +299,21 @@ object MoviesNetworkClient {
     private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
 
     @Volatile
-    private var dohCooldownUntilMs: Long = 0L
+    private var cfDohCooldownUntilMs: Long = 0L
+
+    @Volatile
+    private var googleDohCooldownUntilMs: Long = 0L
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
+            .connectTimeout(1800, TimeUnit.MILLISECONDS)
+            .readTimeout(2200, TimeUnit.MILLISECONDS)
+            .writeTimeout(2200, TimeUnit.MILLISECONDS)
             .build()
     }
 
-    private val cloudflareDohDns: Dns by lazy {
-        val doh = try {
+    private val cloudflareDoh: DnsOverHttps? by lazy {
+        try {
             DnsOverHttps.Builder()
                 .client(bootstrapClient)
                 .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
@@ -324,7 +327,26 @@ object MoviesNetworkClient {
         } catch (_: Throwable) {
             null
         }
+    }
 
+    private val googleDoh: DnsOverHttps? by lazy {
+        try {
+            DnsOverHttps.Builder()
+                .client(bootstrapClient)
+                .url("https://dns.google/dns-query".toHttpUrl())
+                .bootstrapDnsHosts(
+                    InetAddress.getByName("8.8.8.8"),
+                    InetAddress.getByName("8.8.4.4")
+                )
+                .resolvePrivateAddresses(false)
+                .resolvePublicAddresses(true)
+                .build()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private val cloudflareDohDns: Dns by lazy {
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 val hostKey = hostname.lowercase(Locale.US)
@@ -335,16 +357,30 @@ object MoviesNetworkClient {
                 dnsCache[hostKey]?.let { (addrs, expiresAt) ->
                     if (expiresAt > now && addrs.isNotEmpty()) return addrs
                 }
-                if (doh != null && now >= dohCooldownUntilMs) {
+                val cf = cloudflareDoh
+                if (cf != null && now >= cfDohCooldownUntilMs) {
                     try {
-                        val resolved = doh.lookup(hostname)
+                        val resolved = cf.lookup(hostname)
                         if (resolved.isNotEmpty()) {
                             if (dnsCache.size > 300) dnsCache.clear()
                             dnsCache[hostKey] = resolved to (now + 10 * 60_000L)
                             return resolved
                         }
                     } catch (_: Throwable) {
-                        dohCooldownUntilMs = now + 60_000L
+                        cfDohCooldownUntilMs = now + 60_000L
+                    }
+                }
+                val gg = googleDoh
+                if (gg != null && now >= googleDohCooldownUntilMs) {
+                    try {
+                        val resolved = gg.lookup(hostname)
+                        if (resolved.isNotEmpty()) {
+                            if (dnsCache.size > 300) dnsCache.clear()
+                            dnsCache[hostKey] = resolved to (now + 10 * 60_000L)
+                            return resolved
+                        }
+                    } catch (_: Throwable) {
+                        googleDohCooldownUntilMs = now + 60_000L
                     }
                 }
                 val sysResolved = Dns.SYSTEM.lookup(hostname)

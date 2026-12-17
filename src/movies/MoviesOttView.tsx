@@ -2437,6 +2437,39 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 ))}
               </div>
             </div>
+          ) : visibleSections.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#050608] px-6 py-14 text-center">
+              <AlertTriangle className="h-9 w-9 text-amber-400" aria-hidden="true" />
+              <h3 className="mt-3 font-display text-base font-bold text-white">
+                {categoryFilter === '1tamilmv' || categoryFilter.startsWith('tmv_')
+                  ? '1TamilMV Releases Not Loaded Yet'
+                  : 'No Movies Match Current Filter'}
+              </h3>
+              <p className="mt-1 max-w-md text-xs text-slate-400">
+                {categoryFilter === '1tamilmv' || categoryFilter.startsWith('tmv_')
+                  ? 'Sync live releases from 1TamilMV mirrors or reset your filter.'
+                  : 'Try toggling Tamil Only off or switching to All Categories.'}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void loadHome(true)}
+                  className="inline-flex h-10 items-center gap-2 rounded-full bg-white px-5 text-xs font-bold text-slate-950 shadow-lg hover:bg-slate-100 cursor-pointer"
+                >
+                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                  Sync 1TamilMV Now
+                </button>
+                {categoryFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('all')}
+                    className="inline-flex h-10 items-center gap-2 rounded-full border border-white/15 bg-white/5 px-5 text-xs font-semibold text-white hover:bg-white/15 cursor-pointer"
+                  >
+                    All Categories
+                  </button>
+                )}
+              </div>
+            </div>
           ) : (
             <div className="space-y-8">
               {visibleSections.map((section) => (

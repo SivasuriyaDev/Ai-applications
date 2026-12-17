@@ -1,6 +1,7 @@
 import express from 'express';
 import dns from 'dns';
 import fs from 'fs';
+import http from 'http';
 import os from 'os';
 import path from 'path';
 import { execFile, spawn } from 'child_process';
@@ -8,7 +9,7 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { createServer as createViteServer } from 'vite';
-import { Innertube, ClientType } from 'youtubei.js';
+import type { ClientType as InnertubeClientType } from 'youtubei.js';
 import {
   extractMediaFromHtml,
   extractYouTubeVideoId,
@@ -429,7 +430,8 @@ async function extractYouTubeViaInnertube(
   videoId: string,
   pageUrl: string
 ): Promise<{ pageTitle: string; streams: ExtractedVideoStream[]; botBlocked: boolean }> {
-  const clientOrder: ClientType[] = [
+  const { Innertube, ClientType } = await import('youtubei.js');
+  const clientOrder: InnertubeClientType[] = [
     ClientType.ANDROID_VR,
     ClientType.IOS,
     ClientType.ANDROID,
@@ -1980,7 +1982,13 @@ async function startServer() {
     });
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
   registerMoviesRoutes(app);
+
+  const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
@@ -1989,16 +1997,44 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
+    let resolvedVite: Awaited<ReturnType<typeof createViteServer>> | null = null;
+    const viteInitPromise = createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
+    })
+      .then((vite) => {
+        resolvedVite = vite;
+        return vite;
+      })
+      .catch((err) => {
+        console.error('Failed to initialize Vite dev middleware:', err);
+        throw err;
+      });
+
+    app.use(async (req, res, next) => {
+      try {
+        const vite = resolvedVite ?? (await viteInitPromise);
+        return vite.middlewares(req, res, next);
+      } catch (err) {
+        return next(err);
+      }
     });
-    app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.on('error', (err) => {
+    console.error('HTTP server failed to start:', err);
+    process.exit(1);
+  });
+
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`MX Studio server running on http://0.0.0.0:${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

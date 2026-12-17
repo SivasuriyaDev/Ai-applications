@@ -70,10 +70,38 @@ const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const COMET_BASE = 'https://comet.elfhosted.com';
 const TAMILMV_MIRRORS = [
   'https://www.1tamilmv.de',
+  'https://www.1tamilmv.pizza',
   'https://www.1tamilmv.fi',
-  'https://www.1tamilmv.pink',
 ];
+const discoveredTamilMvMirrors = new Set<string>(TAMILMV_MIRRORS);
 const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
+
+function registerDiscoveredTamilMvMirrorsFromHtml(html: string): void {
+  const rx = /https?:\/\/(?:www\.)?1tamilmv\.[a-z]{2,10}/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html)) !== null) {
+    try {
+      const origin = new URL(m[0].toLowerCase()).origin;
+      if (!origin.includes('1tamilmv.pink')) {
+        discoveredTamilMvMirrors.add(origin);
+      }
+    } catch {
+      // Ignore malformed origin
+    }
+  }
+}
+
+function getOrderedTamilMvMirrors(preferred?: string | null): string[] {
+  const ordered: string[] = [];
+  if (preferred) ordered.push(preferred);
+  for (const m of TAMILMV_MIRRORS) {
+    if (!ordered.includes(m)) ordered.push(m);
+  }
+  for (const m of discoveredTamilMvMirrors) {
+    if (!ordered.includes(m)) ordered.push(m);
+  }
+  return ordered;
+}
 
 function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
@@ -563,19 +591,29 @@ interface TamilMvParsedEntry {
   qualityBadge?: string;
 }
 
+function resolveTamilMvHref(rawHref: string, baseMirror = TAMILMV_MIRRORS[0]): string {
+  const clean = rawHref.split('#')[0].trim();
+  if (/^https?:\/\//i.test(clean)) return clean;
+  try {
+    return new URL(clean, baseMirror).toString().split('#')[0];
+  } catch {
+    return clean;
+  }
+}
+
 function parseTopicsFromHtml(
   html: string,
-  options: { allowSeries?: boolean; requireTamil?: boolean } = {}
+  options: { allowSeries?: boolean; requireTamil?: boolean; baseMirror?: string } = {}
 ): TamilMvParsedEntry[] {
-  const { allowSeries = false, requireTamil = true } = options;
+  const { allowSeries = false, requireTamil = true, baseMirror = TAMILMV_MIRRORS[0] } = options;
   const entries: TamilMvParsedEntry[] = [];
   const seenTopicIds = new Set<string>();
   const topicRegex =
-    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    /<a[^>]+href=["']((?:https?:\/\/[^"']*?|\/[^"']*?)\/forums\/topic\/(\d+)-([^"'\/]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = topicRegex.exec(html)) !== null) {
-    const topicUrl = match[1].split('#')[0];
+    const topicUrl = resolveTamilMvHref(match[1], baseMirror);
     const topicId = match[2];
     const slug = match[3];
     if (topicId === '183' || seenTopicIds.has(topicId)) continue;
@@ -622,15 +660,13 @@ async function fetchTamilMvForumEntries(
     i === 0 ? cleanBasePath : `${cleanBasePath}page/${i + 1}/`
   );
 
-  const orderedMirrors = preferredMirror
-    ? [preferredMirror, ...TAMILMV_MIRRORS.filter((m) => m !== preferredMirror)]
-    : TAMILMV_MIRRORS;
+  const orderedMirrors = getOrderedTamilMvMirrors(preferredMirror);
 
   for (const base of orderedMirrors) {
     try {
       const htmls = await Promise.all(
         pageUrls.map((p) =>
-          fetchTextWithTimeout(`${base}${p}`, 6000, `${base}/`).catch(() => '')
+          fetchTextWithTimeout(`${base}${p}`, 6500, `${base}/`).catch(() => '')
         )
       );
       const merged: TamilMvParsedEntry[] = [];
@@ -639,7 +675,12 @@ async function fetchTamilMvForumEntries(
       for (const html of htmls) {
         if (!html || !html.includes('/forums/topic/')) continue;
         anyValidForumHtml = true;
-        for (const item of parseTopicsFromHtml(html, { allowSeries, requireTamil: true })) {
+        registerDiscoveredTamilMvMirrorsFromHtml(html);
+        for (const item of parseTopicsFromHtml(html, {
+          allowSeries,
+          requireTamil: true,
+          baseMirror: base,
+        })) {
           if (!seen.has(item.topicId)) {
             seen.add(item.topicId);
             merged.push(item);
@@ -659,7 +700,7 @@ async function fetchTamilMvForumEntries(
 async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEntry[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  for (const base of TAMILMV_MIRRORS) {
+  for (const base of getOrderedTamilMvMirrors()) {
     try {
       const html = await fetchTextWithTimeout(
         `${base}/index.php?/search/&q=${encodeURIComponent(q)}&type=forums_topic&sortby=newest`,
@@ -667,7 +708,11 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
         `${base}/`
       );
       if (!html.includes('/forums/topic/')) continue;
-      const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
+      const entries = parseTopicsFromHtml(html, {
+        allowSeries: true,
+        requireTamil: false,
+        baseMirror: base,
+      });
       if (entries.length > 0) return entries;
     } catch {
       // Try next mirror
@@ -676,62 +721,78 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
   return [];
 }
 
+function parseTamilMvHomeHtmlEntries(html: string, base: string): TamilMvParsedEntry[] {
+  const entries: TamilMvParsedEntry[] = [];
+  const seenTopicIds = new Set<string>();
+  const rowRegex =
+    /<strong[^>]*>((?:(?!<\/strong>|<a\b)[\s\S]){3,240}?)(?:<\/strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["']((?:https?:\/\/[^"']*?|\/[^"']*?)\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+
+  let match: RegExpExecArray | null;
+  while ((match = rowRegex.exec(html)) !== null) {
+    const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
+    const topicUrl = resolveTamilMvHref(match[2], base);
+    const topicId = match[3];
+    const slug = match[4];
+    const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
+
+    if (topicId === '183' || seenTopicIds.has(topicId)) continue;
+
+    const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
+    if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
+    if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
+
+    const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
+    if (isSeries || cleanName.length < 2) continue;
+
+    const audioLanguages = extractAudioLanguages(combinedText);
+    if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
+
+    seenTopicIds.add(topicId);
+    entries.push({
+      topicId,
+      topicUrl,
+      rawTitle: headingText,
+      specText,
+      cleanName,
+      year,
+      audioLanguages,
+      qualityBadge: extractQualityBadge(combinedText) || 'HD',
+    });
+  }
+  return entries;
+}
+
 async function fetchTamilMvHomeStructuredEntries(): Promise<{
   entries: TamilMvParsedEntry[];
   mirrorUsed: string | null;
 }> {
-  for (const base of TAMILMV_MIRRORS) {
-    try {
-      const html = await fetchTextWithTimeout(`${base}/`, 8500);
-      if (!html.includes('/forums/topic/')) continue;
-
-      const entries: TamilMvParsedEntry[] = [];
-      const seenTopicIds = new Set<string>();
-      const rowRegex =
-        /<strong[^>]*>((?:(?!<\/strong>|<a\b)[\s\S]){3,240}?)(?:<\/strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
-
-      let match: RegExpExecArray | null;
-      while ((match = rowRegex.exec(html)) !== null) {
-        const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
-        const topicUrl = match[2].split('#')[0];
-        const topicId = match[3];
-        const slug = match[4];
-        const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
-
-        if (topicId === '183' || seenTopicIds.has(topicId)) continue;
-
-        const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
-        if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
-        // Strict Tamil Audio filter
-        if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
-
-        const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
-        if (isSeries || cleanName.length < 2) continue;
-
-        const audioLanguages = extractAudioLanguages(combinedText);
-        if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
-
-        seenTopicIds.add(topicId);
-        entries.push({
-          topicId,
-          topicUrl,
-          rawTitle: headingText,
-          specText,
-          cleanName,
-          year,
-          audioLanguages,
-          qualityBadge: extractQualityBadge(combinedText) || 'HD',
+  const mirrors = getOrderedTamilMvMirrors();
+  try {
+    return await Promise.any(
+      mirrors.map(async (base) => {
+        const html = await fetchTextWithTimeout(`${base}/`, 8500);
+        if (!html.includes('/forums/topic/')) {
+          throw new Error(`No topics at ${base}`);
+        }
+        registerDiscoveredTamilMvMirrorsFromHtml(html);
+        const entries = parseTamilMvHomeHtmlEntries(html, base);
+        if (entries.length > 0) {
+          return { entries, mirrorUsed: base };
+        }
+        const genericEntries = parseTopicsFromHtml(html, {
+          allowSeries: false,
+          requireTamil: true,
+          baseMirror: base,
         });
-      }
-
-      if (entries.length > 0) {
-        return { entries, mirrorUsed: base };
-      }
-    } catch {
-      // Try next mirror
-    }
+        if (genericEntries.length > 0) {
+          return { entries: genericEntries, mirrorUsed: base };
+        }
+        throw new Error(`Parsed 0 entries from ${base}`);
+      })
+    );
+  } catch {
+    return { entries: [], mirrorUsed: null };
   }
-  return { entries: [], mirrorUsed: null };
 }
 
 async function enrichTamilMvEntriesToMovies(
@@ -2796,10 +2857,10 @@ async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeRes
 }
 
 export function registerMoviesRoutes(app: Express): void {
-  // Background warm-up on server boot so first Movies page open is instant
+  // Background warm-up after server & Vite settle so first Movies page open is instant
   setTimeout(() => {
     void getMoviesHomePayload(false).catch(() => {});
-  }, 1500);
+  }, 5000);
 
   // 0. Live 1TamilMV 3-Category Auto-Update Endpoint (Tamil, Hollywood, Tamil Dubbed)
   app.get('/api/movies/tamilmv-latest', async (req: Request, res: Response) => {

@@ -37,9 +37,34 @@ object StremioMoviesRepository {
 
     private val TAMILMV_MIRRORS = listOf(
         "https://www.1tamilmv.de",
-        "https://www.1tamilmv.fi",
-        "https://www.1tamilmv.pink"
+        "https://www.1tamilmv.pizza",
+        "https://www.1tamilmv.fi"
     )
+    private val discoveredTamilMvMirrors = ConcurrentHashMap.newKeySet<String>().apply {
+        addAll(TAMILMV_MIRRORS)
+    }
+
+    private fun registerDiscoveredMirrorsFromHtml(html: String) {
+        val rx = Regex("""https?://(?:www\.)?1tamilmv\.[a-z]{2,10}""", RegexOption.IGNORE_CASE)
+        for (m in rx.findAll(html)) {
+            val url = m.value.lowercase(Locale.US).trimEnd('/')
+            if (!url.contains("1tamilmv.pink")) {
+                discoveredTamilMvMirrors.add(url.replace("http://", "https://"))
+            }
+        }
+    }
+
+    private fun getOrderedTamilMvMirrors(preferred: String? = null): List<String> {
+        val ordered = ArrayList<String>(6)
+        if (!preferred.isNullOrBlank()) ordered.add(preferred)
+        for (m in TAMILMV_MIRRORS) {
+            if (!ordered.contains(m)) ordered.add(m)
+        }
+        for (m in discoveredTamilMvMirrors) {
+            if (!ordered.contains(m)) ordered.add(m)
+        }
+        return ordered
+    }
 
     private val DEFAULT_TAMIL_CATALOGS = listOf(
         MovieCatalogDescriptor("tamil_hdrip", "MediaFusion · Latest Tamil HD", MEDIAFUSION_BASE_URL),
@@ -71,11 +96,11 @@ object StremioMoviesRepository {
     private val YEAR_REGEX = Regex("""\((19\d{2}|20\d{2})\)""")
 
     private val TOPIC_LINK_REGEX = Regex(
-        """<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
+        """<a[^>]+href=["']((?:https?://[^"']*?|/[^"']*?)/forums/topic/(\d+)-([^"'/]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val HOME_ROW_REGEX = Regex(
-        """<strong[^>]*>((?:(?!</strong>|<a\b)[\s\S]){3,240}?)(?:</strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
+        """<strong[^>]*>((?:(?!</strong>|<a\b)[\s\S]){3,240}?)(?:</strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["']((?:https?://[^"']*?|/[^"']*?)/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val MAGNET_LINK_REGEX = Regex(
@@ -346,7 +371,7 @@ object StremioMoviesRepository {
         }
         coroutineScope {
             val tmvDeferred = async {
-                withTimeoutOrNull(14_000L) {
+                withTimeoutOrNull(22_000L) {
                     try {
                         fetchLiveTamilMvBundle(forceRefresh)
                     } catch (e: CancellationException) {
@@ -495,17 +520,6 @@ object StremioMoviesRepository {
 
         coroutineScope {
             val (mirrorHome, homeEntries) = fetchTamilMvHomeStructuredEntries()
-            if (mirrorHome == null && homeEntries.isEmpty()) {
-                return@coroutineScope TamilMvLiveBundle(
-                    tamil = emptyList(),
-                    hollywood = emptyList(),
-                    dubbed = emptyList(),
-                    sections = emptyList(),
-                    signature = "",
-                    syncedAt = System.currentTimeMillis(),
-                    mirrorUsed = null
-                )
-            }
             val webHdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
             val hollywoodDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
             val hdRipsDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/", pages = 2, allowSeries = false, preferredMirror = mirrorHome) }
@@ -576,14 +590,14 @@ object StremioMoviesRepository {
                 )
             )
 
-            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 12, "movie") }
-            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 10, "movie") }
-            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 10, "movie") }
-            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 10, "series") }
-            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 8, "movie") }
-            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 8, "movie") }
-            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 6, "movie") }
-            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 8, "series") }
+            val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 10, "movie") }
+            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 8, "movie") }
+            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 8, "movie") }
+            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 8, "series") }
+            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 6, "movie") }
+            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 6, "movie") }
+            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 4, "movie") }
+            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 6, "series") }
 
             val tamilMovies = tamilDef.await()
             val hollywoodMovies = hollywoodMoviesDef.await()
@@ -842,15 +856,27 @@ object StremioMoviesRepository {
         sections
     }
 
+    private fun resolveTamilMvTopicUrl(rawHref: String, baseMirror: String): String {
+        val clean = rawHref.substringBefore('#').trim()
+        return if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            clean
+        } else {
+            val base = baseMirror.trimEnd('/')
+            val path = if (clean.startsWith("/")) clean else "/$clean"
+            "$base$path"
+        }
+    }
+
     private fun parseTopicsFromHtml(
         html: String,
         allowSeries: Boolean = false,
-        requireTamil: Boolean = true
+        requireTamil: Boolean = true,
+        baseMirror: String = TAMILMV_MIRRORS.first()
     ): List<TamilMvParsedEntry> {
         val out = ArrayList<TamilMvParsedEntry>()
         val seen = HashSet<String>()
         for (m in TOPIC_LINK_REGEX.findAll(html)) {
-            val topicUrl = m.groupValues[1].substringBefore('#')
+            val topicUrl = resolveTamilMvTopicUrl(m.groupValues[1], baseMirror)
             val topicId = m.groupValues[2]
             val slug = m.groupValues[3]
             if (topicId == "183" || !seen.add(topicId)) continue
@@ -886,57 +912,77 @@ object StremioMoviesRepository {
         return out
     }
 
+    private fun parseHomeStructuredHtml(base: String, html: String): List<TamilMvParsedEntry> {
+        val out = ArrayList<TamilMvParsedEntry>()
+        val seen = HashSet<String>()
+        for (m in HOME_ROW_REGEX.findAll(html)) {
+            val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
+            val topicUrl = resolveTamilMvTopicUrl(m.groupValues[2], base)
+            val topicId = m.groupValues[3]
+            val slug = m.groupValues[4]
+            val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
+
+            if (topicId == "183" || !seen.add(topicId)) continue
+            val combined = "$heading $specText ${slug.replace('-', ' ')}"
+            if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
+            if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
+
+            val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
+            if (isSeries || cleanName.length < 2) continue
+
+            val langs = extractAudioLanguages(combined).toMutableList()
+            if (!langs.contains("Tamil")) langs.add(0, "Tamil")
+
+            out.add(
+                TamilMvParsedEntry(
+                    topicId = topicId,
+                    topicUrl = topicUrl,
+                    rawTitle = heading,
+                    cleanName = cleanName,
+                    year = year,
+                    audioLanguages = langs,
+                    qualityBadge = extractQualityBadge(combined) ?: "HD"
+                )
+            )
+        }
+        if (out.isNotEmpty()) return out
+        return parseTopicsFromHtml(html, allowSeries = false, requireTamil = true, baseMirror = base)
+    }
+
     private suspend fun fetchTamilMvHomeStructuredEntries(): Pair<String?, List<TamilMvParsedEntry>> = coroutineScope {
-        val probeResults = withTimeoutOrNull(6_000L) {
-            TAMILMV_MIRRORS.map { base ->
-                async<Pair<String, String>?> {
-                    try {
-                        val html = MoviesNetworkClient.getString("$base/", HTML_HEADERS)
-                        if (html.contains("/forums/topic/")) base to html else null
-                    } catch (_: Exception) {
-                        null
+        val mirrors = getOrderedTamilMvMirrors()
+        val firstWin = kotlinx.coroutines.CompletableDeferred<Pair<String, List<TamilMvParsedEntry>>?>()
+        val remaining = java.util.concurrent.atomic.AtomicInteger(mirrors.size)
+
+        val jobs = mirrors.map { base ->
+            async {
+                try {
+                    val html = MoviesNetworkClient.getString("$base/", HTML_HEADERS)
+                    if (html.contains("/forums/topic/")) {
+                        registerDiscoveredMirrorsFromHtml(html)
+                        val entries = parseHomeStructuredHtml(base, html)
+                        if (entries.isNotEmpty()) {
+                            firstWin.complete(base to entries)
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    if (remaining.decrementAndGet() == 0 && !firstWin.isCompleted) {
+                        firstWin.complete(null)
                     }
                 }
-            }.awaitAll().filterNotNull()
-        }.orEmpty()
-
-        for ((base, html) in probeResults) {
-            val out = ArrayList<TamilMvParsedEntry>()
-            val seen = HashSet<String>()
-            for (m in HOME_ROW_REGEX.findAll(html)) {
-                val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
-                val topicUrl = m.groupValues[2].substringBefore('#')
-                val topicId = m.groupValues[3]
-                val slug = m.groupValues[4]
-                val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
-
-                if (topicId == "183" || !seen.add(topicId)) continue
-                val combined = "$heading $specText ${slug.replace('-', ' ')}"
-                if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
-                if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
-
-                val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
-                if (isSeries || cleanName.length < 2) continue
-
-                val langs = extractAudioLanguages(combined).toMutableList()
-                if (!langs.contains("Tamil")) langs.add(0, "Tamil")
-
-                out.add(
-                    TamilMvParsedEntry(
-                        topicId = topicId,
-                        topicUrl = topicUrl,
-                        rawTitle = heading,
-                        cleanName = cleanName,
-                        year = year,
-                        audioLanguages = langs,
-                        qualityBadge = extractQualityBadge(combined) ?: "HD"
-                    )
-                )
             }
-            if (out.isNotEmpty()) return@coroutineScope base to out
         }
-        val workingBase = probeResults.firstOrNull()?.first
-        workingBase to emptyList()
+
+        val winner = withTimeoutOrNull(10_000L) {
+            firstWin.await()
+        }
+        jobs.forEach { it.cancel() }
+        if (winner != null) {
+            winner.first to winner.second
+        } else {
+            null to emptyList()
+        }
     }
 
     private suspend fun fetchTamilMvForumEntries(
@@ -950,15 +996,11 @@ object StremioMoviesRepository {
             if (p == 1) cleanBase else "${cleanBase}page/$p/"
         }
 
-        val orderedMirrors = if (!preferredMirror.isNullOrBlank()) {
-            listOf(preferredMirror)
-        } else {
-            TAMILMV_MIRRORS
-        }
+        val orderedMirrors = getOrderedTamilMvMirrors(preferredMirror)
 
         for (base in orderedMirrors) {
             try {
-                val htmls = withTimeoutOrNull(7_000L) {
+                val htmls = withTimeoutOrNull(9_500L) {
                     pagePaths.map { path ->
                         async<String> {
                             try {
@@ -979,7 +1021,8 @@ object StremioMoviesRepository {
                 for (html in htmls) {
                     if (!html.contains("/forums/topic/")) continue
                     anyValidForumHtml = true
-                    for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true)) {
+                    registerDiscoveredMirrorsFromHtml(html)
+                    for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true, baseMirror = base)) {
                         if (seen.add(item.topicId)) {
                             merged.add(item)
                         }
@@ -996,14 +1039,15 @@ object StremioMoviesRepository {
         val q = query.trim()
         if (q.length < 2) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
-        for (base in TAMILMV_MIRRORS) {
+        for (base in getOrderedTamilMvMirrors()) {
             try {
                 val html = MoviesNetworkClient.getString(
                     "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     HTML_HEADERS + ("Referer" to "$base/")
                 )
                 if (!html.contains("/forums/topic/")) continue
-                val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false)
+                registerDiscoveredMirrorsFromHtml(html)
+                val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false, baseMirror = base)
                 if (entries.isNotEmpty()) return entries
             } catch (_: Exception) {
             }
@@ -2445,7 +2489,7 @@ object StremioMoviesRepository {
         if (html == null) {
             val candidates = ArrayList<String>(4)
             if (!preferredTopicUrl.isNullOrBlank()) candidates.add(preferredTopicUrl)
-            for (mirror in TAMILMV_MIRRORS) {
+            for (mirror in getOrderedTamilMvMirrors()) {
                 candidates.add("$mirror/index.php?/forums/topic/$topicId-release/")
             }
             for (url in candidates) {
@@ -2494,7 +2538,15 @@ object StremioMoviesRepository {
 
         val directCandidates = ArrayList<DirectCandidateInternal>()
         val anchorRx = Regex("""<a[^>]+href=["'](https?://[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        val ignoredHosts = listOf("1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com", "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co", "postimg.cc", "t.me", "telegram.")
+        val ignoredHosts = listOf(
+            "1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be",
+            "facebook.com", "fbcdn.net", "twitter.com", "pbs.twimg.com", "twimg.com", "x.com",
+            "instagram.com", "cdninstagram.com", "imgur.com", "imgbb.com", "ibb.co",
+            "postimg.cc", "postimages.org", "pixelbb.com", "pixhost.to", "imagebam.com",
+            "imgbox.com", "fastpic.ru", "freeimage.host", "imgtaxi.com", "imgdrive.net",
+            "acidimg.cc", "picstate.com", "lookimg.com", "giphy.com", "tenor.com",
+            "t.me", "telegram."
+        )
         val directHosts = listOf("drive.google.com", "drive.usercontent.google.com", "pixeldrain.", "gofile.io", "buzzheavier.com", "archive.org", "workers.dev", "r2.dev")
         val wrapperHosts = listOf("gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress", "appdrive", "ouo.", "gplinks", "shrinkme", "droplink", "tnlink", "rocklinks", "cuty.io", "bit.ly", "tinyurl.com")
         val seenDirectUrls = HashSet<String>()
@@ -2504,7 +2556,7 @@ object StremioMoviesRepository {
             if (rawHref.isBlank() || !seenDirectUrls.add(rawHref)) continue
             val lowerHref = rawHref.lowercase(Locale.US)
             if (ignoredHosts.any { lowerHref.contains(it) }) continue
-            if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
+            if (Regex("""\.(jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)|[?&]format=(?:jpg|jpeg|png|webp|gif)\b|/image/vlcsnap|\bvlcsnap-\d{4}""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) continue
 
             val text = decodeHtmlEntities(am.groupValues[2].replace(Regex("""<[^>]+>"""), " ")).replace(Regex("""\s+"""), " ").trim()
 
