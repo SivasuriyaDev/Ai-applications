@@ -303,9 +303,12 @@ class MoviesStreamAdapter(
             parts.add(stream.sourceAddon)
 
             binding.tvStreamMeta.text = parts.joinToString(" · ")
-            val isDirectDownloadable =
-                !stream.isTorrent && !stream.directUrl.isNullOrBlank() && onStreamDownloadClick != null
-            binding.btnStreamDownload.visibility = if (isDirectDownloadable) View.VISIBLE else View.GONE
+            val isDownloadable = onStreamDownloadClick != null &&
+                (!stream.directUrl.isNullOrBlank() || !stream.infoHash.isNullOrBlank())
+            binding.btnStreamDownload.visibility = if (isDownloadable) View.VISIBLE else View.GONE
+            binding.btnStreamDownload.setColorFilter(
+                Color.parseColor(if (stream.isTorrent) "#22D3EE" else "#34D399")
+            )
             binding.btnStreamDownload.setOnClickListener {
                 onStreamDownloadClick?.invoke(stream)
             }
@@ -317,6 +320,7 @@ class MoviesStreamAdapter(
 }
 
 class MoviesEpisodeAdapter(
+    private val onEpisodeDownloadClick: ((SeriesEpisodeOption) -> Unit)? = null,
     private val onEpisodeClick: (SeriesEpisodeOption) -> Unit
 ) : RecyclerView.Adapter<MoviesEpisodeAdapter.EpisodeVH>() {
 
@@ -375,6 +379,12 @@ class MoviesEpisodeAdapter(
             ep.sizeLabel?.takeIf { it.isNotBlank() }?.let { metaParts.add(it) }
             metaParts.add("Tap to Play")
             binding.tvEpMeta.text = metaParts.joinToString(" · ")
+
+            val canDownload = onEpisodeDownloadClick != null
+            binding.btnEpisodeDownload.visibility = if (canDownload) View.VISIBLE else View.GONE
+            binding.btnEpisodeDownload.setOnClickListener {
+                onEpisodeDownloadClick?.invoke(ep)
+            }
 
             binding.root.setOnClickListener {
                 onEpisodeClick(ep)

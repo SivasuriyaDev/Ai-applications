@@ -48,6 +48,8 @@ object AppPreferences {
     private const val KEY_LIVE_TV_FAVORITES = "live_tv_favorite_ids"
     private const val KEY_LIVE_TV_RECENTS = "live_tv_recent_ids"
     private const val KEY_LIVE_TV_QUALITY_FILTER = "live_tv_quality_filter"
+    private const val KEY_LIVE_TV_VIEW_MODE = "live_tv_view_mode"
+    private const val KEY_LIVE_TV_LAST_SYNCED = "live_tv_last_synced_at"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -682,6 +684,21 @@ object AppPreferences {
         val arr = JSONArray()
         updated.forEach { arr.put(it) }
         prefs(context).edit().putString(KEY_LIVE_TV_RECENTS, arr.toString()).apply()
+    }
+
+    fun getLiveTvViewMode(context: Context): String =
+        prefs(context).getString(KEY_LIVE_TV_VIEW_MODE, "ott") ?: "ott"
+
+    fun setLiveTvViewMode(context: Context, mode: String) {
+        val safe = if (mode == "grid") "grid" else "ott"
+        prefs(context).edit().putString(KEY_LIVE_TV_VIEW_MODE, safe).apply()
+    }
+
+    fun getLiveTvLastSyncedAt(context: Context): Long =
+        prefs(context).getLong(KEY_LIVE_TV_LAST_SYNCED, 0L)
+
+    fun setLiveTvLastSyncedAt(context: Context, timestampMs: Long) {
+        prefs(context).edit().putLong(KEY_LIVE_TV_LAST_SYNCED, timestampMs).apply()
     }
 
     private fun prefs(context: Context) =

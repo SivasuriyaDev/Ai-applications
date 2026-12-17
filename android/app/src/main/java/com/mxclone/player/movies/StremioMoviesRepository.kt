@@ -300,6 +300,29 @@ object StremioMoviesRepository {
     @Volatile
     private var cachedHomeResult: Pair<Long, MoviesHomeResult>? = null
 
+    data class MoviesSearchResult(
+        val items: List<MovieCatalogItem>,
+        val fromCache: Boolean,
+        val cachedAtMs: Long
+    )
+
+    data class MovieStreamsFetchResult(
+        val streams: List<MovieStreamOption>,
+        val rawTotal: Int,
+        val fromCache: Boolean,
+        val cachedAtMs: Long
+    )
+
+    data class SeriesEpisodesFetchResult(
+        val result: SeriesEpisodesResult,
+        val fromCache: Boolean,
+        val cachedAtMs: Long
+    )
+
+    fun readCachedHomeSync(context: Context): MoviesDiskCache.CachedHomePayload? {
+        return MoviesDiskCache.readHomeCacheSync(context)
+    }
+
     suspend fun loadHomeCatalogs(
         context: Context,
         forceRefresh: Boolean = false
@@ -307,6 +330,11 @@ object StremioMoviesRepository {
         val existingHome = cachedHomeResult
         if (!forceRefresh && existingHome != null && existingHome.first > System.currentTimeMillis()) {
             return@withContext existingHome.second
+        }
+        val diskPayload = if (!forceRefresh) MoviesDiskCache.readHomeCacheSync(context) else null
+        if (!forceRefresh && diskPayload != null && !diskPayload.isStale) {
+            cachedHomeResult = (diskPayload.cachedAtMs + 5 * 60_000L) to diskPayload.result
+            return@withContext diskPayload.result
         }
         coroutineScope {
             val tmvDeferred = async { fetchLiveTamilMvBundle(forceRefresh) }
@@ -349,6 +377,7 @@ object StremioMoviesRepository {
                     tamilmvSyncedAt = tmvBundle.syncedAt
                 )
                 cachedHomeResult = (System.currentTimeMillis() + 3 * 60_000L) to result
+                MoviesDiskCache.writeHomeCache(context, result)
                 return@coroutineScope result
             }
 
@@ -380,11 +409,13 @@ object StremioMoviesRepository {
                 throw IllegalStateException("Unable to load movie catalogs. Check your internet connection.")
             }
 
-            MoviesHomeResult(
+            val fallbackResult = MoviesHomeResult(
                 sections = fallbackSections,
                 activeSourceSummary = "Cinemeta Fallback + TorrentsDB + Torrentio",
                 usedFallbackOnly = true
             )
+            MoviesDiskCache.writeHomeCache(context, fallbackResult)
+            fallbackResult
         }
     }
 
@@ -1324,16 +1355,42 @@ object StremioMoviesRepository {
         }
     }
 
-    suspend fun searchMovies(query: String): List<MovieCatalogItem> = withContext(Dispatchers.IO) {
+    suspend fun searchMovies(query: String): List<MovieCatalogItem> {
+        return searchMoviesWithCacheStatus(context = null, query = query, forceRefresh = false).items
+    }
+
+    suspend fun searchMoviesWithCacheStatus(
+        context: Context?,
+        query: String,
+        forceRefresh: Boolean = false
+    ): MoviesSearchResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@withContext emptyList()
+        if (trimmed.isEmpty()) {
+            return@withContext MoviesSearchResult(emptyList(), fromCache = false, cachedAtMs = 0L)
+        }
+
+        if (!forceRefresh && context != null) {
+            MoviesDiskCache.getSearchCache(context, trimmed)?.let { cached ->
+                return@withContext MoviesSearchResult(
+                    items = cached.items,
+                    fromCache = true,
+                    cachedAtMs = cached.cachedAtMs
+                )
+            }
+        }
+
         val qLower = trimmed.lowercase(Locale.US)
         val qTokens = qLower.split(Regex("\\s+")).filter { it.length >= 2 }
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
 
+        val diskHomeSections = if (context != null) {
+            MoviesDiskCache.readHomeCacheSync(context)?.result?.sections.orEmpty()
+        } else emptyList()
+
         val cachedLibraryMatches = (
             cachedTmvBundle?.second?.sections.orEmpty() +
-                cachedMfSections?.second.orEmpty()
+                cachedMfSections?.second.orEmpty() +
+                diskHomeSections
             )
             .flatMap { it.movies }
             .filter {
@@ -1411,7 +1468,12 @@ object StremioMoviesRepository {
             return score
         }
 
-        merged.values.sortedByDescending { rankScore(it) }
+        val sorted = merged.values.sortedByDescending { rankScore(it) }
+        val now = System.currentTimeMillis()
+        if (context != null && sorted.isNotEmpty()) {
+            MoviesDiskCache.putSearchCache(context, trimmed, sorted)
+        }
+        MoviesSearchResult(items = sorted, fromCache = false, cachedAtMs = now)
     }
 
     suspend fun fetchMovieDetails(item: MovieCatalogItem): MovieCatalogItem = withContext(Dispatchers.IO) {
@@ -1471,9 +1533,56 @@ object StremioMoviesRepository {
         season: Int? = null,
         episode: Int? = null,
         movieTitleHint: String? = null,
-        releaseYearHint: String? = null
-    ): Pair<List<MovieStreamOption>, Int> = withContext(Dispatchers.IO) {
-        if (movieId.isBlank()) return@withContext (emptyList<MovieStreamOption>() to 0)
+        releaseYearHint: String? = null,
+        forceRefresh: Boolean = false
+    ): Pair<List<MovieStreamOption>, Int> {
+        val res = fetchStreamsWithCacheStatus(
+            context = context,
+            movieId = movieId,
+            topicUrl = topicUrl,
+            imdbIdHint = imdbIdHint,
+            tamilOnly = tamilOnly,
+            season = season,
+            episode = episode,
+            movieTitleHint = movieTitleHint,
+            releaseYearHint = releaseYearHint,
+            forceRefresh = forceRefresh
+        )
+        return res.streams to res.rawTotal
+    }
+
+    suspend fun fetchStreamsWithCacheStatus(
+        context: Context,
+        movieId: String,
+        topicUrl: String? = null,
+        imdbIdHint: String? = null,
+        tamilOnly: Boolean = true,
+        season: Int? = null,
+        episode: Int? = null,
+        movieTitleHint: String? = null,
+        releaseYearHint: String? = null,
+        forceRefresh: Boolean = false
+    ): MovieStreamsFetchResult = withContext(Dispatchers.IO) {
+        if (movieId.isBlank()) {
+            return@withContext MovieStreamsFetchResult(emptyList(), 0, fromCache = false, cachedAtMs = 0L)
+        }
+
+        val streamCacheKey = MoviesDiskCache.buildStreamsKey(movieId, season, episode, tamilOnly)
+        if (forceRefresh) {
+            MoviesDiskCache.invalidateMovieStreams(context, movieId)
+            if (movieId.startsWith("tmv:")) {
+                topicHtmlCache.remove(movieId.removePrefix("tmv:"))
+            }
+        } else {
+            MoviesDiskCache.getStreamsCache(context, streamCacheKey)?.let { cached ->
+                return@withContext MovieStreamsFetchResult(
+                    streams = cached.streams,
+                    rawTotal = cached.rawTotal,
+                    fromCache = true,
+                    cachedAtMs = cached.cachedAtMs
+                )
+            }
+        }
 
         var resolvedImdbId: String? = when {
             movieId.startsWith("tt") -> movieId
@@ -1483,7 +1592,7 @@ object StremioMoviesRepository {
 
         var tmvStreams: List<MovieStreamOption> = if (movieId.startsWith("tmv:")) {
             val topicId = movieId.removePrefix("tmv:")
-            val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl)
+            val (scrapedStreams, scrapedImdb) = fetchTamilMvTopicStreams(topicId, topicUrl, forceRefresh)
             if (resolvedImdbId == null && !scrapedImdb.isNullOrBlank()) {
                 resolvedImdbId = scrapedImdb
             }
@@ -1502,8 +1611,11 @@ object StremioMoviesRepository {
         if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmv1080pDirect)) {
             try {
                 val normalizedQuery = normalizeMatchTitle(movieTitleHint).ifBlank { movieTitleHint.trim() }
-                val cachedCandidates = cachedTmvBundle?.second?.sections
-                    .orEmpty()
+                val diskSections = MoviesDiskCache.readHomeCacheSync(context)?.result?.sections.orEmpty()
+                val tmvCandidateSections = cachedTmvBundle?.second?.sections
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: diskSections.filter { it.id.startsWith("tmv_") }
+                val cachedCandidates = tmvCandidateSections
                     .flatMap { it.movies }
                     .filter { it.id.startsWith("tmv:") }
                     .mapNotNull { m ->
@@ -1544,7 +1656,7 @@ object StremioMoviesRepository {
                         scoredMatches.map { (cand, _) ->
                             async {
                                 runCatching {
-                                    fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() })
+                                    fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() }, forceRefresh)
                                 }.getOrElse { emptyList<MovieStreamOption>() to null }
                             }
                         }.awaitAll()
@@ -1673,7 +1785,16 @@ object StremioMoviesRepository {
                 st.copy(isFastRecommended = true)
             } else st
         }
-        tagged to combined.size
+        val now = System.currentTimeMillis()
+        if (tagged.isNotEmpty()) {
+            MoviesDiskCache.putStreamsCache(context, streamCacheKey, tagged, combined.size)
+        }
+        MovieStreamsFetchResult(
+            streams = tagged,
+            rawTotal = combined.size,
+            fromCache = false,
+            cachedAtMs = now
+        )
     }
 
     private fun normalizeMatchTitle(rawTitle: String): String {
@@ -2143,11 +2264,12 @@ object StremioMoviesRepository {
 
     private suspend fun fetchTamilMvTopicStreams(
         topicId: String,
-        preferredTopicUrl: String?
+        preferredTopicUrl: String?,
+        forceRefresh: Boolean = false
     ): Pair<List<MovieStreamOption>, String?> {
         var html: String? = null
         var resolvedTopicUrl: String? = preferredTopicUrl
-        val cached = topicHtmlCache[topicId]
+        val cached = if (!forceRefresh) topicHtmlCache[topicId] else null
         if (cached != null && System.currentTimeMillis() - cached.second < 15 * 60_000L) {
             html = cached.first
         }
@@ -2907,12 +3029,52 @@ object StremioMoviesRepository {
     suspend fun fetchSeriesEpisodes(
         seriesId: String,
         topicUrl: String? = null,
-        requestedQuality: String = "1080p"
-    ): SeriesEpisodesResult = withContext(Dispatchers.IO) {
+        requestedQuality: String = "1080p",
+        context: Context? = null,
+        forceRefresh: Boolean = false
+    ): SeriesEpisodesResult {
+        return fetchSeriesEpisodesWithCacheStatus(
+            context = context,
+            seriesId = seriesId,
+            topicUrl = topicUrl,
+            requestedQuality = requestedQuality,
+            forceRefresh = forceRefresh
+        ).result
+    }
+
+    suspend fun fetchSeriesEpisodesWithCacheStatus(
+        context: Context?,
+        seriesId: String,
+        topicUrl: String? = null,
+        requestedQuality: String = "1080p",
+        forceRefresh: Boolean = false
+    ): SeriesEpisodesFetchResult = withContext(Dispatchers.IO) {
         val normRequested = normalizeQualityChoice(requestedQuality)
-        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested"
-        seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
-            if (System.currentTimeMillis() - ts < 15 * 60_000L) return@withContext cachedRes
+        val cacheKey = MoviesDiskCache.buildSeriesKey(seriesId, normRequested)
+        if (forceRefresh) {
+            seriesEpisodesCache.remove(cacheKey)
+            if (seriesId.startsWith("tmv:")) {
+                topicHtmlCache.remove(seriesId.removePrefix("tmv:"))
+            }
+            if (context != null) {
+                MoviesDiskCache.invalidateSeriesCache(context, seriesId)
+            }
+        } else {
+            seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
+                if (System.currentTimeMillis() - ts < 15 * 60_000L) {
+                    return@withContext SeriesEpisodesFetchResult(cachedRes, fromCache = true, cachedAtMs = ts)
+                }
+            }
+            if (context != null) {
+                MoviesDiskCache.getSeriesCache(context, cacheKey)?.let { disk ->
+                    seriesEpisodesCache[cacheKey] = disk.result to disk.cachedAtMs
+                    return@withContext SeriesEpisodesFetchResult(
+                        result = disk.result,
+                        fromCache = true,
+                        cachedAtMs = disk.cachedAtMs
+                    )
+                }
+            }
         }
 
         if (seriesId.startsWith("tt")) {
@@ -2964,35 +3126,47 @@ object StremioMoviesRepository {
                     seasons = seasons,
                     episodes = sortedEps
                 )
+                val now = System.currentTimeMillis()
                 if (sortedEps.isNotEmpty()) {
-                    seriesEpisodesCache[cacheKey] = result to System.currentTimeMillis()
+                    seriesEpisodesCache[cacheKey] = result to now
+                    if (context != null) {
+                        MoviesDiskCache.putSeriesCache(context, cacheKey, result)
+                    }
                 }
-                result
+                SeriesEpisodesFetchResult(result, fromCache = false, cachedAtMs = now)
             } catch (_: Exception) {
-                SeriesEpisodesResult(
-                    seriesId = seriesId,
-                    requestedQuality = normRequested,
-                    selectedQuality = normRequested,
-                    usedFallbackQuality = false,
-                    fallbackMessage = "Unable to load episode guide right now."
+                SeriesEpisodesFetchResult(
+                    result = SeriesEpisodesResult(
+                        seriesId = seriesId,
+                        requestedQuality = normRequested,
+                        selectedQuality = normRequested,
+                        usedFallbackQuality = false,
+                        fallbackMessage = "Unable to load episode guide right now."
+                    ),
+                    fromCache = false,
+                    cachedAtMs = 0L
                 )
             }
         }
 
         if (!seriesId.startsWith("tmv:")) {
-            return@withContext SeriesEpisodesResult(
-                seriesId = seriesId,
-                requestedQuality = normRequested,
-                selectedQuality = normRequested,
-                usedFallbackQuality = false,
-                fallbackMessage = "Episode pack picker is available for web series."
+            return@withContext SeriesEpisodesFetchResult(
+                result = SeriesEpisodesResult(
+                    seriesId = seriesId,
+                    requestedQuality = normRequested,
+                    selectedQuality = normRequested,
+                    usedFallbackQuality = false,
+                    fallbackMessage = "Episode pack picker is available for web series."
+                ),
+                fromCache = false,
+                cachedAtMs = 0L
             )
         }
 
         val topicId = seriesId.removePrefix("tmv:")
         var html: String? = null
         var resolvedTopicUrl: String? = topicUrl
-        val cachedHtml = topicHtmlCache[topicId]
+        val cachedHtml = if (!forceRefresh) topicHtmlCache[topicId] else null
         if (cachedHtml != null && System.currentTimeMillis() - cachedHtml.second < 15 * 60_000L) {
             html = cachedHtml.first
         }
@@ -3020,12 +3194,16 @@ object StremioMoviesRepository {
         }
 
         if (html == null) {
-            return@withContext SeriesEpisodesResult(
-                seriesId = seriesId,
-                requestedQuality = normRequested,
-                selectedQuality = normRequested,
-                usedFallbackQuality = false,
-                fallbackMessage = "Unable to load web series topic from 1TamilMV."
+            return@withContext SeriesEpisodesFetchResult(
+                result = SeriesEpisodesResult(
+                    seriesId = seriesId,
+                    requestedQuality = normRequested,
+                    selectedQuality = normRequested,
+                    usedFallbackQuality = false,
+                    fallbackMessage = "Unable to load web series topic from 1TamilMV."
+                ),
+                fromCache = false,
+                cachedAtMs = 0L
             )
         }
 
@@ -3072,12 +3250,16 @@ object StremioMoviesRepository {
         }
 
         if (candidates.isEmpty()) {
-            return@withContext SeriesEpisodesResult(
-                seriesId = seriesId,
-                requestedQuality = normRequested,
-                selectedQuality = normRequested,
-                usedFallbackQuality = false,
-                fallbackMessage = "No streams found for this web series."
+            return@withContext SeriesEpisodesFetchResult(
+                result = SeriesEpisodesResult(
+                    seriesId = seriesId,
+                    requestedQuality = normRequested,
+                    selectedQuality = normRequested,
+                    usedFallbackQuality = false,
+                    fallbackMessage = "No streams found for this web series."
+                ),
+                fromCache = false,
+                cachedAtMs = 0L
             )
         }
 
@@ -3186,7 +3368,11 @@ object StremioMoviesRepository {
             seasons = seasons,
             episodes = sortedEpisodes
         )
-        seriesEpisodesCache[cacheKey] = result to System.currentTimeMillis()
-        result
+        val now = System.currentTimeMillis()
+        seriesEpisodesCache[cacheKey] = result to now
+        if (context != null && sortedEpisodes.isNotEmpty()) {
+            MoviesDiskCache.putSeriesCache(context, cacheKey, result)
+        }
+        SeriesEpisodesFetchResult(result = result, fromCache = false, cachedAtMs = now)
     }
 }

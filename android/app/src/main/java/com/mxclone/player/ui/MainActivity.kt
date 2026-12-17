@@ -43,7 +43,10 @@ import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
+import coil.dispose
+import coil.load
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.tabs.TabLayout
 import com.google.common.util.concurrent.ListenableFuture
@@ -61,11 +64,15 @@ import com.mxclone.player.databinding.BottomSheetFileEditBinding
 import com.mxclone.player.model.FolderBucket
 import com.mxclone.player.model.MediaFormatter
 import com.mxclone.player.model.MediaItemModel
+import com.mxclone.player.movies.MoviesNetworkClient
 import com.mxclone.player.service.PlaybackService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -76,11 +83,16 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_MOVIES = 3
         private const val TAB_VAULT = 4
         private const val TAB_SETTINGS = 5
+        private const val LIVE_HERO_INTERVAL_MS = 6_000L
+        private const val LIVE_CACHE_STALE_MS = 15L * 60L * 1000L
     }
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var adapter: MediaAdapter
     private lateinit var liveTvAdapter: LiveTvAdapter
+    private lateinit var liveTvOttCategoryAdapter: LiveTvOttCategoryAdapter
+    private lateinit var liveTvOttGridAdapter: LiveTvOttPosterAdapter
+    private lateinit var liveTvExpandedGridAdapter: LiveTvOttPosterAdapter
 
     private var allVideos: List<MediaItemModel> = emptyList()
     private var allAudio: List<MediaItemModel> = emptyList()
@@ -88,6 +100,14 @@ class MainActivity : AppCompatActivity() {
     private var liveTvLoading: Boolean = false
     private var liveTvError: String? = null
     private var liveTvLoadAttempted: Boolean = false
+    private var liveTvFromCache: Boolean = false
+    private var liveTvLastSyncedAtMs: Long = 0L
+    private var liveTvViewMode: String = "ott" // "ott" | "grid"
+    private var liveTvHeroTab: String = "top" // "top" | "networks" | "favorites"
+    private var liveTvHeroIndex: Int = 0
+    private var liveTvCurrentHeroChannel: LiveTvChannel? = null
+    private var liveTvExpandedSection: LiveTvOttSection? = null
+    private var liveTvExpandedSortMode: String = "featured" // "featured" | "hd" | "alpha"
     private var selectedLiveTvCategory: String = "all" // "all" | "favorites" | "recent" | group
     private var liveTvQualityFilter: String = "all" // "all" | "fhd" | "hd"
     private var currentTabIndex: Int = TAB_FOLDERS // 0 = Folders, 1 = Music, 2 = Live TV, 3 = Vault
@@ -111,6 +131,23 @@ class MainActivity : AppCompatActivity() {
             updateMiniPlayerUi()
             if (miniController?.isPlaying == true) {
                 miniHandler.postDelayed(this, 500L)
+            }
+        }
+    }
+    private val liveHeroSlideRunnable = object : Runnable {
+        override fun run() {
+            if (currentTabIndex == TAB_LIVE_TV &&
+                liveTvExpandedSection == null &&
+                liveTvChannels.isNotEmpty()
+            ) {
+                val slides = getLiveHeroSlides()
+                if (slides.size > 1) {
+                    liveTvHeroIndex = (liveTvHeroIndex + 1) % slides.size
+                    renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+                }
+            }
+            if (currentTabIndex == TAB_LIVE_TV) {
+                miniHandler.postDelayed(this, LIVE_HERO_INTERVAL_MS)
             }
         }
     }
@@ -244,6 +281,8 @@ class MainActivity : AppCompatActivity() {
 
         hideShortAudio = AppPreferences.isHideShortAudioEnabled(this)
         liveTvQualityFilter = AppPreferences.getLiveTvQualityFilter(this)
+        liveTvViewMode = AppPreferences.getLiveTvViewMode(this)
+        liveTvLastSyncedAtMs = AppPreferences.getLiveTvLastSyncedAt(this)
 
         adapter = MediaAdapter(
             onMediaClick = { item -> launchPlayerWithContext(item) },
@@ -261,24 +300,63 @@ class MainActivity : AppCompatActivity() {
             onMoreFolderClick = { bucket -> showFolderMoreDialog(bucket) }
         )
 
+        val handleChannelPlay: (LiveTvChannel, List<LiveTvChannel>) -> Unit = { channel, pool ->
+            AppPreferences.recordLiveTvRecent(this, channel.id)
+            launchLiveTvPlayer(channel, pool)
+        }
+        val handleFavoriteToggle: (LiveTvChannel) -> Unit = { channel ->
+            val added = AppPreferences.toggleLiveTvFavorite(this, channel.id)
+            Toast.makeText(
+                this,
+                if (added) "Added ${channel.name} to Live TV Favorites" else "Removed from Favorites",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderTab()
+        }
+
         liveTvAdapter = LiveTvAdapter(
+            onChannelClick = { channel -> handleChannelPlay(channel, filteredLiveTvChannels()) },
+            onFavoriteToggle = handleFavoriteToggle
+        )
+
+        val ottImageLoader = MoviesNetworkClient.imageLoader(this)
+        liveTvOttCategoryAdapter = LiveTvOttCategoryAdapter(
+            imageLoader = ottImageLoader,
+            onChannelClick = { channel -> handleChannelPlay(channel, filteredLiveTvChannels()) },
+            onFavoriteToggle = handleFavoriteToggle,
+            onCategorySeeAll = { section -> openLiveTvCategoryGrid(section) }
+        )
+        liveTvOttGridAdapter = LiveTvOttPosterAdapter(
+            imageLoader = ottImageLoader,
+            gridMode = true,
+            onChannelClick = { channel -> handleChannelPlay(channel, filteredLiveTvChannels()) },
+            onFavoriteToggle = handleFavoriteToggle
+        )
+        liveTvExpandedGridAdapter = LiveTvOttPosterAdapter(
+            imageLoader = ottImageLoader,
+            gridMode = true,
             onChannelClick = { channel ->
-                AppPreferences.recordLiveTvRecent(this, channel.id)
-                launchLiveTvPlayer(channel, filteredLiveTvChannels())
+                val pool = liveTvExpandedSection?.channels ?: filteredLiveTvChannels()
+                handleChannelPlay(channel, pool)
             },
-            onFavoriteToggle = { channel ->
-                val added = AppPreferences.toggleLiveTvFavorite(this, channel.id)
-                Toast.makeText(
-                    this,
-                    if (added) "Added ${channel.name} to Live TV Favorites" else "Removed from Favorites",
-                    Toast.LENGTH_SHORT
-                ).show()
-                renderTab()
-            }
+            onFavoriteToggle = handleFavoriteToggle
         )
 
         binding.recyclerMedia.layoutManager = LinearLayoutManager(this)
         binding.recyclerMedia.adapter = adapter
+
+        binding.liveTvOttView.rvLiveOttCategories.layoutManager = LinearLayoutManager(this)
+        binding.liveTvOttView.rvLiveOttCategories.adapter = liveTvOttCategoryAdapter
+        binding.liveTvOttView.rvLiveOttCategories.isNestedScrollingEnabled = false
+
+        binding.liveTvOttView.rvLiveOttGrid.layoutManager = GridLayoutManager(this, 3)
+        binding.liveTvOttView.rvLiveOttGrid.adapter = liveTvOttGridAdapter
+        binding.liveTvOttView.rvLiveOttGrid.isNestedScrollingEnabled = false
+
+        binding.liveTvOttView.rvLiveExpandedGrid.layoutManager = GridLayoutManager(this, 3)
+        binding.liveTvOttView.rvLiveExpandedGrid.adapter = liveTvExpandedGridAdapter
+
+        setupLiveTvOttControls()
 
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
@@ -466,13 +544,18 @@ class MainActivity : AppCompatActivity() {
                 currentTabIndex = tab.position
                 selectedFolder = null
                 selectedMusicFolder = null
+                liveTvExpandedSection = null
                 closeDrawers()
                 if (currentTabIndex != TAB_VAULT) {
                     vaultPinBuffer = ""
                     updatePinDots()
                 }
-                if (currentTabIndex == TAB_LIVE_TV && liveTvChannels.isEmpty() && !liveTvLoading) {
-                    loadLiveTvChannelsAsync(forceRefresh = false)
+                miniHandler.removeCallbacks(liveHeroSlideRunnable)
+                if (currentTabIndex == TAB_LIVE_TV) {
+                    if (liveTvChannels.isEmpty() && !liveTvLoading) {
+                        loadLiveTvChannelsAsync(forceRefresh = false)
+                    }
+                    miniHandler.postDelayed(liveHeroSlideRunnable, LIVE_HERO_INTERVAL_MS)
                 }
                 renderTab()
             }
@@ -497,8 +580,12 @@ class MainActivity : AppCompatActivity() {
                 closeDrawers()
                 if (tab.position == TAB_VAULT && !vaultUnlocked) {
                     renderTab()
-                } else if (tab.position == TAB_LIVE_TV && liveTvChannels.isEmpty() && !liveTvLoading) {
-                    loadLiveTvChannelsAsync(forceRefresh = true)
+                } else if (tab.position == TAB_LIVE_TV) {
+                    if (liveTvExpandedSection != null) {
+                        closeLiveTvCategoryGrid()
+                    } else if (liveTvChannels.isEmpty() && !liveTvLoading) {
+                        loadLiveTvChannelsAsync(forceRefresh = true)
+                    }
                 }
             }
         })
@@ -512,6 +599,8 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (activeDrawer != null) {
                     closeDrawers()
+                } else if (currentTabIndex == TAB_LIVE_TV && liveTvExpandedSection != null) {
+                    closeLiveTvCategoryGrid()
                 } else if (currentTabIndex == 0 && selectedFolder != null) {
                     selectedFolder = null
                     renderTab()
@@ -633,7 +722,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         updateStorageBanner()
         updateMiniPlayerUi()
-        if (allVideos.isNotEmpty() || allAudio.isNotEmpty()) {
+        if (allVideos.isNotEmpty() || allAudio.isNotEmpty() || currentTabIndex == TAB_LIVE_TV) {
             renderTab()
         }
         if ((hasMediaPermission() || MediaScanner.hasFullAllFilesAccess()) &&
@@ -641,6 +730,15 @@ class MainActivity : AppCompatActivity() {
         ) {
             loadLibraryAsync()
         }
+        miniHandler.removeCallbacks(liveHeroSlideRunnable)
+        if (currentTabIndex == TAB_LIVE_TV) {
+            miniHandler.postDelayed(liveHeroSlideRunnable, LIVE_HERO_INTERVAL_MS)
+        }
+    }
+
+    override fun onPause() {
+        miniHandler.removeCallbacks(liveHeroSlideRunnable)
+        super.onPause()
     }
 
     override fun onStop() {
@@ -984,12 +1082,14 @@ class MainActivity : AppCompatActivity() {
         if (isLiveTvTab) {
             binding.quickFilterStrip.visibility = View.GONE
             binding.musicFilterBar.visibility = View.GONE
+            binding.recyclerMedia.visibility = View.GONE
             updateSpotlightCard(null)
             updateLastResumeFab()
             renderLiveTvTab()
             return
         }
 
+        binding.liveTvOttView.root.visibility = View.GONE
         if (binding.recyclerMedia.adapter !== adapter) {
             binding.recyclerMedia.adapter = adapter
         }
@@ -1916,15 +2016,124 @@ class MainActivity : AppCompatActivity() {
         startActivity(intent)
     }
 
+    private fun setupLiveTvOttControls() {
+        val ott = binding.liveTvOttView
+        ott.btnLiveViewMode.setOnClickListener {
+            liveTvViewMode = if (liveTvViewMode == "grid") "ott" else "grid"
+            AppPreferences.setLiveTvViewMode(this, liveTvViewMode)
+            renderTab()
+        }
+        ott.btnLiveOttRefresh.setOnClickListener {
+            loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
+        }
+        ott.btnLiveOttM3uUrl.setOnClickListener {
+            showLiveTvCustomUrlDialog()
+        }
+        ott.tabLiveHeroTop.setOnClickListener {
+            liveTvHeroTab = "top"
+            liveTvHeroIndex = 0
+            renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+        }
+        ott.tabLiveHeroNetworks.setOnClickListener {
+            liveTvHeroTab = "networks"
+            liveTvHeroIndex = 0
+            renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+        }
+        ott.tabLiveHeroFavs.setOnClickListener {
+            liveTvHeroTab = "favorites"
+            liveTvHeroIndex = 0
+            renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+        }
+        ott.btnLiveHeroPrev.setOnClickListener {
+            val slides = getLiveHeroSlides()
+            if (slides.isNotEmpty()) {
+                liveTvHeroIndex = if (liveTvHeroIndex - 1 < 0) slides.lastIndex else liveTvHeroIndex - 1
+                renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+            }
+        }
+        ott.btnLiveHeroNext.setOnClickListener {
+            val slides = getLiveHeroSlides()
+            if (slides.isNotEmpty()) {
+                liveTvHeroIndex = (liveTvHeroIndex + 1) % slides.size
+                renderLiveTvHeroBanner(liveTvQualityScopedChannels())
+            }
+        }
+        ott.btnLiveHeroWatch.setOnClickListener {
+            val channel = liveTvCurrentHeroChannel ?: return@setOnClickListener
+            AppPreferences.recordLiveTvRecent(this, channel.id)
+            launchLiveTvPlayer(channel, filteredLiveTvChannels())
+        }
+        ott.cardLiveHero.setOnClickListener {
+            val channel = liveTvCurrentHeroChannel ?: return@setOnClickListener
+            AppPreferences.recordLiveTvRecent(this, channel.id)
+            launchLiveTvPlayer(channel, filteredLiveTvChannels())
+        }
+        ott.btnLiveHeroFav.setOnClickListener {
+            val channel = liveTvCurrentHeroChannel ?: return@setOnClickListener
+            val added = AppPreferences.toggleLiveTvFavorite(this, channel.id)
+            Toast.makeText(
+                this,
+                if (added) "Added ${channel.name} to Live TV Favorites" else "Removed from Favorites",
+                Toast.LENGTH_SHORT
+            ).show()
+            renderTab()
+        }
+        ott.btnLiveExpandedBack.setOnClickListener {
+            closeLiveTvCategoryGrid()
+        }
+        ott.etLiveExpandedFilter.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (liveTvExpandedSection != null) {
+                    renderLiveTvExpandedGrid()
+                }
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+        ott.chipLiveSortFeatured.setOnClickListener {
+            liveTvExpandedSortMode = "featured"
+            renderLiveTvExpandedGrid()
+        }
+        ott.chipLiveSortHd.setOnClickListener {
+            liveTvExpandedSortMode = "hd"
+            renderLiveTvExpandedGrid()
+        }
+        ott.chipLiveSortAlpha.setOnClickListener {
+            liveTvExpandedSortMode = "alpha"
+            renderLiveTvExpandedGrid()
+        }
+    }
+
     private fun loadLiveTvChannelsAsync(forceRefresh: Boolean = false, showToast: Boolean = false) {
         if (liveTvLoading) return
+        val savedCustomUrl = AppPreferences.getLiveTvPlaylistUrl(this).ifBlank { null }
+
+        if (!forceRefresh && liveTvChannels.isEmpty()) {
+            val cached = LiveTvRepository.readCachedTamilChannelsSync(this, savedCustomUrl)
+            if (cached != null && cached.channels.isNotEmpty()) {
+                liveTvChannels = cached.channels
+                liveTvFromCache = true
+                liveTvLoadAttempted = true
+                if (cached.cachedAtMs > 0L) {
+                    liveTvLastSyncedAtMs = cached.cachedAtMs
+                }
+                if (currentTabIndex == TAB_LIVE_TV) {
+                    renderTab()
+                }
+                val ageMs = System.currentTimeMillis() - cached.cachedAtMs
+                if (cached.cachedAtMs > 0L && ageMs < LIVE_CACHE_STALE_MS && !showToast) {
+                    return
+                }
+            }
+        }
+
         liveTvLoading = true
         liveTvError = null
         liveTvLoadAttempted = true
-        if (currentTabIndex == TAB_LIVE_TV) {
+        val showSpinner = liveTvChannels.isEmpty()
+        if (currentTabIndex == TAB_LIVE_TV && showSpinner) {
             binding.liveTvLoadingRow.visibility = View.VISIBLE
         }
-        val savedCustomUrl = AppPreferences.getLiveTvPlaylistUrl(this).ifBlank { null }
         lifecycleScope.launch {
             val result = LiveTvRepository.fetchTamilChannels(
                 context = this@MainActivity,
@@ -1934,13 +2143,17 @@ class MainActivity : AppCompatActivity() {
             liveTvLoading = false
             if (result.channels.isNotEmpty()) {
                 liveTvChannels = result.channels
+                liveTvFromCache = result.fromCache
+                liveTvLastSyncedAtMs = result.cachedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                AppPreferences.setLiveTvLastSyncedAt(this@MainActivity, liveTvLastSyncedAtMs)
                 liveTvError = result.errorMessage
                 if (showToast) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Loaded ${result.channels.size} Tamil Live TV channels",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val label = if (result.fromCache) {
+                        "Loaded ${result.channels.size} saved channels"
+                    } else {
+                        "Synced ${result.channels.size} Tamil Live TV channels"
+                    }
+                    Toast.makeText(this@MainActivity, label, Toast.LENGTH_SHORT).show()
                 }
             } else {
                 liveTvError = result.errorMessage ?: "Unable to load channels"
@@ -1961,14 +2174,18 @@ class MainActivity : AppCompatActivity() {
         renderTab()
     }
 
-    private fun filteredLiveTvChannels(): List<LiveTvChannel> {
-        val favIds = AppPreferences.getLiveTvFavorites(this)
-        val recentIds = AppPreferences.getLiveTvRecents(this)
-        val qualityFiltered = when (liveTvQualityFilter) {
+    private fun liveTvQualityScopedChannels(): List<LiveTvChannel> {
+        return when (liveTvQualityFilter) {
             "fhd" -> liveTvChannels.filter { LiveTvRepository.isFullHdQuality(it.quality) }
             "hd" -> liveTvChannels.filter { LiveTvRepository.isHdOrBetterQuality(it.quality) }
             else -> liveTvChannels
         }
+    }
+
+    private fun filteredLiveTvChannels(): List<LiveTvChannel> {
+        val favIds = AppPreferences.getLiveTvFavorites(this)
+        val recentIds = AppPreferences.getLiveTvRecents(this)
+        val qualityFiltered = liveTvQualityScopedChannels()
         val base = when (selectedLiveTvCategory) {
             "all" -> qualityFiltered
             "favorites" -> qualityFiltered.filter { favIds.contains(it.id) }
@@ -1994,11 +2211,304 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderLiveTvTab() {
-        if (binding.recyclerMedia.adapter !== liveTvAdapter) {
-            binding.recyclerMedia.adapter = liveTvAdapter
+    private fun formatLiveSyncTime(timestampMs: Long): String {
+        if (timestampMs <= 0L) return "Ready"
+        return try {
+            SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(timestampMs))
+        } catch (_: Exception) {
+            "Ready"
+        }
+    }
+
+    private fun isSunOrZeeChannel(channel: LiveTvChannel): Boolean {
+        val n = channel.name.lowercase()
+        return n.contains("sun ") || n.startsWith("sun") ||
+            n.contains("ktv") || n.contains("adithya") ||
+            n.contains("chutti") || n.contains("isai") ||
+            n.contains("zee") || n.contains("thirai")
+    }
+
+    private fun getLiveHeroSlides(scopedPool: List<LiveTvChannel> = liveTvQualityScopedChannels()): List<LiveTvChannel> {
+        if (scopedPool.isEmpty()) return emptyList()
+        val favIds = AppPreferences.getLiveTvFavorites(this)
+        val preferred = when (liveTvHeroTab) {
+            "networks" -> scopedPool.filter(::isSunOrZeeChannel)
+            "favorites" -> scopedPool.filter { favIds.contains(it.id) }
+            else -> scopedPool.sortedByDescending { ch ->
+                val qScore = when {
+                    ch.quality.equals("2160p", ignoreCase = true) || ch.quality.equals("4K", ignoreCase = true) -> 4
+                    LiveTvRepository.isFullHdQuality(ch.quality) -> 3
+                    LiveTvRepository.isHdOrBetterQuality(ch.quality) -> 2
+                    else -> 1
+                }
+                val logoScore = if (!ch.logoUrl.isNullOrBlank()) 2 else 0
+                val netScore = if (isSunOrZeeChannel(ch)) 1 else 0
+                qScore * 10 + logoScore + netScore
+            }
+        }
+        return (if (preferred.isNotEmpty()) preferred else scopedPool).take(12)
+    }
+
+    private fun renderLiveTvHeroBanner(scopedPool: List<LiveTvChannel>) {
+        val ott = binding.liveTvOttView
+        val showHero = searchQuery.isEmpty() && selectedLiveTvCategory == "all" && scopedPool.isNotEmpty()
+        ott.cardLiveHero.visibility = if (showHero) View.VISIBLE else View.GONE
+        if (!showHero) {
+            liveTvCurrentHeroChannel = null
+            return
         }
 
+        fun styleTab(view: TextView, selected: Boolean) {
+            view.setBackgroundResource(
+                if (selected) R.drawable.movies_bg_play_red else R.drawable.movies_bg_ott_pill
+            )
+            view.setTextColor(Color.parseColor(if (selected) "#FFFFFF" else "#CBD5E1"))
+        }
+        styleTab(ott.tabLiveHeroTop, liveTvHeroTab == "top")
+        styleTab(ott.tabLiveHeroNetworks, liveTvHeroTab == "networks")
+        styleTab(ott.tabLiveHeroFavs, liveTvHeroTab == "favorites")
+
+        val slides = getLiveHeroSlides(scopedPool)
+        if (slides.isEmpty()) {
+            ott.cardLiveHero.visibility = View.GONE
+            liveTvCurrentHeroChannel = null
+            return
+        }
+        val safeIdx = liveTvHeroIndex.coerceIn(0, slides.lastIndex)
+        liveTvHeroIndex = safeIdx
+        val channel = slides[safeIdx]
+        liveTvCurrentHeroChannel = channel
+
+        ott.tvLiveHeroCounter.text = "${safeIdx + 1}/${slides.size}"
+        ott.tvLiveHeroTitle.text = channel.name
+
+        val qualityText = when {
+            channel.quality.equals("2160p", ignoreCase = true) ||
+                channel.quality.equals("4K", ignoreCase = true) -> "4K UHD"
+            channel.quality.equals("1080p", ignoreCase = true) -> "1080p FHD"
+            !channel.quality.isNullOrBlank() -> channel.quality
+            else -> "LIVE HD"
+        }
+        ott.tvLiveHeroQualityBadge.text = qualityText
+        ott.tvLiveHeroSourceBadge.text = when (channel.format) {
+            "dash" -> if (channel.clearKey != null) "DASH DRM" else "DASH"
+            "hls" -> "HLS"
+            else -> "LIVE"
+        }
+        val srcLabel = channel.sourceLabel?.takeIf { it.isNotBlank() } ?: "Tamil IPTV"
+        ott.tvLiveHeroMeta.text = "${channel.group} · $srcLabel · $qualityText"
+
+        val isFav = AppPreferences.isLiveTvFavorite(this, channel.id)
+        ott.btnLiveHeroFav.text = if (isFav) "★ Favorited" else "☆ Favorite"
+        ott.btnLiveHeroFav.setTextColor(
+            Color.parseColor(if (isFav) "#FBBF24" else "#F8FAFC")
+        )
+
+        val initials = channel.name
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercaseChar().toString() }
+            .ifBlank { "TV" }
+        ott.tvLiveHeroInitials.text = initials
+
+        val logoUrl = channel.logoUrl?.takeIf { it.isNotBlank() }
+        val heroImageLoader = MoviesNetworkClient.imageLoader(this)
+        ott.ivLiveHeroLogo.dispose()
+        ott.ivLiveHeroBg.dispose()
+        if (logoUrl != null) {
+            ott.ivLiveHeroLogo.visibility = View.VISIBLE
+            ott.tvLiveHeroInitials.visibility = View.VISIBLE
+            ott.ivLiveHeroBg.load(logoUrl, heroImageLoader) { crossfade(true) }
+            ott.ivLiveHeroLogo.load(logoUrl, heroImageLoader) {
+                crossfade(true)
+                listener(
+                    onSuccess = { _, _ ->
+                        ott.tvLiveHeroInitials.visibility = View.GONE
+                    },
+                    onError = { _, _ ->
+                        ott.ivLiveHeroLogo.visibility = View.GONE
+                        ott.tvLiveHeroInitials.visibility = View.VISIBLE
+                    }
+                )
+            }
+        } else {
+            ott.ivLiveHeroBg.setImageDrawable(null)
+            ott.ivLiveHeroLogo.visibility = View.GONE
+            ott.tvLiveHeroInitials.visibility = View.VISIBLE
+        }
+    }
+
+    private fun buildLiveTvOttSections(channels: List<LiveTvChannel>): List<LiveTvOttSection> {
+        if (channels.isEmpty()) return emptyList()
+        val out = ArrayList<LiveTvOttSection>()
+        val byId = channels.associateBy { it.id }
+
+        val recents = AppPreferences.getLiveTvRecents(this).mapNotNull { byId[it] }
+        if (recents.isNotEmpty()) {
+            out.add(
+                LiveTvOttSection(
+                    key = "recent",
+                    title = "Recently Watched",
+                    subtitle = "Quick resume",
+                    channels = recents
+                )
+            )
+        }
+
+        val favIds = AppPreferences.getLiveTvFavorites(this)
+        val favorites = channels.filter { favIds.contains(it.id) }
+        if (favorites.isNotEmpty()) {
+            out.add(
+                LiveTvOttSection(
+                    key = "favorites",
+                    title = "Your Favorite Channels",
+                    subtitle = "Pinned",
+                    channels = favorites
+                )
+            )
+        }
+
+        val sunChannels = channels.filter { ch ->
+            val n = ch.name.lowercase()
+            n.contains("sun ") || n.startsWith("sun") || n.contains("ktv") ||
+                n.contains("adithya") || n.contains("chutti") || n.contains("isai")
+        }
+        if (sunChannels.isNotEmpty()) {
+            out.add(
+                LiveTvOttSection(
+                    key = "sun_network",
+                    title = "Sun Network Showcase",
+                    subtitle = "Tamil HD",
+                    channels = sunChannels
+                )
+            )
+        }
+
+        val zeeChannels = channels.filter { ch ->
+            val n = ch.name.lowercase()
+            n.contains("zee") || n.contains("thirai")
+        }
+        if (zeeChannels.isNotEmpty()) {
+            out.add(
+                LiveTvOttSection(
+                    key = "zee_network",
+                    title = "Zee Network Tamil",
+                    subtitle = "HD",
+                    channels = zeeChannels
+                )
+            )
+        }
+
+        val fhdChannels = channels.filter { LiveTvRepository.isFullHdQuality(it.quality) }
+        if (fhdChannels.isNotEmpty()) {
+            out.add(
+                LiveTvOttSection(
+                    key = "fhd_all",
+                    title = "1080p & 4K Ultra HD",
+                    subtitle = "Crisp streams",
+                    channels = fhdChannels
+                )
+            )
+        }
+
+        val priorityGroups = listOf(
+            "Entertainment",
+            "Movies",
+            "Music",
+            "News",
+            "Comedy",
+            "Kids",
+            "Devotional",
+            "Sports",
+            "Infotainment",
+            "Regional"
+        )
+        val grouped = channels.groupBy { it.group.ifBlank { "General" } }
+        val orderedGroupNames = (
+            priorityGroups.filter { p -> grouped.keys.any { it.equals(p, ignoreCase = true) } } +
+                grouped.keys.filter { k -> priorityGroups.none { it.equals(k, ignoreCase = true) } }.sorted()
+            ).distinct()
+
+        for (groupName in orderedGroupNames) {
+            val matchedKey = grouped.keys.firstOrNull { it.equals(groupName, ignoreCase = true) } ?: continue
+            val groupItems = grouped[matchedKey].orEmpty()
+            if (groupItems.isNotEmpty()) {
+                out.add(
+                    LiveTvOttSection(
+                        key = "group_$matchedKey",
+                        title = matchedKey,
+                        subtitle = "${groupItems.size} live",
+                        channels = groupItems
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    private fun openLiveTvCategoryGrid(section: LiveTvOttSection) {
+        liveTvExpandedSection = section
+        liveTvExpandedSortMode = "featured"
+        binding.liveTvOttView.etLiveExpandedFilter.setText("")
+        renderLiveTvExpandedGrid()
+    }
+
+    private fun closeLiveTvCategoryGrid() {
+        liveTvExpandedSection = null
+        binding.liveTvOttView.layoutLiveExpanded.visibility = View.GONE
+        binding.liveTvOttView.scrollLiveOttContent.visibility = View.VISIBLE
+    }
+
+    private fun renderLiveTvExpandedGrid() {
+        val ott = binding.liveTvOttView
+        val section = liveTvExpandedSection
+        if (section == null) {
+            ott.layoutLiveExpanded.visibility = View.GONE
+            ott.scrollLiveOttContent.visibility = View.VISIBLE
+            return
+        }
+        ott.scrollLiveOttContent.visibility = View.GONE
+        ott.layoutLiveExpanded.visibility = View.VISIBLE
+        ott.tvLiveExpandedTitle.text = section.title
+
+        fun styleSortChip(view: TextView, selected: Boolean) {
+            view.setBackgroundResource(
+                if (selected) R.drawable.movies_bg_play_red else R.drawable.movies_bg_ott_pill
+            )
+            view.setTextColor(Color.parseColor(if (selected) "#FFFFFF" else "#CBD5E1"))
+        }
+        styleSortChip(ott.chipLiveSortFeatured, liveTvExpandedSortMode == "featured")
+        styleSortChip(ott.chipLiveSortHd, liveTvExpandedSortMode == "hd")
+        styleSortChip(ott.chipLiveSortAlpha, liveTvExpandedSortMode == "alpha")
+
+        val filterQuery = ott.etLiveExpandedFilter.text?.toString()?.trim()?.lowercase().orEmpty()
+        val filtered = if (filterQuery.isEmpty()) {
+            section.channels
+        } else {
+            section.channels.filter { ch ->
+                ch.name.lowercase().contains(filterQuery) ||
+                    ch.group.lowercase().contains(filterQuery) ||
+                    (ch.quality?.lowercase()?.contains(filterQuery) == true)
+            }
+        }
+        val sorted = when (liveTvExpandedSortMode) {
+            "hd" -> filtered.sortedByDescending { ch ->
+                when {
+                    ch.quality.equals("2160p", ignoreCase = true) || ch.quality.equals("4K", ignoreCase = true) -> 4
+                    LiveTvRepository.isFullHdQuality(ch.quality) -> 3
+                    LiveTvRepository.isHdOrBetterQuality(ch.quality) -> 2
+                    else -> 1
+                }
+            }
+            "alpha" -> filtered.sortedBy { it.name.lowercase() }
+            else -> filtered
+        }
+        ott.tvLiveExpandedCount.text = "${sorted.size} live channels"
+        liveTvExpandedGridAdapter.submitList(sorted)
+    }
+
+    private fun renderLiveTvTab() {
         val density = resources.displayMetrics.density
         val inkDark = ContextCompat.getColor(this, R.color.mx_ink_dark)
         val primaryText = ContextCompat.getColor(this, R.color.mx_text_primary)
@@ -2055,6 +2565,8 @@ class MainActivity : AppCompatActivity() {
                     val saved = if (preset.url == LiveTvRepository.DEFAULT_TAMIL_IPTV_URL) "" else preset.url
                     AppPreferences.setLiveTvPlaylistUrl(this@MainActivity, saved)
                     selectedLiveTvCategory = "all"
+                    liveTvExpandedSection = null
+                    liveTvChannels = emptyList()
                     loadLiveTvChannelsAsync(forceRefresh = false, showToast = true)
                     renderTab()
                 }
@@ -2071,11 +2583,7 @@ class MainActivity : AppCompatActivity() {
 
         val favIds = AppPreferences.getLiveTvFavorites(this)
         val recentIds = AppPreferences.getLiveTvRecents(this)
-        val qualityScoped = when (liveTvQualityFilter) {
-            "fhd" -> liveTvChannels.filter { LiveTvRepository.isFullHdQuality(it.quality) }
-            "hd" -> liveTvChannels.filter { LiveTvRepository.isHdOrBetterQuality(it.quality) }
-            else -> liveTvChannels
-        }
+        val qualityScoped = liveTvQualityScopedChannels()
         val favCount = qualityScoped.count { favIds.contains(it.id) }
         val recentCount = recentIds.count { id -> qualityScoped.any { it.id == id } }
 
@@ -2120,6 +2628,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     selectedLiveTvCategory = key
+                    liveTvExpandedSection = null
                     renderTab()
                 }
             }
@@ -2129,15 +2638,64 @@ class MainActivity : AppCompatActivity() {
         val visible = filteredLiveTvChannels()
         val visibleFhdCount = visible.count { LiveTvRepository.isFullHdQuality(it.quality) }
         binding.tvSectionCount.text = if (visibleFhdCount > 0) {
-            "${visible.size} ${if (visible.size == 1) "ch" else "ch"} · $visibleFhdCount FHD"
+            "${visible.size} ch · $visibleFhdCount FHD"
         } else {
             "${visible.size} ${if (visible.size == 1) "channel" else "channels"}"
         }
-        liveTvAdapter.submitChannels(visible)
+
+        val ott = binding.liveTvOttView
+        val statusPrefix = if (liveTvFromCache) "Saved" else "Live"
+        val timeLabel = formatLiveSyncTime(liveTvLastSyncedAtMs)
+        ott.tvLiveOttMeta.text = "$statusPrefix · ${visible.size} ch · $timeLabel"
+        ott.btnLiveViewMode.text = if (liveTvViewMode == "grid") "▤ Rows" else "⊞ Grid"
 
         val isEmpty = visible.isEmpty()
-        binding.recyclerMedia.visibility = if (isEmpty) View.GONE else View.VISIBLE
+        ott.root.visibility = if (isEmpty) View.GONE else View.VISIBLE
+        binding.recyclerMedia.visibility = View.GONE
         binding.emptyContainer.visibility = if (isEmpty && !liveTvLoading) View.VISIBLE else View.GONE
+
+        if (!isEmpty) {
+            renderLiveTvHeroBanner(qualityScoped)
+
+            val showGrid = liveTvViewMode == "grid" ||
+                selectedLiveTvCategory != "all" ||
+                searchQuery.isNotEmpty()
+            if (showGrid) {
+                ott.rvLiveOttCategories.visibility = View.GONE
+                ott.layoutLiveGridHeader.visibility = View.VISIBLE
+                ott.rvLiveOttGrid.visibility = View.VISIBLE
+                ott.tvLiveGridTitle.text = when {
+                    searchQuery.isNotEmpty() -> "Search: \"$searchQuery\""
+                    selectedLiveTvCategory == "favorites" -> "★ Favorite Channels"
+                    selectedLiveTvCategory == "recent" -> "Recently Watched"
+                    selectedLiveTvCategory != "all" -> selectedLiveTvCategory
+                    else -> "All Tamil Live Channels"
+                }
+                ott.tvLiveGridCount.text = "${visible.size} channels"
+                liveTvOttGridAdapter.submitList(visible)
+            } else {
+                ott.layoutLiveGridHeader.visibility = View.GONE
+                ott.rvLiveOttGrid.visibility = View.GONE
+                ott.rvLiveOttCategories.visibility = View.VISIBLE
+                val sections = buildLiveTvOttSections(visible)
+                liveTvOttCategoryAdapter.submitSections(sections)
+            }
+
+            if (liveTvExpandedSection != null) {
+                val latestSections = buildLiveTvOttSections(qualityScoped)
+                val updated = latestSections.firstOrNull { it.key == liveTvExpandedSection?.key }
+                if (updated != null) {
+                    liveTvExpandedSection = updated
+                    renderLiveTvExpandedGrid()
+                } else {
+                    closeLiveTvCategoryGrid()
+                }
+            } else {
+                ott.layoutLiveExpanded.visibility = View.GONE
+                ott.scrollLiveOttContent.visibility = View.VISIBLE
+            }
+        }
+
         if (isEmpty && !liveTvLoading) {
             binding.btnGrantPermission.visibility = View.VISIBLE
             binding.btnGrantPermission.text = if (liveTvQualityFilter != "all" && liveTvChannels.isNotEmpty()) {
@@ -2182,11 +2740,15 @@ class MainActivity : AppCompatActivity() {
                     AppPreferences.setLiveTvPlaylistUrl(this, entered)
                 }
                 selectedLiveTvCategory = "all"
+                liveTvExpandedSection = null
+                liveTvChannels = emptyList()
                 loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
             }
             .setNeutralButton("Reset Multi-Source FHD") { _, _ ->
                 AppPreferences.setLiveTvPlaylistUrl(this, "")
                 selectedLiveTvCategory = "all"
+                liveTvExpandedSection = null
+                liveTvChannels = emptyList()
                 loadLiveTvChannelsAsync(forceRefresh = true, showToast = true)
             }
             .setNegativeButton("Cancel", null)
@@ -2258,6 +2820,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        miniHandler.removeCallbacks(liveHeroSlideRunnable)
         disconnectMiniController()
         super.onDestroy()
     }

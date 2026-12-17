@@ -474,6 +474,15 @@
                 android:paddingTop="2dp"
                 android:paddingBottom="14dp" />
 
+            <!-- Movie-Style OTT Showcase Container for Live TV Tab -->
+            <include
+                android:id="@+id/liveTvOttView"
+                layout="@layout/live_tv_ott_section"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:visibility="gone" />
+
             <!-- Glassmorphic Empty State Card -->
             <LinearLayout
                 android:id="@+id/emptyContainer"

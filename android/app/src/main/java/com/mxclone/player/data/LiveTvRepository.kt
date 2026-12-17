@@ -47,7 +47,8 @@ data class LiveTvFetchResult(
     val channels: List<LiveTvChannel>,
     val sourceUrl: String,
     val fromCache: Boolean,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val cachedAtMs: Long = 0L
 )
 
 data class StreamHttpHeaders(
@@ -929,6 +930,31 @@ object LiveTvRepository {
         return out
     }
 
+    fun readCachedTamilChannelsSync(
+        context: Context,
+        customUrl: String? = null
+    ): LiveTvFetchResult? {
+        val targetUrl = resolveTargetSourceUrl(customUrl)
+        val cacheKey = targetUrl.hashCode().toUInt().toString()
+        val cacheFile = File(context.filesDir, "tamil_iptv_cache_v2_$cacheKey.json")
+        if (!cacheFile.exists()) return null
+        val meta = context.getSharedPreferences(CACHE_PREFS, Context.MODE_PRIVATE)
+        val cachedAt = meta.getLong("cached_at_$cacheKey", cacheFile.lastModified())
+        return try {
+            val cachedChannels = deserializeChannelsFromJson(cacheFile.readText())
+            if (cachedChannels.isEmpty()) return null
+            registerChannelPlaybackMetadata(cachedChannels)
+            LiveTvFetchResult(
+                channels = cachedChannels,
+                sourceUrl = targetUrl,
+                fromCache = true,
+                cachedAtMs = cachedAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     suspend fun fetchTamilChannels(
         context: Context,
         customUrl: String? = null,
@@ -951,7 +977,8 @@ object LiveTvRepository {
                     return@withContext LiveTvFetchResult(
                         channels = cachedChannels,
                         sourceUrl = targetUrl,
-                        fromCache = true
+                        fromCache = true,
+                        cachedAtMs = cachedAt
                     )
                 }
             } catch (_: Exception) {
@@ -1031,17 +1058,19 @@ object LiveTvRepository {
 
             if (resolvedChannels.isNotEmpty()) {
                 registerChannelPlaybackMetadata(resolvedChannels)
+                val now = System.currentTimeMillis()
                 try {
                     cacheFile.writeText(serializeChannelsToJson(resolvedChannels))
                     meta.edit()
-                        .putLong("cached_at_$cacheKey", System.currentTimeMillis())
+                        .putLong("cached_at_$cacheKey", now)
                         .apply()
                 } catch (_: Exception) {
                 }
                 return@withContext LiveTvFetchResult(
                     channels = resolvedChannels,
                     sourceUrl = targetUrl,
-                    fromCache = false
+                    fromCache = false,
+                    cachedAtMs = now
                 )
             }
             throw IllegalStateException("No playable channels found in playlist")
@@ -1055,7 +1084,8 @@ object LiveTvRepository {
                             channels = fallbackChannels,
                             sourceUrl = targetUrl,
                             fromCache = true,
-                            errorMessage = err.message ?: "Using cached channels"
+                            errorMessage = err.message ?: "Using cached channels",
+                            cachedAtMs = cachedAt
                         )
                     }
                 } catch (_: Exception) {
