@@ -571,7 +571,7 @@ function parseTopicsFromHtml(
   const entries: TamilMvParsedEntry[] = [];
   const seenTopicIds = new Set<string>();
   const topicRegex =
-    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([a-z0-9-]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = topicRegex.exec(html)) !== null) {
@@ -688,7 +688,7 @@ async function fetchTamilMvHomeStructuredEntries(): Promise<{
       const entries: TamilMvParsedEntry[] = [];
       const seenTopicIds = new Set<string>();
       const rowRegex =
-        /<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
+        /<strong[^>]*>((?:(?!<\/strong>|<a\b)[\s\S]){3,240}?)(?:<\/strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
 
       let match: RegExpExecArray | null;
       while ((match = rowRegex.exec(html)) !== null) {
@@ -2176,16 +2176,12 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
     hdtvRes.mirrorUsed ||
     seriesRes.mirrorUsed;
   const syncedAt = Date.now();
-  const signature = [
-    ...tamilMovies.slice(0, 10),
-    ...hollywoodMovies.slice(0, 10),
-    ...dubbedMovies.slice(0, 10),
-  ]
-    .map((m) => m.id)
-    .join(',');
+  const signature = built
+    .map((sec) => `${sec.id}:${sec.movies.slice(0, 15).map((m) => m.id).join(',')}`)
+    .join('|');
 
   const bundle = {
-    expiresAt: syncedAt + 5 * 60 * 1000,
+    expiresAt: syncedAt + 90 * 1000,
     syncedAt,
     signature,
     tamil: tamilMovies,
@@ -2776,7 +2772,8 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
 async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
   const now = Date.now();
   if (!forceRefresh && cachedHomeResponse) {
-    if (cachedHomeResponse.freshUntil > now) {
+    const hasTmv = cachedHomeResponse.data.sections.some((s) => s.id.startsWith('tmv_'));
+    if (hasTmv && cachedHomeResponse.freshUntil > now) {
       return cachedHomeResponse.data;
     }
     if (cachedHomeResponse.staleUntil > now) {

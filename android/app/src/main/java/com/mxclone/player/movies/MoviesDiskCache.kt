@@ -20,7 +20,7 @@ object MoviesDiskCache {
     private const val SERIES_FILE = "series_cache_v1.json"
 
     private const val HOME_RETENTION_MS = 72L * 60L * 60L * 1000L // 72h instant fallback
-    private const val HOME_STALE_MS = 5L * 60L * 1000L // 5m background incremental sync
+    private const val HOME_STALE_MS = 90L * 1000L // 90s background incremental sync
     private const val SEARCH_TTL_MS = 30L * 60L * 1000L // 30m
     private const val STREAMS_TTL_MS = 45L * 60L * 1000L // 45m
     private const val SERIES_TTL_MS = 45L * 60L * 1000L // 45m
@@ -104,18 +104,20 @@ object MoviesDiskCache {
         }
         if (sections.isEmpty()) return null
 
+        val syncedAt = obj.optLong("tamilmvSyncedAt", cachedAt)
+        val hasTmvSections = sections.any { it.id.startsWith("tmv_") }
         val result = MoviesHomeResult(
             sections = sections,
             activeSourceSummary = obj.optString("activeSourceSummary", "Saved Catalog"),
             usedFallbackOnly = obj.optBoolean("usedFallbackOnly", false),
             tamilmvActiveMirror = optNullableString(obj, "tamilmvActiveMirror"),
             tamilmvSignature = optNullableString(obj, "tamilmvSignature"),
-            tamilmvSyncedAt = obj.optLong("tamilmvSyncedAt", cachedAt)
+            tamilmvSyncedAt = syncedAt
         )
         return CachedHomePayload(
             result = result,
             cachedAtMs = cachedAt,
-            isStale = age >= HOME_STALE_MS
+            isStale = age >= HOME_STALE_MS || !hasTmvSections || syncedAt <= 0L
         )
     }
 

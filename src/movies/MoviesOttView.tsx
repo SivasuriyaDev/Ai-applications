@@ -238,7 +238,8 @@ function MoviePosterCard({
   );
 }
 
-const MOVIES_HOME_INCREMENTAL_SYNC_MS = 5 * 60 * 1000;
+const MOVIES_HOME_INCREMENTAL_SYNC_MS = 90 * 1000;
+const MOVIES_OPEN_REVALIDATE_MS = 45 * 1000;
 
 export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
@@ -287,7 +288,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     initialCachedHome.current?.data.tamilmvSignature || ''
   );
   const knownTmvIdsRef = useRef<Set<string>>(new Set());
-  const lastSyncAttemptRef = useRef<number>(initialCachedHome.current?.savedAt || 0);
+  const lastSyncAttemptRef = useRef<number>(0);
 
   const [selectedMovie, setSelectedMovie] = useState<MovieCatalogItem | null>(null);
   const [streams, setStreams] = useState<MovieStreamOption[]>([]);
@@ -357,7 +358,20 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLastSyncedAt(data.syncedAt || Date.now());
         if (data.mirrorUsed) setTamilMvMirror(data.mirrorUsed);
 
-        if (data.unchanged || (lastSignatureRef.current && data.signature === lastSignatureRef.current)) {
+        const cached = readCachedMoviesHome();
+        const isUnchanged =
+          Boolean(data.unchanged) ||
+          (Boolean(lastSignatureRef.current) &&
+            data.signature === lastSignatureRef.current &&
+            knownTmvIdsRef.current.size > 0);
+        if (isUnchanged) {
+          if (cached?.data) {
+            writeCachedMoviesHome({
+              ...cached.data,
+              tamilmvActiveMirror: data.mirrorUsed || cached.data.tamilmvActiveMirror,
+              tamilmvSyncedAt: data.syncedAt || Date.now(),
+            });
+          }
           return;
         }
         if (!Array.isArray(data.sections) || data.sections.length === 0) return;
@@ -404,9 +418,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLastSyncedAt(cached.data.tamilmvSyncedAt || cached.savedAt);
         recordKnownTmvIds(cached.data.sections);
         setLoading(false);
-        // Fast cache-first load: only run lightweight incremental check if older than 5 mins
-        if (Date.now() - cached.savedAt >= MOVIES_HOME_INCREMENTAL_SYNC_MS) {
-          void checkTamilMvIncrementalUpdate(false);
+        const hasTmv = cached.data.sections.some((s) => s.id.startsWith('tmv_'));
+        const ageMs = Date.now() - cached.savedAt;
+        if (!hasTmv || ageMs >= MOVIES_OPEN_REVALIDATE_MS) {
+          void checkTamilMvIncrementalUpdate(!hasTmv);
         }
         return;
       }
@@ -451,7 +466,16 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     const timer = window.setInterval(() => {
       void checkTamilMvIncrementalUpdate(false);
     }, MOVIES_HOME_INCREMENTAL_SYNC_MS);
-    return () => window.clearInterval(timer);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkTamilMvIncrementalUpdate(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [checkTamilMvIncrementalUpdate]);
 
   useEffect(() => {

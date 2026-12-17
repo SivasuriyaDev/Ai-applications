@@ -68,11 +68,11 @@ object StremioMoviesRepository {
     private val YEAR_REGEX = Regex("""\((19\d{2}|20\d{2})\)""")
 
     private val TOPIC_LINK_REGEX = Regex(
-        """<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([a-z0-9-]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
+        """<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?[^"']*)["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val HOME_ROW_REGEX = Regex(
-        """<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
+        """<strong[^>]*>((?:(?!</strong>|<a\b)[\s\S]){3,240}?)(?:</strong>\s*(?:<strong>\s*)?)?<a[^>]+href=["'](https?://[^"']*?/forums/topic/(\d+)-([^"'/]+)/?)[^"']*["'][^>]*>([\s\S]*?)</a>""",
         RegexOption.IGNORE_CASE
     )
     private val MAGNET_LINK_REGEX = Regex(
@@ -332,8 +332,12 @@ object StremioMoviesRepository {
             return@withContext existingHome.second
         }
         val diskPayload = if (!forceRefresh) MoviesDiskCache.readHomeCacheSync(context) else null
-        if (!forceRefresh && diskPayload != null && !diskPayload.isStale) {
-            cachedHomeResult = (diskPayload.cachedAtMs + 5 * 60_000L) to diskPayload.result
+        if (!forceRefresh &&
+            diskPayload != null &&
+            !diskPayload.isStale &&
+            diskPayload.result.sections.any { it.id.startsWith("tmv_") }
+        ) {
+            cachedHomeResult = (diskPayload.cachedAtMs + 90_000L) to diskPayload.result
             return@withContext diskPayload.result
         }
         coroutineScope {
@@ -376,7 +380,7 @@ object StremioMoviesRepository {
                     tamilmvSignature = tmvBundle.signature,
                     tamilmvSyncedAt = tmvBundle.syncedAt
                 )
-                cachedHomeResult = (System.currentTimeMillis() + 3 * 60_000L) to result
+                cachedHomeResult = (System.currentTimeMillis() + 90_000L) to result
                 MoviesDiskCache.writeHomeCache(context, result)
                 return@coroutineScope result
             }
@@ -623,8 +627,9 @@ object StremioMoviesRepository {
             val mirrorUsed = mirrorHome ?: mirrorHollywood ?: mirrorHdRips ?: mirrorWebHd
                 ?: mirrorPreDvd ?: mirrorHdtv ?: mirrorDvd9 ?: mirrorSeries
             val syncedAt = System.currentTimeMillis()
-            val signature = (tamilMovies.take(10) + hollywoodMovies.take(10) + dubbedMovies.take(10))
-                .joinToString(",") { it.id }
+            val signature = built.joinToString("|") { sec ->
+                "${sec.id}:${sec.movies.take(15).joinToString(",") { it.id }}"
+            }
 
             val bundle = TamilMvLiveBundle(
                 tamil = tamilMovies,

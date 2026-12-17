@@ -571,7 +571,7 @@ class MoviesActivity : AppCompatActivity() {
             binding.shimmerMoviesHome.visibility = View.GONE
             binding.scrollMoviesContent.visibility = View.VISIBLE
 
-            if (cachedPayload.isStale) {
+            if (cachedPayload.isStale || remoteSections.none { it.id.startsWith("tmv_") }) {
                 syncTamilMvUpdates(silent = false)
             }
             return
@@ -645,13 +645,17 @@ class MoviesActivity : AppCompatActivity() {
                 if (bundle.sections.isEmpty()) return@launch
 
                 lastSyncedAtMs = bundle.syncedAt
-                if (bundle.signature.isNotBlank() && bundle.signature != lastTmvSignature) {
-                    val (mergedSections, newCount) = MoviesDiskCache.mergeTamilMvSectionsIncremental(
-                        previousSections = remoteSections,
-                        freshTmvSections = bundle.sections
-                    )
+                val (mergedSections, newCount) = MoviesDiskCache.mergeTamilMvSectionsIncremental(
+                    previousSections = remoteSections,
+                    freshTmvSections = bundle.sections
+                )
+                val hasSignatureChange = bundle.signature.isNotBlank() && bundle.signature != lastTmvSignature
+                val missingTmv = remoteSections.none { it.id.startsWith("tmv_") }
 
-                    lastTmvSignature = bundle.signature
+                if (newCount > 0 || hasSignatureChange || missingTmv) {
+                    if (bundle.signature.isNotBlank()) {
+                        lastTmvSignature = bundle.signature
+                    }
                     remoteSections = mergedSections
 
                     MoviesDiskCache.writeHomeCache(
@@ -661,7 +665,7 @@ class MoviesActivity : AppCompatActivity() {
                             activeSourceSummary = "1TamilMV + MediaFusion + Marvel + Genres",
                             usedFallbackOnly = false,
                             tamilmvActiveMirror = bundle.mirrorUsed,
-                            tamilmvSignature = bundle.signature,
+                            tamilmvSignature = lastTmvSignature.ifBlank { null },
                             tamilmvSyncedAt = bundle.syncedAt
                         )
                     )
@@ -693,6 +697,20 @@ class MoviesActivity : AppCompatActivity() {
                         ).show()
                     }
                 } else {
+                    if (bundle.signature.isNotBlank()) {
+                        lastTmvSignature = bundle.signature
+                    }
+                    MoviesDiskCache.writeHomeCache(
+                        this@MoviesActivity,
+                        MoviesHomeResult(
+                            sections = remoteSections,
+                            activeSourceSummary = "1TamilMV + MediaFusion + Marvel + Genres",
+                            usedFallbackOnly = false,
+                            tamilmvActiveMirror = bundle.mirrorUsed,
+                            tamilmvSignature = lastTmvSignature.ifBlank { null },
+                            tamilmvSyncedAt = bundle.syncedAt
+                        )
+                    )
                     updateSourceBadge(
                         hasTmv = !bundle.mirrorUsed.isNullOrBlank(),
                         usedFallbackOnly = false,
