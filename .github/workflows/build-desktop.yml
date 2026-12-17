@@ -1,0 +1,124 @@
+name: Build Desktop App
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Typecheck, Test & Bundle Check
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript Lint
+        run: npm run lint
+
+      - name: Run Unit Tests
+        run: npm test
+
+      - name: Build Frontend & Desktop Server Bundle
+        run: npm run build:desktop
+
+  build-desktop:
+    name: Build Desktop (${{ matrix.label }})
+    needs: verify
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: Windows x64 (.exe)
+            os: windows-latest
+            platform_args: --win --x64
+            artifact_name: mx-studio-desktop-windows
+            artifact_paths: |
+              release/*.exe
+          - label: Linux x64 (AppImage & deb)
+            os: ubuntu-24.04
+            platform_args: --linux --x64
+            artifact_name: mx-studio-desktop-linux
+            artifact_paths: |
+              release/*.AppImage
+              release/*.deb
+          - label: macOS (DMG & ZIP)
+            os: macos-latest
+            platform_args: --mac
+            artifact_name: mx-studio-desktop-macos
+            artifact_paths: |
+              release/*.dmg
+              release/*.zip
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build Frontend & Server Bundle
+        run: npm run build:desktop
+
+      - name: Package Desktop App
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder ${{ matrix.platform_args }} --publish never
+
+      - name: Upload Desktop Installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_paths }}
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Desktop Release on Tag
+    needs: build-desktop
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download All Desktop Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: desktop-artifacts
+
+      - name: Upload Desktop Installers to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${GITHUB_REF_NAME}"
+          mapfile -t ASSETS < <(find desktop-artifacts -type f \( -name "*.exe" -o -name "*.AppImage" -o -name "*.deb" -o -name "*.dmg" -o -name "*.zip" \))
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "ERROR: No desktop installer assets found to publish"
+            exit 1
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG_NAME" "${ASSETS[@]}" \
+              --title "MX Studio $TAG_NAME" \
+              --notes "Automated Desktop Builds (Windows .exe, Linux AppImage/.deb, macOS .dmg/.zip) for $TAG_NAME"
+          fi

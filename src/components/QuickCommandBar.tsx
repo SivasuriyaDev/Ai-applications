@@ -193,7 +193,7 @@ export function QuickCommandBar({
       </div>
 
       {/* Clean Segmented Filter Strip */}
-      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+      <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap lg:overflow-visible">
         {smartTabs.map((tab) => {
           const active = libraryFilter === tab.id;
           return (

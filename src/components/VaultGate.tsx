@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
+  CheckSquare,
+  Clapperboard,
   Delete,
   Eye,
   EyeOff,
@@ -10,6 +12,7 @@ import {
   LockOpen,
   RotateCcw,
   ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react';
 import type { MediaItem } from '../types/media';
@@ -31,6 +34,12 @@ interface VaultGateProps {
   showChangePinModal: boolean;
   showLibraryPickerModal: boolean;
   publicLibraryItems: MediaItem[];
+  selectionMode?: boolean;
+  onImportFiles?: () => void;
+  onOpenLibraryPicker?: () => void;
+  onToggleSelectionMode?: () => void;
+  onOpenChangePin?: () => void;
+  onLockVault?: () => void;
   onCloseChangePinModal: () => void;
   onCloseLibraryPickerModal: () => void;
   onAddLibraryItemsToVault: (ids: string[]) => void;
@@ -50,6 +59,12 @@ export function VaultGate({
   showChangePinModal,
   showLibraryPickerModal,
   publicLibraryItems,
+  selectionMode = false,
+  onImportFiles,
+  onOpenLibraryPicker,
+  onToggleSelectionMode,
+  onOpenChangePin,
+  onLockVault,
   onCloseChangePinModal,
   onCloseLibraryPickerModal,
   onAddLibraryItemsToVault,
@@ -266,6 +281,65 @@ export function VaultGate({
                   {videoCount} videos · {audioCount} audio tracks · Salted PIN protection &amp; auto-locks when app is hidden.
                 </p>
               </div>
+            </div>
+
+            {/* Desktop Action Controls (mobile uses BottomDock) */}
+            <div className="hidden flex-wrap items-center gap-2 lg:flex">
+              {onImportFiles && (
+                <button
+                  type="button"
+                  onClick={onImportFiles}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-600 px-3 text-xs font-semibold text-white shadow-sm hover:bg-rose-500 cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                  Import to Vault
+                </button>
+              )}
+              {onOpenLibraryPicker && (
+                <button
+                  type="button"
+                  onClick={onOpenLibraryPicker}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 text-xs font-medium text-slate-100 hover:bg-white/[0.12] cursor-pointer"
+                >
+                  <Clapperboard className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                  Add from Library
+                </button>
+              )}
+              {itemCount > 0 && onToggleSelectionMode && (
+                <button
+                  type="button"
+                  onClick={onToggleSelectionMode}
+                  aria-pressed={selectionMode}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-medium cursor-pointer ${
+                    selectionMode
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-white/12 bg-white/[0.06] text-slate-200 hover:bg-white/[0.12]'
+                  }`}
+                >
+                  <CheckSquare className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  Select
+                </button>
+              )}
+              {onOpenChangePin && (
+                <button
+                  type="button"
+                  onClick={onOpenChangePin}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.06] px-3 text-xs font-medium text-slate-200 hover:bg-white/[0.12] cursor-pointer"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-slate-300" aria-hidden="true" />
+                  Change PIN
+                </button>
+              )}
+              {onLockVault && (
+                <button
+                  type="button"
+                  onClick={onLockVault}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/18 px-3 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 cursor-pointer"
+                >
+                  <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  Lock
+                </button>
+              )}
             </div>
           </div>
         </div>

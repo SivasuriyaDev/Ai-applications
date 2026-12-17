@@ -1704,12 +1704,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   return (
     <section
       aria-label="Tamil Cinema OTT"
-      className="space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7"
+      className="space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none"
     >
       {/* Clean Editorial Header + Search + Controls */}
       <div className="flex flex-col gap-4 border-b border-white/[0.07] pb-5 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
-          <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+          <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:hidden">
             Movies
           </h2>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
@@ -1812,7 +1812,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
       {/* Segmented Category Filter Bar */}
       {!expandedSectionId && (
-        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible">
           {(
             [
               { id: 'all', label: 'All Categories' },

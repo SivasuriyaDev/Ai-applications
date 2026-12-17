@@ -629,13 +629,13 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   return (
     <section
       aria-label="Tamil Live TV Channels"
-      className="mx-panel-enter space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7"
+      className="mx-panel-enter space-y-6 rounded-3xl border border-white/[0.07] bg-[#0B0D13] p-4 text-white shadow-2xl sm:p-7 lg:rounded-none lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none"
     >
       {/* Clean Editorial Header + Search + Controls (matches MoviesOttView) */}
       <div className="flex flex-col gap-4 border-b border-white/[0.07] pb-5 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0">
           <div className="flex items-center gap-2.5">
-            <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+            <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:hidden">
               Live TV
             </h2>
             <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
@@ -803,7 +803,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           <div
             role="group"
             aria-label="Tamil Live TV playlist sources"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:flex-wrap lg:overflow-visible"
           >
             {LIVE_TV_SOURCE_PRESETS.map((preset) => {
               const active = playlistUrl === preset.url;
@@ -828,7 +828,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           <div
             role="tablist"
             aria-label="Live TV channel categories"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible"
           >
             {categories.map((cat) => {
               const active = selectedCategory === cat;

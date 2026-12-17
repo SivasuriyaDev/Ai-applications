@@ -6,7 +6,6 @@ import { execFile, spawn } from 'child_process';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
-import { createServer as createViteServer } from 'vite';
 import { Innertube, ClientType } from 'youtubei.js';
 import {
   assertSafeExternalUrlWithDns as assertSafeExternalUrl,
@@ -47,21 +46,29 @@ import { readJsonRecordEntry, writeJsonRecordEntry } from './src/utils/jsonStore
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || '0.0.0.0';
 
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
 
 function resolveYtDlpBinary(): string | null {
+  const binName = process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp';
+  const appRoot = process.env.MX_APP_ROOT ? path.resolve(process.env.MX_APP_ROOT) : process.cwd();
+  const unpackedRoot = process.env.MX_UNPACKED_ROOT
+    ? path.resolve(process.env.MX_UNPACKED_ROOT)
+    : null;
+  const localCandidates = [
+    unpackedRoot ? path.join(unpackedRoot, 'node_modules', 'youtube-dl-exec', 'bin', binName) : '',
+    path.join(appRoot, 'node_modules', 'youtube-dl-exec', 'bin', binName),
+    path.join(process.cwd(), 'node_modules', 'youtube-dl-exec', 'bin', binName),
+  ].filter(Boolean);
+
+  for (const candidate of localCandidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+
   if (process.platform === 'win32') {
-    const localWin = path.join(
-      process.cwd(),
-      'node_modules',
-      'youtube-dl-exec',
-      'bin',
-      'yt-dlp.exe'
-    );
-    if (fs.existsSync(localWin)) return localWin;
     return 'yt-dlp';
   }
   const candidates = ['/usr/local/bin/yt-dlp', '/usr/bin/yt-dlp'];
@@ -888,7 +895,7 @@ async function startServer() {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' https: http: data: blob:",
-    "media-src 'self' https: http: blob:",
+    "media-src 'self' https: http: data: blob:",
     "frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://open.spotify.com",
     "connect-src 'self' https: http: ws: wss:",
   ].join('; ');
@@ -2070,12 +2077,17 @@ async function startServer() {
   registerMoviesRoutes(app);
 
   if (process.env.NODE_ENV === 'production') {
-    const distPath = path.resolve(__dirname, 'dist');
+    const distPath = process.env.MX_DIST_DIR
+      ? path.resolve(process.env.MX_DIST_DIR)
+      : fs.existsSync(path.resolve(__dirname, 'dist'))
+        ? path.resolve(__dirname, 'dist')
+        : path.resolve(__dirname, '..', 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2083,8 +2095,8 @@ async function startServer() {
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`MX Studio server running on http://0.0.0.0:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`MX Studio server running on http://${HOST}:${PORT}`);
   });
 }
 

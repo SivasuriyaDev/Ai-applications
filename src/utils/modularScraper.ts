@@ -100,7 +100,9 @@ const FALLBACK_ARCHIVE_ITEMS: ScrapedItem[] = [
 
 export function loadScraperConfig(): ScraperConfig {
   try {
-    const configPath = path.resolve(process.cwd(), 'scraperConfig.json');
+    const configPath = process.env.MX_SCRAPER_CONFIG_PATH
+      ? path.resolve(process.env.MX_SCRAPER_CONFIG_PATH)
+      : path.resolve(process.cwd(), 'scraperConfig.json');
     if (fs.existsSync(configPath)) {
       const raw = fs.readFileSync(configPath, 'utf-8');
       return JSON.parse(raw) as ScraperConfig;

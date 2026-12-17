@@ -111,7 +111,7 @@ export const MediaCard = React.memo(function MediaCard({
 
   const handleCardPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (menuOpen) return;
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if (e.pointerType === 'mouse') return;
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-menu-trigger="true"]')) return;
 

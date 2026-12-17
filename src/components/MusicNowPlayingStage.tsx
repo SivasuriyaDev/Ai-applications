@@ -339,7 +339,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
-      className="absolute inset-0 z-20 flex flex-col items-center overflow-hidden select-none transition-[background] duration-500"
+      className="absolute inset-0 z-20 flex flex-col items-center lg:justify-center overflow-hidden select-none transition-[background] duration-500"
       style={{ background: palette.backgroundCss }}
     >
       {/* Subtle full-bleed ambient artwork bloom behind lower half for OLED Studio depth */}
@@ -351,12 +351,12 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
         }}
       />
 
-      {/* Centered Responsive Music Stage Column */}
-      <div className="relative z-10 flex h-full w-full max-w-[460px] flex-col justify-between px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-7 sm:pb-8 sm:pt-5">
+      {/* Centered Responsive Music Stage Column (2-col widescreen on desktop) */}
+      <div className="relative z-10 flex h-full w-full max-w-[460px] flex-col justify-between px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-7 sm:pb-8 sm:pt-5 lg:h-auto lg:max-w-5xl lg:grid lg:grid-cols-[360px_1fr] xl:grid-cols-[400px_1fr] lg:items-center lg:gap-x-12 lg:gap-y-5 lg:px-10 lg:py-8">
         {/* 1. Boxless Minimal Top Bar */}
         <header
           data-testid="music-top-bar"
-          className="relative flex items-center justify-between py-1"
+          className="relative flex items-center justify-between py-1 lg:col-start-2 lg:row-start-1"
         >
           <button
             type="button"
@@ -607,10 +607,10 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
         </header>
 
         {/* 2. Centerpiece Large Rounded-Square Album Artwork + Title & Artist */}
-        <section className="mt-2 flex flex-col items-center sm:mt-4">
+        <section className="mt-2 flex flex-col items-center sm:mt-4 lg:contents">
           <div
             data-testid="music-album-art"
-            className="relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[24px] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.78)] ring-1 ring-white/[0.08] transition-transform duration-500 sm:w-[min(70vw,344px)]"
+            className="relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[24px] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.78)] ring-1 ring-white/[0.08] transition-transform duration-500 sm:w-[min(70vw,344px)] lg:col-start-1 lg:row-start-1 lg:row-span-4 lg:w-full lg:max-w-[400px] lg:self-center"
           >
             {effectiveArtUrl ? (
               <img
@@ -636,16 +636,16 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
             )}
           </div>
 
-          <div className="mt-7 w-full px-2 text-center">
+          <div className="mt-7 w-full px-2 text-center lg:col-start-2 lg:row-start-2 lg:mt-0 lg:px-0 lg:text-left">
             <h1
               data-testid="playing-music-title"
-              className={`font-display truncate text-[22px] font-bold leading-tight tracking-[-0.02em] sm:text-[24px] ${primaryInk}`}
+              className={`font-display truncate text-[22px] font-bold leading-tight tracking-[-0.02em] sm:text-[24px] lg:text-3xl ${primaryInk}`}
             >
               {trackDisplay.title}
             </h1>
             <p
               data-testid="playing-music-artist"
-              className={`mt-1.5 truncate text-sm font-medium ${secondaryInk}`}
+              className={`mt-1.5 truncate text-sm font-medium lg:text-base ${secondaryInk}`}
             >
               {trackDisplay.subtitle}
             </p>
@@ -664,28 +664,28 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
           </div>
 
           {showVisualizer && (
-            <div className="mt-4 flex w-full justify-center px-4">
+            <div className="mt-4 flex w-full justify-center px-4 lg:col-start-2 lg:row-start-3 lg:mt-0 lg:justify-start lg:px-0">
               <canvas
                 ref={visualizerCanvasRef}
                 data-testid="music-live-visualizer"
-                width={280}
+                width={340}
                 height={28}
                 aria-hidden="true"
-                className="h-7 w-[min(78%,280px)] opacity-85"
+                className="h-7 w-[min(78%,280px)] opacity-85 lg:h-8 lg:w-[340px]"
               />
             </div>
           )}
         </section>
 
         {/* 3. Open Ambient Breathing Space (Samsung Music signature negative space) */}
-        <div className="min-h-[16px] flex-1" aria-hidden="true" />
+        <div className="min-h-[16px] flex-1 lg:hidden" aria-hidden="true" />
 
         {/* 4. Lower Controls Cluster: 3-Icon Utility Row -> Slim Seekbar -> 5-Button Transport */}
-        <section className="w-full pb-1">
+        <section className="w-full pb-1 lg:col-start-2 lg:row-start-4 lg:pb-0">
           {/* 3-Icon Utility Row: Queue (Left), Heart Favorite (Center), Add/Bookmark (Right) */}
           <div
             data-testid="music-utility-row"
-            className="mb-4 flex items-center justify-between px-3"
+            className="mb-4 flex items-center justify-between px-3 lg:px-0"
           >
             <button
               type="button"

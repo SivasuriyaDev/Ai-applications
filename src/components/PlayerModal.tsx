@@ -3073,7 +3073,7 @@ export function PlayerModal({
           !minimized
             ? 'bg-[#050608] text-white fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden select-none transition-colors duration-200'
             : isFloatingPipVideo
-            ? 'border-white/[0.12] bg-[#0B0D13]/96 text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80'
+            ? 'border-white/[0.12] bg-[#0B0D13]/96 text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96'
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
         }
       >
@@ -3624,7 +3624,7 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-3 top-[max(0.65rem,env(safe-area-inset-top))] z-20 mx-auto flex max-w-5xl items-center justify-between gap-2 rounded-2xl border border-white/[0.12] bg-[#0B0D13]/75 px-3 py-2 text-white shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-xl sm:inset-x-5 sm:px-4 sm:py-2.5"
+            className="absolute inset-x-3 top-[max(0.65rem,env(safe-area-inset-top))] z-20 mx-auto flex max-w-5xl items-center justify-between gap-2 rounded-2xl border border-white/[0.12] bg-[#0B0D13]/75 px-3 py-2 text-white shadow-[0_12px_36px_rgba(0,0,0,0.45)] backdrop-blur-xl sm:inset-x-5 sm:px-4 sm:py-2.5 lg:inset-x-0 lg:top-0 lg:max-w-none lg:rounded-none lg:border-0 lg:border-b lg:border-white/[0.08] lg:bg-[#050608]/88 lg:px-6 lg:py-3"
           >
             <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2.5">
               <button
@@ -3744,7 +3744,7 @@ export function PlayerModal({
           <div
             onClick={() => setActiveDrawer('none')}
             onPointerDown={(e) => e.stopPropagation()}
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:p-4"
+            className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 p-0 backdrop-blur-sm sm:items-center sm:p-4"
           >
             <div
               role="dialog"
@@ -3783,7 +3783,7 @@ export function PlayerModal({
           <div
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
-            className="mx-drawer-surface mx-sheet-enter absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-3xl border border-white/[0.1] bg-[#0B0D13]/96 p-4 text-white shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-15.5rem)] sm:w-96"
+            className="mx-drawer-surface mx-sheet-enter absolute inset-x-2 bottom-2 top-16 z-30 overflow-y-auto rounded-3xl border border-white/[0.1] bg-[#0B0D13]/96 p-4 text-white shadow-2xl backdrop-blur-2xl sm:inset-x-auto sm:bottom-auto sm:right-4 sm:top-16 sm:max-h-[calc(100%-15.5rem)] sm:w-96 lg:right-4 lg:top-20 lg:bottom-28 lg:max-h-none lg:w-[400px]"
           >
             {activeDrawer === 'subtitles' && (
               <div className="space-y-4">
@@ -5104,10 +5104,10 @@ export function PlayerModal({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
             onTouchStart={(e) => e.stopPropagation()}
-            className="absolute inset-x-0 bottom-0 z-20 bg-transparent pb-[max(0.65rem,env(safe-area-inset-bottom))] pl-[max(0.65rem,env(safe-area-inset-left))] pr-[max(0.65rem,env(safe-area-inset-right))] pt-2 sm:px-5 sm:pb-4"
+            className="absolute inset-x-0 bottom-0 z-20 bg-transparent pb-[max(0.65rem,env(safe-area-inset-bottom))] pl-[max(0.65rem,env(safe-area-inset-left))] pr-[max(0.65rem,env(safe-area-inset-right))] pt-2 sm:px-5 sm:pb-4 lg:px-0 lg:pb-0 lg:pt-0"
           >
             <div
-              className="mx-auto max-w-5xl rounded-2xl border border-white/[0.12] bg-[#0B0D13]/78 px-2.5 py-2 text-white shadow-[0_12px_36px_rgba(0,0,0,0.48)] backdrop-blur-xl sm:px-4 sm:py-2.5"
+              className="mx-auto max-w-5xl rounded-2xl border border-white/[0.12] bg-[#0B0D13]/78 px-2.5 py-2 text-white shadow-[0_12px_36px_rgba(0,0,0,0.48)] backdrop-blur-xl sm:px-4 sm:py-2.5 lg:max-w-none lg:rounded-none lg:border-0 lg:border-t lg:border-white/[0.08] lg:bg-[#050608]/92 lg:px-6 lg:py-3"
             >
               {/* 1. Song / Video Timeline Scrubber (or Live Broadcast Status) */}
               {item.isLiveStream ? (
@@ -5952,7 +5952,7 @@ export function PlayerModal({
         <aside
           data-testid="bg-mini-player"
           aria-label="Background Mini Player"
-          className="fixed bottom-24 left-3 right-3 z-50 overflow-hidden rounded-3xl border border-white/[0.1] bg-[#0B0D13]/96 text-white shadow-2xl backdrop-blur-2xl md:bottom-24 md:left-auto md:right-6 md:w-[460px]"
+          className="fixed bottom-24 left-3 right-3 z-50 overflow-hidden rounded-3xl border border-white/[0.1] bg-[#0B0D13]/96 text-white shadow-2xl backdrop-blur-2xl md:bottom-24 md:left-auto md:right-6 md:w-[460px] lg:bottom-5 lg:right-6 lg:w-[420px]"
         >
           <div className="h-0.5 w-full bg-white/10" aria-hidden="true">
             <div

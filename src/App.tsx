@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Bookmark,
   Check,
+  CheckSquare,
   ChevronRight,
   Clapperboard,
   Disc3,
@@ -91,6 +92,7 @@ import {
 } from './utils/audioMetadata';
 import { formatDuration, formatFileSize } from './utils/subtitles';
 import { BottomDock } from './components/BottomDock';
+import { DesktopSidebar } from './components/DesktopSidebar';
 import { FileEditModal } from './components/FileEditModal';
 import { MediaCard } from './components/MediaCard';
 import { MediaInfoModal } from './components/MediaInfoModal';
@@ -819,6 +821,21 @@ export default function App() {
     };
   }, [openFolderMenuKey]);
 
+  useEffect(() => {
+    if (!editingFolderName && !showBatchMoveModal && !showStreamDialog) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (editingFolderName) setEditingFolderName(null);
+      if (showBatchMoveModal) setShowBatchMoveModal(false);
+      if (showStreamDialog) {
+        setShowStreamDialog(false);
+        setStreamError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingFolderName, showBatchMoveModal, showStreamDialog]);
+
   const showTimedNotice = useCallback((msg: string, ms = 4000) => {
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
@@ -840,6 +857,7 @@ export default function App() {
     setSelectedMusicFolder(null);
     setSelectionMode(false);
     setSelectedIds(new Set());
+    window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
   const enrichAudioMetadataInBackground = useCallback(
@@ -1361,6 +1379,7 @@ export default function App() {
   };
 
   const startFolderLongPress = (folderName: string, e: React.PointerEvent<HTMLElement>) => {
+    if (e.pointerType === 'mouse') return;
     const targetEl = e.target as HTMLElement | null;
     if (targetEl?.closest('[data-menu-trigger="true"]')) return;
     folderDidLongPressRef.current = false;
@@ -2315,6 +2334,11 @@ export default function App() {
 
   const spotlightLead = continueWatchingItems[0] ?? null;
   const spotlightRest = continueWatchingItems.slice(1);
+  const desktopSidebarResumeItem = !activePlayerItem
+    ? activeTab === 'music'
+      ? lastResumeAudio ?? lastResumeVideo
+      : lastResumeVideo ?? lastResumeAudio
+    : null;
 
   return (
     <div
@@ -2333,7 +2357,7 @@ export default function App() {
         void addLocalFiles(e.dataTransfer.files, activeTab === 'vault' && isVaultUnlocked);
       }}
       className={`mx-app-shell relative min-h-screen overflow-x-hidden bg-[#050608] text-slate-100 ${
-        activePlayerItem && playerMinimized ? 'pb-56 sm:pb-44' : 'pb-40'
+        activePlayerItem && playerMinimized ? 'pb-56 sm:pb-44 lg:pb-10' : 'pb-40 lg:pb-10'
       }`}
     >
       {/* Restrained OLED Studio Ambient Glow */}
@@ -2396,32 +2420,68 @@ export default function App() {
         </div>
       )}
 
-      <main className="relative mx-auto max-w-[1380px] px-3.5 pt-5 sm:px-6 sm:pt-7">
-        {/* Editorial Studio Masthead */}
-        <header className="mb-6 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06] pb-4 px-0.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="inline-block h-2 w-2 rounded-full bg-amber-400" aria-hidden="true" />
-              <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400">
-                MX Studio
-              </p>
-            </div>
-            <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl truncate">
-              {topTitleInfo.title}
-            </h1>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
-            <span className="text-slate-200">{topTitleInfo.count}</span>
-            {activeTab !== 'settings' && libraryOverviewStats.totalSizeBytes > 0 && (
-              <span className="hidden sm:inline">
-                · {formatFileSize(libraryOverviewStats.totalSizeBytes)}
-              </span>
-            )}
-            {connectedFolderName && (
-              <span className="text-amber-300">· {connectedFolderName}</span>
-            )}
-          </div>
-        </header>
+      <div className="lg:flex lg:min-h-screen">
+        <DesktopSidebar
+          activeTab={activeTab}
+          strings={strings}
+          language={settings.language}
+          isVaultUnlocked={isVaultUnlocked}
+          vaultItemCount={vaultItems.length}
+          hasSavedStorage={Boolean(savedDirHandle)}
+          connectedFolderName={connectedFolderName}
+          isScanning={isScanning}
+          canSelectInCurrentView={canSelectInCurrentView}
+          selectionMode={selectionMode}
+          selectedCount={selectedIds.size}
+          libraryFilter={libraryFilter}
+          playlists={playlists}
+          resumeItem={desktopSidebarResumeItem}
+          onSelectTab={handleSelectTab}
+          onLanguageChange={(lang) => updateSettings({ language: lang })}
+          onScanStorage={handleScanStorageFolder}
+          onRescanStorage={handleRescanSavedStorage}
+          onOpenFiles={() => fileInputRef.current?.click()}
+          onOpenStreamDialog={() => setShowStreamDialog(true)}
+          onOpenAudioStudio={() => setShowAudioStudio(true)}
+          onToggleSelectionMode={() => {
+            setSelectionMode((prev) => !prev);
+            setSelectedIds(new Set());
+          }}
+          onLibraryFilterChange={(nextFilter) => {
+            setLibraryFilter(nextFilter);
+            if (nextFilter !== 'all' && activeTab === 'folders') {
+              setSelectedFolder(null);
+            }
+          }}
+          onCreatePlaylist={handleCreatePlaylist}
+          onDeletePlaylist={handleDeletePlaylist}
+          onPlayResumeItem={(target) => handlePlayItem(target)}
+        />
+
+        <main className="relative min-w-0 flex-1 px-3.5 pt-5 sm:px-6 sm:pt-7 lg:px-8 lg:py-6">
+          <div className="mx-auto max-w-[1380px]">
+            {/* Editorial Studio Masthead */}
+            <header className="mb-6 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06] pb-4 px-0.5">
+              <div className="min-w-0">
+                <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400 lg:hidden">
+                  MX Studio
+                </p>
+                <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl lg:mt-0 truncate">
+                  {topTitleInfo.title}
+                </h1>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-slate-400 tabular-nums">
+                <span className="text-slate-200">{topTitleInfo.count}</span>
+                {activeTab !== 'settings' && libraryOverviewStats.totalSizeBytes > 0 && (
+                  <span className="hidden sm:inline">
+                    · {formatFileSize(libraryOverviewStats.totalSizeBytes)}
+                  </span>
+                )}
+                {connectedFolderName && (
+                  <span className="text-amber-300">· {connectedFolderName}</span>
+                )}
+              </div>
+            </header>
 
         {/* Studio Quick Command Bar */}
         {showCollectionStrip && (
@@ -2836,6 +2896,55 @@ export default function App() {
               )
             ) : (
               <div className="space-y-4">
+                {/* Desktop Top Folder Navigation & Actions */}
+                <div className="hidden lg:flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-4 py-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolder(null)}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      All Folders
+                    </button>
+                    <span className="truncate font-display text-sm font-semibold text-slate-200">
+                      {selectedFolder}
+                    </span>
+                    <span className="font-mono text-xs text-slate-400 tabular-nums">
+                      ({activeFolderItems.length})
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectionMode((prev) => !prev);
+                        setSelectedIds(new Set());
+                      }}
+                      className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold cursor-pointer ${
+                        selectionMode
+                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                          : 'border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+                      }`}
+                    >
+                      <CheckSquare className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                      {selectionMode ? 'Cancel Select' : 'Select Files'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingFolderName(selectedFolder);
+                        setFolderRenameInput(selectedFolder);
+                        setConfirmFolderDelete(false);
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/12 px-3 text-xs font-semibold text-amber-200 hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                      Edit Folder
+                    </button>
+                  </div>
+                </div>
+
                 <div
                   className={
                     viewMode === 'grid'
@@ -2862,8 +2971,8 @@ export default function App() {
                   ))}
                 </div>
 
-                {/* Bottom-placed Folder Navigation & Edit Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-4 py-3">
+                {/* Mobile Bottom-placed Folder Navigation & Edit Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-4 py-3 lg:hidden">
                   <button
                     type="button"
                     onClick={() => setSelectedFolder(null)}
@@ -2952,17 +3061,29 @@ export default function App() {
                     <h2 className="mt-4 font-display text-lg font-bold text-white">
                       {showHiddenMusic
                         ? 'No hidden audio files'
+                        : libraryFilter !== 'all'
+                        ? 'Active filter hides music tracks'
                         : hiddenMusicCount > 0
                         ? `${hiddenMusicCount} audio ${hiddenMusicCount === 1 ? 'file is' : 'files are'} hidden`
                         : 'No local audio tracks scanned yet'}
                     </h2>
                     <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                      {hiddenMusicCount > 0 && !showHiddenMusic
+                      {libraryFilter !== 'all' && !showHiddenMusic
+                        ? 'Your current library filter or playlist does not include any audio tracks.'
+                        : hiddenMusicCount > 0 && !showHiddenMusic
                         ? 'Short voice notes, ringtones, or tracks you hid are filtered out. Switch to Viewing Hidden to restore any track.'
                         : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
-                      {hiddenMusicCount > 0 && !showHiddenMusic ? (
+                      {libraryFilter !== 'all' && !showHiddenMusic ? (
+                        <button
+                          type="button"
+                          onClick={() => setLibraryFilter('all')}
+                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-emerald-400 cursor-pointer"
+                        >
+                          Show All Music
+                        </button>
+                      ) : hiddenMusicCount > 0 && !showHiddenMusic ? (
                         <>
                           <button
                             type="button"
@@ -3155,6 +3276,55 @@ export default function App() {
                   </div>
                 ) : (
                   <div className="space-y-4">
+                    {/* Desktop Top Music Folder Navigation & Actions */}
+                    <div className="hidden lg:flex items-center justify-between gap-3 rounded-2xl border border-white/[0.07] bg-[#0B0D13] px-4 py-2.5">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMusicFolder(null)}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/12 bg-white/[0.05] px-3 text-xs font-semibold text-white hover:bg-white/[0.12] cursor-pointer"
+                        >
+                          <ArrowLeft className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          All Music Folders
+                        </button>
+                        <span className="truncate font-display text-sm font-semibold text-slate-200">
+                          {selectedMusicFolder}
+                        </span>
+                        <span className="font-mono text-xs text-slate-400 tabular-nums">
+                          ({activeMusicFolderItems.length})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectionMode((prev) => !prev);
+                            setSelectedIds(new Set());
+                          }}
+                          className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold cursor-pointer ${
+                            selectionMode
+                              ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                              : 'border-white/12 bg-white/[0.05] text-slate-200 hover:bg-white/[0.1]'
+                          }`}
+                        >
+                          <CheckSquare className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          {selectionMode ? 'Cancel Select' : 'Select Tracks'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingFolderName(selectedMusicFolder);
+                            setFolderRenameInput(selectedMusicFolder);
+                            setConfirmFolderDelete(false);
+                          }}
+                          className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-500/12 px-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/20 cursor-pointer"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                          Edit Folder
+                        </button>
+                      </div>
+                    </div>
+
                     <div className="space-y-3">
                       {activeMusicFolderItems.map((item) => (
                         <MediaCard
@@ -3182,7 +3352,7 @@ export default function App() {
                       ))}
                     </div>
 
-                    <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3">
+                    <div className="glass-panel flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-3 lg:hidden">
                       <button
                         type="button"
                         onClick={() => setSelectedMusicFolder(null)}
@@ -3208,9 +3378,11 @@ export default function App() {
                 )}
               </div>
 
-            <div className="glass-panel rounded-2xl px-4 py-3 text-xs text-slate-300">
-              {ALL_AUDIO_FORMATS_LABEL.join(' · ')}
-            </div>
+            {visibleMusic.length > 0 && (
+              <p className="px-1 font-mono text-[11px] text-slate-500">
+                Supported formats: {ALL_AUDIO_FORMATS_LABEL.join(' · ')}
+              </p>
+            )}
           </section>
         )}
 
@@ -3248,6 +3420,19 @@ export default function App() {
               showChangePinModal={showChangePinModal}
               showLibraryPickerModal={showVaultLibraryPicker}
               publicLibraryItems={publicLibraryItems}
+              selectionMode={selectionMode}
+              onImportFiles={() => vaultFileInputRef.current?.click()}
+              onOpenLibraryPicker={() => setShowVaultLibraryPicker(true)}
+              onToggleSelectionMode={() => {
+                setSelectionMode((prev) => !prev);
+                setSelectedIds(new Set());
+              }}
+              onOpenChangePin={() => setShowChangePinModal(true)}
+              onLockVault={() => {
+                setIsVaultUnlocked(false);
+                setSelectionMode(false);
+                setSelectedIds(new Set());
+              }}
               onCloseChangePinModal={() => setShowChangePinModal(false)}
               onCloseLibraryPickerModal={() => setShowVaultLibraryPicker(false)}
               onAddLibraryItemsToVault={handleAddLibraryItemsToVault}
@@ -3264,7 +3449,7 @@ export default function App() {
                     Your Private Vault is empty
                   </h3>
                   <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
-                    Import private videos or audio directly into the Vault using the bottom bar, or move files from your public library.
+                    Import private videos or audio directly into the Vault, or move files from your public library.
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     <button
@@ -3331,7 +3516,9 @@ export default function App() {
             onDisconnectStorage={handleDisconnectStorage}
           />
         )}
-      </main>
+          </div>
+        </main>
+      </div>
 
       {/* Bottom Dock */}
       <BottomDock
@@ -3409,7 +3596,7 @@ export default function App() {
           const resumeKindLabel = isMusicPage ? 'Resume Song' : 'Resume Video';
 
           return (
-            <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6">
+            <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6 lg:hidden">
               <div className="pointer-events-none hidden max-w-[220px] flex-col rounded-2xl border border-white/12 bg-[#0B0D13]/95 px-3.5 py-2 text-right text-white shadow-2xl backdrop-blur-xl lg:group-hover:flex">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {resumeKindLabel}
@@ -3688,9 +3875,16 @@ export default function App() {
           role="dialog"
           aria-modal="true"
           aria-label="Open Network Stream"
+          onClick={() => {
+            setShowStreamDialog(false);
+            setStreamError(null);
+          }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-md sm:items-center sm:p-4"
         >
-          <div className="mx-sheet-enter glass-dock w-full max-w-md rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl sm:p-6">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="mx-sheet-enter glass-dock w-full max-w-md rounded-t-3xl p-5 shadow-2xl sm:rounded-3xl sm:p-6"
+          >
             <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-white/20 sm:hidden" />
             <h2 className="font-display text-lg font-bold text-white">Open Network Stream</h2>
             <p className="mt-1 text-xs text-slate-300">

@@ -550,7 +550,7 @@ export function AudioStudioModal({
           <div
             role="tablist"
             aria-label="DSP Module Sections"
-            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1"
+            className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible"
           >
             {STUDIO_TABS.map((tab) => {
               const Icon = tab.icon;
