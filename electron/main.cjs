@@ -180,6 +180,22 @@ function createMainWindow(targetUrl) {
     },
   });
 
+  const allowedOrigin = new URL(targetUrl).origin;
+  win.webContents.on('will-navigate', (event, navigationUrl) => {
+    try {
+      const parsed = new URL(navigationUrl);
+      if (parsed.origin === allowedOrigin) {
+        return;
+      }
+      event.preventDefault();
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        void shell.openExternal(navigationUrl);
+      }
+    } catch {
+      event.preventDefault();
+    }
+  });
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);

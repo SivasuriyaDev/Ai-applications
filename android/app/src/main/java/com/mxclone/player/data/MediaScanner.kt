@@ -285,22 +285,39 @@ object MediaScanner {
     }
 
     fun renameMediaItem(context: Context, item: MediaItemModel, rawNewTitle: String): RenameOutcome {
-        val trimmed = rawNewTitle.trim()
-        if (trimmed.isEmpty()) return RenameOutcome.Failed("File name cannot be empty.")
+        val sanitizedInput = rawNewTitle
+            .replace(Regex("[/\\\\\\u0000-\\u001F]"), "_")
+            .trim()
+        if (sanitizedInput.isEmpty() ||
+            sanitizedInput == "." ||
+            sanitizedInput == ".." ||
+            sanitizedInput.contains("..")
+        ) {
+            return RenameOutcome.Failed("Invalid file name.")
+        }
 
         // Preserve original file extension when modifying disk name
         val oldExt = item.title.substringAfterLast('.', "")
-        val diskName = if (oldExt.isNotEmpty() && !trimmed.contains('.')) {
-            "$trimmed.$oldExt"
+        val diskName = if (oldExt.isNotEmpty() && !sanitizedInput.contains('.')) {
+            "$sanitizedInput.$oldExt"
         } else {
-            trimmed
+            sanitizedInput
         }
 
         val path = item.filePath ?: if (item.uri.scheme == "file") item.uri.path else null
         if (!path.isNullOrEmpty()) {
             val file = File(path)
-            if (file.exists() && file.parentFile != null) {
-                val targetFile = File(file.parentFile, diskName)
+            val parentDir = file.parentFile
+            if (file.exists() && parentDir != null) {
+                val targetFile = File(parentDir, diskName)
+                val sameParent = try {
+                    targetFile.canonicalFile.parentFile == parentDir.canonicalFile
+                } catch (_: Exception) {
+                    false
+                }
+                if (!sameParent) {
+                    return RenameOutcome.Failed("Invalid target path.")
+                }
                 if (targetFile.exists() && targetFile.absolutePath != file.absolutePath) {
                     return RenameOutcome.Failed("A file named \"$diskName\" already exists.")
                 }

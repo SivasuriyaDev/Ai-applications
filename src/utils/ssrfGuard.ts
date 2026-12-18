@@ -115,3 +115,25 @@ export function tryAcquireTranscodeSlot(): (() => void) | null {
 export function getActiveTranscodeCount(): number {
   return activeTranscodes;
 }
+
+/**
+ * Redacts embedded credentials, sensitive query tokens, and local filesystem paths
+ * from error messages before sending them in HTTP JSON responses.
+ */
+export function sanitizeErrorMessage(err: unknown, fallback = 'Request failed.'): string {
+  const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  if (!raw.trim()) return fallback;
+  const cleaned = raw
+    .replace(/(https?|socks5h?|socks4a?):\/\/[^/\s:@]+:[^@\s]+@/gi, '$1://[redacted]@')
+    .replace(/(https?|socks5h?|socks4a?):\/\/[^/\s:@]+@/gi, '$1://[redacted]@')
+    .replace(
+      /([?&](?:api_?key|token|auth|password|pass|secret|cookie|hdnts|sig|signature|session|access_token)=)[^&\s"'<>]+/gi,
+      '$1[redacted]'
+    )
+    .replace(/(?:[A-Za-z]:\\|\/(?:app|home|Users|var|tmp|etc)\/)[^\s"'<>]+/g, '[path]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 180 ? `${cleaned.slice(0, 177)}...` : cleaned;
+}
+

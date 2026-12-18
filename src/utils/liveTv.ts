@@ -1268,6 +1268,18 @@ export function mergeAndPrioritizeTamilChannels(
   return finalList;
 }
 
+const sanitizeManifestFallbackToken = (value: string): string =>
+  value.replace(/[\r\n"'<>`\\]/g, '').trim();
+
+const escapeXmlAttrValue = (value: string): string =>
+  value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/[\r\n]/g, '');
+
 /**
  * Rewrites relative & absolute URLs inside an HLS (.m3u8) manifest so segments, keys,
  * and nested variant playlists route cleanly through MX Studio's stream proxy.
@@ -1283,7 +1295,9 @@ export function rewriteHlsManifestUrls(
   const wrapProxyUrl = (rawTarget: string): string => {
     try {
       const resolved = new URL(rawTarget.trim(), baseManifestUrl).href;
-      if (!isSafeExternalHttpUrl(resolved)) return rawTarget;
+      if (!isSafeExternalHttpUrl(resolved)) {
+        return sanitizeManifestFallbackToken(rawTarget);
+      }
       const params = new URLSearchParams({ url: resolved });
       if (referer && isSafeExternalHttpUrl(referer)) {
         params.set('referer', referer);
@@ -1299,7 +1313,7 @@ export function rewriteHlsManifestUrls(
       }
       return `/api/proxy-stream?${params.toString()}`;
     } catch {
-      return rawTarget;
+      return sanitizeManifestFallbackToken(rawTarget);
     }
   };
 
@@ -1344,9 +1358,9 @@ export function rewriteDashManifestUrls(
         return '';
       }
     } catch {
-      // Leave intact if invalid
+      // Drop malformed BaseURL
     }
-    return _m;
+    return '';
   });
 
   if (preferClearKey) {
@@ -1372,7 +1386,9 @@ export function rewriteDashManifestUrls(
     try {
       const unescaped = rawTarget.replace(/&amp;/g, '&').trim();
       const resolved = new URL(unescaped, effectiveBase).href;
-      if (!isSafeExternalHttpUrl(resolved)) return rawTarget;
+      if (!isSafeExternalHttpUrl(resolved)) {
+        return escapeXmlAttrValue(sanitizeManifestFallbackToken(rawTarget));
+      }
       const params = new URLSearchParams({ url: resolved });
       if (referer && isSafeExternalHttpUrl(referer)) {
         params.set('referer', referer);
@@ -1394,7 +1410,7 @@ export function rewriteDashManifestUrls(
         });
       return `/api/proxy-stream?${query}`.replace(/&/g, '&amp;');
     } catch {
-      return rawTarget;
+      return escapeXmlAttrValue(sanitizeManifestFallbackToken(rawTarget));
     }
   };
 

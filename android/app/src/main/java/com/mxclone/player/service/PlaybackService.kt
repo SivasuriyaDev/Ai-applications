@@ -385,9 +385,11 @@ class PlaybackService : MediaSessionService() {
         ) { dataSpec: DataSpec ->
             val headers = StreamHeadersRegistry.resolve(dataSpec.uri)
             if (headers != null) {
-                val extra = HashMap<String, String>(2)
+                val extra = HashMap<String, String>(4)
                 headers.referer?.let { extra["Referer"] = it }
                 headers.userAgent?.let { extra["User-Agent"] = it }
+                headers.cookie?.let { extra["Cookie"] = it }
+                headers.origin?.let { extra["Origin"] = it }
                 if (extra.isNotEmpty()) dataSpec.withAdditionalHeaders(extra) else dataSpec
             } else {
                 dataSpec

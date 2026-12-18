@@ -1943,7 +1943,7 @@ class MainActivity : AppCompatActivity() {
                 if (showToast) {
                     Toast.makeText(
                         this@MainActivity,
-                        "Loaded ${result.channels.size} Tamil Live TV channels",
+                        "Loaded ${result.channels.size} Live TV channels",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1976,6 +1976,8 @@ class MainActivity : AppCompatActivity() {
         }
         val base = when (selectedLiveTvCategory) {
             "all" -> qualityFiltered
+            "lang:tamil" -> qualityFiltered.filter { LiveTvRepository.isTamilLiveChannel(it) }
+            "lang:other" -> qualityFiltered.filter { !LiveTvRepository.isTamilLiveChannel(it) }
             "favorites" -> qualityFiltered.filter { favIds.contains(it.id) }
             "recent" -> {
                 val byId = qualityFiltered.associateBy { it.id }
@@ -1989,6 +1991,7 @@ class MainActivity : AppCompatActivity() {
             base.filter { ch ->
                 ch.name.lowercase().contains(searchQuery) ||
                     ch.group.lowercase().contains(searchQuery) ||
+                    ch.language.lowercase().contains(searchQuery) ||
                     (ch.quality?.lowercase()?.contains(searchQuery) == true) ||
                     (ch.sourceLabel?.lowercase()?.contains(searchQuery) == true)
             }
@@ -2089,8 +2092,15 @@ class MainActivity : AppCompatActivity() {
             .distinct()
             .sorted()
 
+        val tamilLangCount = qualityScoped.count { LiveTvRepository.isTamilLiveChannel(it) }
+        val otherLangCount = qualityScoped.size - tamilLangCount
+
         val chips = mutableListOf<Pair<String, String>>()
         chips += "all" to "All (${qualityScoped.size})"
+        if (otherLangCount > 0) {
+            chips += "lang:tamil" to "Tamil ($tamilLangCount)"
+            chips += "lang:other" to "Other ($otherLangCount)"
+        }
         chips += "favorites" to "★ Favorites ($favCount)"
         if (recentCount > 0) {
             chips += "recent" to "Recent ($recentCount)"
@@ -2180,7 +2190,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Tamil Live TV M3U Source")
             .setView(input)
             .setPositiveButton("Load Playlist") { _, _ ->
-                val entered = input.text.toString().trim()
+                val entered = LiveTvRepository.normalizeLiveTvPlaylistUrl(input.text.toString().trim())
                 if (entered == LiveTvRepository.DEFAULT_TAMIL_IPTV_URL || entered.isEmpty()) {
                     AppPreferences.setLiveTvPlaylistUrl(this, "")
                 } else {
@@ -2219,7 +2229,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         safeQueue.forEach { ch ->
-            StreamHeadersRegistry.register(ch.streamUrl, ch.referer, ch.userAgent)
+            StreamHeadersRegistry.register(ch.streamUrl, ch.referer, ch.userAgent, ch.cookie, ch.origin)
             StreamClearKeyRegistry.register(ch.streamUrl, ch.clearKey)
         }
 
@@ -2248,6 +2258,14 @@ class MainActivity : AppCompatActivity() {
             putStringArrayListExtra(
                 PlayerActivity.EXTRA_PLAYLIST_USER_AGENTS,
                 ArrayList(safeQueue.map { it.userAgent ?: "" })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_COOKIES,
+                ArrayList(safeQueue.map { it.cookie ?: "" })
+            )
+            putStringArrayListExtra(
+                PlayerActivity.EXTRA_PLAYLIST_ORIGINS,
+                ArrayList(safeQueue.map { it.origin ?: "" })
             )
             putStringArrayListExtra(
                 PlayerActivity.EXTRA_PLAYLIST_CLEAR_KEY_KIDS,

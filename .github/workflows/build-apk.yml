@@ -68,11 +68,20 @@ jobs:
         run: |
           mkdir -p android/keystore
           ALIAS="${KS_ALIAS:-mxstudio}"
-          STOREPASS="${KS_PASS:-mxstudio_release_2026}"
-          KEYPASS="${KEY_PASS:-mxstudio_release_2026}"
           if [ -n "$KEYSTORE_B64" ]; then
+            if [ -z "$KS_PASS" ] || [ -z "$KEY_PASS" ]; then
+              echo "ERROR: ANDROID_KEYSTORE_BASE64 is configured without ANDROID_KEYSTORE_PASS / ANDROID_KEY_PASS secrets."
+              exit 1
+            fi
+            STOREPASS="$KS_PASS"
+            KEYPASS="$KEY_PASS"
             echo "$KEYSTORE_B64" | base64 -d > android/keystore/mxstudio-release.jks
           else
+            EPHEMERAL_PASS="$(openssl rand -hex 24)"
+            STOREPASS="${KS_PASS:-$EPHEMERAL_PASS}"
+            KEYPASS="${KEY_PASS:-$EPHEMERAL_PASS}"
+            echo "::add-mask::$STOREPASS"
+            echo "::add-mask::$KEYPASS"
             keytool -genkeypair -v \
               -keystore android/keystore/mxstudio-release.jks \
               -storetype PKCS12 \
@@ -84,6 +93,8 @@ jobs:
               -keypass "$KEYPASS" \
               -dname "CN=MX Studio, OU=Media, O=MX Studio, L=Chennai, ST=TN, C=IN"
           fi
+          echo "::add-mask::$STOREPASS"
+          echo "::add-mask::$KEYPASS"
           {
             echo "ANDROID_KEYSTORE_PATH=$PWD/android/keystore/mxstudio-release.jks"
             echo "ANDROID_KEYSTORE_PASS=$STOREPASS"

@@ -26,7 +26,7 @@ import {
   isSafeExternalTrackerUrl,
   sanitizeHttpRangeHeader,
 } from '../utils/videoExtractor.ts';
-import { tryAcquireTranscodeSlot } from '../utils/ssrfGuard.ts';
+import { sanitizeErrorMessage, tryAcquireTranscodeSlot } from '../utils/ssrfGuard.ts';
 import {
   PUBLIC_FALLBACK_TRACKERS,
   TORRENT_ENGINE_CONFIG,
@@ -2852,7 +2852,7 @@ export function registerMoviesRoutes(app: Express): void {
       });
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to sync 1TamilMV updates.',
+        error: sanitizeErrorMessage(err, 'Unable to sync 1TamilMV updates.'),
       });
     }
   });
@@ -3826,7 +3826,7 @@ export function registerMoviesRoutes(app: Express): void {
       res.json(payload);
     } catch (err) {
       res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to load series episodes.',
+        error: sanitizeErrorMessage(err, 'Unable to load series episodes.'),
       });
     }
   });
@@ -4436,7 +4436,7 @@ export function registerMoviesRoutes(app: Express): void {
         usedGDrive: false,
         needsRemux: false,
         hops: [],
-        error: err instanceof Error ? err.message : 'Failed to unwrap direct link.',
+        error: sanitizeErrorMessage(err, 'Failed to unwrap direct link.'),
       });
     }
   };

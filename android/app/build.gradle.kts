@@ -14,8 +14,8 @@ android {
         applicationId = "com.mxstudio.player"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
         multiDexEnabled = true
 
         // Universal ARM compatibility for Samsung Galaxy M32 (ARM64-v8a + armeabi-v7a fallback)

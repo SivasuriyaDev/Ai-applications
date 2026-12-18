@@ -97,6 +97,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_PLAYLIST_IS_AUDIO = "extra_playlist_is_audio"
         const val EXTRA_PLAYLIST_REFERERS = "extra_playlist_referers"
         const val EXTRA_PLAYLIST_USER_AGENTS = "extra_playlist_user_agents"
+        const val EXTRA_PLAYLIST_COOKIES = "extra_playlist_cookies"
+        const val EXTRA_PLAYLIST_ORIGINS = "extra_playlist_origins"
         const val EXTRA_PLAYLIST_CLEAR_KEY_KIDS = "extra_playlist_clearkey_kids"
         const val EXTRA_PLAYLIST_CLEAR_KEY_KEYS = "extra_playlist_clearkey_keys"
         const val EXTRA_PLAYLIST_INDEX = "extra_playlist_index"
@@ -479,9 +481,18 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 if (!isFinishing && !isDestroyed) {
+                    val isGeoOrDenied = errMsg.contains("451") ||
+                        errMsg.contains("403") ||
+                        errMsg.contains("geo", ignoreCase = true)
+                    val detailText = if (isGeoOrDenied) {
+                        "This stream is geo-restricted or blocked by the broadcaster (HTTP 403/451).\n" +
+                            "Tip: Try a different mirror/source preset (Gmax-JioTV / amazeyourself) or connect via an Indian IP/VPN."
+                    } else {
+                        "This Live TV channel is offline, geo-blocked, or uses an unreachable broadcast stream."
+                    }
                     val dialog = AlertDialog.Builder(this@PlayerActivity)
                         .setTitle("Channel Stream Unavailable")
-                        .setMessage("This Live TV channel is offline, geo-blocked, or uses an unreachable broadcast stream.\n\n(${error.errorCodeName})")
+                        .setMessage("$detailText\n\n(${error.errorCodeName})")
                         .setPositiveButton("Next Channel") { _, _ ->
                             playNextTrack()
                         }
@@ -1177,6 +1188,8 @@ class PlayerActivity : AppCompatActivity() {
         val audioFlags = if (isInternalCaller) sourceIntent.getBooleanArrayExtra(EXTRA_PLAYLIST_IS_AUDIO) else null
         val refererList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_REFERERS) else null
         val userAgentList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_USER_AGENTS) else null
+        val cookieList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_COOKIES) else null
+        val originList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_ORIGINS) else null
         val clearKeyKidList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KIDS) else null
         val clearKeyKeyList = if (isInternalCaller) sourceIntent.getStringArrayListExtra(EXTRA_PLAYLIST_CLEAR_KEY_KEYS) else null
 
@@ -1193,7 +1206,9 @@ class PlayerActivity : AppCompatActivity() {
                 val uriStr = uriStrings[idx]
                 val ref = refererList?.getOrNull(idx)
                 val ua = userAgentList?.getOrNull(idx)
-                StreamHeadersRegistry.register(uriStr, ref, ua)
+                val cookie = cookieList?.getOrNull(idx)
+                val origin = originList?.getOrNull(idx)
+                StreamHeadersRegistry.register(uriStr, ref, ua, cookie, origin)
                 val kid = clearKeyKidList?.getOrNull(idx).orEmpty()
                 val key = clearKeyKeyList?.getOrNull(idx).orEmpty()
                 if (kid.isNotBlank() && key.isNotBlank()) {

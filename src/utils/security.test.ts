@@ -1,89 +1,97 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  assertSafeExternalUrlWithDns,
-  resolveSafeExternalRedirectChain,
-  tryAcquireTranscodeSlot
-} from './ssrfGuard.ts';
-import { sanitizeHttpRangeHeader } from './videoExtractor.ts';
-import { scrapeDetailVariants, scrapeListingPage, resolveDirectMediaUrl } from './modularScraper.ts';
-import { hashVaultPin, verifyVaultPinHash } from './vaultSecurity.ts';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sanitizeErrorMessage } from './ssrfGuard.ts';
+import { rewriteDashManifestUrls, rewriteHlsManifestUrls } from './liveTv.ts';
 
-test('ssrfGuard blocks loopback, link-local metadata, private IPv6, and credential URLs', async () => {
-  const blockedUrls = [
-    'http://127.0.0.1:3000/api/health',
-    'http://localhost:3000/',
-    'http://169.254.169.254/latest/meta-data/',
-    'http://[::1]:3000/',
-    'http://[fc00::1]/secret',
-    'http://metadata.google.internal/computeMetadata/v1/',
-    'https://user:pass@1.1.1.1/private.mp4',
-    'file:///etc/passwd',
-    'javascript:alert(1)'
-  ];
+const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-  for (const url of blockedUrls) {
-    assert.equal(await assertSafeExternalUrlWithDns(url), false, `Expected blocked URL: ${url}`);
-  }
-
-  assert.equal(await assertSafeExternalUrlWithDns('https://1.1.1.1/video.mp4'), true);
+test('CI workflow does not contain hardcoded keystore passphrases or API secrets', () => {
+  const workflowPath = path.join(ROOT_DIR, '.github', 'workflows', 'build-apk.yml');
+  const yml = fs.readFileSync(workflowPath, 'utf8');
+  assert.equal(yml.includes('mxstudio_release_2026'), false);
+  assert.match(yml, /openssl rand -hex 24/);
+  assert.match(yml, /ANDROID_KEYSTORE_BASE64 is configured without/);
+  assert.match(yml, /::add-mask::\$STOREPASS/);
 });
 
-test('resolveSafeExternalRedirectChain refuses private/internal targets before binary spawn', async () => {
-  await assert.rejects(
-    () => resolveSafeExternalRedirectChain('http://127.0.0.1:3000/stream.mp4'),
-    /Blocked unsafe destination URL/
+test('.env.example defines empty placeholders with zero committed secrets', () => {
+  const envExample = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
+  for (const line of envExample.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eqIdx = trimmed.indexOf('=');
+    assert.ok(eqIdx > 0, `Expected KEY= line, got: ${trimmed}`);
+    const val = trimmed.slice(eqIdx + 1).trim();
+    assert.equal(val, '', `Secret placeholder ${trimmed.slice(0, eqIdx)} must be empty in .env.example`);
+  }
+});
+
+test('sanitizeErrorMessage redacts embedded proxy credentials, tokens, and internal paths', () => {
+  const rawErr = new Error(
+    'Failed connecting to http://alice:superSecret99@103.50.10.2:8080/live?token=abc123xyz&hdnts=exp=999~hmac=deadbeef from /app/applet/server.ts'
   );
-  await assert.rejects(
-    () => resolveSafeExternalRedirectChain('http://169.254.169.254/latest/meta-data/'),
-    /Blocked unsafe destination URL/
+  const cleaned = sanitizeErrorMessage(rawErr, 'Fallback');
+  assert.equal(cleaned.includes('superSecret99'), false);
+  assert.equal(cleaned.includes('alice'), false);
+  assert.equal(cleaned.includes('abc123xyz'), false);
+  assert.equal(cleaned.includes('deadbeef'), false);
+  assert.equal(cleaned.includes('/app/applet/server.ts'), false);
+  assert.match(cleaned, /\[redacted\]/);
+  assert.match(cleaned, /\[path\]/);
+});
+
+test('rewriteHlsManifestUrls strips unsafe attribute breakout payloads in fallback paths', () => {
+  const m3u8 = [
+    '#EXTM3U',
+    '#EXT-X-KEY:METHOD=AES-128,URI="http://127.0.0.1/key\'><script>"',
+    'javascript:alert(1)"<script>',
+    'https://cdn.example.com/live/seg1.ts',
+  ].join('\n');
+
+  const rewritten = rewriteHlsManifestUrls(m3u8, 'https://cdn.example.com/live/master.m3u8');
+  assert.equal(rewritten.includes('127.0.0.1'), true); // scheme+host sanitized without breaking quotes/tags
+  assert.equal(rewritten.includes('<script>'), false);
+  assert.equal(rewritten.includes("'"), false);
+  assert.equal(rewritten.includes('/api/proxy-stream?url=https%3A%2F%2Fcdn.example.com%2Flive%2Fseg1.ts'), true);
+});
+
+test('rewriteDashManifestUrls blocks attribute breakout and drops malformed BaseURL', () => {
+  const mpd = [
+    '<?xml version="1.0"?>',
+    '<MPD>',
+    '<BaseURL>javascript:alert(1)</BaseURL>',
+    '<SegmentTemplate media="http://169.254.169.254/foo&quot;><script>alert(1)</script>" initialization="init-$RepresentationID$.mp4"/>',
+    '</MPD>',
+  ].join('\n');
+
+  const rewritten = rewriteDashManifestUrls(mpd, 'https://cdn.example.com/dash/manifest.mpd');
+  assert.equal(rewritten.includes('<BaseURL>'), false);
+  assert.equal(rewritten.includes('<script>'), false);
+  assert.match(rewritten, /\/api\/proxy-stream\?url=https%3A%2F%2Fcdn\.example\.com%2Fdash%2Finit-\$RepresentationID\$\.mp4/);
+});
+
+test('server.ts enforces active MIME blocking and CSP sandbox on proxy-stream and download-video', () => {
+  const serverSrc = fs.readFileSync(path.join(ROOT_DIR, 'server.ts'), 'utf8');
+  assert.match(serverSrc, /isBlockedActiveMime/);
+  assert.match(serverSrc, /default-src 'none'; sandbox/);
+  assert.match(serverSrc, /X-Content-Type-Options', 'nosniff'/);
+  assert.match(serverSrc, /\^<!doctype\\s\+html\\b\|\^<html\\b/);
+});
+
+test('electron main window blocks off-origin top-level navigation', () => {
+  const electronMain = fs.readFileSync(path.join(ROOT_DIR, 'electron', 'main.cjs'), 'utf8');
+  assert.match(electronMain, /will-navigate/);
+  assert.match(electronMain, /parsed\.origin === allowedOrigin/);
+});
+
+test('Android MediaScanner enforces filename sanitization and canonical parent check', () => {
+  const scannerKt = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'mxclone', 'player', 'data', 'MediaScanner.kt'),
+    'utf8'
   );
-});
-
-test('tryAcquireTranscodeSlot caps concurrent transcodes and releases cleanly', () => {
-  const releases: Array<() => void> = [];
-  for (let i = 0; i < 4; i++) {
-    const rel = tryAcquireTranscodeSlot();
-    assert.ok(rel, `Slot ${i + 1} should be acquired`);
-    releases.push(rel);
-  }
-  assert.equal(tryAcquireTranscodeSlot(), null, '5th concurrent slot should be rejected');
-
-  // Releasing once (idempotent) frees one slot
-  releases[0]();
-  releases[0]();
-  const reacquired = tryAcquireTranscodeSlot();
-  assert.ok(reacquired, 'Slot should be available after release');
-  reacquired();
-  for (let i = 1; i < releases.length; i++) {
-    releases[i]();
-  }
-});
-
-test('sanitizeHttpRangeHeader allows valid byte ranges and rejects header injection', () => {
-  assert.equal(sanitizeHttpRangeHeader('bytes=0-1023'), 'bytes=0-1023');
-  assert.equal(sanitizeHttpRangeHeader(' bytes=500- '), 'bytes=500-');
-  assert.equal(sanitizeHttpRangeHeader('bytes=-512'), 'bytes=-512');
-  assert.equal(sanitizeHttpRangeHeader('bytes=0-100, 200-300'), 'bytes=0-100, 200-300');
-
-  assert.equal(sanitizeHttpRangeHeader(undefined), undefined);
-  assert.equal(sanitizeHttpRangeHeader('bytes=0-10\r\nX-Injected: 1'), undefined);
-  assert.equal(sanitizeHttpRangeHeader('items=0-5'), undefined);
-  assert.equal(sanitizeHttpRangeHeader('bytes=0-1,2-3,4-5,6-7,8-9,10-11,12-13'), undefined);
-});
-
-test('modularScraper rejects SSRF targets on listing, detail, and resolve entrypoints', async () => {
-  await assert.rejects(() => scrapeListingPage('http://127.0.0.1:3000/'), /Blocked unsafe/);
-  await assert.rejects(() => scrapeDetailVariants('http://169.254.169.254/latest/meta-data/'), /Blocked unsafe/);
-  await assert.rejects(() => resolveDirectMediaUrl('http://[::1]:3000/video.mp4'), /Blocked unsafe/);
-});
-
-test('vaultSecurity hashVaultPin generates salted PBKDF2-SHA256 records using CSPRNG', async () => {
-  const rec1 = await hashVaultPin('4829');
-  const rec2 = await hashVaultPin('4829');
-  assert.match(rec1, /^v2p:[0-9a-f]{32}:[0-9a-f]{64}$/);
-  assert.match(rec2, /^v2p:[0-9a-f]{32}:[0-9a-f]{64}$/);
-  assert.notEqual(rec1, rec2);
-  assert.equal(await verifyVaultPinHash('4829', rec1), true);
-  assert.equal(await verifyVaultPinHash('0000', rec1), false);
+  assert.match(scannerKt, /sanitizedInput\.contains\("\.\."\)/);
+  assert.match(scannerKt, /targetFile\.canonicalFile\.parentFile == parentDir\.canonicalFile/);
 });

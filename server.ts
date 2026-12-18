@@ -11,6 +11,7 @@ import { fetch as undiciFetch } from 'undici';
 import {
   assertSafeExternalUrlWithDns as assertSafeExternalUrl,
   resolveSafeExternalRedirectChain,
+  sanitizeErrorMessage,
   tryAcquireTranscodeSlot,
 } from './src/utils/ssrfGuard.ts';
 import { normalizeProxyRouteMode } from './src/utils/liveTvProxy.ts';
@@ -891,9 +892,16 @@ async function handleDownloadRequest(
       return;
     }
 
-    const ct = upstream.headers.get('content-type') || 'application/octet-stream';
+    const ct = (upstream.headers.get('content-type') || 'application/octet-stream').trim();
+    if (/^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:x-)?(?:java|ecma)script)\b/i.test(ct)) {
+      await upstream.body.cancel().catch(() => {});
+      res.status(415).json({ error: 'Blocked unsafe non-media HTML/script download response.' });
+      return;
+    }
     const cl = upstream.headers.get('content-length');
     res.setHeader('Content-Type', ct);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     if (cl) res.setHeader('Content-Length', cl);
 
@@ -1178,8 +1186,9 @@ async function startServer() {
               : undefined,
       });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Extraction failed';
-      res.status(502).json({ error: `Could not inspect URL: ${message}` });
+      res.status(502).json({
+        error: `Could not inspect URL: ${sanitizeErrorMessage(err, 'Extraction failed')}`,
+      });
     }
   });
 
@@ -1996,8 +2005,15 @@ async function startServer() {
       ffmpegSupported = validated.ffmpegSupported;
     } else {
       const active = getActiveLiveTvProxyState();
-      targetProxyUrl = active.proxyUrl;
-      ffmpegSupported = active.ffmpegSupported;
+      if (active.proxyUrl) {
+        const revalidated = await assertSafeProxyUrlWithDns(active.proxyUrl, { allowPrivateHost: false });
+        if (!revalidated.ok) {
+          res.status(400).json({ ok: false, error: revalidated.error });
+          return;
+        }
+        targetProxyUrl = revalidated.normalizedUrl;
+        ffmpegSupported = revalidated.ffmpegSupported;
+      }
     }
 
     if (!targetProxyUrl) {
@@ -2011,6 +2027,7 @@ async function startServer() {
       const dispatcher = getDispatcherForProxyUrl(targetProxyUrl);
       const checkRes = await undiciFetch('https://ipwho.is/', {
         method: 'GET',
+        redirect: 'manual',
         signal: ctrl.signal,
         dispatcher,
         headers: {
@@ -2100,6 +2117,8 @@ async function startServer() {
       clearTimeout(connectTimeout);
 
       res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
 
       const finalUpstreamUrl = upstream.url || rawUrl;
       let upstreamType = upstream.headers.get('content-type') || '';
@@ -2118,6 +2137,11 @@ async function startServer() {
         else if (lowerPath.endsWith('.ogg') || lowerPath.endsWith('.opus')) upstreamType = 'audio/ogg';
         else if (lowerPath.endsWith('.wav')) upstreamType = 'audio/wav';
       }
+
+      const isBlockedActiveMime = (ct: string): boolean =>
+        /^(?:text\/html|application\/xhtml\+xml|image\/svg\+xml|(?:text|application)\/(?:x-)?(?:java|ecma)script)\b/i.test(
+          ct.trim()
+        );
 
       const explicitHls =
         upstream.ok &&
@@ -2165,9 +2189,19 @@ async function startServer() {
       }
 
       if (!upstream.body) {
+        if (isBlockedActiveMime(upstreamType)) {
+          res.status(415).end();
+          return;
+        }
         res.status(upstream.status);
         if (upstreamType) res.setHeader('content-type', upstreamType);
         res.end();
+        return;
+      }
+
+      if (isBlockedActiveMime(upstreamType)) {
+        await upstream.body.cancel().catch(() => {});
+        res.status(415).end();
         return;
       }
 
@@ -2192,6 +2226,12 @@ async function startServer() {
           .toString('utf8')
           .replace(/^\uFEFF/, '')
           .trimStart();
+
+        if (/^<!doctype\s+html\b|^<html\b|^<head\b|^<body\b|^<script\b|^<svg\b/i.test(headSample)) {
+          await reader.cancel().catch(() => {});
+          res.status(415).end();
+          return;
+        }
 
         if (headSample.startsWith('#EXTM3U')) {
           const chunks: Uint8Array[] = [firstChunk];
@@ -2375,8 +2415,7 @@ async function startServer() {
       res.json({ ok: true, format, finalUrl, contentType: ct });
     } catch (err) {
       clearTimeout(timeout);
-      const message = err instanceof Error ? err.message : 'Probe failed';
-      res.json({ ok: false, status: 502, error: message });
+      res.json({ ok: false, status: 502, error: sanitizeErrorMessage(err, 'Probe failed') });
     }
   });
 

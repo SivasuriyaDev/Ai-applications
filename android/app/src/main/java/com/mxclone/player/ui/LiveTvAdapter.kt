@@ -82,8 +82,16 @@ class LiveTvAdapter(
                 "hls" -> "HLS"
                 else -> "LIVE"
             }
+            val langText = if (channel.language.isNotBlank() &&
+                !channel.language.equals("India", ignoreCase = true) &&
+                !channel.language.equals("Tamil", ignoreCase = true)
+            ) {
+                " · ${channel.language}"
+            } else {
+                ""
+            }
             val sourceText = channel.sourceLabel?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-            binding.tvChannelMeta.text = "${channel.group}$qualityMeta · $formatLabel$sourceText"
+            binding.tvChannelMeta.text = "${channel.group}$langText$qualityMeta · $formatLabel$sourceText"
             binding.tvLiveBadge.text = qualityBadge
             binding.tvLiveBadge.setTextColor(
                 when {
