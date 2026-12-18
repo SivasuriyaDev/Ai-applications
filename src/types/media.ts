@@ -126,6 +126,8 @@ export interface MediaItem {
   isLiveStream?: boolean;
   streamReferer?: string;
   streamUserAgent?: string;
+  streamCookie?: string;
+  streamOrigin?: string;
   streamClearKey?: { kid: string; key: string };
   bookmarks?: MediaBookmark[];
   audioTracks: string[];

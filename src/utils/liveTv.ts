@@ -10,6 +10,8 @@ export interface LiveTvSourcePreset {
 
 export const LIVE_TV_PRESET_MULTI_FHD_URL = 'preset://tamil-multi-fhd';
 export const LIVE_TV_PRESET_FHD_ONLY_URL = 'preset://tamil-full-hd';
+export const LIVE_TV_PRESET_AMAZEYOURSELF_URL = 'preset://amazeyourself-m3u';
+export const LIVE_TV_PRESET_GMAX_URL = 'preset://gmax-jiotv';
 export const LIVE_TV_PRESET_REGIONAL_URL = 'preset://tamil-regional-cable';
 
 export const LIVE_TV_SOURCE_PRESETS: LiveTvSourcePreset[] = [
@@ -17,8 +19,22 @@ export const LIVE_TV_SOURCE_PRESETS: LiveTvSourcePreset[] = [
     id: 'tamil-multi-fhd',
     label: 'All Tamil + Full HD (Multi-Source)',
     description:
-      'Aggregated Tamil Live TV from Sun Network, Zee Network, iptv-org, PiShow, TangoTV, YuppTV, Samsung TV Plus & Regional HD feeds',
+      'Aggregated Tamil Live TV from Sun Network, Zee Network, Vijay TV, Ashoka Digital, SmartPlay, LiveBox, iptv-org, PiShow, TangoTV, YuppTV & Samsung TV Plus',
     url: LIVE_TV_PRESET_MULTI_FHD_URL,
+  },
+  {
+    id: 'gmax-jiotv',
+    label: 'Gmax-JioTV (Full Hub)',
+    description:
+      'Zero-login live TV catalog from github.com/purupc00-dev/Gmax-JioTV (JioTV ClearKey DASH, Pocket TV, FreeDish, Digital, Sports & Live Events) with Tamil & Other channels split separately',
+    url: LIVE_TV_PRESET_GMAX_URL,
+  },
+  {
+    id: 'amazeyourself-m3u',
+    label: 'amazeyourself/m3u (Full Repo)',
+    description:
+      'All working playlists from github.com/amazeyourself/m3u (Ashoka Digital, MaxOTT, SmartPlay, EKTV, NeoTV, Madurai IPTV, PiShow, Samsung TV Plus, YuppTV FAST & LiveBox) with Tamil & Other channels categorized separately',
+    url: LIVE_TV_PRESET_AMAZEYOURSELF_URL,
   },
   {
     id: 'tamil-full-hd',
@@ -35,12 +51,35 @@ export const LIVE_TV_SOURCE_PRESETS: LiveTvSourcePreset[] = [
   {
     id: 'tamil-regional-cable',
     label: 'Tamil Local Cable & OTT',
-    description: 'Madurai, Nellai, Chennai & South Tamil regional cable + OTT live feeds',
+    description: 'Ashoka Digital, Madurai, Nellai, Vinayaga, Jayam, Joshua, LiveBox & South Tamil regional cable feeds',
     url: LIVE_TV_PRESET_REGIONAL_URL,
   },
 ];
 
 export const DEFAULT_TAMIL_IPTV_SOURCE: LiveTvSourcePreset = LIVE_TV_SOURCE_PRESETS[0];
+
+/**
+ * Normalizes a user-supplied GitHub repo or blob URL into either a built-in repo preset
+ * or its raw.githubusercontent.com playlist URL.
+ */
+export function normalizeLiveTvPlaylistUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return trimmed;
+  if (/^https?:\/\/(?:www\.)?github\.com\/amazeyourself\/m3u(?:\/(?:tree\/main)?)?\/?$/i.test(trimmed)) {
+    return LIVE_TV_PRESET_AMAZEYOURSELF_URL;
+  }
+  if (/^https?:\/\/(?:www\.)?github\.com\/purupc00-dev\/Gmax-JioTV(?:\/(?:tree\/main)?)?\/?$/i.test(trimmed)) {
+    return LIVE_TV_PRESET_GMAX_URL;
+  }
+  const blobMatch = trimmed.match(
+    /^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/([^/]+)\/blob\/([^/]+)\/(.+)$/i
+  );
+  if (blobMatch) {
+    const [, owner, repo, branch, filePath] = blobMatch;
+    return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`;
+  }
+  return trimmed;
+}
 
 export interface LiveTvClearKey {
   kid: string;
@@ -57,6 +96,8 @@ export interface LiveTvChannel {
   language: string;
   referer?: string;
   userAgent?: string;
+  cookie?: string;
+  origin?: string;
   clearKey?: LiveTvClearKey;
   sourceLabel?: string;
   format: 'hls' | 'dash' | 'stream';
@@ -67,13 +108,23 @@ const KNOWN_DEAD_LIVE_TV_HOSTS = new Set([
   'rtmphub.in',
   'srvvii.nellaiiptv.com',
   'ipcloud.live',
+  'd2px1d6ssc60fw.cloudfront.net',
+  'z5ams.akamaized.net',
+  '185.63.254.79',
+  'livestream10.sunnxt.com',
+  'deltatesttatasky.akamaized.net',
 ]);
 
 function isKnownDeadStreamUrl(streamUrl: string): boolean {
   try {
     const parsed = new URL(streamUrl);
     const host = parsed.hostname.toLowerCase();
-    if (KNOWN_DEAD_LIVE_TV_HOSTS.has(host) || host.endsWith('.proxy.nellaiiptv.com')) {
+    const pathname = parsed.pathname.toLowerCase();
+    if (
+      KNOWN_DEAD_LIVE_TV_HOSTS.has(host) ||
+      host.endsWith('.proxy.nellaiiptv.com') ||
+      /smil:zeetamil1\.smil|smil:zeethirai1\.smil|smil:zeecinemaapachd\.smil|smil:zeetelugu\.smil/i.test(pathname)
+    ) {
       return true;
     }
     const hdnts = parsed.searchParams.get('hdnts') || '';
@@ -144,16 +195,58 @@ function extractDisplayTitleAndQuality(rawName: string): { name: string; quality
 
 function normalizeGroupTitle(rawGroup?: string): string {
   if (!rawGroup || !rawGroup.trim()) return 'General';
-  const primary = rawGroup
+  let primary = rawGroup
     .split(/[;,]/)
     .map((g) => g.trim())
     .find(Boolean);
   if (!primary) return 'General';
-  if (/undefined/i.test(primary)) return 'General';
-  const stripped = primary.replace(/^tamil\s+/i, '').trim();
-  if (/^religious$/i.test(stripped)) return 'Devotional';
-  if (/^radio$/i.test(stripped)) return 'Music';
-  if (/^local$/i.test(stripped)) return 'Entertainment';
+
+  primary = primary
+    .replace(/^jiotv\+\s*(?:▶\s*)?\|\s*/i, '')
+    .replace(/\s*\|\s*streamx$/i, '')
+    .replace(/\s+by\s+premium\s+plugx$/i, '')
+    .trim();
+
+  if (
+    !primary ||
+    /^(?:undefined|unknown|channels?|local\s*channels?|others?|extras?|overseas|astro|newly\s*launched|premium\s*24\/7|izzigo|jiotv\+?|jiotvstb\+?|jiohotstar|zee5\s*worldwide|zee5\s*india|sonyliv(?:\s*events)?|prime\s*video\s*events|dangal\s*play|fancode|vzy|wow\s*kidz|24\/7\s*kids\+goldmines\s*pack|dd\s*channels?|sunnxt|live\s*sports|join\s*telegram|message\s*from)$/i.test(
+      primary
+    )
+  ) {
+    if (/fancode|live\s*sports|ucl|liga\s*ing/i.test(rawGroup)) return 'Sports';
+    if (/wow\s*kidz|24\/7\s*kids/i.test(rawGroup)) return 'Kids';
+    return 'General';
+  }
+
+  if (
+    /^(?:tamil|hindi|telugu|kannada|english|malayalam|malyalam|bengali|punjabi|marathi|gujarati|odia|urdu|bhojpuri|assamese|nepali|french|tamil\s*nadu|karnataka|andhra\s*pradesh(?:\s*and\s*telangana)?|delhi|sri\s*lanka|regional|all\s*channels?)(?:\s*channels?)?$/i.test(
+      primary
+    )
+  ) {
+    return 'General';
+  }
+
+  const stripped = primary
+    .replace(/^(?:tamil|hindi|telugu|kannada|english|malayalam|malyalam|bengali|punjabi|marathi|gujarati|odia)\s+/i, '')
+    .trim();
+  if (
+    /^religious$/i.test(stripped) ||
+    /devotional|darshan|bakthi|bhakti|christian\s*tv|spiritual|culture/i.test(primary)
+  ) {
+    return 'Devotional';
+  }
+  if (/fm\s*radio|^radio$/i.test(stripped) || /fm\s*radio/i.test(primary)) return 'Radio';
+  if (/^music\s*channels?$/i.test(primary)) return 'Music';
+  if (/^local$/i.test(stripped) || /^dd\s*channels?$/i.test(primary)) return 'General';
+  if (/^kids\b/i.test(stripped)) return 'Kids';
+  if (/sports?\s*world|football|cricket|boxing|ufc|mma|motorsport|baseball|^ucl$|liga\s*ing|^sports$/i.test(primary)) {
+    return 'Sports';
+  }
+  if (/wild\s*animals|infotainment|knowledge|documentary/i.test(primary)) return 'Infotainment';
+  if (/^educational?$/i.test(stripped)) return 'Education';
+  if (/business\s*news/i.test(primary)) return 'News';
+  if (/^food$/i.test(stripped) || /travel|shopping/i.test(primary)) return 'Lifestyle';
+  if (/sun\s*network|zee\s*entertainment|eenadu\s*network/i.test(primary)) return 'General';
   return stripped || primary;
 }
 
@@ -162,36 +255,42 @@ export function inferChannelGroup(name: string, existingGroup = 'General'): stri
   if (normalized !== 'General') return normalized;
   const lower = name.toLowerCase();
   if (
-    /\b(news|seithigal|thanthi|puthiya\s*thalaimurai|polimer\s*news|malai\s*murasu|sathiyam|news18|news\s*7|news\s*tamil|sahana\s*news|lotus\s*news|velicham|tamil\s*janam|madhimugam)\b/i.test(
+    /\b(news|seithigal|thanthi|puthiya|polimer\s*news|malai\s*murasu|sathiyam|news18|news\s*7|news\s*tamil|sahana\s*news|lotus\s*news|velicham|tamil\s*janam|madhimugam|aaj\s*tak|ndtv|republic|wion|cnbc|zee\s*news|dd\s*news|al\s*jazeera|cnn|bbc\s*news|india\s*tv|abp)\b/i.test(
       lower
     )
   ) {
     return 'News';
   }
-  if (/\b(music|musix|isai|songs|melody|7s|aaryaa|tunes|murasu|jaya\s*max|isaioli)\b/i.test(lower)) {
+  if (/\b(fm|radio|mirchi|suryan|hello\s*fm)\b/i.test(lower)) {
+    return 'Radio';
+  }
+  if (/\b(music|musix|isai|songs|melody|7s|aaryaa|tunes|murasu|jaya\s*max|isaioli|mtv|9xm|mastiii|zoom|zing|vh1|b4u\s*music)\b/i.test(lower)) {
     return 'Music';
   }
-  if (/\b(movie|movies|cinema|thirai|ktv|j\s*movie|megamax|nh\s*tamil\s*gold|takkar)\b/i.test(lower)) {
+  if (/\b(movie|movies|cinema|thirai|ktv|j\s*movie|megamax|nh\s*tamil\s*gold|takkar|sony\s*max|sony\s*pix|colors\s*cineplex|star\s*gold|zee\s*cinema|b4u\s*movies|and\s*pictures|&pictures)\b/i.test(lower)) {
     return 'Movies';
   }
-  if (/\b(chutti|chithiram|kids|cartoon|pogo)\b/i.test(lower)) {
+  if (/\b(chutti|chithiram|kids|cartoon|pogo|nick|nickelodeon|sonic|hungama|disney|sony\s*yay)\b/i.test(lower)) {
     return 'Kids';
   }
   if (/\b(comedy|sirippoli|adithya)\b/i.test(lower)) {
     return 'Comedy';
   }
   if (
-    /\b(angel|aastha|sankara|hosanna|bhakti|bakthi|devotional|sivan|svbc|subin|mahimai|hebron|verbum|ratchagar|joshua|grace|dharsan|mta\d|kirubai)\b/i.test(
+    /\b(angel|aastha|sankara|hosanna|bhakti|bakthi|devotional|sivan|svbc|subin|mahimai|hebron|verbum|ratchagar|joshua|grace|dharsan|mta\d|kirubai|sanskar|darshan)\b/i.test(
       lower
     )
   ) {
     return 'Devotional';
   }
-  if (/\b(sports|dd\s*sports)\b/i.test(lower)) {
+  if (/\b(sports?|dd\s*sports|sony\s*(?:sports?|ten)|star\s*sports|eurosport|ptv\s*sports|a\s*sports|tennis|cricket|fancode|ucl|premier\s*league|nba|ufc)\b/i.test(lower)) {
     return 'Sports';
   }
-  if (/\b(discovery|history|travelxp|infotainment)\b/i.test(lower)) {
+  if (/\b(discovery|history|travelxp|infotainment|sony\s*bbc\s*earth|animal\s*planet|nat\s*geo|national\s*geographic|epic\s*tv)\b/i.test(lower)) {
     return 'Infotainment';
+  }
+  if (/\b(swayam|prabha|kalvi|edu|pm\s*evidya|vande\s*gujarat)\b/i.test(lower)) {
+    return 'Education';
   }
   return 'Entertainment';
 }
@@ -289,207 +388,254 @@ export function isHdOrBetterQuality(quality?: string): boolean {
 }
 
 export function isSunNetworkChannel(name: string): boolean {
-  return /\b(sun\s*(?:tv|music|news|life|nxt|direct)|ktv|adithya|chutti)\b/i.test(name);
+  return /\b(sun\s*(?:tv|music|news|life|nxt|direct|smart)|ktv|adithya|chutti)\b/i.test(name);
 }
 
 export function isZeeNetworkChannel(name: string): boolean {
-  return /\b(zee\s*(?:tamil|tamizh|thirai))\b/i.test(name);
+  return /\b(zee\s*(?:tamil|tamizh|thirai|news|bharat|business|24|bangla|marathi|kannada))\b/i.test(name);
 }
 
-export const BUILT_IN_SUN_ZEE_CHANNELS: LiveTvChannel[] = [
-  // Sun Network Flagship Feeds
+export function isVijayNetworkChannel(name: string): boolean {
+  return /\b(star\s*vijay|vijay\s*(?:tv|television|super|takkar|music|hd|uk)|vj\s*tv|dakkar\s*tv)\b/i.test(name);
+}
+
+export const BUILT_IN_VIJAY_CHANNELS: LiveTvChannel[] = [
   {
-    id: 'livetv-sun-tv-hd',
-    name: 'Sun TV HD',
+    id: 'livetv-star-vijay-hd',
+    name: 'Star Vijay',
     group: 'Entertainment',
     quality: '1080p',
     language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_TV_HD.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/SunTV/SunTV-HDR10-IN-index.m3u8',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Star_Vijay_HD.png',
+    streamUrl: 'https://da86m1sqpm3o0.cloudfront.net/28072023/smil:starvijayuk.smil/playlist.m3u8',
     format: 'hls',
-    tvgId: 'SunTV.in@HD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
+    tvgId: 'StarVijay.in@UK',
+    sourceLabel: 'Vijay Network (CloudFront)',
+    referer: 'https://www.hotstar.com/',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
   },
   {
-    id: 'livetv-sun-music-hd',
-    name: 'Sun Music HD',
-    group: 'Music',
-    quality: '1080p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_Music_HD.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/SunMusic/SunMusic-HDR10-IN-index.m3u8',
-    format: 'hls',
-    tvgId: 'SunMusic.in@HD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-ktv-hd',
-    name: 'KTV HD',
+    id: 'livetv-vijay-takkar-hd',
+    name: 'Vijay Takkar HD',
     group: 'Movies',
     quality: '1080p',
     language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/KTV_HD.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/KTV/KTV-HDR10-IN-index.m3u8',
-    format: 'hls',
-    tvgId: 'KTV.in@HD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Vijay_Takkar.png',
+    streamUrl: 'https://tglmp01.akamaized.net/out/v1/c1071012b73f4f189b202e1529e8f802/manifest.mpd',
+    format: 'dash',
+    tvgId: 'VijayTakkar.in@APAC',
+    sourceLabel: 'Vijay Network (Akamai DASH)',
+    referer: 'https://www.hotstar.com/',
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
   },
+];
+
+export const BUILT_IN_SUN_ZEE_CHANNELS: LiveTvChannel[] = [
+  // Sun Network & Regional Flagship Feeds
   {
-    id: 'livetv-sun-news',
-    name: 'Sun News',
+    id: 'livetv-sun-smart-tv',
+    name: 'Sun Smart TV HD',
+    group: 'Entertainment',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://raw.githubusercontent.com/amazeyourself/tamil-local-iptv/main/logos/SunSmartTV.png',
+    streamUrl: 'https://live3.onecloudlive.in/sunsmart/sunsmarttvhd/index.m3u8',
+    format: 'hls',
+    tvgId: 'SunSmartTV.in@HD',
+    sourceLabel: 'Sun Network (OneCloud)',
+  },
+  {
+    id: 'livetv-colors-tamil-hd',
+    name: 'Colors Tamil HD',
+    group: 'Entertainment',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Colors_Tamil_HD.png',
+    streamUrl: 'https://da86m1sqpm3o0.cloudfront.net/28072023/smil:colorstamilhd11.smil/playlist.m3u8',
+    format: 'hls',
+    tvgId: 'ColorsTamil.in@HD',
+    sourceLabel: 'Viacom18 (CloudFront)',
+  },
+  {
+    id: 'livetv-kalaignar-tv',
+    name: 'Kalaignar TV',
+    group: 'Entertainment',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Kalaignar_TV.png',
+    streamUrl: 'https://segment.yuppcdn.net/240122/kalaignartv/playlist.m3u8',
+    format: 'hls',
+    tvgId: 'KalaignarTV.in@HD',
+    sourceLabel: 'YuppTV FAST',
+  },
+  {
+    id: 'livetv-kalaignar-sirippoli',
+    name: 'Kalaignar Sirippoli',
+    group: 'Comedy',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://dtil.tmsimg.com/assets/s143791_ld_h9_aa.png?lock=720x540',
+    streamUrl: 'https://segment.yuppcdn.net/240122/siripoli/playlist.m3u8',
+    format: 'hls',
+    tvgId: 'SirippoliTV.in@SD',
+    sourceLabel: 'YuppTV FAST',
+  },
+  {
+    id: 'livetv-kalaignar-murasu',
+    name: 'Kalaignar Murasu',
+    group: 'Movies',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://dtil.tmsimg.com/assets/s143561_ld_h15_aa.png?lock=720x540',
+    streamUrl: 'https://yuppmedtaorire.akamaized.net/v1/master/a0d007312bfd99c47f76b77ae26b1ccdaae76cb1/murasu_nim_https/050522/murasu/playlist.m3u8',
+    format: 'hls',
+    tvgId: 'KalaignarMurasu.in@SD',
+    sourceLabel: 'YuppTV Akamai',
+  },
+  {
+    id: 'livetv-kalaignar-seithigal',
+    name: 'Kalaignar Seithigal',
+    group: 'News',
+    quality: '720p',
+    language: 'Tamil',
+    logoUrl: 'https://dtil.tmsimg.com/assets/s143769_ld_h15_aa.png?lock=720x540',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/KalaignarSeithigal.m3u8',
+    format: 'hls',
+    tvgId: 'KalaignarSeithigal.in@SD',
+    sourceLabel: 'Adaptive Streams',
+  },
+  {
+    id: 'livetv-polimer-tv',
+    name: 'Polimer TV',
+    group: 'Entertainment',
+    quality: '720p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Polimer_TV.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/PolimerTV.m3u8',
+    format: 'hls',
+    tvgId: 'PolimerTV.in@SD',
+    sourceLabel: 'Adaptive Streams',
+  },
+  {
+    id: 'livetv-polimer-news',
+    name: 'Polimer News',
     group: 'News',
     quality: '1080p',
     language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_News.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/SunNews/SunNews-HDR10-IN-index.m3u8',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Polimer_News.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/PolimerNews.m3u8',
     format: 'hls',
-    tvgId: 'SunNews.in@SD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'PolimerNews.in@SD',
+    sourceLabel: 'Adaptive Streams',
   },
   {
-    id: 'livetv-adithya-tv',
-    name: 'Adithya TV',
-    group: 'Comedy',
-    quality: 'HD',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Adithya_TV.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/AdithyaTV/AdithyaTV-IN-index.m3u8',
-    format: 'hls',
-    tvgId: 'AdithyaTV.in@SD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-sun-life',
-    name: 'Sun Life',
+    id: 'livetv-puthu-yugam',
+    name: 'Puthu Yugam',
     group: 'Entertainment',
-    quality: 'HD',
+    quality: '720p',
     language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_Life.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/SunLife/SunLife-IN-index.m3u8',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Puthu_Yugam.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/PuthuyugamTV.m3u8',
     format: 'hls',
-    tvgId: 'SunLife.in@SD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'PuthuYugam.in@SD',
+    sourceLabel: 'Adaptive Streams',
   },
   {
-    id: 'livetv-chutti-tv',
-    name: 'Chutti TV',
-    group: 'Kids',
-    quality: 'HD',
+    id: 'livetv-vendhar-tv',
+    name: 'Vendhar TV',
+    group: 'Entertainment',
+    quality: '720p',
     language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Chutti_TV.png',
-    streamUrl: 'https://d2px1d6ssc60fw.cloudfront.net/ChuttiTV/ChuttiTV-IN-index.m3u8',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Vendhar_TV.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/VendharTV.m3u8',
     format: 'hls',
-    tvgId: 'ChuttiTV.in@SD',
-    sourceLabel: 'Sun Network (CDN 1)',
-    referer: 'https://www.sunnxt.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'VendharTV.in@SD',
+    sourceLabel: 'Adaptive Streams',
+  },
+  {
+    id: 'livetv-raj-tv-hd',
+    name: 'Raj TV HD',
+    group: 'Entertainment',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Raj_TV.png',
+    streamUrl: 'https://livestream.rajtv.tv/hlslive/Admin/px08241087/live/RAJTV/master_1.m3u8',
+    format: 'hls',
+    tvgId: 'RajTV.in@HD',
+    sourceLabel: 'Raj TV Official',
+  },
+  {
+    id: 'livetv-raj-digital-plus',
+    name: 'Raj Digital Plus HD',
+    group: 'Movies',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Raj_Digital_Plus.png',
+    streamUrl: 'https://livestream.rajtv.tv/hlslive/Admin/px08241087/live/RajTV_Digital_plus/master_1.m3u8',
+    format: 'hls',
+    tvgId: 'RajDigital.in@HD',
+    sourceLabel: 'Raj TV Official',
+  },
+  {
+    id: 'livetv-raj-musix',
+    name: 'Raj Musix Tamil HD',
+    group: 'Music',
+    quality: '1080p',
+    language: 'Tamil',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Raj_Musix.png',
+    streamUrl: 'https://livestream.rajtv.tv/hlslive/Admin/px08241087/live/Raj_Musix/master_1.m3u8',
+    format: 'hls',
+    tvgId: 'RajMusix.in@HD',
+    sourceLabel: 'Raj TV Official',
   },
   // Zee Network Flagship Feeds
   {
-    id: 'livetv-zee-tamil-hd',
-    name: 'Zee Tamil HD',
+    id: 'livetv-zee-news',
+    name: 'Zee News',
+    group: 'News',
+    quality: '1080p',
+    language: 'Hindi',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Zee_News.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/ZMCL/ZeeNews.m3u8',
+    format: 'hls',
+    tvgId: 'ZeeNews.in@HD',
+    sourceLabel: 'Zee Network',
+  },
+  {
+    id: 'livetv-zee-bangla-hd',
+    name: 'Zee Bangla HD',
     group: 'Entertainment',
     quality: '1080p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/ZeeTamilHD.png',
-    streamUrl: 'https://z5ams.akamaized.net/out/v1/d6f47c41936a41ac958254ab9cfc2d2f/index.m3u8',
+    language: 'Bengali',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Zee_Bangla_HD.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/ZeeBanglaHD.m3u8',
     format: 'hls',
-    tvgId: 'ZeeTamil.in@HD',
-    sourceLabel: 'Zee Network (Akamai)',
-    referer: 'https://www.zee5.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'ZeeBangla.in@HD',
+    sourceLabel: 'Zee Network',
   },
   {
-    id: 'livetv-zee-thirai-hd',
-    name: 'Zee Thirai HD',
-    group: 'Movies',
+    id: 'livetv-zee-marathi-hd',
+    name: 'Zee Marathi HD',
+    group: 'Entertainment',
     quality: '1080p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/ZeeThiraiHD.png',
-    streamUrl: 'https://z5ams.akamaized.net/out/v1/9a45610bcde84379a5e1feabcfd3e421/index.m3u8',
+    language: 'Marathi',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Zee_Marathi_HD.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/in/YuppTV/ZeeMarathiHD.m3u8',
     format: 'hls',
-    tvgId: 'ZeeThirai.in@HD',
-    sourceLabel: 'Zee Network (Akamai)',
-    referer: 'https://www.zee5.com/',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'ZeeMarathi.in@HD',
+    sourceLabel: 'Zee Network',
   },
-  // High-reliability secondary mirrors for redundancy (Geo-bypass proxy compatible)
   {
-    id: 'livetv-sun-tv-m2',
-    name: 'Sun TV (Mirror 2)',
+    id: 'livetv-utsav-plus',
+    name: 'Utsav Plus',
     group: 'Entertainment',
-    quality: '720p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_TV_HD.png',
-    streamUrl: 'http://185.63.254.79:4747/south2019/suntvhd/playlist.m3u8',
+    quality: '1080p',
+    language: 'Hindi',
+    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Star_Plus_HD.png',
+    streamUrl: 'https://raw.githubusercontent.com/amazeyourself/adaptive-streams/main/streams/gb/YuppTV/UtsavPlus.m3u8',
     format: 'hls',
-    tvgId: 'SunTV.in@SD',
-    sourceLabel: 'Sun Network (Mirror 2)',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-sun-music-m2',
-    name: 'Sun Music (Mirror 2)',
-    group: 'Music',
-    quality: '720p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/Sun_Music_HD.png',
-    streamUrl: 'http://185.63.254.79:4747/south2019/sunmusichd/playlist.m3u8',
-    format: 'hls',
-    tvgId: 'SunMusic.in@SD',
-    sourceLabel: 'Sun Network (Mirror 2)',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-ktv-m2',
-    name: 'KTV (Mirror 2)',
-    group: 'Movies',
-    quality: '720p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/KTV_HD.png',
-    streamUrl: 'http://185.63.254.79:4747/south2019/ktvhd/playlist.m3u8',
-    format: 'hls',
-    tvgId: 'KTV.in@SD',
-    sourceLabel: 'Sun Network (Mirror 2)',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-zee-tamil-m2',
-    name: 'Zee Tamil (Mirror 2)',
-    group: 'Entertainment',
-    quality: '720p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/ZeeTamilHD.png',
-    streamUrl: 'https://da86m1sqpm3o0.cloudfront.net/28072023/smil:zeetamil1.smil/playlist.m3u8',
-    format: 'hls',
-    tvgId: 'ZeeTamil.in@SD',
-    sourceLabel: 'Zee Network (Mirror 2)',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
-  },
-  {
-    id: 'livetv-zee-thirai-m2',
-    name: 'Zee Thirai (Mirror 2)',
-    group: 'Movies',
-    quality: '720p',
-    language: 'Tamil',
-    logoUrl: 'https://jiotv.catchup.cdn.jio.com/dare_images/images/ZeeThiraiHD.png',
-    streamUrl: 'https://da86m1sqpm3o0.cloudfront.net/28072023/smil:zeethirai1.smil/playlist.m3u8',
-    format: 'hls',
-    tvgId: 'ZeeThirai.in@SD',
-    sourceLabel: 'Zee Network (Mirror 2)',
-    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36',
+    tvgId: 'UtsavPlus.uk@HD',
+    sourceLabel: 'Star Network',
   },
 ];
 
@@ -505,6 +651,31 @@ export function isLikelyTamilChannel(channel: Pick<LiveTvChannel, 'name' | 'grou
     return false;
   }
   return TAMIL_CHANNEL_PATTERN.test(combined);
+}
+
+export function isTamilLiveChannel(
+  channel: Pick<LiveTvChannel, 'language' | 'name' | 'group' | 'tvgId'>
+): boolean {
+  const lang = (channel.language || '').trim().toLowerCase();
+  if (lang === 'tamil') return true;
+  if (lang && lang !== 'india') return false;
+  return isLikelyTamilChannel(channel);
+}
+
+export function partitionLiveTvChannels(channels: LiveTvChannel[]): {
+  tamil: LiveTvChannel[];
+  other: LiveTvChannel[];
+} {
+  const tamil: LiveTvChannel[] = [];
+  const other: LiveTvChannel[] = [];
+  for (const ch of channels) {
+    if (isTamilLiveChannel(ch)) {
+      tamil.push(ch);
+    } else {
+      other.push(ch);
+    }
+  }
+  return { tamil, other };
 }
 
 export function normalizeChannelComparisonKey(rawName: string): string {
@@ -537,7 +708,11 @@ export function stripLeadingChannelNumber(rawName: string): string {
 export function parseM3uPlaylist(
   content: string,
   language = 'Tamil',
-  options?: { sourceLabel?: string; dropKnownDeadHosts?: boolean }
+  options?: {
+    sourceLabel?: string;
+    dropKnownDeadHosts?: boolean;
+    excludeRawGroupPattern?: RegExp;
+  }
 ): LiveTvChannel[] {
   const lines = content
     .replace(/^\uFEFF/, '')
@@ -551,6 +726,8 @@ export function parseM3uPlaylist(
   let pendingMeta: string | null = null;
   let pendingReferer: string | undefined;
   let pendingUserAgent: string | undefined;
+  let pendingCookie: string | undefined;
+  let pendingOrigin: string | undefined;
   let pendingClearKey: LiveTvClearKey | undefined;
   let pendingUnsupportedDrm = false;
   let pendingLicenseType: string | undefined;
@@ -559,6 +736,8 @@ export function parseM3uPlaylist(
     pendingMeta = null;
     pendingReferer = undefined;
     pendingUserAgent = undefined;
+    pendingCookie = undefined;
+    pendingOrigin = undefined;
     pendingClearKey = undefined;
     pendingUnsupportedDrm = false;
     pendingLicenseType = undefined;
@@ -576,6 +755,28 @@ export function parseM3uPlaylist(
       const attrs = parseExtInfAttributes(line);
       pendingReferer = sanitizeM3uHeaderValue(attrs['http-referrer']);
       pendingUserAgent = sanitizeM3uHeaderValue(attrs['http-user-agent']);
+      continue;
+    }
+
+    if (line.startsWith('#EXTHTTP:')) {
+      const jsonRaw = line.slice('#EXTHTTP:'.length).trim();
+      try {
+        const parsedHttp = JSON.parse(jsonRaw) as Record<string, unknown>;
+        if (typeof parsedHttp.cookie === 'string') {
+          pendingCookie = sanitizeM3uHeaderValue(parsedHttp.cookie) || pendingCookie;
+        }
+        if (typeof parsedHttp['user-agent'] === 'string') {
+          pendingUserAgent = sanitizeM3uHeaderValue(parsedHttp['user-agent']) || pendingUserAgent;
+        }
+        if (typeof parsedHttp.referer === 'string') {
+          pendingReferer = sanitizeM3uHeaderValue(parsedHttp.referer) || pendingReferer;
+        }
+        if (typeof parsedHttp.origin === 'string') {
+          pendingOrigin = sanitizeM3uHeaderValue(parsedHttp.origin) || pendingOrigin;
+        }
+      } catch {
+        // Ignore malformed #EXTHTTP JSON metadata
+      }
       continue;
     }
 
@@ -623,12 +824,18 @@ export function parseM3uPlaylist(
 
     if (line.startsWith('#')) continue;
 
-    if (!isSafeExternalHttpUrl(line)) {
+    const splitPipe = splitStreamPipeHeaders(line);
+    let normalizedUrl = splitPipe.url;
+    if (normalizedUrl.includes('\\')) {
+      normalizedUrl = normalizedUrl.replace(/\\/g, '/');
+    }
+
+    if (!isSafeExternalHttpUrl(normalizedUrl)) {
       resetPending();
       continue;
     }
 
-    if (options?.dropKnownDeadHosts && isKnownDeadStreamUrl(line)) {
+    if (options?.dropKnownDeadHosts && isKnownDeadStreamUrl(normalizedUrl)) {
       resetPending();
       continue;
     }
@@ -638,38 +845,92 @@ export function parseM3uPlaylist(
       continue;
     }
 
-    if (seenUrls.has(line)) {
+    if (seenUrls.has(normalizedUrl)) {
       resetPending();
       continue;
     }
-    seenUrls.add(line);
+    seenUrls.add(normalizedUrl);
 
     const meta = pendingMeta ?? '';
     const attrs = parseExtInfAttributes(meta);
+    const rawGroupTitle = attrs['group-title'] || 'General';
+    if (options?.excludeRawGroupPattern && options.excludeRawGroupPattern.test(rawGroupTitle)) {
+      resetPending();
+      continue;
+    }
     const commaIdx = findExtInfTitleCommaIndex(meta);
     const rawTitleAfterComma = commaIdx >= 0 ? meta.slice(commaIdx + 1).trim() : '';
-    const cleanedRawTitle = stripLeadingChannelNumber(rawTitleAfterComma || 'Tamil Channel');
+    const fallbackTitle = language === 'Tamil' ? 'Tamil Channel' : 'Live Channel';
+    const cleanedRawTitle = stripLeadingChannelNumber(rawTitleAfterComma || fallbackTitle);
     const { name, quality: parsedQuality } = extractDisplayTitleAndQuality(cleanedRawTitle);
     const logoUrl =
       attrs['tvg-logo'] && isSafeExternalHttpUrl(attrs['tvg-logo']) ? attrs['tvg-logo'] : undefined;
-    const group = inferChannelGroup(name, attrs['group-title'] || 'General');
-    const format = detectStreamFormat(line);
+    const group = inferChannelGroup(name, rawGroupTitle);
+    const format = detectStreamFormat(normalizedUrl);
     const inferredQuality =
       pendingClearKey && format === 'dash' && (!parsedQuality || parsedQuality === 'HD')
         ? '1080p'
         : parsedQuality ??
-          (/1080|fhd/i.test(line) ? '1080p' : /720/i.test(line) ? '720p' : undefined);
+          (/1080|fhd/i.test(normalizedUrl) ? '1080p' : /720/i.test(normalizedUrl) ? '720p' : undefined);
+
+    const resolvedReferer = sanitizeM3uHeaderValue(splitPipe.referer || pendingReferer);
+    const resolvedOrigin = sanitizeM3uHeaderValue(splitPipe.origin || pendingOrigin);
+    const resolvedCookie = sanitizeM3uHeaderValue(splitPipe.cookie || pendingCookie);
+    const resolvedUserAgent = sanitizeM3uHeaderValue(splitPipe.userAgent || pendingUserAgent);
+
+    const rawTvgLang = (attrs['tvg-language'] || '').trim().toLowerCase();
+    const langHintText = `${rawGroupTitle} ${name} ${attrs['tvg-id'] ?? ''}`;
+    const resolvedLanguage =
+      language !== 'India'
+        ? language
+        : rawTvgLang === 'ta' || rawTvgLang.includes('tamil')
+          ? 'Tamil'
+          : rawTvgLang === 'hi' || rawTvgLang.includes('hindi')
+            ? 'Hindi'
+            : rawTvgLang === 'en' || rawTvgLang.includes('english')
+              ? 'English'
+              : rawTvgLang === 'te' || rawTvgLang.includes('telugu')
+                ? 'Telugu'
+                : rawTvgLang === 'kn' || rawTvgLang.includes('kannada')
+                  ? 'Kannada'
+                  : rawTvgLang === 'ml' || rawTvgLang.includes('malayalam')
+                    ? 'Malayalam'
+                    : isLikelyTamilChannel({ name, group: rawGroupTitle, tvgId: attrs['tvg-id'] }) ||
+                        (/\b(?:tamil\s*nadu|sri\s*lanka)\b/i.test(rawGroupTitle) &&
+                          !NON_TAMIL_CHANNEL_PATTERN.test(`${name} ${attrs['tvg-id'] ?? ''}`))
+                      ? 'Tamil'
+                      : /\b(?:karnataka|kannada)\b/i.test(langHintText)
+                        ? 'Kannada'
+                        : /\b(?:andhra|telangana|telugu|eenadu)\b/i.test(langHintText)
+                          ? 'Telugu'
+                          : /\b(?:malayalam|kerala)\b/i.test(langHintText)
+                            ? 'Malayalam'
+                            : /\b(?:hindi|delhi|dangal|b4u|goldmines|aaj\s*tak)\b/i.test(langHintText)
+                              ? 'Hindi'
+                              : /\b(?:english|bbc|cnn|al\s*jazeera|euronews|bloomberg)\b/i.test(langHintText)
+                                ? 'English'
+                                : /\b(?:punjabi)\b/i.test(langHintText)
+                                  ? 'Punjabi'
+                                  : /\b(?:bengali|bangla)\b/i.test(langHintText)
+                                    ? 'Bengali'
+                                    : /\b(?:marathi)\b/i.test(langHintText)
+                                      ? 'Marathi'
+                                      : /\b(?:gujarati)\b/i.test(langHintText)
+                                        ? 'Gujarati'
+                                        : 'India';
 
     channels.push({
-      id: hashChannelId(`${attrs['tvg-id'] || name}::${line}`),
+      id: hashChannelId(`${attrs['tvg-id'] || name}::${normalizedUrl}`),
       name,
-      streamUrl: line,
+      streamUrl: normalizedUrl,
       logoUrl,
       group,
       quality: inferredQuality,
-      language,
-      referer: pendingReferer && isSafeExternalHttpUrl(pendingReferer) ? pendingReferer : undefined,
-      userAgent: pendingUserAgent || undefined,
+      language: resolvedLanguage,
+      referer: resolvedReferer && isSafeExternalHttpUrl(resolvedReferer) ? resolvedReferer : undefined,
+      origin: resolvedOrigin && isSafeExternalHttpUrl(resolvedOrigin) ? resolvedOrigin : undefined,
+      cookie: resolvedCookie,
+      userAgent: resolvedUserAgent,
       clearKey: pendingClearKey,
       sourceLabel: options?.sourceLabel,
       format,
@@ -680,6 +941,212 @@ export function parseM3uPlaylist(
   }
 
   return channels;
+}
+
+export function splitStreamPipeHeaders(rawUrl: string): {
+  url: string;
+  cookie?: string;
+  referer?: string;
+  origin?: string;
+  userAgent?: string;
+} {
+  const trimmed = rawUrl.trim();
+  const pipeIdx = trimmed.indexOf('|');
+  if (pipeIdx < 0) {
+    return { url: trimmed };
+  }
+  let baseUrl = trimmed.slice(0, pipeIdx).trim();
+  baseUrl = baseUrl.replace(/[?&]+$/, '');
+  const headerSegment = trimmed.slice(pipeIdx + 1).trim();
+  const result: {
+    url: string;
+    cookie?: string;
+    referer?: string;
+    origin?: string;
+    userAgent?: string;
+  } = { url: baseUrl };
+
+  for (const pair of headerSegment.split('&')) {
+    const eq = pair.indexOf('=');
+    if (eq <= 0) continue;
+    let key = pair.slice(0, eq).trim();
+    let val = pair.slice(eq + 1).trim();
+    try {
+      key = decodeURIComponent(key).toLowerCase();
+      val = decodeURIComponent(val);
+    } catch {
+      key = key.toLowerCase();
+    }
+    const cleanVal = sanitizeM3uHeaderValue(val);
+    if (!cleanVal) continue;
+    if (key === 'cookie' || key === 'http-cookie') result.cookie = cleanVal;
+    else if (key === 'user-agent' || key === 'ua' || key === 'http-user-agent') result.userAgent = cleanVal;
+    else if (key === 'referer' || key === 'referrer' || key === 'http-referrer') result.referer = cleanVal;
+    else if (key === 'origin') result.origin = cleanVal;
+  }
+  return result;
+}
+
+interface RawGmaxMasterChannel {
+  id?: string | number;
+  source?: string;
+  isPrimary?: boolean;
+  name?: string;
+  logo?: string;
+  group?: string;
+  language?: string;
+  tvgId?: string;
+  url?: string;
+  streamType?: string;
+  licenseKey?: string;
+  cookie?: string;
+  userAgent?: string;
+  referrer?: string;
+  referer?: string;
+  origin?: string;
+}
+
+export function parseGmaxJioTvMasterJson(
+  rawJson: string,
+  options?: {
+    sourcePrefix?: string;
+    dropKnownDeadHosts?: boolean;
+  }
+): LiveTvChannel[] {
+  let parsed: { channels?: RawGmaxMasterChannel[] } | RawGmaxMasterChannel[];
+  try {
+    parsed = JSON.parse(rawJson) as { channels?: RawGmaxMasterChannel[] } | RawGmaxMasterChannel[];
+  } catch {
+    return [];
+  }
+
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.channels)
+      ? parsed.channels
+      : [];
+
+  const seenUrls = new Set<string>();
+  const priorityScored: { score: number; channel: LiveTvChannel }[] = [];
+
+  for (const entry of rawList) {
+    if (!entry || typeof entry.url !== 'string' || !entry.url.trim()) continue;
+    const splitPipe = splitStreamPipeHeaders(entry.url);
+    let cleanUrl = splitPipe.url;
+    if (cleanUrl.includes('\\')) {
+      cleanUrl = cleanUrl.replace(/\\/g, '/');
+    }
+    if (!isSafeExternalHttpUrl(cleanUrl)) continue;
+    if (options?.dropKnownDeadHosts && isKnownDeadStreamUrl(cleanUrl)) continue;
+    if (seenUrls.has(cleanUrl)) continue;
+    seenUrls.add(cleanUrl);
+
+    const rawName = (entry.name || 'Live Channel').replace(/\s*\|\s*Gmax\s*$/i, '').trim();
+    const rawGroup = entry.group || 'General';
+    if (
+      /join\s+telegram|temporarily\s+stopped|message\s+from|@streamstartv|little\s+codr/i.test(
+        `${rawName} ${rawGroup}`
+      )
+    ) {
+      continue;
+    }
+    const cleanedTitle = stripLeadingChannelNumber(rawName || 'Live Channel');
+    const { name, quality: parsedQuality } = extractDisplayTitleAndQuality(cleanedTitle);
+
+    const clearKey = entry.licenseKey ? parseClearKeyPair(entry.licenseKey) : undefined;
+    const streamTypeLower = (entry.streamType || '').toLowerCase();
+    const format: 'hls' | 'dash' | 'stream' =
+      streamTypeLower === 'mpd' || streamTypeLower === 'dash'
+        ? 'dash'
+        : streamTypeLower === 'hls' || streamTypeLower === 'm3u8'
+          ? 'hls'
+          : detectStreamFormat(cleanUrl);
+
+    const group = inferChannelGroup(name, rawGroup);
+    const tvgId = entry.tvgId ? String(entry.tvgId) : entry.id ? String(entry.id) : undefined;
+
+    const rawLang = (entry.language || '').trim();
+    let resolvedLanguage = 'India';
+    if (
+      isLikelyTamilChannel({ name, group: rawGroup, tvgId }) ||
+      ((/tamil/i.test(rawLang) || /tamil/i.test(rawGroup)) &&
+        !NON_TAMIL_CHANNEL_PATTERN.test(`${name} ${tvgId ?? ''}`))
+    ) {
+      resolvedLanguage = 'Tamil';
+    } else if (
+      rawLang &&
+      !/^(other|multi|unknown|india)$/i.test(rawLang) &&
+      !(rawLang.toLowerCase() === 'tamil' && NON_TAMIL_CHANNEL_PATTERN.test(name))
+    ) {
+      resolvedLanguage = rawLang;
+    } else {
+      const hint = `${rawGroup} ${name}`;
+      if (/\b(?:hindi)\b/i.test(hint)) resolvedLanguage = 'Hindi';
+      else if (/\b(?:telugu)\b/i.test(hint)) resolvedLanguage = 'Telugu';
+      else if (/\b(?:malayalam)\b/i.test(hint)) resolvedLanguage = 'Malayalam';
+      else if (/\b(?:kannada)\b/i.test(hint)) resolvedLanguage = 'Kannada';
+      else if (/\b(?:english|tnt|sky sports|bt sport|formula 1|f1)\b/i.test(hint)) resolvedLanguage = 'English';
+      else if (/\b(?:bengali|bangla)\b/i.test(hint)) resolvedLanguage = 'Bengali';
+      else if (/\b(?:marathi)\b/i.test(hint)) resolvedLanguage = 'Marathi';
+      else if (/\b(?:gujarati)\b/i.test(hint)) resolvedLanguage = 'Gujarati';
+      else if (/\b(?:punjabi)\b/i.test(hint)) resolvedLanguage = 'Punjabi';
+    }
+
+    const quality =
+      parsedQuality ??
+      (/1080|fhd/i.test(cleanUrl)
+        ? '1080p'
+        : format === 'dash' && clearKey && entry.isPrimary
+          ? '1080p'
+          : /\bhd\b/i.test(name) || entry.isPrimary
+            ? 'HD'
+            : undefined);
+
+    const referer = sanitizeM3uHeaderValue(splitPipe.referer || entry.referrer || entry.referer);
+    const origin = sanitizeM3uHeaderValue(splitPipe.origin || entry.origin);
+    const cookie = sanitizeM3uHeaderValue(splitPipe.cookie || entry.cookie);
+    const userAgent = sanitizeM3uHeaderValue(splitPipe.userAgent || entry.userAgent);
+    const logoUrl = entry.logo && isSafeExternalHttpUrl(entry.logo) ? entry.logo : undefined;
+    const sourceTag = entry.source?.trim() || 'Hub';
+    const sourceLabel = options?.sourcePrefix ? `${options.sourcePrefix} · ${sourceTag}` : `Gmax · ${sourceTag}`;
+
+    // Prefer globally-accessible open HLS/FreeDish streams ahead of India-only JioTV CDNs and flaky worker relays
+    const isDirectFreeSource = /freedish|tnt|liveevent/i.test(sourceTag);
+    const isRegionalJioOrLockedCdn =
+      /(?:jiotv(?:mb|pl|be)?live\.cdn\.jio\.com|sunnxt\.com|hotstar\.com)/i.test(cleanUrl);
+    const isFlakyWorker = /\.workers\.dev/i.test(cleanUrl);
+    const score =
+      (isDirectFreeSource ? 60 : 0) +
+      (format === 'hls' && !isRegionalJioOrLockedCdn && !isFlakyWorker ? 45 : format === 'hls' ? 15 : 0) +
+      (entry.isPrimary && !isRegionalJioOrLockedCdn ? 15 : 0) +
+      (!isRegionalJioOrLockedCdn ? 25 : 0) +
+      (!isFlakyWorker ? 10 : 0) +
+      (logoUrl ? 4 : 0);
+
+    priorityScored.push({
+      score,
+      channel: {
+        id: hashChannelId(`gmax::${sourceTag}::${tvgId || name}::${cleanUrl}`),
+        name,
+        streamUrl: cleanUrl,
+        logoUrl,
+        group,
+        quality,
+        language: resolvedLanguage,
+        referer: referer && isSafeExternalHttpUrl(referer) ? referer : undefined,
+        origin: origin && isSafeExternalHttpUrl(origin) ? origin : undefined,
+        cookie,
+        userAgent,
+        clearKey,
+        sourceLabel,
+        format,
+        tvgId,
+      },
+    });
+  }
+
+  priorityScored.sort((a, b) => b.score - a.score);
+  return priorityScored.map((item) => item.channel);
 }
 
 /**
@@ -756,25 +1223,42 @@ export function mergeAndPrioritizeTamilChannels(
       clearKey: existing.clearKey || ch.clearKey,
       referer: existing.referer || ch.referer,
       userAgent: existing.userAgent || ch.userAgent,
+      cookie: existing.cookie || ch.cookie,
+      origin: existing.origin || ch.origin,
     });
   };
 
   for (const ch of primaryChannels) ingest(ch);
   for (const ch of supplementalChannels) ingest(ch);
 
+  const streamPlayabilityRank = (ch: LiveTvChannel): number => {
+    const url = ch.streamUrl.toLowerCase();
+    const label = (ch.sourceLabel || '').toLowerCase();
+    const isRegionalGeoCdn =
+      /(?:jiotv(?:mb|pl|be)?live\.cdn\.jio\.com|sunnxt\.com|zee5\.com|sonyliv\.com)/i.test(url) ||
+      /jio\s*tv_s\d+/i.test(label);
+    const isFlakyWorker = /\.workers\.dev/i.test(url);
+    const isEncryptedDash = ch.format === 'dash' && Boolean(ch.clearKey);
+    if (isRegionalGeoCdn) return 1;
+    if (isFlakyWorker || isEncryptedDash) return 2;
+    return 3;
+  };
+
   const sorted = Array.from(byUrl.values()).sort((a, b) => {
-    const qDiff = qualityRank(b.quality) - qualityRank(a.quality);
-    if (qDiff !== 0) return qDiff;
+    const aScore = qualityRank(a.quality) + streamPlayabilityRank(a) * 180;
+    const bScore = qualityRank(b.quality) + streamPlayabilityRank(b) * 180;
+    if (bScore !== aScore) return bScore - aScore;
     const logoDiff = Number(Boolean(b.logoUrl)) - Number(Boolean(a.logoUrl));
     if (logoDiff !== 0) return logoDiff;
     return a.name.localeCompare(b.name);
   });
 
-  // Cap duplicate mirrors per normalized channel name so users get rich channel variety + FHD backups
+  // Cap duplicate mirrors per normalized channel name + language so multi-language repos retain each language feed
   const mirrorCounts = new Map<string, number>();
   const finalList: LiveTvChannel[] = [];
   for (const ch of sorted) {
-    const key = normalizeChannelComparisonKey(ch.name) || ch.id;
+    const baseKey = normalizeChannelComparisonKey(ch.name) || ch.id;
+    const key = `${(ch.language || 'tamil').toLowerCase()}::${baseKey}`;
     const count = mirrorCounts.get(key) ?? 0;
     if (count >= maxMirrors) continue;
     mirrorCounts.set(key, count + 1);
@@ -792,7 +1276,9 @@ export function rewriteHlsManifestUrls(
   manifestText: string,
   baseManifestUrl: string,
   referer?: string,
-  userAgent?: string
+  userAgent?: string,
+  cookie?: string,
+  origin?: string
 ): string {
   const wrapProxyUrl = (rawTarget: string): string => {
     try {
@@ -804,6 +1290,12 @@ export function rewriteHlsManifestUrls(
       }
       if (userAgent) {
         params.set('ua', userAgent);
+      }
+      if (cookie) {
+        params.set('cookie', cookie);
+      }
+      if (origin && isSafeExternalHttpUrl(origin)) {
+        params.set('origin', origin);
       }
       return `/api/proxy-stream?${params.toString()}`;
     } catch {
@@ -838,7 +1330,10 @@ export function rewriteDashManifestUrls(
   manifestText: string,
   baseManifestUrl: string,
   referer?: string,
-  userAgent?: string
+  userAgent?: string,
+  cookie?: string,
+  origin?: string,
+  preferClearKey = false
 ): string {
   let effectiveBase = baseManifestUrl;
   let cleaned = manifestText.replace(/<BaseURL>([^<]+)<\/BaseURL>/gi, (_m, rawBase: string) => {
@@ -854,6 +1349,25 @@ export function rewriteDashManifestUrls(
     return _m;
   });
 
+  if (preferClearKey) {
+    // Remove Widevine & PlayReady blocks when a ClearKey license is provided so browsers use org.w3.clearkey cleanly
+    cleaned = cleaned
+      .replace(
+        /<ContentProtection\b[^>]*schemeIdUri="urn:uuid:(?:EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED|9A04F079-9840-4286-AB92-E65BE0885F95)"[^>]*>[\s\S]*?<\/ContentProtection>/gi,
+        ''
+      )
+      .replace(
+        /<ContentProtection\b[^>]*schemeIdUri="urn:uuid:(?:EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED|9A04F079-9840-4286-AB92-E65BE0885F95)"[^>]*\/>/gi,
+        ''
+      );
+    if (!/urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e/i.test(cleaned)) {
+      cleaned = cleaned.replace(
+        /(<ContentProtection\b[^>]*schemeIdUri="urn:mpeg:dash:mp4protection:2011"[^>]*?(?:\/>|>[\s\S]*?<\/ContentProtection>))/gi,
+        '$1\n      <ContentProtection schemeIdUri="urn:uuid:e2719d58-a985-b3c9-781a-b030af78d30e" value="ClearKey1.0"/>'
+      );
+    }
+  }
+
   const wrapDashUrl = (rawTarget: string): string => {
     try {
       const unescaped = rawTarget.replace(/&amp;/g, '&').trim();
@@ -865,6 +1379,12 @@ export function rewriteDashManifestUrls(
       }
       if (userAgent) {
         params.set('ua', userAgent);
+      }
+      if (cookie) {
+        params.set('cookie', cookie);
+      }
+      if (origin && isSafeExternalHttpUrl(origin)) {
+        params.set('origin', origin);
       }
       // Restore literal DASH SegmentTemplate tokens ($RepresentationID$, $Number$, $Time$, $Bandwidth$)
       const query = params
@@ -912,8 +1432,14 @@ export function channelToMediaItem(channel: LiveTvChannel): MediaItem {
     isLiveStream: true,
     streamReferer: channel.referer,
     streamUserAgent: channel.userAgent,
+    streamCookie: channel.cookie,
+    streamOrigin: channel.origin,
     streamClearKey: channel.clearKey,
-    audioTracks: ['Tamil Live Audio'],
+    audioTracks: [
+      channel.language && channel.language !== 'India'
+        ? `${channel.language} Live Audio`
+        : 'Live Audio',
+    ],
     defaultSubtitles: [],
   };
 }

@@ -1,4 +1,5 @@
 import dns from 'dns';
+import { fetch as undiciFetch, type Dispatcher } from 'undici';
 import { isPrivateOrReservedIp, isSafeExternalHttpUrl } from './videoExtractor.ts';
 
 const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
@@ -45,7 +46,8 @@ export async function resolveSafeExternalRedirectChain(
   initialUrl: string,
   headers: Record<string, string> = {},
   signal?: AbortSignal,
-  maxRedirects = 5
+  maxRedirects = 5,
+  dispatcher?: Dispatcher
 ): Promise<{ finalUrl: string; ok: boolean; status: number }> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -54,12 +56,20 @@ export async function resolveSafeExternalRedirectChain(
       throw new Error('Blocked unsafe destination URL.');
     }
 
-    const res = await fetch(currentUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      signal,
-      headers,
-    });
+    const res = dispatcher
+      ? ((await undiciFetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers,
+          dispatcher,
+        })) as unknown as Response)
+      : await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers,
+        });
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');

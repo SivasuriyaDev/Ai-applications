@@ -296,6 +296,9 @@ export function PlayerModal({
       /^https?:\/\//i.test(targetItem.sourceUrl.trim()) &&
       (targetItem.streamReferer ||
         targetItem.streamUserAgent ||
+        targetItem.streamCookie ||
+        targetItem.streamOrigin ||
+        targetItem.streamClearKey ||
         targetItem.sourceUrl.trim().toLowerCase().startsWith('http://'))
     ) {
       return 'proxy';
@@ -355,7 +358,7 @@ export function PlayerModal({
     adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.08);
     adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
     adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
-  }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent]);
+  }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin]);
 
   // Probe extensionless / unknown-container Live TV URLs so HLS/DASH/TS streams route to the right engine immediately
   useEffect(() => {
@@ -365,6 +368,8 @@ export function PlayerModal({
     const params = new URLSearchParams({ url: item.sourceUrl });
     if (item.streamReferer) params.set('referer', item.streamReferer);
     if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+    if (item.streamCookie) params.set('cookie', item.streamCookie);
+    if (item.streamOrigin) params.set('origin', item.streamOrigin);
 
     fetch(`/api/live-tv/probe?${params.toString()}`, { signal: ctrl.signal })
       .then((r) => r.json())
@@ -379,7 +384,16 @@ export function PlayerModal({
           const status = typeof data.status === 'number' ? data.status : undefined;
           if (status) setLiveProbeHttpStatus(status);
           setProbedLiveFormat('remux');
-          if (status === 401 || status === 403 || status === 404 || status === 410 || status === 429) {
+          if (
+            status === 401 ||
+            status === 403 ||
+            status === 404 ||
+            status === 410 ||
+            status === 415 ||
+            status === 429 ||
+            status === 451 ||
+            (typeof status === 'number' && status >= 500)
+          ) {
             setVideoPlaybackError(
               diagnoseVideoPlaybackError({
                 mediaErrorCode: 2,
@@ -405,7 +419,7 @@ export function PlayerModal({
       cancelled = true;
       ctrl.abort();
     };
-  }, [needsLiveFormatProbe, item.sourceUrl, item.streamReferer, item.streamUserAgent, item.filename, item.title]);
+  }, [needsLiveFormatProbe, item.sourceUrl, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin, item.filename, item.title]);
 
   const effectiveVideoSrc = useMemo(() => {
     if (!item.sourceUrl || needsLiveFormatProbe) return undefined;
@@ -413,16 +427,21 @@ export function PlayerModal({
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
       if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+      if (item.streamCookie) params.set('cookie', item.streamCookie);
+      if (item.streamOrigin) params.set('origin', item.streamOrigin);
       return `/api/live-remux?${params.toString()}`;
     }
     if (videoLoadStage === 'proxy' && /^https?:\/\//i.test(item.sourceUrl)) {
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
       if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+      if (item.streamCookie) params.set('cookie', item.streamCookie);
+      if (item.streamOrigin) params.set('origin', item.streamOrigin);
+      if (item.streamClearKey) params.set('clearkey', '1');
       return `/api/proxy-stream?${params.toString()}`;
     }
     return item.sourceUrl;
-  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, videoLoadStage, needsLiveFormatProbe]);
+  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin, videoLoadStage, needsLiveFormatProbe]);
 
   const isDashSource = useMemo(() => {
     if (!effectiveVideoSrc || videoLoadStage === 'remux') return false;
@@ -1646,7 +1665,8 @@ export function PlayerModal({
     let recentStallTimestamps: number[] = [];
     let disposed = false;
 
-    const reportLiveFailure = (mediaErrorCode: number) => {
+    const reportLiveFailure = (mediaErrorCode: number, httpStatusOverride?: number) => {
+      const resolvedHttpStatus = httpStatusOverride ?? liveProbeHttpStatus ?? undefined;
       const baseDiag = diagnoseVideoPlaybackError({
         mediaErrorCode,
         filename: item.filename || item.title,
@@ -1654,7 +1674,8 @@ export function PlayerModal({
         videoWidth: videoEl.videoWidth,
         hasLoadedData: videoEl.readyState >= 2,
         isLiveStream: Boolean(item.isLiveStream),
-        httpStatus: liveProbeHttpStatus ?? undefined,
+        httpStatus: resolvedHttpStatus,
+        failedStage: videoLoadStage,
       });
       setVideoPlaybackError(baseDiag);
 
@@ -1662,11 +1683,13 @@ export function PlayerModal({
         item.isLiveStream &&
         item.sourceUrl &&
         /^https?:\/\//i.test(item.sourceUrl) &&
-        liveProbeHttpStatus === null
+        resolvedHttpStatus === undefined
       ) {
         const params = new URLSearchParams({ url: item.sourceUrl });
         if (item.streamReferer) params.set('referer', item.streamReferer);
         if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+        if (item.streamCookie) params.set('cookie', item.streamCookie);
+        if (item.streamOrigin) params.set('origin', item.streamOrigin);
         fetch(`/api/live-tv/probe?${params.toString()}`)
           .then((r) => r.json())
           .then((probe: { ok?: boolean; status?: number }) => {
@@ -1682,6 +1705,7 @@ export function PlayerModal({
                   hasLoadedData: videoEl.readyState >= 2,
                   isLiveStream: true,
                   httpStatus: probe.status,
+                  failedStage: videoLoadStage,
                 })
               );
             }
@@ -2079,6 +2103,27 @@ export function PlayerModal({
           return;
         }
 
+        const hlsHttpStatus =
+          typeof data.response?.code === 'number' && data.response.code >= 400
+            ? data.response.code
+            : undefined;
+        const isTerminalHttpStatus =
+          typeof hlsHttpStatus === 'number' &&
+          (hlsHttpStatus === 401 ||
+            hlsHttpStatus === 403 ||
+            hlsHttpStatus === 404 ||
+            hlsHttpStatus === 410 ||
+            hlsHttpStatus === 415 ||
+            hlsHttpStatus === 429 ||
+            hlsHttpStatus === 451 ||
+            hlsHttpStatus >= 500);
+
+        if (item.isLiveStream && videoLoadStage === 'proxy' && isTerminalHttpStatus && hlsHttpStatus) {
+          setLiveProbeHttpStatus(hlsHttpStatus);
+          reportLiveFailure(2, hlsHttpStatus);
+          return;
+        }
+
         const isCodecOrManifestIssue =
           isHardCodecError ||
           data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR ||
@@ -2095,7 +2140,7 @@ export function PlayerModal({
         const errCode =
           data.type === Hls.ErrorTypes.NETWORK_ERROR && !isCodecOrManifestIssue ? 2 : 4;
         if (item.isLiveStream) {
-          reportLiveFailure(errCode);
+          reportLiveFailure(errCode, hlsHttpStatus);
         } else {
           setVideoPlaybackError(
             diagnoseVideoPlaybackError({
@@ -2129,7 +2174,68 @@ export function PlayerModal({
         startPlayback();
       });
       dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (ev) => {
-        const errCode = (ev as { error?: { code?: number; message?: string } })?.error?.code;
+        const dashErr = (
+          ev as {
+            error?: {
+              code?: number;
+              message?: string;
+              data?: { response?: { status?: number } };
+            };
+          }
+        )?.error;
+        const errCode = dashErr?.code;
+        const rawMsg = typeof dashErr?.message === 'string' ? dashErr.message : '';
+        const msgStatusMatch = rawMsg.match(/(?:status(?:\s+code)?|http)\s*[:=]?\s*(\d{3})\b/i);
+        const dashHttpStatus =
+          (typeof dashErr?.data?.response?.status === 'number' && dashErr.data.response.status >= 400
+            ? dashErr.data.response.status
+            : undefined) ??
+          (msgStatusMatch ? Number(msgStatusMatch[1]) : undefined);
+        const isTerminalHttpStatus =
+          typeof dashHttpStatus === 'number' &&
+          (dashHttpStatus === 401 ||
+            dashHttpStatus === 403 ||
+            dashHttpStatus === 404 ||
+            dashHttpStatus === 410 ||
+            dashHttpStatus === 415 ||
+            dashHttpStatus === 429 ||
+            dashHttpStatus === 451 ||
+            dashHttpStatus >= 500);
+
+        if (item.isLiveStream && videoLoadStage === 'proxy') {
+          if (isTerminalHttpStatus && dashHttpStatus) {
+            setLiveProbeHttpStatus(dashHttpStatus);
+            reportLiveFailure(2, dashHttpStatus);
+            return;
+          }
+          // Probe upstream before attempting FFmpeg remux so 451/403/5xx streams never masquerade as Codec Issues
+          if (item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
+            const params = new URLSearchParams({ url: item.sourceUrl });
+            if (item.streamReferer) params.set('referer', item.streamReferer);
+            if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+            if (item.streamCookie) params.set('cookie', item.streamCookie);
+            if (item.streamOrigin) params.set('origin', item.streamOrigin);
+            fetch(`/api/live-tv/probe?${params.toString()}`)
+              .then((r) => r.json())
+              .then((probe: { ok?: boolean; status?: number }) => {
+                if (disposed) return;
+                if (!probe.ok && typeof probe.status === 'number') {
+                  setLiveProbeHttpStatus(probe.status);
+                  reportLiveFailure(2, probe.status);
+                } else if (item.streamClearKey) {
+                  // Unkeyed FFmpeg cannot decrypt ClearKey CENC segments; report accurate playback issue
+                  reportLiveFailure(4, dashHttpStatus);
+                } else {
+                  setVideoLoadStage('remux');
+                }
+              })
+              .catch(() => {
+                if (!disposed) reportLiveFailure(2, dashHttpStatus);
+              });
+            return;
+          }
+        }
+
         const isMediaOrCodecErr = errCode === 20 || errCode === 22 || errCode === 10;
         const nextStage = item.isLiveStream
           ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isMediaOrCodecErr)
@@ -2139,7 +2245,7 @@ export function PlayerModal({
           return;
         }
         if (item.isLiveStream) {
-          reportLiveFailure(isMediaOrCodecErr ? 4 : 2);
+          reportLiveFailure(isMediaOrCodecErr ? 4 : 2, dashHttpStatus);
         } else {
           setVideoPlaybackError(
             diagnoseVideoPlaybackError({
@@ -2200,7 +2306,7 @@ export function PlayerModal({
         dashPlayer = null;
       }
     };
-  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamClearKey, item.resolution, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
+  }, [isRealMediaElement, useHlsJs, useDashJs, effectiveVideoSrc, item.id, item.kind, item.filename, item.title, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin, item.streamClearKey, item.resolution, liveProbeHttpStatus, videoLoadStage, videoRetryNonce]);
 
   // Poll live peer count & download speed only while buffering a movie torrent stream
   useEffect(() => {

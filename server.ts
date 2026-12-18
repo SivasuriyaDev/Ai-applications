@@ -7,11 +7,21 @@ import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
 import { Innertube, ClientType } from 'youtubei.js';
+import { fetch as undiciFetch } from 'undici';
 import {
   assertSafeExternalUrlWithDns as assertSafeExternalUrl,
   resolveSafeExternalRedirectChain,
   tryAcquireTranscodeSlot,
 } from './src/utils/ssrfGuard.ts';
+import { normalizeProxyRouteMode } from './src/utils/liveTvProxy.ts';
+import {
+  assertSafeProxyUrlWithDns,
+  getActiveLiveTvProxyState,
+  getDispatcherForProxyUrl,
+  getPublicLiveTvProxyStatus,
+  resolveLiveTvProxyDispatcher,
+  saveRuntimeLiveTvProxyConfig,
+} from './src/utils/liveTvProxyDispatcher.ts';
 import {
   extractMediaFromHtml,
   extractYouTubeVideoId,
@@ -27,13 +37,18 @@ import {
 } from './src/utils/videoExtractor.ts';
 import {
   BUILT_IN_SUN_ZEE_CHANNELS,
+  BUILT_IN_VIJAY_CHANNELS,
   DEFAULT_TAMIL_IPTV_SOURCE,
+  LIVE_TV_PRESET_AMAZEYOURSELF_URL,
   LIVE_TV_PRESET_FHD_ONLY_URL,
+  LIVE_TV_PRESET_GMAX_URL,
   LIVE_TV_PRESET_MULTI_FHD_URL,
   LIVE_TV_PRESET_REGIONAL_URL,
   isHdOrBetterQuality,
   isLikelyTamilChannel,
   mergeAndPrioritizeTamilChannels,
+  normalizeLiveTvPlaylistUrl,
+  parseGmaxJioTvMasterJson,
   parseM3uPlaylist,
   rewriteDashManifestUrls,
   rewriteHlsManifestUrls,
@@ -96,11 +111,21 @@ function normalizeDownloadMode(raw: unknown): DownloadFormatMode {
   return 'auto';
 }
 
+function normalizeSafeOriginHeader(raw?: string): string | undefined {
+  if (!raw || !isSafeExternalHttpUrl(raw)) return undefined;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildUpstreamHeaders(
   targetUrl: string,
   referer?: string,
   cookieHeader?: string,
-  authHeader?: string
+  authHeader?: string,
+  originHeader?: string
 ): Record<string, string> {
   const headers: Record<string, string> = {
     'User-Agent': BROWSER_USER_AGENT,
@@ -118,6 +143,17 @@ function buildUpstreamHeaders(
       // Ignore origin parse errors
     }
   }
+  const safeOrigin = normalizeSafeOriginHeader(originHeader);
+  if (safeOrigin) {
+    try {
+      const targetOrigin = new URL(targetUrl).origin;
+      if (safeOrigin !== targetOrigin) {
+        headers.Origin = safeOrigin;
+      }
+    } catch {
+      // Ignore target parse errors
+    }
+  }
   if (cookieHeader) headers.Cookie = cookieHeader;
   if (authHeader) headers.Authorization = authHeader;
   return headers;
@@ -126,11 +162,16 @@ function buildUpstreamHeaders(
 function buildFfmpegHeadersArg(
   referer?: string,
   cookieHeader?: string,
-  authHeader?: string
+  authHeader?: string,
+  originHeader?: string
 ): string {
   const lines = [`User-Agent: ${BROWSER_USER_AGENT}`];
   if (referer && isSafeExternalHttpUrl(referer)) {
     lines.push(`Referer: ${referer}`);
+  }
+  const safeOrigin = normalizeSafeOriginHeader(originHeader);
+  if (safeOrigin) {
+    lines.push(`Origin: ${safeOrigin}`);
   }
   if (cookieHeader) lines.push(`Cookie: ${cookieHeader}`);
   if (authHeader) lines.push(`Authorization: ${authHeader}`);
@@ -141,7 +182,8 @@ async function fetchSafeExternal(
   initialUrl: string,
   headers: Record<string, string>,
   signal?: AbortSignal,
-  maxRedirects = 5
+  maxRedirects = 5,
+  useLiveTvProxy = false
 ): Promise<Response> {
   let currentUrl = initialUrl;
   for (let hop = 0; hop <= maxRedirects; hop++) {
@@ -149,12 +191,21 @@ async function fetchSafeExternal(
     if (!safe) {
       throw new Error('Blocked unsafe destination URL.');
     }
-    const res = await fetch(currentUrl, {
-      method: 'GET',
-      redirect: 'manual',
-      signal,
-      headers,
-    });
+    const { dispatcher } = useLiveTvProxy ? resolveLiveTvProxyDispatcher(currentUrl) : {};
+    const res = dispatcher
+      ? ((await undiciFetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers,
+          dispatcher,
+        })) as unknown as Response)
+      : await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal,
+          headers,
+        });
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get('location');
       await res.body?.cancel().catch(() => {});
@@ -175,22 +226,26 @@ async function fetchWithRefererFallback(
   extraHeaders?: Record<string, string>,
   signal?: AbortSignal,
   cookieHeader?: string,
-  authHeader?: string
+  authHeader?: string,
+  originHeader?: string,
+  useLiveTvProxy = false
 ): Promise<Response> {
   const firstHeaders = {
-    ...buildUpstreamHeaders(url, referer, cookieHeader, authHeader),
+    ...buildUpstreamHeaders(url, referer, cookieHeader, authHeader, originHeader),
     ...extraHeaders,
   };
-  const firstRes = await fetchSafeExternal(url, firstHeaders, signal);
-  if ((firstRes.status === 401 || firstRes.status === 403) && firstHeaders.Referer) {
+  const firstRes = await fetchSafeExternal(url, firstHeaders, signal, 5, useLiveTvProxy);
+  if ((firstRes.status === 401 || firstRes.status === 403) && (firstHeaders.Referer || firstHeaders.Origin)) {
     await firstRes.body?.cancel();
     return fetchSafeExternal(
       url,
       {
-        ...buildUpstreamHeaders(url, undefined, cookieHeader, authHeader),
+        ...buildUpstreamHeaders(url, undefined, cookieHeader, authHeader, undefined),
         ...extraHeaders,
       },
-      signal
+      signal,
+      5,
+      useLiveTvProxy
     );
   }
   return firstRes;
@@ -918,6 +973,7 @@ async function startServer() {
   app.use('/api/extract-video', createRateLimiter(30, 60_000));
   app.use('/api/download-video', createRateLimiter(20, 60_000));
   app.use('/api/live-tv/tamil', createRateLimiter(60, 60_000));
+  app.use('/api/live-tv/proxy', createRateLimiter(30, 60_000));
   app.use('/api/live-tv/probe', createRateLimiter(90, 60_000));
   app.use('/api/live-remux', createRateLimiter(30, 60_000));
   app.use('/api/proxy-stream', createRateLimiter(360, 60_000));
@@ -1154,16 +1210,23 @@ async function startServer() {
   });
 
   const LIVE_TV_JSON_FILE = 'live-tv-channels.json';
+  const LIVE_TV_CACHE_VERSION = 2;
   interface LiveTvJsonEntry {
+    schemaVersion?: number;
     channels: LiveTvChannel[];
     fetchedAt: number;
     sourceUrl: string;
   }
 
-  async function fetchLiveTvPlaylistText(url: string, parentSignal: AbortSignal): Promise<string | null> {
+  async function fetchLiveTvPlaylistText(
+    url: string,
+    parentSignal: AbortSignal,
+    maxBytes = 6_000_000,
+    timeoutMs = 8_500
+  ): Promise<string | null> {
     if (!isSafeExternalHttpUrl(url)) return null;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8_500);
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     const onParentAbort = () => ctrl.abort();
     parentSignal.addEventListener('abort', onParentAbort, { once: true });
     try {
@@ -1171,7 +1234,7 @@ async function startServer() {
         url,
         {
           'User-Agent': BROWSER_USER_AGENT,
-          Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
+          Accept: 'application/json, audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
         },
         ctrl.signal
       );
@@ -1179,7 +1242,7 @@ async function startServer() {
         await upstream.body?.cancel().catch(() => {});
         return null;
       }
-      return (await upstream.text()).slice(0, 6_000_000);
+      return (await upstream.text()).slice(0, maxBytes);
     } catch {
       return null;
     } finally {
@@ -1200,26 +1263,34 @@ async function startServer() {
     );
   }
 
-  // Tamil Live TV Channels (Multi-Source Full HD Aggregation + Custom GitHub M3U URL)
+  // Live TV Channels (Multi-Source Full HD + Gmax-JioTV Hub + amazeyourself/m3u Repo + Custom GitHub M3U/JSON URL)
   app.get('/api/live-tv/tamil', async (req, res) => {
-    const requestedUrl =
+    const rawRequestedUrl =
       typeof req.query.playlistUrl === 'string' && req.query.playlistUrl.trim()
         ? req.query.playlistUrl.trim()
         : DEFAULT_TAMIL_IPTV_SOURCE.url;
+    const requestedUrl = normalizeLiveTvPlaylistUrl(rawRequestedUrl);
     const forceRefresh = req.query.refresh === '1';
 
     const isPreset =
       requestedUrl === LIVE_TV_PRESET_MULTI_FHD_URL ||
       requestedUrl === LIVE_TV_PRESET_FHD_ONLY_URL ||
+      requestedUrl === LIVE_TV_PRESET_AMAZEYOURSELF_URL ||
+      requestedUrl === LIVE_TV_PRESET_GMAX_URL ||
       requestedUrl === LIVE_TV_PRESET_REGIONAL_URL;
 
     if (!isPreset && !(await assertSafeExternalUrl(requestedUrl))) {
-      res.status(400).json({ error: 'Enter a valid public http(s) M3U or GitHub raw playlist URL.' });
+      res.status(400).json({ error: 'Enter a valid public http(s) M3U, JSON, or GitHub raw URL.' });
       return;
     }
 
     const savedJson = readJsonRecordEntry<LiveTvJsonEntry>(LIVE_TV_JSON_FILE, requestedUrl);
-    if (!forceRefresh && savedJson && savedJson.channels.length > 0) {
+    if (
+      !forceRefresh &&
+      savedJson &&
+      savedJson.schemaVersion === LIVE_TV_CACHE_VERSION &&
+      savedJson.channels.length > 0
+    ) {
       res.json({
         sourceUrl: savedJson.sourceUrl,
         fetchedAt: savedJson.fetchedAt,
@@ -1229,151 +1300,486 @@ async function startServer() {
       return;
     }
 
+    const isGmaxRepo = requestedUrl === LIVE_TV_PRESET_GMAX_URL;
+    const isCustomJsonUrl = !isPreset && /\.json(?:$|\?)/i.test(requestedUrl);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 16_000);
+    const timeout = setTimeout(
+      () => controller.abort(),
+      isGmaxRepo || isCustomJsonUrl ? 30_000 : 20_000
+    );
     res.on('close', () => {
       if (!res.writableFinished) controller.abort();
     });
 
     try {
+      if (isGmaxRepo) {
+        const [masterText, freeDishText, tamText, countriesInText] = await Promise.all([
+          fetchLiveTvPlaylistText(
+            'https://raw.githubusercontent.com/purupc00-dev/Gmax-JioTV/main/Playlists/Master.json',
+            controller.signal,
+            25_000_000,
+            20_000
+          ),
+          fetchLiveTvPlaylistText(
+            'https://raw.githubusercontent.com/purupc00-dev/Gmax-JioTV/main/Playlists/FreeDish.m3u',
+            controller.signal,
+            6_000_000,
+            10_000
+          ),
+          fetchLiveTvPlaylistText(
+            'https://iptv-org.github.io/iptv/languages/tam.m3u',
+            controller.signal,
+            6_000_000,
+            10_000
+          ),
+          fetchLiveTvPlaylistText(
+            'https://iptv-org.github.io/iptv/countries/in.m3u',
+            controller.signal,
+            6_000_000,
+            10_000
+          ),
+        ]);
+        clearTimeout(timeout);
+
+        const gmaxChannels = masterText
+          ? parseGmaxJioTvMasterJson(masterText, {
+              sourcePrefix: 'Gmax',
+              dropKnownDeadHosts: true,
+            })
+          : [];
+        const freeDishChannels = freeDishText
+          ? parseM3uPlaylist(freeDishText, 'India', {
+              sourceLabel: 'Gmax · FreeDish',
+              dropKnownDeadHosts: true,
+            })
+          : [];
+        const tamChannels = tamText
+          ? parseM3uPlaylist(tamText, 'Tamil', {
+              sourceLabel: 'iptv-org Tamil',
+              dropKnownDeadHosts: true,
+            })
+          : [];
+        const catalogList = countriesInText
+          ? parseM3uPlaylist(countriesInText, 'India', {
+              sourceLabel: 'iptv-org India Catalog',
+              dropKnownDeadHosts: true,
+            })
+          : [];
+
+        const primaryList = [
+          ...BUILT_IN_VIJAY_CHANNELS,
+          ...BUILT_IN_SUN_ZEE_CHANNELS,
+          ...freeDishChannels,
+          ...tamChannels,
+        ];
+        const supplementalList = gmaxChannels;
+        const merged = mergeAndPrioritizeTamilChannels(
+          primaryList.length > 0 ? primaryList : supplementalList,
+          primaryList.length > 0 ? supplementalList : [],
+          catalogList,
+          { maxMirrorsPerChannel: 2 }
+        );
+
+        if (merged.length === 0) {
+          if (savedJson) {
+            res.json({
+              sourceUrl: savedJson.sourceUrl,
+              fetchedAt: savedJson.fetchedAt,
+              count: savedJson.channels.length,
+              channels: savedJson.channels,
+            });
+            return;
+          }
+          res.status(502).json({ error: 'Unable to fetch Gmax-JioTV channel hub right now.' });
+          return;
+        }
+
+        const fetchedAt = Date.now();
+        writeJsonRecordEntry<LiveTvJsonEntry>(
+          LIVE_TV_JSON_FILE,
+          requestedUrl,
+          {
+            schemaVersion: LIVE_TV_CACHE_VERSION,
+            channels: merged,
+            fetchedAt,
+            sourceUrl: requestedUrl,
+          },
+          20
+        );
+
+        res.json({
+          sourceUrl: requestedUrl,
+          fetchedAt,
+          count: merged.length,
+          channels: merged,
+        });
+        return;
+      }
+
       if (isPreset) {
         const isRegionalOnly = requestedUrl === LIVE_TV_PRESET_REGIONAL_URL;
-        const multiSources: Array<{
+        const isAmazeYourselfRepo = requestedUrl === LIVE_TV_PRESET_AMAZEYOURSELF_URL;
+
+        interface MultiLiveSourceSpec {
           key: string;
           url: string;
           label: string;
           filterTamil: boolean;
+          parseLanguage?: 'Tamil' | 'India';
           defaultQuality?: string;
-        }> = isRegionalOnly
+          excludeRawGroupPattern?: RegExp;
+        }
+
+        const multiSources: MultiLiveSourceSpec[] = isAmazeYourselfRepo
           ? [
-              {
-                key: 'countries_in',
-                url: 'https://iptv-org.github.io/iptv/countries/in.m3u',
-                label: 'iptv-org Catalog',
-                filterTamil: true,
-              },
-              {
-                key: 'madurai',
-                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/maduraiiptv.m3u',
-                label: 'Madurai IPTV',
-                filterTamil: true,
-              },
-              {
-                key: 'tangotv',
-                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/tangotv.m3u',
-                label: 'TangoTV',
-                filterTamil: true,
-                defaultQuality: '720p',
-              },
-              {
-                key: 'pishow',
-                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/pishow.m3u',
-                label: 'PiShow OTT',
-                filterTamil: true,
-                defaultQuality: 'HD',
-              },
-              {
-                key: 'vinayaga',
-                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/vinayagaott.m3u',
-                label: 'Vinayaga OTT',
-                filterTamil: true,
-              },
-              {
-                key: 'jayam',
-                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/jayamott.m3u',
-                label: 'Jayam OTT',
-                filterTamil: true,
-              },
-            ]
-          : [
               {
                 key: 'tam',
                 url: 'https://iptv-org.github.io/iptv/languages/tam.m3u',
                 label: 'iptv-org Tamil',
                 filterTamil: false,
-              },
-              {
-                key: 'streams_in',
-                url: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/in.m3u',
-                label: 'iptv-org India',
-                filterTamil: true,
+                parseLanguage: 'Tamil',
               },
               {
                 key: 'countries_in',
                 url: 'https://iptv-org.github.io/iptv/countries/in.m3u',
-                label: 'iptv-org Catalog',
-                filterTamil: true,
+                label: 'iptv-org India Catalog',
+                filterTamil: false,
+                parseLanguage: 'India',
               },
               {
-                key: 'streams_lk',
-                url: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/lk.m3u',
-                label: 'iptv-org Sri Lanka',
-                filterTamil: true,
+                key: 'ashoka',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ashokadigital.m3u',
+                label: 'Ashoka Digital',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'maxott',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/maxdigitaltv.m3u',
+                label: 'MaxOTT',
+                filterTamil: false,
+                parseLanguage: 'India',
+                excludeRawGroupPattern: /nepali/i,
+              },
+              {
+                key: 'smartplay',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/smartplay.m3u',
+                label: 'SmartPlay',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'ektv',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ektv.m3u',
+                label: 'EKTV',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'neotv',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/neotv.m3u',
+                label: 'NeoTV',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'livebox',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/livebox.m3u',
+                label: 'LiveBox',
+                filterTamil: false,
+                parseLanguage: 'India',
               },
               {
                 key: 'nelen',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/kodi21/nelen.m3u',
-                label: 'Tamil Full HD DASH',
-                filterTamil: true,
+                label: 'Nelen ClearKey DASH',
+                filterTamil: false,
+                parseLanguage: 'India',
                 defaultQuality: '1080p',
               },
               {
                 key: 'samsung_in',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/samsungtvplus/in.m3u',
                 label: 'Samsung TV Plus',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'India',
                 defaultQuality: '1080p',
               },
               {
                 key: 'yupptvfast',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/yupptvfast.m3u',
                 label: 'YuppTV FAST',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'India',
                 defaultQuality: '720p',
               },
               {
                 key: 'pishow',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/pishow.m3u',
                 label: 'PiShow OTT',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'India',
                 defaultQuality: 'HD',
               },
               {
                 key: 'tangotv',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/tangotv.m3u',
                 label: 'TangoTV',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'India',
                 defaultQuality: '720p',
               },
               {
                 key: 'madurai',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/maduraiiptv.m3u',
                 label: 'Madurai IPTV',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'Tamil',
               },
               {
                 key: 'vinayaga',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/vinayagaott.m3u',
                 label: 'Vinayaga OTT',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'Tamil',
               },
               {
                 key: 'jayam',
                 url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/jayamott.m3u',
                 label: 'Jayam OTT',
-                filterTamil: true,
+                filterTamil: false,
+                parseLanguage: 'Tamil',
               },
-            ];
+              {
+                key: 'joshua',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/joshuaott.m3u',
+                label: 'Joshua OTT',
+                filterTamil: false,
+                parseLanguage: 'Tamil',
+              },
+              {
+                key: 'ekamra',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ekamraott.m3u',
+                label: 'Ekamra OTT',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'amigofx',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/amigofx.m3u',
+                label: 'AmigoFX',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'vvsolutions',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/vvsolutions.m3u',
+                label: 'VV Solutions',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'streambridge',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/streambridge.m3u',
+                label: 'StreamBridge',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+              {
+                key: 'webchnl',
+                url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/webchnl.m3u',
+                label: 'WebChnl',
+                filterTamil: false,
+                parseLanguage: 'India',
+              },
+            ]
+          : isRegionalOnly
+            ? [
+                {
+                  key: 'countries_in',
+                  url: 'https://iptv-org.github.io/iptv/countries/in.m3u',
+                  label: 'iptv-org Catalog',
+                  filterTamil: true,
+                },
+                {
+                  key: 'ashoka',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ashokadigital.m3u',
+                  label: 'Ashoka Digital',
+                  filterTamil: true,
+                },
+                {
+                  key: 'madurai',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/maduraiiptv.m3u',
+                  label: 'Madurai IPTV',
+                  filterTamil: true,
+                },
+                {
+                  key: 'livebox',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/livebox.m3u',
+                  label: 'LiveBox',
+                  filterTamil: true,
+                },
+                {
+                  key: 'smartplay',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/smartplay.m3u',
+                  label: 'SmartPlay',
+                  filterTamil: true,
+                },
+                {
+                  key: 'tangotv',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/tangotv.m3u',
+                  label: 'TangoTV',
+                  filterTamil: true,
+                  defaultQuality: '720p',
+                },
+                {
+                  key: 'pishow',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/pishow.m3u',
+                  label: 'PiShow OTT',
+                  filterTamil: true,
+                  defaultQuality: 'HD',
+                },
+                {
+                  key: 'vinayaga',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/vinayagaott.m3u',
+                  label: 'Vinayaga OTT',
+                  filterTamil: true,
+                },
+                {
+                  key: 'jayam',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/jayamott.m3u',
+                  label: 'Jayam OTT',
+                  filterTamil: true,
+                },
+                {
+                  key: 'joshua',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/joshuaott.m3u',
+                  label: 'Joshua OTT',
+                  filterTamil: true,
+                },
+              ]
+            : [
+                {
+                  key: 'tam',
+                  url: 'https://iptv-org.github.io/iptv/languages/tam.m3u',
+                  label: 'iptv-org Tamil',
+                  filterTamil: false,
+                },
+                {
+                  key: 'streams_in',
+                  url: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/in.m3u',
+                  label: 'iptv-org India',
+                  filterTamil: true,
+                },
+                {
+                  key: 'countries_in',
+                  url: 'https://iptv-org.github.io/iptv/countries/in.m3u',
+                  label: 'iptv-org Catalog',
+                  filterTamil: true,
+                },
+                {
+                  key: 'streams_lk',
+                  url: 'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/lk.m3u',
+                  label: 'iptv-org Sri Lanka',
+                  filterTamil: true,
+                },
+                {
+                  key: 'ashoka',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ashokadigital.m3u',
+                  label: 'Ashoka Digital',
+                  filterTamil: true,
+                },
+                {
+                  key: 'smartplay',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/smartplay.m3u',
+                  label: 'SmartPlay',
+                  filterTamil: true,
+                },
+                {
+                  key: 'livebox',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/livebox.m3u',
+                  label: 'LiveBox',
+                  filterTamil: true,
+                },
+                {
+                  key: 'ektv',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/ektv.m3u',
+                  label: 'EKTV',
+                  filterTamil: true,
+                },
+                {
+                  key: 'nelen',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/kodi21/nelen.m3u',
+                  label: 'Tamil Full HD DASH',
+                  filterTamil: true,
+                  defaultQuality: '1080p',
+                },
+                {
+                  key: 'samsung_in',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/samsungtvplus/in.m3u',
+                  label: 'Samsung TV Plus',
+                  filterTamil: true,
+                  defaultQuality: '1080p',
+                },
+                {
+                  key: 'yupptvfast',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/yupptvfast.m3u',
+                  label: 'YuppTV FAST',
+                  filterTamil: true,
+                  defaultQuality: '720p',
+                },
+                {
+                  key: 'pishow',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/pishow.m3u',
+                  label: 'PiShow OTT',
+                  filterTamil: true,
+                  defaultQuality: 'HD',
+                },
+                {
+                  key: 'tangotv',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/tangotv.m3u',
+                  label: 'TangoTV',
+                  filterTamil: true,
+                  defaultQuality: '720p',
+                },
+                {
+                  key: 'madurai',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/maduraiiptv.m3u',
+                  label: 'Madurai IPTV',
+                  filterTamil: true,
+                },
+                {
+                  key: 'vinayaga',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/vinayagaott.m3u',
+                  label: 'Vinayaga OTT',
+                  filterTamil: true,
+                },
+                {
+                  key: 'jayam',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/jayamott.m3u',
+                  label: 'Jayam OTT',
+                  filterTamil: true,
+                },
+                {
+                  key: 'joshua',
+                  url: 'https://raw.githubusercontent.com/amazeyourself/m3u/main/joshuaott.m3u',
+                  label: 'Joshua OTT',
+                  filterTamil: true,
+                },
+              ];
 
         const settled = await Promise.allSettled(
           multiSources.map(async (src) => {
             const text = await fetchLiveTvPlaylistText(src.url, controller.signal);
             if (!text) return { src, channels: [] as LiveTvChannel[] };
-            const parsed = parseM3uPlaylist(text, 'Tamil', {
+            const parsed = parseM3uPlaylist(text, src.parseLanguage ?? 'Tamil', {
               sourceLabel: src.label,
               dropKnownDeadHosts: true,
+              excludeRawGroupPattern: src.excludeRawGroupPattern,
             });
-            const filtered = src.filterTamil ? parsed.filter((ch) => isLikelyTamilChannel(ch)) : parsed;
+            const filtered = src.filterTamil
+              ? parsed.filter((ch) => isLikelyTamilChannel(ch))
+              : parsed;
             return {
               src,
               channels: tagSupplementalQuality(filtered, src.defaultQuality),
@@ -1393,17 +1799,19 @@ async function startServer() {
             primaryList = list;
           } else if (src.key === 'countries_in') {
             catalogList = list;
-            supplementalList.push(...list);
+            if (!isAmazeYourselfRepo) {
+              supplementalList.push(...list);
+            }
           } else {
             supplementalList.push(...list);
           }
         }
 
         const merged = mergeAndPrioritizeTamilChannels(
-          [...BUILT_IN_SUN_ZEE_CHANNELS, ...primaryList],
+          [...BUILT_IN_VIJAY_CHANNELS, ...BUILT_IN_SUN_ZEE_CHANNELS, ...primaryList],
           supplementalList,
           catalogList,
-          { maxMirrorsPerChannel: 3 }
+          { maxMirrorsPerChannel: isAmazeYourselfRepo ? 2 : 3 }
         );
 
         const finalChannels =
@@ -1421,7 +1829,7 @@ async function startServer() {
             });
             return;
           }
-          res.status(502).json({ error: 'Unable to fetch Tamil IPTV playlists right now.' });
+          res.status(502).json({ error: 'Unable to fetch Live TV playlists right now.' });
           return;
         }
 
@@ -1430,6 +1838,7 @@ async function startServer() {
           LIVE_TV_JSON_FILE,
           requestedUrl,
           {
+            schemaVersion: LIVE_TV_CACHE_VERSION,
             channels: finalChannels,
             fetchedAt,
             sourceUrl: requestedUrl,
@@ -1450,7 +1859,7 @@ async function startServer() {
         requestedUrl,
         {
           'User-Agent': BROWSER_USER_AGENT,
-          Accept: 'audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
+          Accept: 'application/json, audio/x-mpegurl, application/vnd.apple.mpegurl, text/plain, */*',
         },
         controller.signal
       );
@@ -1471,19 +1880,36 @@ async function startServer() {
         return;
       }
 
-      const rawText = (await upstream.text()).slice(0, 6_000_000);
-      const channels = mergeAndPrioritizeTamilChannels(
-        parseM3uPlaylist(rawText, 'Tamil', { dropKnownDeadHosts: true }),
-        [],
-        [],
-        { maxMirrorsPerChannel: 4 }
-      );
+      const maxCustomBytes = isCustomJsonUrl ? 25_000_000 : 8_000_000;
+      const rawText = (await upstream.text()).slice(0, maxCustomBytes);
+      const trimmedCustom = rawText.trimStart();
+      const parsedCustom =
+        isCustomJsonUrl || trimmedCustom.startsWith('{') || trimmedCustom.startsWith('[')
+          ? parseGmaxJioTvMasterJson(rawText, {
+              sourcePrefix: 'Custom JSON',
+              dropKnownDeadHosts: true,
+            })
+          : parseM3uPlaylist(
+              rawText,
+              /\/tam\.m3u|tamil|madurai|nellai|vinayaga|jayam|joshua|livebox/i.test(
+                requestedUrl
+              )
+                ? 'Tamil'
+                : 'India',
+              {
+                dropKnownDeadHosts: true,
+              }
+            );
+      const channels = mergeAndPrioritizeTamilChannels(parsedCustom, [], [], {
+        maxMirrorsPerChannel: 3,
+      });
       const fetchedAt = Date.now();
       if (channels.length > 0) {
         writeJsonRecordEntry<LiveTvJsonEntry>(
           LIVE_TV_JSON_FILE,
           requestedUrl,
           {
+            schemaVersion: LIVE_TV_CACHE_VERSION,
             channels,
             fetchedAt,
             sourceUrl: upstream.url || requestedUrl,
@@ -1509,7 +1935,118 @@ async function startServer() {
         });
         return;
       }
-      res.status(502).json({ error: 'Could not fetch Tamil Live TV list' });
+      res.status(502).json({ error: 'Could not fetch Live TV list' });
+    }
+  });
+
+  // Live TV Upstream India Proxy Management (masked status only; secrets never returned to browser)
+  app.get('/api/live-tv/proxy', (_req, res) => {
+    res.json(getPublicLiveTvProxyStatus());
+  });
+
+  app.post('/api/live-tv/proxy', async (req, res) => {
+    const rawProxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : '';
+    const hasRouteMode = req.body?.routeMode !== undefined;
+    const currentState = getActiveLiveTvProxyState();
+    const routeMode = hasRouteMode
+      ? normalizeProxyRouteMode(req.body?.routeMode)
+      : currentState.routeMode;
+
+    if (!rawProxyUrl) {
+      if (!currentState.proxyUrl) {
+        res.status(400).json({ error: 'Enter an http://, https://, or socks5:// proxy URL.' });
+        return;
+      }
+      saveRuntimeLiveTvProxyConfig(
+        currentState.source === 'runtime' ? currentState.proxyUrl : null,
+        routeMode
+      );
+      res.json(getPublicLiveTvProxyStatus());
+      return;
+    }
+
+    const validated = await assertSafeProxyUrlWithDns(rawProxyUrl, { allowPrivateHost: false });
+    if (!validated.ok) {
+      res.status(400).json({ error: validated.error });
+      return;
+    }
+
+    saveRuntimeLiveTvProxyConfig(validated.normalizedUrl, routeMode);
+    res.json(getPublicLiveTvProxyStatus());
+  });
+
+  app.delete('/api/live-tv/proxy', (_req, res) => {
+    const currentState = getActiveLiveTvProxyState();
+    saveRuntimeLiveTvProxyConfig(null, currentState.routeMode);
+    res.json(getPublicLiveTvProxyStatus());
+  });
+
+  app.post('/api/live-tv/proxy/test', async (req, res) => {
+    const rawProxyUrl = typeof req.body?.proxyUrl === 'string' ? req.body.proxyUrl.trim() : '';
+    let targetProxyUrl: string | null = null;
+    let ffmpegSupported = false;
+
+    if (rawProxyUrl) {
+      const validated = await assertSafeProxyUrlWithDns(rawProxyUrl, { allowPrivateHost: false });
+      if (!validated.ok) {
+        res.status(400).json({ ok: false, error: validated.error });
+        return;
+      }
+      targetProxyUrl = validated.normalizedUrl;
+      ffmpegSupported = validated.ffmpegSupported;
+    } else {
+      const active = getActiveLiveTvProxyState();
+      targetProxyUrl = active.proxyUrl;
+      ffmpegSupported = active.ffmpegSupported;
+    }
+
+    if (!targetProxyUrl) {
+      res.status(400).json({ ok: false, error: 'Enter or save a proxy URL before testing.' });
+      return;
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      const dispatcher = getDispatcherForProxyUrl(targetProxyUrl);
+      const checkRes = await undiciFetch('https://ipwho.is/', {
+        method: 'GET',
+        signal: ctrl.signal,
+        dispatcher,
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'application/json',
+        },
+      });
+      clearTimeout(timer);
+      if (!checkRes.ok) {
+        res.status(502).json({
+          ok: false,
+          error: `Proxy test returned HTTP ${checkRes.status}. Check proxy credentials or host status.`,
+        });
+        return;
+      }
+      const data = (await checkRes.json()) as {
+        success?: boolean;
+        ip?: string;
+        country?: string;
+        country_code?: string;
+      };
+      const countryCode = typeof data.country_code === 'string' ? data.country_code.toUpperCase() : '';
+      res.json({
+        ok: true,
+        ip: typeof data.ip === 'string' ? data.ip : undefined,
+        country: typeof data.country === 'string' ? data.country : undefined,
+        countryCode: countryCode || undefined,
+        isIndia: countryCode === 'IN',
+        ffmpegSupported,
+      });
+    } catch {
+      clearTimeout(timer);
+      res.status(502).json({
+        ok: false,
+        error: 'Could not reach upstream proxy or tunnel timed out. Verify host, port, and auth.',
+      });
     }
   });
 
@@ -1517,9 +2054,14 @@ async function startServer() {
   app.get('/api/proxy-stream', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = sanitizeM3uHeaderValue(
-      typeof req.query.referer === 'string' ? req.query.referer : undefined
+      sanitizeHeaderValue(typeof req.query.referer === 'string' ? req.query.referer : undefined)
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
+    const rawCookie = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.cookie));
+    const rawOrigin = normalizeSafeOriginHeader(
+      sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.origin))
+    );
+    const hasClearKey = req.query.clearkey === '1';
     if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).end();
       return;
@@ -1549,7 +2091,11 @@ async function startServer() {
         rawUrl,
         rawReferer,
         extraHeaders,
-        controller.signal
+        controller.signal,
+        rawCookie,
+        undefined,
+        rawOrigin,
+        true
       );
       clearTimeout(connectTimeout);
 
@@ -1589,7 +2135,10 @@ async function startServer() {
           manifestText,
           finalUpstreamUrl,
           rawReferer,
-          rawUa
+          rawUa,
+          rawCookie,
+          rawOrigin,
+          hasClearKey
         );
         res.status(upstream.status);
         res.setHeader('Content-Type', 'application/dash+xml; charset=utf-8');
@@ -1604,7 +2153,9 @@ async function startServer() {
           manifestText,
           finalUpstreamUrl,
           rawReferer,
-          rawUa
+          rawUa,
+          rawCookie,
+          rawOrigin
         );
         res.status(upstream.status);
         res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -1659,7 +2210,9 @@ async function startServer() {
             manifestText,
             finalUpstreamUrl,
             rawReferer,
-            rawUa
+            rawUa,
+            rawCookie,
+            rawOrigin
           );
           res.status(upstream.status);
           res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
@@ -1685,7 +2238,10 @@ async function startServer() {
             manifestText,
             finalUpstreamUrl,
             rawReferer,
-            rawUa
+            rawUa,
+            rawCookie,
+            rawOrigin,
+            hasClearKey
           );
           res.status(upstream.status);
           res.setHeader('Content-Type', 'application/dash+xml; charset=utf-8');
@@ -1747,9 +2303,13 @@ async function startServer() {
   app.get('/api/live-tv/probe', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = sanitizeM3uHeaderValue(
-      typeof req.query.referer === 'string' ? req.query.referer : undefined
+      sanitizeHeaderValue(typeof req.query.referer === 'string' ? req.query.referer : undefined)
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
+    const rawCookie = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.cookie));
+    const rawOrigin = normalizeSafeOriginHeader(
+      sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.origin))
+    );
     if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).json({ ok: false, error: 'Invalid stream URL' });
       return;
@@ -1768,7 +2328,11 @@ async function startServer() {
         rawUrl,
         rawReferer,
         extraHeaders,
-        controller.signal
+        controller.signal,
+        rawCookie,
+        undefined,
+        rawOrigin,
+        true
       );
       clearTimeout(timeout);
 
@@ -1820,9 +2384,13 @@ async function startServer() {
   app.get('/api/live-remux', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
     const rawReferer = sanitizeM3uHeaderValue(
-      typeof req.query.referer === 'string' ? req.query.referer : undefined
+      sanitizeHeaderValue(typeof req.query.referer === 'string' ? req.query.referer : undefined)
     );
     const rawUa = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.ua));
+    const rawCookie = sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.cookie));
+    const safeOrigin = normalizeSafeOriginHeader(
+      sanitizeM3uHeaderValue(sanitizeHeaderValue(req.query.origin))
+    );
 
     if (!(await assertSafeExternalUrl(rawUrl))) {
       res.status(400).json({ error: 'Invalid stream URL' });
@@ -1830,6 +2398,7 @@ async function startServer() {
     }
 
     const safeReferer = rawReferer && (await assertSafeExternalUrl(rawReferer)) ? rawReferer : undefined;
+    const { dispatcher: liveProxyDispatcher, httpProxyForFfmpeg } = resolveLiveTvProxyDispatcher(rawUrl);
     let resolvedStreamUrl = rawUrl;
     const preflightCtrl = new AbortController();
     const preflightTimer = setTimeout(() => preflightCtrl.abort(), 5000);
@@ -1839,8 +2408,12 @@ async function startServer() {
         {
           'User-Agent': rawUa || BROWSER_USER_AGENT,
           ...(safeReferer ? { Referer: safeReferer } : {}),
+          ...(safeOrigin ? { Origin: safeOrigin } : {}),
+          ...(rawCookie ? { Cookie: rawCookie } : {}),
         },
-        preflightCtrl.signal
+        preflightCtrl.signal,
+        5,
+        liveProxyDispatcher
       );
       resolvedStreamUrl = checked.finalUrl;
     } catch {
@@ -1869,8 +2442,15 @@ async function startServer() {
     if (safeReferer) {
       headerLines.push(`Referer: ${safeReferer}`);
     }
+    if (safeOrigin) {
+      headerLines.push(`Origin: ${safeOrigin}`);
+    }
+    if (rawCookie) {
+      headerLines.push(`Cookie: ${rawCookie}`);
+    }
     const headersArg = `${headerLines.join('\r\n')}\r\n`;
 
+    const ffmpegProxyArgs = httpProxyForFfmpeg ? ['-http_proxy', httpProxyForFfmpeg] : [];
     // Fast codec probe: copy H.264 8-bit video with zero CPU transcoding; transcode only HEVC/MPEG-2/10-bit/4K
     let canCopyVideo = false;
     let videoWidth = 0;
@@ -1882,6 +2462,7 @@ async function startServer() {
           'error',
           '-protocol_whitelist',
           'http,https,tcp,tls,crypto',
+          ...ffmpegProxyArgs,
           '-headers',
           headersArg,
           '-timeout',
@@ -1926,6 +2507,7 @@ async function startServer() {
       'error',
       '-protocol_whitelist',
       'http,https,tcp,tls,crypto',
+      ...ffmpegProxyArgs,
       '-headers',
       headersArg,
       '-rw_timeout',

@@ -1534,6 +1534,7 @@ export function diagnoseVideoPlaybackError(params: {
   hasLoadedData?: boolean;
   isLiveStream?: boolean;
   httpStatus?: number;
+  failedStage?: VideoLoadStage;
 }): VideoPlaybackDiagnostic {
   const combined = `${params.filename ?? ''} ${params.sourceUrl ?? ''}`.toLowerCase();
   const isHevcOrMkv =
@@ -1542,6 +1543,17 @@ export function diagnoseVideoPlaybackError(params: {
   const isExternal = isExternalHttpUrl(params.sourceUrl);
 
   if (params.isLiveStream) {
+    if (params.httpStatus === 451) {
+      return {
+        title: 'Channel Geo-Blocked in Current Region (451)',
+        reason:
+          'This broadcaster restricts playback outside India or blocks cloud datacenter IPs (HTTP 451).',
+        suggestion:
+          'Switch to the Next Channel for an open global feed, or play from a local Indian network.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
     if (params.httpStatus === 401 || params.httpStatus === 403) {
       return {
         title: 'Channel Geo-Blocked or Restricted (403)',
@@ -1560,11 +1572,39 @@ export function diagnoseVideoPlaybackError(params: {
         canRetryRemux: false,
       };
     }
+    if (params.httpStatus === 415) {
+      return {
+        title: 'Stream Returned Invalid Page (415)',
+        reason: 'The broadcast link returned an HTML page instead of a playable video playlist.',
+        suggestion: 'Switch to the Next Channel or refresh playlists.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
     if (params.httpStatus === 429) {
       return {
         title: 'Channel Rate-Limited (429)',
         reason: 'Too many requests were sent to this stream host. Please wait a few seconds before retrying.',
         suggestion: 'Tap Retry shortly or switch to another Tamil channel.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
+    if (typeof params.httpStatus === 'number' && params.httpStatus >= 500) {
+      return {
+        title: `Broadcast Host Error (${params.httpStatus})`,
+        reason: 'The remote broadcast host returned a temporary server error or timed out.',
+        suggestion: 'Tap Retry in a moment or switch to the Next Channel.',
+        canRetryDirect: isExternal,
+        canRetryRemux: false,
+      };
+    }
+    if (params.failedStage === 'remux') {
+      return {
+        title: 'Channel Stream Unavailable',
+        reason:
+          'This Live TV broadcast link timed out, rejected the compatibility stream, or is geo-blocked in your region.',
+        suggestion: 'Tap Retry or switch to the Next Channel.',
         canRetryDirect: isExternal,
         canRetryRemux: false,
       };
