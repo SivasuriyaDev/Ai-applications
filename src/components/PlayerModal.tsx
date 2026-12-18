@@ -330,6 +330,7 @@ export function PlayerModal({
   );
 
   const silentWavUrl = useMemo(() => createSilentWavDataUrl(0.5), []);
+  const [decoderMode, setDecoderMode] = useState<DecoderMode>(settings.defaultDecoder);
   const [videoLoadStage, setVideoLoadStage] = useState<VideoLoadStage>(() =>
     resolvePreferredInitialStage(item)
   );
@@ -422,8 +423,8 @@ export function PlayerModal({
   }, [needsLiveFormatProbe, item.sourceUrl, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin, item.filename, item.title]);
 
   const effectiveVideoSrc = useMemo(() => {
-    if (!item.sourceUrl || needsLiveFormatProbe) return undefined;
-    if (videoLoadStage === 'remux' && /^https?:\/\//i.test(item.sourceUrl)) {
+    if ((!item.sourceUrl && !item.filePath) || needsLiveFormatProbe) return undefined;
+    if (videoLoadStage === 'remux' && item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
       if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
@@ -431,7 +432,36 @@ export function PlayerModal({
       if (item.streamOrigin) params.set('origin', item.streamOrigin);
       return `/api/live-remux?${params.toString()}`;
     }
-    if (videoLoadStage === 'proxy' && /^https?:\/\//i.test(item.sourceUrl)) {
+    if (videoLoadStage === 'sw-remux' || decoderMode === 'SW') {
+      // 1. Movie Torrent Stream
+      if (item.sourceUrl && item.sourceUrl.includes('/api/movies/torrent-stream/')) {
+        const hashMatch = item.sourceUrl.match(/\/api\/movies\/torrent-stream\/([a-f0-9]+)/i);
+        if (hashMatch) {
+          const infoHash = hashMatch[1];
+          const queryParams = item.sourceUrl.includes('?') ? item.sourceUrl.split('?')[1] : '';
+          const sp = new URLSearchParams(queryParams);
+          const fileIdxParam = sp.get('fileIdx') ? `&fileIdx=${sp.get('fileIdx')}` : '';
+          return `/api/movies/torrent-remux/${infoHash}?forceTranscode=1${fileIdxParam}`;
+        }
+      }
+      // 2. Movie Direct Stream
+      if (item.sourceUrl && item.sourceUrl.includes('/api/movies/direct-stream/')) {
+        const base = item.sourceUrl.split('?')[0];
+        return `${base}?remux=1&forceTranscode=1`;
+      }
+      // 3. Desktop local file with host filesystem path
+      if (item.filePath) {
+        return `/api/video-remux?path=${encodeURIComponent(item.filePath)}&forceTranscode=1`;
+      }
+      // 4. External HTTP/HTTPS video URL
+      if (item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
+        const params = new URLSearchParams({ url: item.sourceUrl, forceTranscode: '1' });
+        if (item.streamReferer) params.set('referer', item.streamReferer);
+        if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+        return `/api/video-remux?${params.toString()}`;
+      }
+    }
+    if (videoLoadStage === 'proxy' && item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
       if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
@@ -441,10 +471,22 @@ export function PlayerModal({
       return `/api/proxy-stream?${params.toString()}`;
     }
     return item.sourceUrl;
-  }, [item.sourceUrl, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin, videoLoadStage, needsLiveFormatProbe]);
+  }, [
+    item.sourceUrl,
+    item.filePath,
+    item.streamReferer,
+    item.streamUserAgent,
+    item.streamCookie,
+    item.streamOrigin,
+    videoLoadStage,
+    decoderMode,
+    needsLiveFormatProbe,
+  ]);
 
   const isDashSource = useMemo(() => {
-    if (!effectiveVideoSrc || videoLoadStage === 'remux') return false;
+    if (!effectiveVideoSrc || videoLoadStage === 'remux' || videoLoadStage === 'sw-remux' || decoderMode === 'SW') {
+      return false;
+    }
     if (probedLiveFormat === 'dash') return true;
     const rawLower = (item.sourceUrl || '').toLowerCase();
     return (
@@ -453,10 +495,18 @@ export function PlayerModal({
       /format=mpd/i.test(rawLower) ||
       effectiveVideoSrc.toLowerCase().includes('.mpd')
     );
-  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, probedLiveFormat]);
+  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, decoderMode, probedLiveFormat]);
 
   const isHlsSource = useMemo(() => {
-    if (!effectiveVideoSrc || videoLoadStage === 'remux' || isDashSource) return false;
+    if (
+      !effectiveVideoSrc ||
+      videoLoadStage === 'remux' ||
+      videoLoadStage === 'sw-remux' ||
+      decoderMode === 'SW' ||
+      isDashSource
+    ) {
+      return false;
+    }
     if (probedLiveFormat === 'hls') return true;
     const rawLower = (item.sourceUrl || '').toLowerCase();
     return (
@@ -466,7 +516,7 @@ export function PlayerModal({
       /format=m3u8/i.test(rawLower) ||
       effectiveVideoSrc.toLowerCase().includes('.m3u8')
     );
-  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, isDashSource, probedLiveFormat]);
+  }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, decoderMode, isDashSource, probedLiveFormat]);
 
   const useHlsJs = Boolean(isRealMediaElement && isHlsSource && Hls.isSupported());
   const useDashJs = Boolean(
@@ -477,7 +527,10 @@ export function PlayerModal({
   );
 
   const effectiveCrossOrigin: 'anonymous' | undefined =
-    videoLoadStage === 'direct-cors' || videoLoadStage === 'proxy' || videoLoadStage === 'remux'
+    videoLoadStage === 'direct-cors' ||
+    videoLoadStage === 'proxy' ||
+    videoLoadStage === 'remux' ||
+    videoLoadStage === 'sw-remux'
       ? 'anonymous'
       : undefined;
 
@@ -499,7 +552,6 @@ export function PlayerModal({
   const durationRef = useRef<number>(Math.max(1, item.durationSec));
   const isPlayingRef = useRef<boolean>(true);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1.0);
-  const [decoderMode, setDecoderMode] = useState<DecoderMode>(settings.defaultDecoder);
   const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
   const [videoZoom, setVideoZoom] = useState<number>(1.0);
   const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
@@ -1913,6 +1965,20 @@ export function PlayerModal({
 
     const handleLoadedData = () => {
       if (item.kind === 'video' && !item.isLiveStream && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
+        // If audio played but video is black screen due to unsupported video codec (e.g. HEVC 10-bit), auto-fallback to SW!
+        const canUseSw = Boolean(
+          item.filePath ||
+            (item.sourceUrl &&
+              (item.sourceUrl.startsWith('http://') ||
+                item.sourceUrl.startsWith('https://') ||
+                item.sourceUrl.startsWith('/api/')))
+        );
+        if (canUseSw && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
+          showNotice('Video track incompatible with HW — activating SW (FFmpeg) decoder...');
+          setDecoderMode('SW');
+          setVideoLoadStage('sw-remux');
+          return;
+        }
         setVideoPlaybackError(
           diagnoseVideoPlaybackError({
             filename: item.filename || item.title,
@@ -1951,12 +2017,40 @@ export function PlayerModal({
         reportLiveFailure(errCode ?? 4);
         return;
       }
-      const nextStage = resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+
+      const errCode = videoEl.error?.code;
+      const isFormatOrCodecError =
+        errCode === 4 ||
+        errCode === 3 ||
+        (videoEl.readyState >= 2 && videoEl.videoWidth === 0);
+
+      // Auto-fallback to SW (FFmpeg Compatibility Engine) if a codec or container issue occurred
+      if (isFormatOrCodecError && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
+        const canUseSw = Boolean(
+          item.filePath ||
+            (item.sourceUrl &&
+              (item.sourceUrl.startsWith('http://') ||
+                item.sourceUrl.startsWith('https://') ||
+                item.sourceUrl.startsWith('/api/')))
+        );
+        if (canUseSw) {
+          showNotice('Incompatible codec detected — switching to SW (FFmpeg) Decoder...');
+          setDecoderMode('SW');
+          setVideoLoadStage('sw-remux');
+          setVideoPlaybackError(null);
+          return;
+        }
+      }
+
+      const nextStage = resolveNextVideoFallbackStage(
+        videoLoadStage,
+        item.sourceUrl,
+        isFormatOrCodecError
+      );
       if (nextStage) {
         setVideoLoadStage(nextStage);
         return;
       }
-      const errCode = videoEl.error?.code;
       const errWidth = videoEl.videoWidth;
       const errLoaded = videoEl.readyState >= 2;
       if (onSwitchMovieSourceRef.current) {
@@ -3397,6 +3491,22 @@ export function PlayerModal({
                         className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10 cursor-pointer"
                       >
                         Direct Mode
+                      </button>
+                    )}
+                    {videoPlaybackError.canRetrySw && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVideoPlaybackError(null);
+                          setDecoderMode('SW');
+                          setVideoLoadStage('sw-remux');
+                          showNotice('Switched to SW (FFmpeg) Software Decoder');
+                          setVideoRetryNonce((n) => n + 1);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/25 px-3 py-1.5 text-xs font-bold text-amber-200 hover:bg-amber-500/35 cursor-pointer shadow-sm"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current text-amber-300" aria-hidden="true" />
+                        Play with SW (FFmpeg) Decoder
                       </button>
                     )}
                     {!item.isLiveStream && onSwitchMovieSource && (
@@ -5829,8 +5939,16 @@ export function PlayerModal({
                     onClick={() => {
                       const next = cycleDecoderMode(decoderMode);
                       setDecoderMode(next);
+                      if (next === 'SW') {
+                        setVideoLoadStage('sw-remux');
+                        showTempHud('Decoder', 'SW (FFmpeg Engine)');
+                      } else {
+                        if (videoLoadStage === 'sw-remux') {
+                          setVideoLoadStage('direct-cors');
+                        }
+                        showTempHud('Decoder', next);
+                      }
                       if (next === 'HW' && volumePercent > 100) setVolumePercent(100);
-                      showTempHud('Decoder', next);
                     }}
                     aria-label="Cycle decoder mode"
                     className="inline-flex min-h-[36px] items-center rounded-xl border border-white/15 bg-white/10 px-2.5 font-mono text-xs font-bold text-amber-300 hover:bg-white/20 cursor-pointer"

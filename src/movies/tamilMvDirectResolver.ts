@@ -1114,7 +1114,11 @@ export async function resolveMultiHopDirectUrl(
     const needsRemux =
       lowerName.includes('.mkv') ||
       lowerName.includes('.avi') ||
-      (contentType || '').toLowerCase().includes('matroska');
+      lowerName.includes('.ts') ||
+      lowerName.includes('.m2ts') ||
+      /\b(x265|hevc|h\.?265|10[\s-]?bit|hi10p|ac3|eac3|dts|truehd)\b/i.test(lowerName) ||
+      (contentType || '').toLowerCase().includes('matroska') ||
+      (contentType || '').toLowerCase().includes('video/mp2t');
 
     const session = registerDirectStreamSession({
       finalUrl: cleanFinalUrl,

@@ -1455,7 +1455,7 @@ export function resolveTrackDisplayMeta(
   };
 }
 
-export type VideoLoadStage = 'direct-cors' | 'proxy' | 'direct-nocors' | 'remux';
+export type VideoLoadStage = 'direct-cors' | 'proxy' | 'direct-nocors' | 'remux' | 'sw-remux';
 
 export interface VideoPlaybackDiagnostic {
   title: string;
@@ -1463,6 +1463,7 @@ export interface VideoPlaybackDiagnostic {
   suggestion: string;
   canRetryDirect: boolean;
   canRetryRemux?: boolean;
+  canRetrySw?: boolean;
 }
 
 function isExternalHttpUrl(url?: string): boolean {
@@ -1487,17 +1488,26 @@ export function resolveInitialVideoLoadStage(sourceUrl?: string): VideoLoadStage
 }
 
 /**
- * Computes the next automatic recovery stage when a <video> fails to load.
+ * Computes the next automatic recovery stage when a <video> fails to load:
+ * direct-cors -> proxy -> direct-nocors -> sw-remux (FFmpeg Software Decoder)
  */
 export function resolveNextVideoFallbackStage(
   current: VideoLoadStage,
-  sourceUrl?: string
+  sourceUrl?: string,
+  isCodecError = false
 ): VideoLoadStage | null {
-  if (!isExternalHttpUrl(sourceUrl)) {
+  if (current === 'sw-remux') {
     return null;
+  }
+  if (isCodecError) {
+    return 'sw-remux';
+  }
+  if (!isExternalHttpUrl(sourceUrl)) {
+    return current === 'direct-nocors' ? 'sw-remux' : null;
   }
   if (current === 'direct-cors') return 'proxy';
   if (current === 'proxy') return 'direct-nocors';
+  if (current === 'direct-nocors') return 'sw-remux';
   return null;
 }
 
@@ -1623,37 +1633,39 @@ export function diagnoseVideoPlaybackError(params: {
 
   if (params.hasLoadedData && (params.videoWidth ?? 0) === 0) {
     return {
-      title: 'Video Track Unsupported in Browser (Audio-Only)',
+      title: 'Video Track Unsupported in Hardware (Audio-Only)',
       reason: isHevcOrMkv
-        ? 'This file uses a video codec (such as HEVC/H.265 10-bit or MKV/AVI stream) that this browser cannot decode visually.'
-        : 'The audio track decoded, but the browser could not render the embedded video codec.',
+        ? 'This file uses a video codec (such as HEVC/H.265 10-bit or MKV/AVI stream) that hardware video acceleration cannot render.'
+        : 'The audio track decoded, but the embedded video codec requires software decoding.',
       suggestion:
-        'Open this file in the MX Studio Android APK (which uses Hardware + FFmpeg Software decoding for HEVC/MKV/5.1), or convert to MP4 (H.264/AAC).',
+        'Switch to SW (FFmpeg) Decoder for instant software video decoding and visual playback on Desktop.',
       canRetryDirect: isExternal,
+      canRetrySw: true,
     };
   }
 
   if (params.mediaErrorCode === 4) {
     return {
-      title: isHevcOrMkv ? 'Unsupported Codec / Container in Browser' : 'Media Format Not Supported',
+      title: isHevcOrMkv ? 'Unsupported Codec / Container' : 'Media Format / Codec Issue',
       reason: isHevcOrMkv
-        ? 'Browsers cannot natively play MKV, AVI, HEVC/H.265 10-bit, or AC3/DTS surround tracks.'
+        ? 'This file uses an advanced container or codec (such as MKV, AVI, HEVC/H.265 10-bit, or AC3/DTS surround sound) that requires software decoding.'
         : isExternal
-        ? 'The remote server blocked cross-origin access or returned a non-playable stream.'
-        : 'This file container or codec is not natively supported by the browser video engine.',
-      suggestion: isExternal
-        ? 'Try Direct Playback mode or verify the link points directly to an MP4/WebM stream.'
-        : 'Use the MX Studio Android APK with FFmpeg SW Decoder for full MKV/HEVC/AC3/DTS support.',
+        ? 'The remote stream blocked direct playback or returned a format requiring software transcoding.'
+        : 'This media container or codec requires SW (FFmpeg) software decoding.',
+      suggestion:
+        'Switch to SW (FFmpeg) Decoder below for full compatibility, or ensure FFmpeg is available on your desktop.',
       canRetryDirect: isExternal,
+      canRetrySw: true,
     };
   }
 
   if (params.mediaErrorCode === 3) {
     return {
       title: 'Video Decode Error',
-      reason: 'The browser decoder encountered an unsupported profile (e.g., 10-bit H.264/HEVC) or corrupted video frames.',
-      suggestion: 'Play this video in the Android APK with SW (FFmpeg) decoder enabled, or re-encode to 8-bit H.264 MP4.',
+      reason: 'The hardware decoder failed on this stream (e.g. 10-bit color profile, unsupported audio stream, or frame corruption).',
+      suggestion: 'Switch to SW (FFmpeg) Decoder for universal software decoding.',
       canRetryDirect: isExternal,
+      canRetrySw: true,
     };
   }
 

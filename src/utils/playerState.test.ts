@@ -946,9 +946,20 @@ test('Video playback stage recovery omits crossOrigin for local blobs and cascad
   );
   assert.equal(
     resolveNextVideoFallbackStage('direct-nocors', 'https://cdn.example.com/movie.mp4'),
+    'sw-remux'
+  );
+  assert.equal(
+    resolveNextVideoFallbackStage('sw-remux', 'https://cdn.example.com/movie.mp4'),
     null
   );
-  assert.equal(resolveNextVideoFallbackStage('direct-nocors', 'blob:https://app.local/1234'), null);
+  assert.equal(
+    resolveNextVideoFallbackStage('direct-cors', 'https://cdn.example.com/movie.mp4', true),
+    'sw-remux'
+  );
+  assert.equal(
+    resolveNextVideoFallbackStage('direct-nocors', 'blob:https://app.local/1234'),
+    'sw-remux'
+  );
 });
 
 test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only black screens, and network errors clearly', () => {
@@ -960,7 +971,8 @@ test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only bla
   });
   assert.match(audioOnly.title, /Audio-Only/i);
   assert.match(audioOnly.reason, /HEVC|H\.265|MKV/i);
-  assert.match(audioOnly.suggestion, /Android APK/i);
+  assert.match(audioOnly.suggestion, /SW|FFmpeg/i);
+  assert.equal(audioOnly.canRetrySw, true);
 
   const unsupported = diagnoseVideoPlaybackError({
     mediaErrorCode: 4,
@@ -969,6 +981,7 @@ test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only bla
   });
   assert.match(unsupported.title, /Unsupported Codec/i);
   assert.equal(unsupported.canRetryDirect, false);
+  assert.equal(unsupported.canRetrySw, true);
 
   const networkErr = diagnoseVideoPlaybackError({
     mediaErrorCode: 2,

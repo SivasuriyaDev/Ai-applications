@@ -9,8 +9,16 @@ let mainWindow = null;
 let serverProcess = null;
 let isQuitting = false;
 
-// Ensure smooth hardware video decoding & desktop media playback
+// Ensure smooth hardware video decoding & desktop media playback (HEVC/H.265, VAAPI, DXVA2, D3D11)
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.commandLine.appendSwitch(
+  'enable-features',
+  'PlatformHEVCDecoderSupport,VaapiVideoDecoder,VaapiVideoEncoder,HardwareAccelerationMode'
+);
+app.commandLine.appendSwitch('enable-accelerated-video-decode');
+app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
 
 function canBindPort(port, host) {
   return new Promise((resolve) => {
@@ -177,6 +185,7 @@ function createMainWindow(targetUrl) {
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
+      webSecurity: false,
     },
   });
 

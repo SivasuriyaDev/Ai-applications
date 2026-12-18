@@ -3,6 +3,27 @@ export type DecoderMode = 'HW' | 'HW+' | 'SW';
 export type AspectMode = 'fit' | 'fill' | 'crop' | '16:9' | '4:3' | '100%';
 export type LockMode = 'none' | 'standard' | 'kids';
 export type ActiveTab = 'folders' | 'music' | 'livetv' | 'movies' | 'vault' | 'settings';
+export type BrowserUserAgentMode = 'desktop' | 'mobile';
+export type SearchEngineType = 'google' | 'duckduckgo' | 'bing' | 'youtube';
+
+export interface BrowserBookmark {
+  id: string;
+  title: string;
+  url: string;
+  icon?: string;
+  category: 'streaming' | 'movies' | 'music' | 'tools' | 'custom';
+  description?: string;
+  isPreset?: boolean;
+}
+
+export interface BrowserTab {
+  id: string;
+  title: string;
+  url: string;
+  favicon?: string;
+  isLoading?: boolean;
+}
+
 export type SortField = 'title' | 'duration' | 'size' | 'date';
 export type AppLanguage = 'en' | 'ta' | 'hi' | 'es' | 'ja';
 export type BufferProfile = 'smooth' | 'fast';
@@ -119,6 +140,7 @@ export interface MediaItem {
   thumbnailUrl?: string;
   sceneTheme?: 'alpine' | 'tokyo' | 'studio' | 'ocean' | 'audio';
   sourceUrl?: string;
+  filePath?: string;
   isLocalUpload?: boolean;
   isNew?: boolean;
   isPrivate: boolean;

@@ -28,6 +28,11 @@ import {
 } from '../utils/videoExtractor.ts';
 import { sanitizeErrorMessage, tryAcquireTranscodeSlot } from '../utils/ssrfGuard.ts';
 import {
+  findFfmpegBin,
+  findFfprobeBin,
+  inferCanCopyVideoFromCodec,
+} from '../utils/ffmpegResolver.ts';
+import {
   PUBLIC_FALLBACK_TRACKERS,
   TORRENT_ENGINE_CONFIG,
   injectPublicTrackersIntoMagnet,
@@ -1879,7 +1884,7 @@ async function probeTorrentMediaInfo(
   audioTracks: MovieAudioTrackInfo[];
   videoProbe: { canCopyVideo: boolean; codec?: string };
 }> {
-  const ffprobeBin = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : 'ffprobe';
+  const ffprobeBin = findFfprobeBin();
   try {
     const { stdout } = await execFileAsync(
       ffprobeBin,
@@ -1911,8 +1916,7 @@ async function probeTorrentMediaInfo(
     const streams = parsed.streams || [];
     const v = streams.find((s) => s.codec_type === 'video');
     const canCopyVideo = v
-      ? v.codec_name === 'h264' &&
-        (!v.pix_fmt || v.pix_fmt === 'yuv420p' || v.pix_fmt === 'yuvj420p')
+      ? inferCanCopyVideoFromCodec(v.codec_name, v.pix_fmt)
       : inferCanCopyVideoFromName(fileName);
 
     const audioStreams = streams.filter((s) => s.codec_type === 'audio');
@@ -4217,16 +4221,27 @@ export function registerMoviesRoutes(app: Express): void {
     const startSecRaw = Number(req.query.startSec);
     const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.min(86_400, Math.floor(startSecRaw)) : 0;
 
-    const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
-    const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/torrent-stream/${infoHash}${
+    const forceTranscode = req.query.forceTranscode === '1' || req.query.sw === '1';
+    const ffmpegBin = findFfmpegBin();
+    const localInputUrl = `http://127.0.0.1:${req.socket.localPort || process.env.PORT || 3000}/api/movies/torrent-stream/${infoHash}${
       fileIdx !== undefined ? `?fileIdx=${fileIdx}` : ''
     }`;
 
     const cachedProbe = entry.fileProbeMap.get(resolvedIdx);
+    const probeCodec = cachedProbe?.videoProbe?.codec?.toLowerCase();
+    const isKnownIncompatibleCodec =
+      probeCodec &&
+      (probeCodec.includes('hevc') ||
+        probeCodec.includes('h265') ||
+        probeCodec.includes('vp9') ||
+        probeCodec.includes('av1') ||
+        probeCodec.includes('mpeg'));
     const canCopyVideo =
-      cachedProbe?.videoProbe?.canCopyVideo ??
-      entry.videoProbeCache?.canCopyVideo ??
-      inferCanCopyVideoFromName(file.name);
+      !forceTranscode &&
+      !isKnownIncompatibleCodec &&
+      (cachedProbe?.videoProbe?.canCopyVideo ??
+        entry.videoProbeCache?.canCopyVideo ??
+        inferCanCopyVideoFromName(file.name));
 
     const args = [
       '-hide_banner',
@@ -4473,10 +4488,11 @@ export function registerMoviesRoutes(app: Express): void {
       const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.min(86_400, Math.floor(startSecRaw)) : 0;
       const audioIdxRaw = Number(req.query.audioIdx);
       const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 && audioIdxRaw <= 32 ? audioIdxRaw : 0;
-      const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
-      const localInputUrl = `http://127.0.0.1:${req.socket.localPort || 3000}/api/movies/direct-stream/${token}?raw=1`;
+      const forceTranscode = req.query.forceTranscode === '1' || req.query.sw === '1';
+      const ffmpegBin = findFfmpegBin();
+      const localInputUrl = `http://127.0.0.1:${req.socket.localPort || process.env.PORT || 3000}/api/movies/direct-stream/${token}?raw=1`;
 
-      const canCopyVideo = inferCanCopyVideoFromName(session.filename || session.finalUrl);
+      const canCopyVideo = !forceTranscode && inferCanCopyVideoFromName(session.filename || session.finalUrl);
       const args = [
         '-hide_banner',
         '-loglevel',

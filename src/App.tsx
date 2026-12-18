@@ -2291,6 +2291,8 @@ export default function App() {
         };
       case 'settings':
         return { title: strings.settingsTitle, count: 'Engine & APK' };
+      default:
+        return { title: 'MX Studio', count: '' };
     }
   }, [
     activeTab,

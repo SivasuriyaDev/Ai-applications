@@ -58,6 +58,11 @@ import {
 } from './src/utils/liveTv.ts';
 import { registerMoviesRoutes } from './src/movies/moviesServerRouter.ts';
 import { readJsonRecordEntry, writeJsonRecordEntry } from './src/utils/jsonStore.ts';
+import {
+  findFfmpegBin,
+  findFfprobeBin,
+  inferCanCopyVideoFromCodec,
+} from './src/utils/ffmpegResolver.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -2475,8 +2480,8 @@ async function startServer() {
       releaseTranscodeSlot();
     });
 
-    const ffmpegBin = fs.existsSync('/usr/bin/ffmpeg') ? '/usr/bin/ffmpeg' : 'ffmpeg';
-    const ffprobeBin = fs.existsSync('/usr/bin/ffprobe') ? '/usr/bin/ffprobe' : 'ffprobe';
+    const ffmpegBin = findFfmpegBin();
+    const ffprobeBin = findFfprobeBin();
     const headerLines = [`User-Agent: ${rawUa || BROWSER_USER_AGENT}`];
     if (safeReferer) {
       headerLines.push(`Referer: ${safeReferer}`);
@@ -2525,11 +2530,7 @@ async function startServer() {
       const primaryVideo = parsed.streams?.find((s) => s.codec_type === 'video');
       if (primaryVideo) {
         videoWidth = primaryVideo.width || 0;
-        const pixOk =
-          !primaryVideo.pix_fmt ||
-          primaryVideo.pix_fmt === 'yuv420p' ||
-          primaryVideo.pix_fmt === 'yuvj420p';
-        canCopyVideo = primaryVideo.codec_name === 'h264' && pixOk;
+        canCopyVideo = inferCanCopyVideoFromCodec(primaryVideo.codec_name, primaryVideo.pix_fmt);
       }
     } catch {
       // Fallback to safe H.264 transcode if probe fails/times out
@@ -2679,6 +2680,270 @@ async function startServer() {
       releaseTranscodeSlot();
       if (!res.headersSent) {
         res.status(501).json({ error: 'FFmpeg transcoder unavailable' });
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+
+    child.on('close', () => {
+      clearTimeout(startupTimer);
+      releaseTranscodeSlot();
+      if (!res.headersSent) {
+        res.status(502).end();
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  });
+
+  // Universal FFmpeg SW Remux/Transcoding endpoint for Desktop & Web
+  // Resolves HEVC (H.265), MKV, AVI, AC-3, E-AC-3, DTS, 10-bit and incompatible media streams on-the-fly
+  app.get('/api/video-remux', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const rawPath = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+    const startSecRaw = Number(req.query.startSec);
+    const startSec = Number.isFinite(startSecRaw) && startSecRaw > 0 ? Math.min(86_400, Math.floor(startSecRaw)) : 0;
+    const audioIdxRaw = Number(req.query.audioIdx);
+    const audioIdx = Number.isInteger(audioIdxRaw) && audioIdxRaw >= 0 && audioIdxRaw <= 32 ? audioIdxRaw : 0;
+    const forceTranscode = req.query.forceTranscode === '1' || req.query.forceTranscode === 'true';
+
+    let inputSource = '';
+    let isLocalFile = false;
+
+    if (rawPath) {
+      if (rawPath.includes('\0')) {
+        res.status(400).json({ error: 'Invalid file path' });
+        return;
+      }
+      try {
+        if (!fs.existsSync(rawPath) || !fs.statSync(rawPath).isFile()) {
+          res.status(404).json({ error: 'Local video file does not exist.' });
+          return;
+        }
+        inputSource = rawPath;
+        isLocalFile = true;
+      } catch {
+        res.status(400).json({ error: 'Inaccessible local file.' });
+        return;
+      }
+    } else if (rawUrl) {
+      const isLoopback = /^https?:\/\/(?:localhost|127\.0\.0\.1)(?::\d+)?\//i.test(rawUrl);
+      if (!isLoopback) {
+        if (!(await assertSafeExternalUrl(rawUrl))) {
+          res.status(400).json({ error: 'Invalid or unsafe stream URL' });
+          return;
+        }
+      }
+      inputSource = rawUrl;
+    } else {
+      res.status(400).json({ error: 'Missing url or path parameter' });
+      return;
+    }
+
+    const releaseTranscodeSlot = tryAcquireTranscodeSlot();
+    if (!releaseTranscodeSlot) {
+      res.status(503).json({ error: 'Transcoder busy. Please retry in a few seconds.' });
+      return;
+    }
+
+    let clientClosed = false;
+    req.on('close', () => {
+      clientClosed = true;
+      releaseTranscodeSlot();
+    });
+
+    const ffmpegBin = findFfmpegBin();
+    const ffprobeBin = findFfprobeBin();
+
+    let canCopyVideo = false;
+    let canCopyAudio = false;
+    let videoWidth = 0;
+
+    if (!forceTranscode) {
+      try {
+        const probeArgs = [
+          '-v',
+          'error',
+          '-show_entries',
+          'stream=codec_name,codec_type,pix_fmt,width,height,channels',
+          '-of',
+          'json',
+        ];
+        if (!isLocalFile) {
+          probeArgs.push('-protocol_whitelist', 'http,https,tcp,tls,crypto', '-timeout', '3000000');
+        }
+        probeArgs.push(inputSource);
+        const { stdout } = await execFileAsync(ffprobeBin, probeArgs, {
+          timeout: 4000,
+          maxBuffer: 1024 * 1024,
+        });
+        const parsed = JSON.parse(stdout) as {
+          streams?: Array<{
+            codec_type?: string;
+            codec_name?: string;
+            pix_fmt?: string;
+            width?: number;
+            channels?: number;
+          }>;
+        };
+        const primaryVideo = parsed.streams?.find((s) => s.codec_type === 'video');
+        if (primaryVideo) {
+          videoWidth = primaryVideo.width || 0;
+          canCopyVideo = inferCanCopyVideoFromCodec(primaryVideo.codec_name, primaryVideo.pix_fmt);
+        }
+        const primaryAudio = parsed.streams?.find((s) => s.codec_type === 'audio');
+        if (primaryAudio) {
+          const aCodec = (primaryAudio.codec_name || '').toLowerCase();
+          canCopyAudio = (aCodec === 'aac' || aCodec === 'mp3') && (primaryAudio.channels || 2) <= 2;
+        }
+      } catch {
+        // Fall back to software transcoding for maximum safety
+        canCopyVideo = false;
+        canCopyAudio = false;
+      }
+    }
+
+    if (clientClosed || res.writableEnded) {
+      releaseTranscodeSlot();
+      return;
+    }
+
+    const args = [
+      '-hide_banner',
+      '-loglevel',
+      'error',
+    ];
+    if (!isLocalFile) {
+      args.push(
+        '-protocol_whitelist',
+        'http,https,tcp,tls,crypto',
+        '-rw_timeout',
+        '10000000',
+        '-reconnect',
+        '1',
+        '-reconnect_streamed',
+        '1',
+        '-reconnect_delay_max',
+        '4'
+      );
+    }
+    args.push(
+      '-fflags',
+      '+nobuffer+genpts+discardcorrupt',
+      '-probesize',
+      '2000000',
+      '-analyzeduration',
+      '2000000'
+    );
+    if (startSec > 0) {
+      args.push('-ss', String(startSec));
+    }
+    args.push('-i', inputSource);
+    args.push('-map', '0:v:0?', '-map', `0:a:${audioIdx}?`);
+
+    if (canCopyVideo) {
+      args.push('-c:v', 'copy');
+    } else {
+      args.push(
+        '-c:v',
+        'libx264',
+        '-preset',
+        'ultrafast',
+        '-tune',
+        'zerolatency',
+        '-threads',
+        '0',
+        '-pix_fmt',
+        'yuv420p',
+        '-profile:v',
+        'high',
+        '-level',
+        '4.1',
+        '-crf',
+        '23',
+        '-g',
+        '48',
+        '-sc_threshold',
+        '0'
+      );
+      if (videoWidth > 1920) {
+        args.push('-vf', "scale='min(1920,iw)':-2");
+      }
+    }
+
+    if (canCopyAudio) {
+      args.push('-c:a', 'copy');
+    } else {
+      args.push('-c:a', 'aac', '-b:a', '192k', '-ac', '2', '-ar', '44100');
+    }
+
+    args.push(
+      '-f',
+      'mp4',
+      '-movflags',
+      'frag_keyframe+empty_moov+default_base_moof',
+      'pipe:1'
+    );
+
+    const child = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let sentHeaders = false;
+    let firstBytesSeen = false;
+
+    const killChild = () => {
+      releaseTranscodeSlot();
+      if (!child.killed) {
+        child.kill('SIGKILL');
+      }
+    };
+    req.on('close', killChild);
+    res.on('close', killChild);
+
+    const startupTimer = setTimeout(() => {
+      if (!firstBytesSeen) {
+        killChild();
+        if (!res.headersSent) {
+          res.status(504).json({ error: 'Transcoder timed out waiting for input frames.' });
+        }
+      }
+    }, 15_000);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      firstBytesSeen = true;
+      clearTimeout(startupTimer);
+      if (!sentHeaders) {
+        sentHeaders = true;
+        res.status(200);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Accept-Ranges', 'none');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        res.setHeader('Cache-Control', 'no-store');
+      }
+      if (!res.writableEnded) {
+        const canContinue = res.write(chunk);
+        if (!canContinue && !child.stdout.destroyed) {
+          child.stdout.pause();
+          res.once('drain', () => {
+            if (!child.killed && !child.stdout.destroyed && !res.writableEnded) {
+              child.stdout.resume();
+            }
+          });
+        }
+      }
+    });
+
+    child.stdout.on('end', () => {
+      clearTimeout(startupTimer);
+      if (!res.writableEnded) {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      }
+    });
+
+    child.on('error', () => {
+      clearTimeout(startupTimer);
+      releaseTranscodeSlot();
+      if (!res.headersSent) {
+        res.status(501).json({ error: 'FFmpeg transcoder unavailable on this system.' });
       } else if (!res.writableEnded) {
         res.end();
       }

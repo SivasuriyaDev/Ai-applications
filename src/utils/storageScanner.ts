@@ -177,6 +177,10 @@ function createMediaItemFromEntry(
         }
       : {}),
     sourceUrl: URL.createObjectURL(entry.file),
+    ...(typeof (entry.file as { path?: string }).path === 'string' &&
+    (entry.file as { path?: string }).path
+      ? { filePath: (entry.file as { path?: string }).path }
+      : {}),
     isLocalUpload: true,
     isNew: true,
     isPrivate: false,
