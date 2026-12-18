@@ -370,8 +370,8 @@ object MediaScanner {
         }
 
         // Fallback: persist clean display alias in app preferences (works for SAF documents & read-only URIs)
-        setCustomTitle(context, item.uri, trimmed)
-        return RenameOutcome.Renamed(trimmed, item.uri)
+        setCustomTitle(context, item.uri, diskName)
+        return RenameOutcome.Renamed(diskName, item.uri)
     }
 
     fun deleteMediaItem(context: Context, item: MediaItemModel): DeleteOutcome {
