@@ -1273,7 +1273,7 @@ object StremioMoviesRepository {
             )
         } else null
 
-        moviesSec to seriesSec
+        return moviesSec to seriesSec
     }
 
     private fun buildGenreCategorySections(baseSections: List<MovieCategorySection>): List<MovieCategorySection> {

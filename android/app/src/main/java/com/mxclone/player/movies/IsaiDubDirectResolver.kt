@@ -665,11 +665,10 @@ object IsaiDubDirectResolver {
                             isSeries = isSeries
                         )
                         if (score >= 520) {
-                            matchedPages.compute(item.url) { _, prev ->
+                            synchronized(matchedPages) {
+                                val prev = matchedPages[item.url]
                                 if (prev == null || score > prev.score) {
-                                    MatchedPage(item.url, prev?.html, score, item.isSeries)
-                                } else {
-                                    prev
+                                    matchedPages[item.url] = MatchedPage(item.url, prev?.html, score, item.isSeries)
                                 }
                             }
                         }
@@ -699,7 +698,9 @@ object IsaiDubDirectResolver {
                 val node = queue.removeFirst()
                 if (!visited.add(node.url)) continue
 
-                val pageHtml = node.html ?: run {
+                val pageHtml = if (node.html != null) {
+                    node.html
+                } else {
                     pageBudget--
                     val remaining = (deadline - System.currentTimeMillis()).coerceIn(800L, 3_500L)
                     val res = fetchHtmlWithGuards(
