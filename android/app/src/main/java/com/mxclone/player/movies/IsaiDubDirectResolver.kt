@@ -568,8 +568,8 @@ object IsaiDubDirectResolver {
                     else -> pageQuality
                 }
                 val parsedSe = parseSeasonEpisodeFromText(combined)
-                val season = parsedSe.first ?: pageMeta.first
-                val episode = parsedSe.second ?: pageMeta.second
+                val season = parsedSe.first ?: pageSeason
+                val episode = parsedSe.second ?: pageEpisode
 
                 var priorityScore = if (isPagination) 190 else 100
                 if (q != null) priorityScore += qualityScore(q)
