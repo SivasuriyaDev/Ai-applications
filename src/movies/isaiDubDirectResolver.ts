@@ -16,9 +16,10 @@ import type {
 } from './moviesTypes.ts';
 
 export const ISAIDUB_ENTRY_URL = 'https://www.isaiidub.net/';
-export const DEFAULT_ISAIDUB_MIRROR = 'https://isaidub.green';
+export const DEFAULT_ISAIDUB_MIRROR = 'https://isaidubmovies.com';
 
-const ISAIDUB_HOST_REGEX = /(?:^|\.)(?:isaiidub|isaidub|dubpage|dubmv|dubshare|uptodub)\.[a-z0-9-]+$/i;
+const ISAIDUB_HOST_REGEX =
+  /(?:^|\.)(?:isaiidub(?:movies|hd|web|tv|app|mirror\d*|\d*)|isaidub(?:movies|hd|web|tv|app|mirror\d*|\d*)|dubpage|dubmv|dubshare|uptodub)\.[a-z0-9-]+$/i;
 const VIDEO_EXT_REGEX = /\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$)/i;
 const RESOLUTION_REGEX = /\b(4k|2160p|1440p|1080p|720p|576p|480p|360p)\b/i;
 const SIZE_REGEX = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i;

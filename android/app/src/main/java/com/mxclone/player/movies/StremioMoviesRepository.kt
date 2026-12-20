@@ -2478,12 +2478,14 @@ object StremioMoviesRepository {
             ?: return@withContext null
         if (!isSafeExternalHttpUrlAndroid(rawUrl)) return@withContext null
 
-        if (MoviesdaDirectResolver.isMoviesdaRelatedUrl(rawUrl)) {
+        if (MoviesdaDirectResolver.isMoviesdaRelatedUrl(rawUrl) ||
+            stream.sourceAddon.contains("Moviesda", ignoreCase = true)
+        ) {
             val mdaRes = MoviesdaDirectResolver.resolveMoviesdaDownloadUrl(
                 initialUrl = rawUrl,
                 referer = stream.referer,
                 maxHops = 8,
-                timeoutMs = 12_000L
+                timeoutMs = 18_000L
             )
             val resolvedUrl = mdaRes.finalUrl?.takeIf { mdaRes.ok && isSafeExternalHttpUrlAndroid(it) }
                 ?: return@withContext null
@@ -2502,12 +2504,14 @@ object StremioMoviesRepository {
             )
         }
 
-        if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(rawUrl)) {
+        if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(rawUrl) ||
+            stream.sourceAddon.contains("isaiDub", ignoreCase = true)
+        ) {
             val isaiRes = IsaiDubDirectResolver.resolveIsaiDubDownloadUrl(
                 initialUrl = rawUrl,
                 referer = stream.referer,
                 maxHops = 8,
-                timeoutMs = 12_000L
+                timeoutMs = 18_000L
             )
             val resolvedUrl = isaiRes.finalUrl?.takeIf { isaiRes.ok && isSafeExternalHttpUrlAndroid(it) }
                 ?: return@withContext null

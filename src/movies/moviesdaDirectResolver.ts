@@ -15,7 +15,7 @@ export const MOVIESDA_BASE_URL = 'https://moviesda37.com';
 export const MOVIESDA_SERIES_INDEX_URL = `${MOVIESDA_BASE_URL}/tamil-web-series-download/`;
 
 const MOVIESDA_HOST_REGEX =
-  /(?:^|\.)(?:moviesda\d*|moviespage|downloadpage|uptomkv|onestream)\.[a-z0-9-]+$/i;
+  /(?:^|\.)(?:moviesda(?:movies|hd|web|tv|\d*)|moviespage|downloadpage|uptomkv|onestream|fastbytes)\.[a-z0-9-]+$/i;
 const VIDEO_EXT_REGEX = /\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$)/i;
 const RESOLUTION_REGEX = /\b(4k|2160p|1440p|1080p|720p|576p|480p|360p)\b/i;
 const SIZE_REGEX = /([\d.]+\s*(?:GB|MB|GiB|MiB))/i;

@@ -44,10 +44,12 @@ function mockResponse(opts: {
 test('isIsaiDubRelatedUrl matches isaiDub entry, mirror, and download hop domains only', () => {
   assert.equal(isIsaiDubRelatedUrl('https://www.isaiidub.net/'), true);
   assert.equal(isIsaiDubRelatedUrl('https://isaidub.green/download/page/114550/'), true);
+  assert.equal(isIsaiDubRelatedUrl('https://isaidubmovies.com/download/page/114480/'), true);
   assert.equal(isIsaiDubRelatedUrl('https://dubpage.xyz/download/view/114550'), true);
   assert.equal(isIsaiDubRelatedUrl('https://dubmv.xyz/download/file/114550'), true);
   assert.equal(isIsaiDubRelatedUrl('https://dub.uptodub.ch/download/file/99097'), true);
   assert.equal(isIsaiDubRelatedUrl('https://download.isaidub.dad/download.php?url=https://s07.dubshare.one/file.mp4'), true);
+  assert.equal(isIsaiDubRelatedUrl('https://evil-isaidub.com/download/page/1/'), false);
   assert.equal(isIsaiDubRelatedUrl('https://www.1tamilmv.de/index.php?/forums/topic/123'), false);
   assert.equal(isIsaiDubRelatedUrl('https://drive.google.com/file/d/abc123'), false);
   assert.equal(isIsaiDubRelatedUrl('javascript:alert(1)'), false);

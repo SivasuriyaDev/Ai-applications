@@ -43,6 +43,8 @@ test('isMoviesdaRelatedUrl accepts moviesda37 and hop CDN domains while rejectin
   assert.equal(isMoviesdaRelatedUrl('https://download.moviespage.xyz/download/file/411022'), true);
   assert.equal(isMoviesdaRelatedUrl('https://movies.downloadpage.xyz/download/page/411022'), true);
   assert.equal(isMoviesdaRelatedUrl('https://cdn.uptomkv.ch/download.php?dl=abc'), true);
+  assert.equal(isMoviesdaRelatedUrl('https://download.fastbytes.xyz/download.php?dl=abc'), true);
+  assert.equal(isMoviesdaRelatedUrl('https://evil-moviesda.com/download/abc/'), false);
   assert.equal(isMoviesdaRelatedUrl('https://isaidub.green/download/page/114550/'), false);
   assert.equal(isMoviesdaRelatedUrl('javascript:alert(1)'), false);
 });

@@ -876,7 +876,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             /isaiidub|isaidub|dubpage|dubmv|uptodub/i.test(activeStream.pendingResolveUrl);
           const isMoviesda =
             activeStream.sourceAddon.includes('Moviesda') ||
-            /moviesda|moviespage|downloadpage|uptomkv|onestream/i.test(activeStream.pendingResolveUrl);
+            /moviesda|moviespage|downloadpage|uptomkv|onestream|fastbytes/i.test(activeStream.pendingResolveUrl);
           setPreparingStreamLabel(
             attempt === 0
               ? isMoviesda

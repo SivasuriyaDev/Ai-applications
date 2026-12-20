@@ -3219,34 +3219,41 @@ class PlayerActivity : AppCompatActivity() {
                 }
             )
             lifecycleScope.launch {
+                var unwrapErrorDetail: String? = null
                 val resolved: Triple<String, String?, String?>? = try {
                     withContext(Dispatchers.IO) {
-                        if (MoviesdaDirectResolver.isMoviesdaRelatedUrl(pendingResolve)) {
+                        if (isMoviesda) {
                             val r = MoviesdaDirectResolver.resolveMoviesdaDownloadUrl(
                                 initialUrl = pendingResolve,
                                 referer = candidate.referer,
                                 maxHops = 8,
-                                timeoutMs = 12_000L
+                                timeoutMs = 18_000L
                             )
                             val finalUrl = r.finalUrl?.takeIf {
                                 r.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
                             }
                             if (finalUrl != null) {
                                 Triple(finalUrl, r.referer, r.userAgent)
-                            } else null
-                        } else if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)) {
+                            } else {
+                                unwrapErrorDetail = r.error
+                                null
+                            }
+                        } else if (isIsaiDub) {
                             val r = IsaiDubDirectResolver.resolveIsaiDubDownloadUrl(
                                 initialUrl = pendingResolve,
                                 referer = candidate.referer,
                                 maxHops = 8,
-                                timeoutMs = 12_000L
+                                timeoutMs = 18_000L
                             )
                             val finalUrl = r.finalUrl?.takeIf {
                                 r.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
                             }
                             if (finalUrl != null) {
                                 Triple(finalUrl, r.referer, r.userAgent)
-                            } else null
+                            } else {
+                                unwrapErrorDetail = r.error
+                                null
+                            }
                         } else {
                             val tempStream = com.mxclone.player.movies.MovieStreamOption(
                                 id = candidate.id,
@@ -3274,7 +3281,8 @@ class PlayerActivity : AppCompatActivity() {
                             target?.let { Triple(it.finalUrl, it.referer, it.userAgent) }
                         }
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    unwrapErrorDetail = e.message?.takeIf { it.isNotBlank() }
                     null
                 }
                 if (isFinishing || isDestroyed || !isMovieMode || activeMovieCandidateIdx != index) {
@@ -3283,7 +3291,10 @@ class PlayerActivity : AppCompatActivity() {
                 if (resolved == null) {
                     if (!tryNextMovieCandidate("Direct link unavailable — switching source")) {
                         hideMovieBufferOverlay()
-                        showMovieAllSourcesFailedDialog("Could not unwrap a direct MP4 link from ${candidate.sourceAddon}.")
+                        showMovieAllSourcesFailedDialog(
+                            unwrapErrorDetail
+                                ?: "Could not unwrap a direct MP4 link from ${candidate.sourceAddon}."
+                        )
                     }
                     return@launch
                 }

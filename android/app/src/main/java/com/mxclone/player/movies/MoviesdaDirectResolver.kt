@@ -30,7 +30,7 @@ object MoviesdaDirectResolver {
     private const val MAX_HTML_CHARS = 750_000
 
     private val MOVIESDA_HOST_REGEX =
-        Regex("""(?:^|\.)(?:moviesda\d*|moviespage|downloadpage|uptomkv|onestream)\.[a-z0-9-]+$""", RegexOption.IGNORE_CASE)
+        Regex("""(?:^|\.)(?:moviesda(?:movies|hd|web|tv|\d*)|moviespage|downloadpage|uptomkv|onestream|fastbytes)\.[a-z0-9-]+$""", RegexOption.IGNORE_CASE)
     private val VIDEO_EXT_REGEX =
         Regex("""\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
     private val RESOLUTION_REGEX =
@@ -671,7 +671,7 @@ object MoviesdaDirectResolver {
         initialUrl: String,
         referer: String? = null,
         maxHops: Int = 8,
-        timeoutMs: Long = 12_000L
+        timeoutMs: Long = 18_000L
     ): MoviesdaResolveResult = withContext(Dispatchers.IO) {
         val cleanInitial = encodeSpacesInUrl(initialUrl)
         if (!MoviesNetworkClient.isSafePublicHttpUrl(cleanInitial)) {
@@ -723,7 +723,7 @@ object MoviesdaDirectResolver {
                 reqBuilder.header("Referer", currentReferer)
             }
 
-            val callTimeout = remaining.coerceIn(1_200L, 5_500L)
+            val callTimeout = remaining.coerceIn(2_000L, 8_000L)
             val client = noRedirectClient.newBuilder()
                 .callTimeout(callTimeout, TimeUnit.MILLISECONDS)
                 .build()

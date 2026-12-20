@@ -18,14 +18,14 @@ import java.util.concurrent.TimeUnit
 
 object IsaiDubDirectResolver {
     const val ISAIDUB_ENTRY_URL = "https://www.isaiidub.net/"
-    const val DEFAULT_ISAIDUB_MIRROR = "https://isaidub.green"
+    const val DEFAULT_ISAIDUB_MIRROR = "https://isaidubmovies.com"
 
     private const val MIRROR_CACHE_TTL_MS = 30L * 60L * 1000L
     private const val SEARCH_CACHE_TTL_MS = 10L * 60L * 1000L
     private const val MAX_HTML_CHARS = 750_000
 
     private val ISAIDUB_HOST_REGEX =
-        Regex("""(?:^|\.)(?:isaiidub|isaidub|dubpage|dubmv|dubshare|uptodub)\.[a-z0-9-]+$""", RegexOption.IGNORE_CASE)
+        Regex("""(?:^|\.)(?:isaiidub(?:movies|hd|web|tv|app|mirror\d*|\d*)|isaidub(?:movies|hd|web|tv|app|mirror\d*|\d*)|dubpage|dubmv|dubshare|uptodub)\.[a-z0-9-]+$""", RegexOption.IGNORE_CASE)
     private val VIDEO_EXT_REGEX =
         Regex("""\.(mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
     private val RESOLUTION_REGEX =
@@ -850,7 +850,7 @@ object IsaiDubDirectResolver {
         initialUrl: String,
         referer: String? = null,
         maxHops: Int = 8,
-        timeoutMs: Long = 12_000L
+        timeoutMs: Long = 18_000L
     ): IsaiDubResolveResult = withContext(Dispatchers.IO) {
         if (!MoviesNetworkClient.isSafePublicHttpUrl(initialUrl)) {
             return@withContext IsaiDubResolveResult(
@@ -901,7 +901,7 @@ object IsaiDubDirectResolver {
                 reqBuilder.header("Referer", currentReferer)
             }
 
-            val callTimeout = remaining.coerceIn(1_200L, 5_500L)
+            val callTimeout = remaining.coerceIn(2_000L, 8_000L)
             val client = noRedirectClient.newBuilder()
                 .callTimeout(callTimeout, TimeUnit.MILLISECONDS)
                 .build()
@@ -1037,7 +1037,7 @@ object IsaiDubDirectResolver {
                 return@withContext IsaiDubResolveResult(
                     ok = false,
                     hops = hops,
-                    error = "Failed to connect to isaiDub download server."
+                    error = "Failed to connect to isaiDub download server (${hops.lastOrNull() ?: "unknown"})."
                 )
             }
         }
