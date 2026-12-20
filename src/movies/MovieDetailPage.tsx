@@ -842,7 +842,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               {seriesEpisodesLoading ? (
                 <div className="flex items-center gap-3 py-8 text-xs text-slate-300">
                   <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
-                  Loading 1080p episodes from 1TamilMV...
+                  Loading episodes from Moviesda / isaiDub / 1TamilMV...
                 </div>
               ) : seriesEpisodesError ? (
                 <div className="space-y-3 py-8 text-center">
@@ -1038,7 +1038,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 <div className="space-y-3 py-4">
                   <div className="flex items-center gap-3 text-xs text-slate-300">
                     <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
-                    Fetching direct links from 1TamilMV (isaiDub fallback) and torrents from TorrentsDB, Torrentio &amp; MediaFusion...
+                    Fetching direct links (Moviesda for Tamil Series, isaiDub for Dubbed &amp; Hollywood) and torrents...
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                     {[1, 2, 3, 4].map((k) => (
@@ -1141,7 +1141,9 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                                     ? 'GDrive Direct'
                                     : 'Direct Ready'
                                   : stream.pendingResolveUrl
-                                  ? stream.sourceAddon.includes('isaiDub')
+                                  ? stream.sourceAddon.includes('Moviesda')
+                                    ? 'Direct MP4 (Moviesda)'
+                                    : stream.sourceAddon.includes('isaiDub')
                                     ? 'Direct MP4'
                                     : stream.isGoogleDrive
                                     ? 'GDrive (Auto-Unwrap)'

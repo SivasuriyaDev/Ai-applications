@@ -4,6 +4,8 @@ import {
   buildIsaiDubSlugCandidates,
   extractIsaiDubListingItemsFromHtml,
   extractIsaiDubMirrorOriginFromHtml,
+  fetchIsaiDubSeriesEpisodes,
+  fetchIsaiDubTamilWebSeriesCatalog,
   isIsaiDubRelatedUrl,
   normalizeQualityLabel,
   parseIsaiDubDetailPageLinks,
@@ -307,3 +309,81 @@ test('searchIsaiDubDirectLinks drills straight into target episode through 4-lev
   assert.equal(results[0].season, 1);
   assert.equal(results[0].episode, 1);
 });
+
+test('fetchIsaiDubTamilWebSeriesCatalog scrapes dubbed web series index pages with idb: IDs', async () => {
+  const routes: Record<string, string> = {
+    'https://www.isaiidub.net/': `<a href="https://isaidub.green/recent-updates/">Latest</a>`,
+    'https://isaidub.green/tamil-dubbed-web-series/': `
+      <div class="f"><a href="/movie/squid-game-2021-tamil-dubbed-web-series/">Squid Game (2021) Tamil Dubbed Web Series</a></div>
+      <div class="f"><a href="/movie/daredevil-born-again-2025-tamil-dubbed-web-series/">Daredevil Born Again (2025)</a></div>
+      <a href="/tamil-dubbed-web-series/?get-page=2">Next</a>
+    `,
+  };
+
+  const fetcher: HopFetcher = async (url) => {
+    const body = routes[url];
+    if (!body) return mockResponse({ url, status: 404, body: 'Not Found' });
+    return mockResponse({ url, body });
+  };
+
+  const entries = await fetchIsaiDubTamilWebSeriesCatalog({
+    maxPages: 1,
+    skipCache: true,
+    fetcher,
+    dnsChecker: async () => true,
+  });
+
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].id, 'idb:squid-game-2021-tamil-dubbed-web-series');
+  assert.equal(entries[0].title, 'Squid Game');
+  assert.equal(entries[0].year, '2021');
+  assert.equal(entries[1].id, 'idb:daredevil-born-again-2025-tamil-dubbed-web-series');
+});
+
+test('fetchIsaiDubSeriesEpisodes crawls full dubbed web series tree and sorts episodes season/episode-wise', async () => {
+  const routes: Record<string, string> = {
+    'https://www.isaiidub.net/': `<a href="https://isaidub.green/recent-updates/">Latest</a>`,
+    'https://isaidub.green/movie/squid-game-2021-tamil-dubbed-web-series/': `
+      <a href="/movie/squid-game-season-01/">Squid Game Season 01</a>
+      <a href="/movie/squid-game-season-02/">Squid Game Season 02</a>
+    `,
+    'https://isaidub.green/movie/squid-game-season-01/': `
+      <a href="/movie/sg-s01-720p/">Squid Game Season 01 (720p HD)</a>
+    `,
+    'https://isaidub.green/movie/sg-s01-720p/': `
+      <a href="/download/page/90002/">isaiDub - Squid Game S01 (Epi 02) 720p HD (320 MB)</a>
+      <a href="/download/page/90001/">isaiDub - Squid Game S01 (Epi 01) 720p HD (310 MB)</a>
+    `,
+    'https://isaidub.green/movie/squid-game-season-02/': `
+      <a href="/movie/sg-s02-720p/">Squid Game Season 02 (720p HD)</a>
+    `,
+    'https://isaidub.green/movie/sg-s02-720p/': `
+      <a href="/download/page/90011/">isaiDub - Squid Game S02 (Epi 01) 720p HD (400 MB)</a>
+    `,
+  };
+
+  const fetcher: HopFetcher = async (url) => {
+    const body = routes[url];
+    if (!body) return mockResponse({ url, status: 404, body: 'Not Found' });
+    return mockResponse({ url, body });
+  };
+
+  const res = await fetchIsaiDubSeriesEpisodes({
+    seriesId: 'idb:squid-game-2021-tamil-dubbed-web-series',
+    requestedQuality: '720p',
+    skipCache: true,
+    fetcher,
+    dnsChecker: async () => true,
+  });
+
+  assert.ok(res);
+  assert.deepEqual(res.seasons, [1, 2]);
+  assert.equal(res.episodes.length, 3);
+  assert.deepEqual(
+    res.episodes.map((ep) => `S${ep.season}E${ep.episode}`),
+    ['S1E1', 'S1E2', 'S2E1']
+  );
+  assert.equal(res.episodes[0].stream?.sourceAddon, 'isaiDub Direct');
+  assert.equal(res.episodes[0].stream?.pendingResolveUrl, 'https://isaidub.green/download/page/90001/');
+});
+

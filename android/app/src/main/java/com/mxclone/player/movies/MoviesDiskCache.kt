@@ -208,10 +208,15 @@ object MoviesDiskCache {
         val topTmvIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
         val nonTmvMiddle = previousSections.filter {
             !it.id.startsWith("tmv_") &&
-                (it.id.startsWith("marvel_") || it.id.startsWith("genre_"))
+                (it.id == "moviesda_tamil_series" ||
+                    it.id == "isaidub_dubbed_series" ||
+                    it.id.startsWith("marvel_") ||
+                    it.id.startsWith("genre_"))
         }
         val nonTmvOther = previousSections.filter {
             !it.id.startsWith("tmv_") &&
+                it.id != "moviesda_tamil_series" &&
+                it.id != "isaidub_dubbed_series" &&
                 !it.id.startsWith("marvel_") &&
                 !it.id.startsWith("genre_")
         }
@@ -273,7 +278,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildStreamsKey(movieId: String, season: Int?, episode: Int?, tamilOnly: Boolean): String {
-        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly|hybrid_v4"
+        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly|hybrid_v7"
     }
 
     fun getStreamsCache(context: Context, cacheKey: String): CachedStreamsPayload? {
@@ -334,7 +339,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildSeriesKey(seriesId: String, normQuality: String): String {
-        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality"
+        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality|mda_idb_tmv_v1"
     }
 
     fun getSeriesCache(context: Context, cacheKey: String): CachedSeriesPayload? {
@@ -592,6 +597,9 @@ object MoviesDiskCache {
             put("fileIdx", ep.fileIdx)
             put("sourcesTrackers", stringListToJson(ep.sourcesTrackers))
             put("resolveOnPlay", ep.resolveOnPlay)
+            put("pendingResolveUrl", ep.pendingResolveUrl ?: JSONObject.NULL)
+            put("referer", ep.referer ?: JSONObject.NULL)
+            put("sourceAddon", ep.sourceAddon ?: JSONObject.NULL)
         }
     }
 
@@ -613,7 +621,10 @@ object MoviesDiskCache {
             infoHash = obj.optString("infoHash", ""),
             fileIdx = obj.optInt("fileIdx", 0),
             sourcesTrackers = jsonToStringList(obj.optJSONArray("sourcesTrackers")),
-            resolveOnPlay = obj.optBoolean("resolveOnPlay", false)
+            resolveOnPlay = obj.optBoolean("resolveOnPlay", false),
+            pendingResolveUrl = optNullableString(obj, "pendingResolveUrl"),
+            referer = optNullableString(obj, "referer"),
+            sourceAddon = optNullableString(obj, "sourceAddon")
         )
     }
 

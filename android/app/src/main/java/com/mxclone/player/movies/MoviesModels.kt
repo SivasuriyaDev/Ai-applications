@@ -154,7 +154,10 @@ data class SeriesEpisodeOption(
     val infoHash: String,
     val fileIdx: Int,
     val sourcesTrackers: List<String> = emptyList(),
-    val resolveOnPlay: Boolean = false
+    val resolveOnPlay: Boolean = false,
+    val pendingResolveUrl: String? = null,
+    val referer: String? = null,
+    val sourceAddon: String? = null
 ) {
     fun toStreamOption(): MovieStreamOption {
         val qRank = when (qualityLabel.uppercase()) {
@@ -166,12 +169,14 @@ data class SeriesEpisodeOption(
             "576P" -> 160
             else -> 120
         }
+        val effectiveAddon = sourceAddon?.takeIf { it.isNotBlank() } ?: "1TamilMV"
+        val effectiveProvider = if (sourceAddon.isNullOrBlank()) "1TamilMV Episode" else effectiveAddon
         return MovieStreamOption(
             id = id,
             title = filename,
             displayTitle = "$label · $title",
-            sourceAddon = "1TamilMV",
-            providerName = "1TamilMV Episode",
+            sourceAddon = effectiveAddon,
+            providerName = effectiveProvider,
             qualityLabel = qualityLabel,
             qualityRank = qRank,
             audioLabel = audioLabel,
@@ -182,14 +187,16 @@ data class SeriesEpisodeOption(
             sizeLabel = sizeLabel,
             seeders = 25,
             directUrl = null,
-            infoHash = infoHash,
+            infoHash = infoHash.takeIf { it.isNotBlank() },
             fileIdx = fileIdx,
             filename = filename,
             userAgent = null,
-            referer = null,
+            referer = referer,
             sourcesTrackers = sourcesTrackers,
-            fastPlayScore = 360,
-            isFastRecommended = true
+            fastPlayScore = if (!pendingResolveUrl.isNullOrBlank()) 5900 else 360,
+            isFastRecommended = true,
+            pendingResolveUrl = pendingResolveUrl,
+            needsResolve = !pendingResolveUrl.isNullOrBlank()
         )
     }
 }

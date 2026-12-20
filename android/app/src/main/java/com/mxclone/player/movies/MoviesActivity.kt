@@ -693,11 +693,15 @@ class MoviesActivity : AppCompatActivity() {
                     "1tamilmv" -> sec.id.startsWith("tmv_")
                     "hollywood" -> sec.id == "tmv_hollywood"
                     "dubbed" -> sec.id == "tmv_dubbed" || sec.id == "tamil_dubbed"
-                    "dubbed_series" -> sec.id == "tmv_dubbed_series" || sec.id == "mf_dubbed_series"
+                    "dubbed_series" -> sec.id == "isaidub_dubbed_series" ||
+                        sec.id == "tmv_dubbed_series" ||
+                        sec.id == "mf_dubbed_series"
                     "webhd" -> sec.id == "tmv_webhd" || sec.id == "tamil_hdrip"
                     "predvd" -> sec.id == "tmv_predvd" || sec.id == "tamil_tcrip"
                     "classics" -> sec.id == "tmv_classics" || sec.id == "tamil_old"
-                    "series" -> sec.id == "tmv_series" ||
+                    "series" -> sec.id == "moviesda_tamil_series" ||
+                        sec.id == "isaidub_dubbed_series" ||
+                        sec.id == "tmv_series" ||
                         sec.id == "tmv_dubbed_series" ||
                         sec.id == "mf_tamil_series" ||
                         sec.id == "mf_dubbed_series" ||
@@ -839,6 +843,10 @@ class MoviesActivity : AppCompatActivity() {
     }
 
     private fun quickPlayHeroMovie(movie: MovieCatalogItem) {
+        if (isSeriesItem(movie)) {
+            openMovieDetail(movie)
+            return
+        }
         Toast.makeText(this, "Finding smooth fast Tamil HD stream for ${movie.name}...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch {
             val (streams, _) = try {
@@ -849,7 +857,8 @@ class MoviesActivity : AppCompatActivity() {
                     imdbIdHint = movie.imdbId,
                     tamilOnly = true,
                     movieTitleHint = movie.name,
-                    releaseYearHint = movie.releaseYear
+                    releaseYearHint = movie.releaseYear,
+                    catalogSourceHint = movie.catalogSource
                 )
             } catch (_: Exception) {
                 emptyList<MovieStreamOption>() to 0
@@ -869,6 +878,7 @@ class MoviesActivity : AppCompatActivity() {
 
     private fun isSeriesItem(movie: MovieCatalogItem): Boolean {
         if (movie.isSeries) return true
+        if (movie.id.startsWith("mda:") || movie.id.startsWith("idb:")) return true
         val src = movie.catalogSource.lowercase(Locale.US)
         val desc = movie.description.orEmpty().lowercase(Locale.US)
         val name = movie.name.lowercase(Locale.US)
@@ -1119,8 +1129,12 @@ class MoviesActivity : AppCompatActivity() {
         detail.scrollMovieDetail.scrollTo(0, 0)
 
         val imageLoader = MoviesNetworkClient.imageLoader(this)
-        val isSeries = isSeriesItem(initialMovie) &&
-            (initialMovie.id.startsWith("tmv:") || initialMovie.id.startsWith("tt"))
+        val isSeries = isSeriesItem(initialMovie) && (
+            initialMovie.id.startsWith("mda:") ||
+                initialMovie.id.startsWith("idb:") ||
+                initialMovie.id.startsWith("tmv:") ||
+                initialMovie.id.startsWith("tt")
+            )
         var currentMovie = initialMovie
         var allStreams: List<MovieStreamOption> = emptyList()
         var totalBeforeFilter = 0
@@ -1209,12 +1223,14 @@ class MoviesActivity : AppCompatActivity() {
                     StremioMoviesRepository.fetchStreamsForMovie(
                         context = this@MoviesActivity,
                         movieId = currentMovie.id,
+                        topicUrl = currentMovie.topicUrl,
                         imdbIdHint = currentMovie.imdbId,
                         tamilOnly = true,
                         season = ep.season,
                         episode = ep.episode,
                         movieTitleHint = currentMovie.name,
-                        releaseYearHint = currentMovie.releaseYear
+                        releaseYearHint = currentMovie.releaseYear,
+                        catalogSourceHint = currentMovie.catalogSource
                     )
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
@@ -1226,12 +1242,14 @@ class MoviesActivity : AppCompatActivity() {
                         StremioMoviesRepository.fetchStreamsForMovie(
                             context = this@MoviesActivity,
                             movieId = currentMovie.id,
+                            topicUrl = currentMovie.topicUrl,
                             imdbIdHint = currentMovie.imdbId,
                             tamilOnly = false,
                             season = ep.season,
                             episode = ep.episode,
                             movieTitleHint = currentMovie.name,
-                            releaseYearHint = currentMovie.releaseYear
+                            releaseYearHint = currentMovie.releaseYear,
+                            catalogSourceHint = currentMovie.catalogSource
                         ).first
                     } catch (_: Exception) {
                         emptyList<MovieStreamOption>()
@@ -1318,7 +1336,7 @@ class MoviesActivity : AppCompatActivity() {
         fun fetchStreams(forceRefresh: Boolean = false) {
             detailStreamsJob?.cancel()
             detail.tvStreamsLoadingMsg.text =
-                "Fetching direct links from 1TamilMV (isaiDub fallback) and torrents from TorrentsDB, Torrentio & MediaFusion..."
+                "Fetching direct links (Moviesda for Tamil Series, isaiDub for Dubbed & Hollywood) and torrents..."
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1333,6 +1351,7 @@ class MoviesActivity : AppCompatActivity() {
                         tamilOnly = !includeOtherAudio,
                         movieTitleHint = currentMovie.name,
                         releaseYearHint = currentMovie.releaseYear,
+                        catalogSourceHint = currentMovie.catalogSource,
                         forceRefresh = forceRefresh
                     )
                 } catch (_: Exception) {
@@ -1470,7 +1489,7 @@ class MoviesActivity : AppCompatActivity() {
             detail.layoutSeriesControls.visibility = View.VISIBLE
             detail.scrollStreamFilters.visibility = View.GONE
             detail.tvStreamsLoadingMsg.text =
-                "Loading $quality episodes (Episode 1, 2, 3...) from 1TamilMV..."
+                "Loading $quality episodes (Moviesda / isaiDub default · 1TamilMV fallback)..."
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1482,7 +1501,11 @@ class MoviesActivity : AppCompatActivity() {
                         topicUrl = currentMovie.topicUrl,
                         requestedQuality = quality,
                         context = this@MoviesActivity,
-                        forceRefresh = forceRefresh
+                        forceRefresh = forceRefresh,
+                        titleHint = currentMovie.name,
+                        yearHint = currentMovie.releaseYear,
+                        catalogSourceHint = currentMovie.catalogSource,
+                        imdbIdHint = currentMovie.imdbId
                     )
                 } catch (_: Exception) {
                     SeriesEpisodesResult(
@@ -1752,15 +1775,18 @@ class MoviesActivity : AppCompatActivity() {
         stream: MovieStreamOption
     ) {
         if (isFinishing || isDestroyed) return
-        val isIsaiDub = !stream.pendingResolveUrl.isNullOrBlank() &&
+        val isMoviesda = !stream.pendingResolveUrl.isNullOrBlank() &&
+            (stream.sourceAddon.contains("Moviesda", ignoreCase = true) ||
+                MoviesdaDirectResolver.isMoviesdaRelatedUrl(stream.pendingResolveUrl))
+        val isIsaiDub = !isMoviesda && !stream.pendingResolveUrl.isNullOrBlank() &&
             (stream.sourceAddon.contains("isaiDub", ignoreCase = true) ||
                 IsaiDubDirectResolver.isIsaiDubRelatedUrl(stream.pendingResolveUrl))
         Toast.makeText(
             this,
-            if (isIsaiDub) {
-                "Fetching direct MP4 link from isaiDub for ${movie.name}..."
-            } else {
-                "Preparing secure download for ${movie.name}..."
+            when {
+                isMoviesda -> "Fetching direct MP4 link from Moviesda for ${movie.name}..."
+                isIsaiDub -> "Fetching direct MP4 link from isaiDub for ${movie.name}..."
+                else -> "Preparing secure download for ${movie.name}..."
             },
             Toast.LENGTH_SHORT
         ).show()

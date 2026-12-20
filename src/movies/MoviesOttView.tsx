@@ -82,8 +82,9 @@ type ExpandedSort = 'default' | 'az' | 'year';
 
 function isWebSeriesItem(movie: MovieCatalogItem): boolean {
   if (movie.isSeries) return true;
+  if (movie.id.startsWith('mda:') || movie.id.startsWith('idb:')) return true;
   if (/series/i.test(movie.catalogSource || '')) return true;
-  if (/\b(?:s\d{1,2}\s*ep?\s*\(?\d+|season\s*\d+|ep\s*\(\d+\s*[-–]\s*\d+\)|all\s+episodes?)\b/i.test(movie.description || '')) {
+  if (/\b(?:s\d{1,2}\s*ep?\s*\(?\d+|season\s*\d+|ep\s*\(\d+\s*[-–]\s*\d+\)|all\s+episodes?|web[\s._-]*series)\b/i.test(`${movie.name} ${movie.description || ''}`)) {
     return true;
   }
   return false;
@@ -506,6 +507,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       if (movie.imdbId) params.set('imdbId', movie.imdbId);
       if (movie.name) params.set('title', movie.name);
       if (movie.releaseYear) params.set('year', movie.releaseYear);
+      if (movie.catalogSource) params.set('catalogSource', movie.catalogSource);
       if (forceRefresh) params.set('refresh', '1');
       return `/api/movies/streams/${encodeURIComponent(movie.id)}?${params.toString()}`;
     },
@@ -538,6 +540,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         if (movie.imdbId) params.set('imdbId', movie.imdbId);
         if (movie.name) params.set('title', movie.name);
         if (movie.releaseYear) params.set('year', movie.releaseYear);
+        if (movie.catalogSource) params.set('catalogSource', movie.catalogSource);
         if (forceRefresh) params.set('refresh', '1');
         const res = await fetch(
           `/api/movies/series-episodes/${encodeURIComponent(movie.id)}?${params.toString()}`
@@ -871,9 +874,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           const isIsaiDub =
             activeStream.sourceAddon.includes('isaiDub') ||
             /isaiidub|isaidub|dubpage|dubmv|uptodub/i.test(activeStream.pendingResolveUrl);
+          const isMoviesda =
+            activeStream.sourceAddon.includes('Moviesda') ||
+            /moviesda|moviespage|downloadpage|uptomkv|onestream/i.test(activeStream.pendingResolveUrl);
           setPreparingStreamLabel(
             attempt === 0
-              ? isIsaiDub
+              ? isMoviesda
+                ? `${effectiveDisplayTitle} — Fetching direct MP4 link from Moviesda...`
+                : isIsaiDub
                 ? `${effectiveDisplayTitle} — Fetching direct MP4 link from isaiDub...`
                 : `${effectiveDisplayTitle} — Crossing 1TamilMV ad pages & unwrapping ${
                     activeStream.isGoogleDrive ? 'Google Drive' : 'direct'
@@ -1025,9 +1033,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               episode: String(ep.episode),
               tamilOnly,
             });
+            if (movie.topicUrl) p.set('topicUrl', movie.topicUrl);
             if (movie.imdbId) p.set('imdbId', movie.imdbId);
             if (movie.name) p.set('title', movie.name);
             if (movie.releaseYear) p.set('year', movie.releaseYear);
+            if (movie.catalogSource) p.set('catalogSource', movie.catalogSource);
             return `/api/movies/streams/${encodeURIComponent(movie.id)}?${p.toString()}`;
           };
 
@@ -1360,9 +1370,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             episode: String(ep.episode),
             tamilOnly,
           });
+          if (movie.topicUrl) p.set('topicUrl', movie.topicUrl);
           if (movie.imdbId) p.set('imdbId', movie.imdbId);
           if (movie.name) p.set('title', movie.name);
           if (movie.releaseYear) p.set('year', movie.releaseYear);
+          if (movie.catalogSource) p.set('catalogSource', movie.catalogSource);
           return `/api/movies/streams/${encodeURIComponent(movie.id)}?${p.toString()}`;
         };
 
@@ -1455,7 +1467,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           case 'tmv_dubbed':
             return sec.id === 'tmv_dubbed' || sec.id === 'tamil_dubbed';
           case 'dubbed_series':
-            return sec.id === 'tmv_dubbed_series' || sec.id === 'mf_dubbed_series';
+            return (
+              sec.id === 'isaidub_dubbed_series' ||
+              sec.id === 'tmv_dubbed_series' ||
+              sec.id === 'mf_dubbed_series'
+            );
           case 'webhd':
             return sec.id === 'tmv_webhd' || sec.id === 'tamil_hdrip';
           case 'predvd':
@@ -1464,6 +1480,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             return sec.id === 'tmv_classics' || sec.id === 'tamil_old';
           case 'series':
             return (
+              sec.id === 'moviesda_tamil_series' ||
+              sec.id === 'isaidub_dubbed_series' ||
               sec.id === 'tmv_series' ||
               sec.id === 'tmv_dubbed_series' ||
               sec.id === 'mf_tamil_series' ||

@@ -77,6 +77,7 @@ import com.mxclone.player.databinding.ItemQueueTrackBinding
 import com.mxclone.player.model.MediaFormatter
 import androidx.lifecycle.lifecycleScope
 import com.mxclone.player.movies.IsaiDubDirectResolver
+import com.mxclone.player.movies.MoviesdaDirectResolver
 import com.mxclone.player.movies.MoviePlaybackCandidate
 import com.mxclone.player.movies.MovieTorrentBridge
 import com.mxclone.player.movies.MoviesNetworkClient
@@ -3207,14 +3208,33 @@ class PlayerActivity : AppCompatActivity() {
             movieTorrentBridge?.stop()
             val isIsaiDub = candidate.sourceAddon.contains("isaiDub", ignoreCase = true) ||
                 IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)
+            val isMoviesda = candidate.sourceAddon.contains("Moviesda", ignoreCase = true) ||
+                MoviesdaDirectResolver.isMoviesdaRelatedUrl(pendingResolve)
             showMovieBufferOverlay(
-                if (isIsaiDub) "Fetching direct MP4 link..." else "Unwrapping direct link...",
-                if (isIsaiDub) "isaiDub Direct (${candidate.qualityLabel})" else sourceBanner
+                if (isIsaiDub || isMoviesda) "Fetching direct MP4 link..." else "Unwrapping direct link...",
+                when {
+                    isMoviesda -> "Moviesda Direct (${candidate.qualityLabel})"
+                    isIsaiDub -> "isaiDub Direct (${candidate.qualityLabel})"
+                    else -> sourceBanner
+                }
             )
             lifecycleScope.launch {
                 val resolved: Triple<String, String?, String?>? = try {
                     withContext(Dispatchers.IO) {
-                        if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)) {
+                        if (MoviesdaDirectResolver.isMoviesdaRelatedUrl(pendingResolve)) {
+                            val r = MoviesdaDirectResolver.resolveMoviesdaDownloadUrl(
+                                initialUrl = pendingResolve,
+                                referer = candidate.referer,
+                                maxHops = 8,
+                                timeoutMs = 12_000L
+                            )
+                            val finalUrl = r.finalUrl?.takeIf {
+                                r.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
+                            }
+                            if (finalUrl != null) {
+                                Triple(finalUrl, r.referer, r.userAgent)
+                            } else null
+                        } else if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)) {
                             val r = IsaiDubDirectResolver.resolveIsaiDubDownloadUrl(
                                 initialUrl = pendingResolve,
                                 referer = candidate.referer,

@@ -57,6 +57,61 @@ object IsaiDubDirectResolver {
     private val ORIGINAL_REGEX = Regex("""\boriginal\b""", RegexOption.IGNORE_CASE)
     private val DOWNLOAD_SERVER_REGEX = Regex("""download\s*server""", RegexOption.IGNORE_CASE)
 
+    private val ALLOWED_SOURCE_OR_HINT_REGEX =
+        Regex("""\b(hollywood|dubbed|marvel|multi[\s._-]*audio|dual[\s._-]*audio|isaidub)\b""", RegexOption.IGNORE_CASE)
+    private val FOREIGN_OR_REGIONAL_LANG_REGEX = Regex(
+        """\b(english|eng|hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|japanese|jap|spanish|french|chinese|mandarin|german|italian|russian|turkish|thai|indonesian|arabic|persian|usa|united states|uk|united kingdom|south korea|japan|france|spain|germany|china)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NATIVE_TAMIL_SOURCE_REGEX = Regex(
+        """^(?:moviesda(?:\s*·\s*tamil\s*web\s*series)?|1tamilmv\s*·\s*(?:tamil|predvd|tamil\s*web\s*series)|tamil\s*hd|new\s*tamil|classic\s*tamil|tamil\s*web\s*series|mediafusion\s*·\s*(?:latest\s*tamil\s*hd|tamil\s*new\s*releases|classic\s*tamil\s*hits|tamil\s*web\s*series))$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun isEligibleForIsaiDub(
+        isSeries: Boolean,
+        movieId: String = "",
+        catalogSource: String = "",
+        title: String = "",
+        description: String = "",
+        language: String = "",
+        country: String = ""
+    ): Boolean {
+        val idClean = movieId.trim()
+        if (idClean.startsWith("mda:")) return false
+        if (idClean.startsWith("idb:")) return true
+
+        val src = catalogSource.trim()
+        val ttl = title.trim()
+        val dsc = description.trim()
+        val lng = language.trim()
+        val cty = country.trim()
+
+        if (NATIVE_TAMIL_SOURCE_REGEX.containsMatchIn(src)) {
+            return false
+        }
+        if (ALLOWED_SOURCE_OR_HINT_REGEX.containsMatchIn(src) ||
+            ALLOWED_SOURCE_OR_HINT_REGEX.containsMatchIn(ttl) ||
+            ALLOWED_SOURCE_OR_HINT_REGEX.containsMatchIn(dsc)
+        ) {
+            return true
+        }
+        if (FOREIGN_OR_REGIONAL_LANG_REGEX.containsMatchIn(lng) ||
+            FOREIGN_OR_REGIONAL_LANG_REGEX.containsMatchIn(cty) ||
+            FOREIGN_OR_REGIONAL_LANG_REGEX.containsMatchIn(ttl) ||
+            FOREIGN_OR_REGIONAL_LANG_REGEX.containsMatchIn(dsc)
+        ) {
+            return true
+        }
+        if (Regex("""\btamil\b""", RegexOption.IGNORE_CASE).containsMatchIn(lng)) {
+            return false
+        }
+        if (src.contains("global", ignoreCase = true)) {
+            return true
+        }
+        return false
+    }
+
     data class IsaiDubListingItem(
         val url: String,
         val title: String,
@@ -109,9 +164,23 @@ object IsaiDubDirectResolver {
         val html: String
     )
 
+    data class IsaiDubSeriesEntry(
+        val id: String,
+        val slug: String,
+        val url: String,
+        val title: String,
+        val year: String? = null
+    )
+
+    private const val SERIES_CATALOG_CACHE_TTL_MS = 20L * 60L * 1000L
+    private const val SERIES_EPISODES_CACHE_TTL_MS = 15L * 60L * 1000L
+
     @Volatile
     private var cachedMirrorOrigin: Pair<String, Long>? = null
+    @Volatile
+    private var cachedSeriesCatalog: Pair<List<IsaiDubSeriesEntry>, Long>? = null
     private val searchCache = ConcurrentHashMap<String, Pair<List<IsaiDubDirectLinkCandidate>, Long>>()
+    private val seriesEpisodesCache = ConcurrentHashMap<String, Pair<SeriesEpisodesResult, Long>>()
 
     private val noRedirectClient: OkHttpClient by lazy {
         MoviesNetworkClient.okHttpClient.newBuilder()
@@ -478,7 +547,8 @@ object IsaiDubDirectResolver {
                 continue
             }
 
-            if (lowerAbs.contains("/movie/")) {
+            val isPagination = Regex("""[?&](?:get-page|page)=\d+""", RegexOption.IGNORE_CASE).containsMatchIn(lowerAbs)
+            if (lowerAbs.contains("/movie/") || isPagination) {
                 if (IGNORED_COLLECTION_REGEX.containsMatchIn(lowerAbs)) continue
                 if (!seenChildren.add(absUrl)) continue
                 val combined = "$label $lowerAbs"
@@ -489,17 +559,19 @@ object IsaiDubDirectResolver {
                     RESOLUTION_REGEX.containsMatchIn(combined) ||
                         isDimensionLink ||
                         QUALITY_LINK_REGEX.containsMatchIn(combined)
-                if (!isSeasonLink && !isEpisodeLink && !isQualityLink) continue
+                if (!isPagination && !isSeasonLink && !isEpisodeLink && !isQualityLink) continue
 
                 val dimHeight = DIMENSION_REGEX.find(combined)?.groupValues?.get(1)
                 val q = when {
                     RESOLUTION_REGEX.containsMatchIn(combined) -> normalizeQualityLabel(combined)
                     dimHeight != null -> normalizeQualityLabel("${dimHeight}p")
-                    else -> null
+                    else -> pageQuality
                 }
-                val (season, episode) = parseSeasonEpisodeFromText(combined)
+                val parsedSe = parseSeasonEpisodeFromText(combined)
+                val season = parsedSe.first ?: pageMeta.first
+                val episode = parsedSe.second ?: pageMeta.second
 
-                var priorityScore = 100
+                var priorityScore = if (isPagination) 190 else 100
                 if (q != null) priorityScore += qualityScore(q)
                 if (ORIGINAL_REGEX.containsMatchIn(combined)) priorityScore += 260
                 if (isSeasonLink) {
@@ -686,12 +758,17 @@ object IsaiDubDirectResolver {
 
         val collected = LinkedHashMap<String, IsaiDubDirectLinkCandidate>()
         val visited = HashSet<String>()
-        var pageBudget = if (isSeries) 12 else 10
+        val fullSeriesCrawl = isSeries && episode == null
+        var pageBudget = when {
+            fullSeriesCrawl -> 26
+            isSeries -> 14
+            else -> 10
+        }
 
         for (root in topPages) {
-            data class Node(val url: String, val html: String?, val depth: Int)
+            data class Node(val url: String, val html: String?, val depth: Int, val seasonHint: Int? = null)
             val queue = ArrayDeque<Node>()
-            queue.add(Node(root.url, root.html, 0))
+            queue.add(Node(root.url, root.html, 0, null))
             val maxDepth = if (root.isSeries) 4 else 3
 
             while (queue.isNotEmpty() && pageBudget > 0 && System.currentTimeMillis() < deadline - 400L) {
@@ -721,24 +798,29 @@ object IsaiDubDirectResolver {
                 )
 
                 for (dl in parsed.downloadLinks) {
-                    if (season != null && dl.season != null && dl.season != season) continue
-                    if (episode != null && dl.episode != null && dl.episode != episode) continue
-                    if (!collected.containsKey(dl.downloadPageUrl)) {
-                        collected[dl.downloadPageUrl] = dl
+                    val effSeason = dl.season ?: node.seasonHint
+                    val normalizedDl = if (effSeason != null && dl.season != effSeason) {
+                        dl.copy(season = effSeason)
+                    } else dl
+                    if (season != null && normalizedDl.season != null && normalizedDl.season != season) continue
+                    if (episode != null && normalizedDl.episode != null && normalizedDl.episode != episode) continue
+                    if (!collected.containsKey(normalizedDl.downloadPageUrl)) {
+                        collected[normalizedDl.downloadPageUrl] = normalizedDl
                     }
                 }
 
                 if (node.depth < maxDepth) {
-                    val maxChildren = if (root.isSeries) 3 else 4
+                    val maxChildren = if (fullSeriesCrawl) 14 else if (root.isSeries) 4 else 4
                     val nextChildren = parsed.childPages
                         .filter { child ->
-                            if (season != null && child.season != null && child.season != season) return@filter false
+                            val effSeason = child.season ?: node.seasonHint
+                            if (season != null && effSeason != null && effSeason != season) return@filter false
                             if (episode != null && child.episode != null && child.episode != episode) return@filter false
                             !visited.contains(child.url)
                         }
                         .take(maxChildren)
                     for (child in nextChildren) {
-                        queue.add(Node(child.url, null, node.depth + 1))
+                        queue.add(Node(child.url, null, node.depth + 1, child.season ?: node.seasonHint))
                     }
                 }
             }
@@ -1075,5 +1157,302 @@ object IsaiDubDirectResolver {
             m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
         }
         return s
+    }
+
+    suspend fun fetchIsaiDubTamilWebSeriesCatalog(
+        maxPages: Int = 3,
+        skipCache: Boolean = false
+    ): List<IsaiDubSeriesEntry> = withContext(Dispatchers.IO) {
+        if (!skipCache) {
+            cachedSeriesCatalog?.let { (items, at) ->
+                if (System.currentTimeMillis() - at < SERIES_CATALOG_CACHE_TTL_MS) {
+                    return@withContext items
+                }
+            }
+        }
+
+        val mirrorOrigin = discoverIsaiDubMirrorOrigin(timeoutMs = 4_500L, skipCache = skipCache)
+        val count = maxPages.coerceIn(1, 5)
+        val pageUrls = (1..count).map { p ->
+            if (p == 1) "$mirrorOrigin/tamil-dubbed-web-series/"
+            else "$mirrorOrigin/tamil-dubbed-web-series/?get-page=$p"
+        }
+
+        val pages = coroutineScope {
+            pageUrls.map { url ->
+                async {
+                    val res = fetchHtmlWithGuards(url, "$mirrorOrigin/", 6_500L)
+                    if (!res.ok || res.html.isEmpty()) emptyList()
+                    else extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl)
+                }
+            }.awaitAll()
+        }
+
+        val merged = LinkedHashMap<String, IsaiDubSeriesEntry>()
+        for (list in pages) {
+            for (item in list) {
+                val rawPath = runCatching { URI(item.url).path.orEmpty().trim('/') }.getOrDefault("")
+                val slug = rawPath.removePrefix("movie/").trim('/')
+                if (slug.isEmpty() || merged.containsKey(slug)) continue
+                val cleanTitle = item.title
+                    .replace(Regex("""\(\s*(?:19|20)\d{2}\s*\)"""), "")
+                    .replace(Regex("""\(\s*Tamil\s*Dubbed\s*(?:Web\s*Series|Series)?\s*\)""", RegexOption.IGNORE_CASE), "")
+                    .replace(Regex("""\s*(?:Tamil\s*Dubbed\s*)?Web\s*Series\s*$""", RegexOption.IGNORE_CASE), "")
+                    .replace(WHITESPACE_REGEX, " ")
+                    .trim()
+                merged[slug] = IsaiDubSeriesEntry(
+                    id = "idb:$slug",
+                    slug = slug,
+                    url = item.url,
+                    title = cleanTitle.ifBlank { item.title },
+                    year = item.year
+                )
+            }
+        }
+
+        val items = merged.values.toList()
+        if (items.isNotEmpty()) {
+            cachedSeriesCatalog = items to System.currentTimeMillis()
+        }
+        items
+    }
+
+    fun isaiDubSeriesEntryToCatalogItem(entry: IsaiDubSeriesEntry): MovieCatalogItem {
+        return MovieCatalogItem(
+            id = entry.id,
+            name = entry.title,
+            posterUrl = null,
+            backgroundUrl = null,
+            releaseYear = entry.year,
+            description = "Tamil Dubbed Web Series · Episode-Wise Direct MP4 (${entry.url})",
+            imdbRating = null,
+            genres = listOf("Web Series", "Tamil Dubbed"),
+            runtime = null,
+            catalogSource = "isaiDub · Tamil Dubbed Web Series",
+            imdbId = null,
+            audioBadge = "TAM DUBBED SERIES",
+            qualityBadge = "HD",
+            isMultiAudio = false,
+            hasTamilAudio = true,
+            topicUrl = entry.url,
+            isSeries = true
+        )
+    }
+
+    suspend fun searchIsaiDubTamilSeries(
+        query: String,
+        year: String? = null,
+        skipCache: Boolean = false
+    ): List<IsaiDubSeriesEntry> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.length < 2) return@withContext emptyList()
+
+        val catalog = runCatching {
+            fetchIsaiDubTamilWebSeriesCatalog(maxPages = 3, skipCache = skipCache)
+        }.getOrDefault(emptyList())
+
+        val matched = catalog
+            .map { entry -> entry to scoreIsaiDubTitleMatch(cleanQuery, year, entry.title, entry.url, true) }
+            .filter { it.second >= 520 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+
+        if (matched.isNotEmpty()) return@withContext matched
+
+        val mirrorOrigin = discoverIsaiDubMirrorOrigin(timeoutMs = 4_000L, skipCache = skipCache)
+        val slugUrls = buildIsaiDubSlugCandidates(mirrorOrigin, cleanQuery, year, isSeries = true).take(6)
+        coroutineScope {
+            slugUrls.map { u ->
+                async {
+                    val res = fetchHtmlWithGuards(u, "$mirrorOrigin/", 4_000L)
+                    if (!res.ok || res.html.isEmpty()) return@async null
+                    if (!res.html.contains("/movie/") && !res.html.contains("/download/page/")) return@async null
+                    val rawPath = runCatching { URI(res.finalUrl).path.orEmpty().trim('/') }.getOrDefault("")
+                    val slug = rawPath.removePrefix("movie/").trim('/')
+                    if (slug.isEmpty()) return@async null
+                    IsaiDubSeriesEntry(
+                        id = "idb:$slug",
+                        slug = slug,
+                        url = res.finalUrl,
+                        title = cleanQuery,
+                        year = year
+                    )
+                }
+            }.awaitAll().filterNotNull()
+        }
+    }
+
+    suspend fun fetchIsaiDubSeriesEpisodes(
+        seriesId: String,
+        url: String? = null,
+        title: String? = null,
+        year: String? = null,
+        requestedQuality: String = "1080p",
+        skipCache: Boolean = false
+    ): SeriesEpisodesResult? = withContext(Dispatchers.IO) {
+        val cacheKey = "${seriesId.lowercase(Locale.US)}|${title.orEmpty().lowercase(Locale.US)}|${requestedQuality.lowercase(Locale.US)}"
+        if (!skipCache) {
+            seriesEpisodesCache[cacheKey]?.let { (cached, at) ->
+                if (System.currentTimeMillis() - at < SERIES_EPISODES_CACHE_TTL_MS) {
+                    return@withContext cached
+                }
+            }
+        }
+
+        val mirrorOrigin = discoverIsaiDubMirrorOrigin(timeoutMs = 4_000L, skipCache = skipCache)
+        val collected = LinkedHashMap<String, IsaiDubDirectLinkCandidate>()
+
+        val directRootUrl = when {
+            !url.isNullOrBlank() && isIsaiDubRelatedUrl(url) -> url
+            seriesId.startsWith("idb:") -> {
+                val slug = seriesId.removePrefix("idb:").trim('/')
+                if (slug.isNotEmpty()) "$mirrorOrigin/movie/$slug/" else ""
+            }
+            else -> ""
+        }
+
+        if (directRootUrl.isNotEmpty()) {
+            data class Node(val url: String, val depth: Int, val seasonHint: Int?, val episodeHint: Int?)
+            val visited = HashSet<String>()
+            val queue = ArrayDeque<Node>()
+            queue.add(Node(directRootUrl, 0, null, null))
+            var budget = 28
+            val deadline = System.currentTimeMillis() + 12_000L
+
+            while (queue.isNotEmpty() && budget > 0 && System.currentTimeMillis() < deadline) {
+                val batch = ArrayList<Node>(4)
+                while (batch.size < 4 && queue.isNotEmpty() && budget > 0) {
+                    val n = queue.removeFirst()
+                    if (visited.add(n.url)) {
+                        batch.add(n)
+                        budget--
+                    }
+                }
+                if (batch.isEmpty()) break
+
+                val pages = coroutineScope {
+                    batch.map { node ->
+                        async {
+                            val res = fetchHtmlWithGuards(node.url, "$mirrorOrigin/", 5_000L)
+                            if (!res.ok || res.html.isEmpty()) null
+                            else node to parseIsaiDubDetailPageLinks(res.html, res.finalUrl, isSeries = true)
+                        }
+                    }.awaitAll()
+                }
+
+                for (item in pages) {
+                    if (item == null) continue
+                    val (node, parsed) = item
+                    for (dl in parsed.downloadLinks) {
+                        val effSeason = dl.season ?: node.seasonHint ?: 1
+                        val effEpisode = dl.episode ?: node.episodeHint ?: continue
+                        val enriched = dl.copy(season = effSeason, episode = effEpisode, isSeries = true)
+                        val key = "$effSeason:$effEpisode"
+                        val prev = collected[key]
+                        val wantsReq = { q: String -> q.equals(requestedQuality, ignoreCase = true) }
+                        if (prev == null ||
+                            (wantsReq(enriched.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
+                            enriched.priorityScore > prev.priorityScore
+                        ) {
+                            collected[key] = enriched
+                        }
+                    }
+                    if (node.depth < 4) {
+                        for (child in parsed.childPages.take(16)) {
+                            if (!visited.contains(child.url)) {
+                                queue.add(
+                                    Node(
+                                        url = child.url,
+                                        depth = node.depth + 1,
+                                        seasonHint = child.season ?: node.seasonHint,
+                                        episodeHint = child.episode ?: node.episodeHint
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (collected.isEmpty() && !title.isNullOrBlank() && title.trim().length >= 2) {
+            val candidates = runCatching {
+                searchIsaiDubDirectLinks(
+                    title = title,
+                    year = year,
+                    isSeries = true,
+                    maxResults = 60,
+                    timeoutMs = 11_000L,
+                    skipCache = skipCache
+                )
+            }.getOrDefault(emptyList())
+
+            var fallbackEpIdx = 1
+            for (dl in candidates) {
+                if (SAMPLE_REGEX.containsMatchIn(dl.title)) continue
+                val effSeason = dl.season ?: 1
+                val effEpisode = dl.episode ?: if (dl.isSeries) fallbackEpIdx++ else continue
+                val key = "$effSeason:$effEpisode"
+                val prev = collected[key]
+                val wantsReq = { q: String -> q.equals(requestedQuality, ignoreCase = true) }
+                if (prev == null ||
+                    (wantsReq(dl.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
+                    dl.priorityScore > prev.priorityScore
+                ) {
+                    collected[key] = dl.copy(season = effSeason, episode = effEpisode, isSeries = true)
+                }
+            }
+        }
+
+        if (collected.isEmpty()) return@withContext null
+
+        val sortedEps = collected.values
+            .sortedWith(compareBy<IsaiDubDirectLinkCandidate> { it.season ?: 1 }.thenBy { it.episode ?: 1 })
+            .map { ep ->
+                val sNum = ep.season ?: 1
+                val eNum = ep.episode ?: 1
+                val qLabel = ep.qualityLabel.ifBlank { "720p" }
+                val cleanTitle = ep.title.ifBlank { "Episode $eNum" }
+                SeriesEpisodeOption(
+                    id = "idb_${seriesId}_s${sNum}_e${eNum}",
+                    season = sNum,
+                    episode = eNum,
+                    label = "Episode $eNum",
+                    title = cleanTitle,
+                    filename = "$cleanTitle.mp4",
+                    sizeLabel = ep.sizeLabel,
+                    sizeBytes = 0L,
+                    qualityLabel = qLabel,
+                    audioLabel = "Tamil Dubbed",
+                    infoHash = "",
+                    fileIdx = 0,
+                    sourcesTrackers = emptyList(),
+                    resolveOnPlay = false,
+                    pendingResolveUrl = ep.downloadPageUrl,
+                    referer = ep.sourcePageUrl,
+                    sourceAddon = "isaiDub Direct"
+                )
+            }
+
+        val seasons = sortedEps.map { it.season }.distinct().sorted().ifEmpty { listOf(1) }
+        val availQualities = sortedEps.map { it.qualityLabel }.distinct().ifEmpty { listOf("720p") }
+        val selectedQuality = if (availQualities.any { it.equals(requestedQuality, ignoreCase = true) }) {
+            availQualities.first { it.equals(requestedQuality, ignoreCase = true) }
+        } else {
+            availQualities.first()
+        }
+
+        val result = SeriesEpisodesResult(
+            seriesId = seriesId,
+            requestedQuality = requestedQuality,
+            selectedQuality = selectedQuality,
+            usedFallbackQuality = false,
+            availableQualities = availQualities,
+            seasons = seasons,
+            episodes = sortedEps
+        )
+        if (seriesEpisodesCache.size > 120) seriesEpisodesCache.clear()
+        seriesEpisodesCache[cacheKey] = result to System.currentTimeMillis()
+        result
     }
 }

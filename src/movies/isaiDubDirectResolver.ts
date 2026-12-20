@@ -9,6 +9,11 @@ import {
   type MockableFetchResponse,
   type MultiHopResolveResult,
 } from './tamilMvDirectResolver.ts';
+import type {
+  MovieCatalogItem,
+  SeriesEpisodeOption,
+  SeriesEpisodesResponse,
+} from './moviesTypes.ts';
 
 export const ISAIDUB_ENTRY_URL = 'https://www.isaiidub.net/';
 export const DEFAULT_ISAIDUB_MIRROR = 'https://isaidub.green';
@@ -110,6 +115,72 @@ export function isIsaiDubRelatedUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+export interface IsaiDubEligibilityInput {
+  isSeries?: boolean;
+  movieId?: string;
+  catalogSource?: string;
+  title?: string;
+  description?: string;
+  language?: string;
+  country?: string;
+}
+
+const ISAIDUB_ALLOWED_SOURCE_OR_HINT_REGEX =
+  /\b(hollywood|dubbed|marvel|multi[\s._-]*audio|dual[\s._-]*audio|isaidub)\b/i;
+const ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX =
+  /\b(english|eng|hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|japanese|jap|spanish|french|chinese|mandarin|german|italian|russian|turkish|thai|indonesian|arabic|persian|usa|united states|uk|united kingdom|south korea|japan|france|spain|germany|china)\b/i;
+const ISAIDUB_NATIVE_TAMIL_SOURCE_REGEX =
+  /^(?:moviesda(?:\s*·\s*tamil\s*web\s*series)?|1tamilmv\s*·\s*(?:tamil|predvd|tamil\s*web\s*series)|tamil\s*hd|new\s*tamil|classic\s*tamil|tamil\s*web\s*series|mediafusion\s*·\s*(?:latest\s*tamil\s*hd|tamil\s*new\s*releases|classic\s*tamil\s*hits|tamil\s*web\s*series))$/i;
+
+/**
+ * Allows isaiDub direct resolution ONLY for:
+ *  - Tamil Dubbed Movies & Hollywood Movies
+ *  - Tamil Dubbed Web Series & Hollywood / Multi-Audio Web Series
+ * Native Tamil movies & native Tamil web series (handled by Moviesda / 1TamilMV) never query isaiDub.
+ */
+export function isEligibleForIsaiDub(input: IsaiDubEligibilityInput): boolean {
+  const movieId = (input.movieId || '').trim();
+  if (movieId.startsWith('mda:')) return false;
+  if (movieId.startsWith('idb:')) return true;
+
+  const catalogSource = (input.catalogSource || '').trim();
+  const title = (input.title || '').trim();
+  const desc = (input.description || '').trim();
+  const lang = (input.language || '').trim();
+  const country = (input.country || '').trim();
+
+  if (ISAIDUB_NATIVE_TAMIL_SOURCE_REGEX.test(catalogSource)) {
+    return false;
+  }
+
+  if (
+    ISAIDUB_ALLOWED_SOURCE_OR_HINT_REGEX.test(catalogSource) ||
+    ISAIDUB_ALLOWED_SOURCE_OR_HINT_REGEX.test(title) ||
+    ISAIDUB_ALLOWED_SOURCE_OR_HINT_REGEX.test(desc)
+  ) {
+    return true;
+  }
+
+  if (
+    ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX.test(lang) ||
+    ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX.test(country) ||
+    ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX.test(title) ||
+    ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX.test(desc)
+  ) {
+    return true;
+  }
+
+  if (/\btamil\b/i.test(lang)) {
+    return false;
+  }
+
+  if (/global/i.test(catalogSource)) {
+    return true;
+  }
+
+  return false;
 }
 
 export function normalizeQualityLabel(text: string): string {
@@ -481,8 +552,8 @@ export function parseIsaiDubDetailPageLinks(
       return;
     }
 
-    // Sub-folder navigation (/movie/.../) leading to Original, Season XX, Epi XX, 1080p HD, (640x360), etc.
-    if (lowerAbs.includes('/movie/')) {
+    // Sub-folder navigation (/movie/.../ or pagination ?get-page=N) leading to Original, Season XX, Epi XX, 1080p HD, (640x360), etc.
+    if (lowerAbs.includes('/movie/') || /[?&](?:get-page|page)=\d+/i.test(lowerAbs)) {
       if (
         /tamil-dubbed-movies-(?:collections|download)|hollywood-movies-in-english/.test(lowerAbs)
       ) {
@@ -490,6 +561,7 @@ export function parseIsaiDubDetailPageLinks(
       }
       if (seenChildren.has(absUrl)) return;
       const combined = `${label} ${lowerAbs}`;
+      const isPagination = /[?&](?:get-page|page)=\d+/i.test(lowerAbs);
       const isSeasonLink = /\b(?:season|s)\s*0*\d{1,2}\b/i.test(combined);
       const isEpisodeLink = /\b(?:episode|epi|ep)\s*0*\d{1,3}\b/i.test(combined);
       const isDimensionLink = /\b\d{3,4}x\d{3,4}\b/i.test(combined);
@@ -497,7 +569,7 @@ export function parseIsaiDubDetailPageLinks(
         RESOLUTION_REGEX.test(combined) ||
         isDimensionLink ||
         /\b(original|hd|hdrip|web-dl|bluray|dvdrip)\b/i.test(combined);
-      if (!isSeasonLink && !isEpisodeLink && !isQualityLink) return;
+      if (!isPagination && !isSeasonLink && !isEpisodeLink && !isQualityLink) return;
 
       seenChildren.add(absUrl);
       const dimMatch = /\b\d{3,4}x(\d{3,4})\b/i.exec(combined)?.[1];
@@ -505,10 +577,12 @@ export function parseIsaiDubDetailPageLinks(
         ? normalizeQualityLabel(combined)
         : dimMatch
         ? normalizeQualityLabel(`${dimMatch}p`)
-        : undefined;
-      const { season, episode } = parseSeasonEpisodeFromText(combined);
+        : pageQuality;
+      const parsedMeta = parseSeasonEpisodeFromText(combined);
+      const season = parsedMeta.season ?? pageMeta.season;
+      const episode = parsedMeta.episode ?? pageMeta.episode;
 
-      let priorityScore = 100;
+      let priorityScore = isPagination ? 190 : 100;
       if (q) priorityScore += qualityScore(q);
       if (/\boriginal\b/i.test(combined)) priorityScore += 260;
       if (isSeasonLink) {
@@ -800,10 +874,11 @@ export async function searchIsaiDubDirectLinks(
   // Phase 2: bounded BFS traversal of movie/series -> Original/Season -> Episode -> Quality -> /download/page/<id>/
   const collected = new Map<string, IsaiDubDirectLinkCandidate>();
   const visitedPages = new Set<string>();
-  let pageFetchBudget = options.isSeries ? 12 : 10;
+  const fullSeriesCrawl = Boolean(options.isSeries && !options.episode);
+  let pageFetchBudget = fullSeriesCrawl ? 26 : options.isSeries ? 14 : 10;
 
   for (const rootPage of topPages) {
-    const queue: Array<{ url: string; html?: string; depth: number }> = [
+    const queue: Array<{ url: string; html?: string; depth: number; seasonHint?: number }> = [
       { url: rootPage.url, html: rootPage.html, depth: 0 },
     ];
     const maxDepth = rootPage.isSeries ? 4 : 3;
@@ -834,25 +909,35 @@ export async function searchIsaiDubDirectLinks(
       });
 
       for (const dl of parsed.downloadLinks) {
-        if (options.season && dl.season && dl.season !== options.season) continue;
-        if (options.episode && dl.episode && dl.episode !== options.episode) continue;
-        if (!collected.has(dl.downloadPageUrl)) {
-          collected.set(dl.downloadPageUrl, dl);
+        const effSeason = dl.season ?? node.seasonHint;
+        const normalizedDl =
+          effSeason && dl.season !== effSeason ? { ...dl, season: effSeason } : dl;
+        if (options.season && normalizedDl.season && normalizedDl.season !== options.season) continue;
+        if (options.episode && normalizedDl.episode && normalizedDl.episode !== options.episode) {
+          continue;
+        }
+        if (!collected.has(normalizedDl.downloadPageUrl)) {
+          collected.set(normalizedDl.downloadPageUrl, normalizedDl);
         }
       }
 
       if (node.depth < maxDepth) {
-        // Keep top child branches per node (e.g., 1080p, 720p, 360p, target season, or target episode)
+        const maxBranch = fullSeriesCrawl ? 14 : rootPage.isSeries ? 4 : 4;
         const nextChildren = parsed.childPages
           .filter((c) => {
-            if (options.season && c.season && c.season !== options.season) return false;
+            const effSeason = c.season ?? node.seasonHint;
+            if (options.season && effSeason && effSeason !== options.season) return false;
             if (options.episode && c.episode && c.episode !== options.episode) return false;
             return !visitedPages.has(c.url);
           })
-          .slice(0, rootPage.isSeries ? 3 : 4);
+          .slice(0, maxBranch);
 
         for (const child of nextChildren) {
-          queue.push({ url: child.url, depth: node.depth + 1 });
+          queue.push({
+            url: child.url,
+            depth: node.depth + 1,
+            seasonHint: child.season ?? node.seasonHint,
+          });
         }
       }
     }
@@ -1151,4 +1236,423 @@ export async function resolveIsaiDubDownloadUrl(
     fallbackOpenUrl: currentUrl,
     error: 'Could not unwrap a direct MP4 link from isaiDub.',
   };
+}
+
+export interface IsaiDubSeriesEntry {
+  id: string;
+  slug: string;
+  url: string;
+  title: string;
+  year?: string;
+}
+
+const SERIES_CATALOG_CACHE_TTL_MS = 20 * 60 * 1000;
+const SERIES_EPISODES_CACHE_TTL_MS = 15 * 60 * 1000;
+let cachedIsaiDubSeriesCatalog: { items: IsaiDubSeriesEntry[]; fetchedAt: number } | null = null;
+const isaiDubSeriesEpisodesCache = new Map<
+  string,
+  { response: SeriesEpisodesResponse; fetchedAt: number }
+>();
+
+export async function fetchIsaiDubTamilWebSeriesCatalog(options: {
+  maxPages?: number;
+  skipCache?: boolean;
+  fetcher?: HopFetcher;
+  dnsChecker?: (url: string) => Promise<boolean>;
+} = {}): Promise<IsaiDubSeriesEntry[]> {
+  const useDefaultFetcher = !options.fetcher;
+  if (
+    !options.skipCache &&
+    useDefaultFetcher &&
+    cachedIsaiDubSeriesCatalog &&
+    Date.now() - cachedIsaiDubSeriesCatalog.fetchedAt < SERIES_CATALOG_CACHE_TTL_MS
+  ) {
+    return cachedIsaiDubSeriesCatalog.items;
+  }
+
+  const fetcher = options.fetcher || getDefaultFetcher();
+  const verifySafeUrl = async (candidate: string) => {
+    if (!isSafeExternalHttpUrl(candidate)) return false;
+    if (options.dnsChecker) return options.dnsChecker(candidate);
+    if (useDefaultFetcher) return assertSafeExternalUrlWithDns(candidate);
+    return true;
+  };
+  const sessionProfile = pickBrowserProfile();
+
+  const mirrorOrigin = await discoverIsaiDubMirrorOrigin({
+    fetcher,
+    dnsChecker: options.dnsChecker,
+    timeoutMs: 4500,
+    skipCache: options.skipCache,
+  });
+
+  const maxPages = Math.max(1, Math.min(options.maxPages ?? 3, 5));
+  const pageUrls = Array.from({ length: maxPages }, (_, idx) =>
+    idx === 0
+      ? `${mirrorOrigin}/tamil-dubbed-web-series/`
+      : `${mirrorOrigin}/tamil-dubbed-web-series/?get-page=${idx + 1}`
+  );
+
+  const pages = await Promise.all(
+    pageUrls.map(async (u) => {
+      const res = await fetchHtmlWithGuards(u, {
+        referer: `${mirrorOrigin}/`,
+        timeoutMs: 6500,
+        fetcher,
+        verifySafeUrl,
+        sessionProfile,
+      });
+      if (!res.ok || !res.html) return [];
+      return extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl);
+    })
+  );
+
+  const merged = new Map<string, IsaiDubSeriesEntry>();
+  for (const list of pages) {
+    for (const item of list) {
+      let slug = '';
+      try {
+        const pathname = new URL(item.url).pathname.replace(/^\/+|\/+$/g, '');
+        slug = pathname.replace(/^movie\//i, '').trim();
+      } catch {
+        continue;
+      }
+      if (!slug || merged.has(slug)) continue;
+      const cleanTitle = item.title
+        .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, '')
+        .replace(/\(\s*Tamil\s*Dubbed\s*(?:Web\s*Series|Series)?\s*\)/gi, '')
+        .replace(/\s*(?:Tamil\s*Dubbed\s*)?Web\s*Series\s*$/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      merged.set(slug, {
+        id: `idb:${slug}`,
+        slug,
+        url: item.url,
+        title: cleanTitle || item.title,
+        year: item.year,
+      });
+    }
+  }
+
+  const items = Array.from(merged.values());
+  if (useDefaultFetcher && items.length > 0) {
+    cachedIsaiDubSeriesCatalog = { items, fetchedAt: Date.now() };
+  }
+  return items;
+}
+
+export function isaiDubSeriesEntryToCatalogItem(entry: IsaiDubSeriesEntry): MovieCatalogItem {
+  return {
+    id: entry.id,
+    name: entry.title,
+    posterUrl: undefined,
+    backgroundUrl: undefined,
+    releaseYear: entry.year,
+    description: `Tamil Dubbed Web Series · Episode-Wise Direct MP4 (${entry.url})`,
+    genres: ['Web Series', 'Tamil Dubbed'],
+    catalogSource: 'isaiDub · Tamil Dubbed Web Series',
+    audioBadge: 'TAM DUBBED SERIES',
+    qualityBadge: 'HD',
+    isMultiAudio: false,
+    hasTamilAudio: true,
+    isSeries: true,
+    topicUrl: entry.url,
+  };
+}
+
+export async function searchIsaiDubTamilSeries(
+  query: string,
+  year?: string,
+  options: {
+    skipCache?: boolean;
+    fetcher?: HopFetcher;
+    dnsChecker?: (url: string) => Promise<boolean>;
+  } = {}
+): Promise<IsaiDubSeriesEntry[]> {
+  const cleanQuery = query.trim();
+  if (cleanQuery.length < 2) return [];
+
+  const catalog = await fetchIsaiDubTamilWebSeriesCatalog({
+    ...options,
+    maxPages: 3,
+  }).catch(() => [] as IsaiDubSeriesEntry[]);
+
+  const scored = catalog
+    .map((entry) => ({
+      entry,
+      score: scoreIsaiDubTitleMatch(cleanQuery, year, entry.title, entry.url, true),
+    }))
+    .filter((x) => x.score >= 520)
+    .sort((a, b) => b.score - a.score)
+    .map((x) => x.entry);
+
+  if (scored.length > 0) return scored;
+
+  const fetcher = options.fetcher || getDefaultFetcher();
+  const useDefaultFetcher = !options.fetcher;
+  const verifySafeUrl = async (candidate: string) => {
+    if (!isSafeExternalHttpUrl(candidate)) return false;
+    if (options.dnsChecker) return options.dnsChecker(candidate);
+    if (useDefaultFetcher) return assertSafeExternalUrlWithDns(candidate);
+    return true;
+  };
+  const sessionProfile = pickBrowserProfile();
+  const mirrorOrigin = await discoverIsaiDubMirrorOrigin({
+    fetcher,
+    dnsChecker: options.dnsChecker,
+    timeoutMs: 4000,
+    skipCache: options.skipCache,
+  });
+  const slugUrls = buildIsaiDubSlugCandidates(mirrorOrigin, cleanQuery, year, true).slice(0, 6);
+  const probes = await Promise.all(
+    slugUrls.map(async (u): Promise<IsaiDubSeriesEntry | null> => {
+      const res = await fetchHtmlWithGuards(u, {
+        referer: `${mirrorOrigin}/`,
+        timeoutMs: 4000,
+        fetcher,
+        verifySafeUrl,
+        sessionProfile,
+      });
+      if (!res.ok || !res.html) return null;
+      if (!/\/movie\/|\/download\/page\//i.test(res.html)) return null;
+      let slug = '';
+      try {
+        slug = new URL(res.finalUrl).pathname.replace(/^\/+|\/+$/g, '').replace(/^movie\//i, '');
+      } catch {
+        return null;
+      }
+      if (!slug) return null;
+      return {
+        id: `idb:${slug}`,
+        slug,
+        url: res.finalUrl,
+        title: cleanQuery,
+        year,
+      };
+    })
+  );
+
+  return probes.filter((x): x is IsaiDubSeriesEntry => x !== null);
+}
+
+export async function fetchIsaiDubSeriesEpisodes(opts: {
+  seriesId: string;
+  url?: string;
+  title?: string;
+  year?: string;
+  requestedQuality?: string;
+  skipCache?: boolean;
+  fetcher?: HopFetcher;
+  dnsChecker?: (url: string) => Promise<boolean>;
+}): Promise<SeriesEpisodesResponse | null> {
+  const { seriesId, requestedQuality = '1080p', skipCache = false } = opts;
+  const useDefaultFetcher = !opts.fetcher;
+  const cacheKey = `${seriesId.toLowerCase()}::${(opts.title || '').toLowerCase()}::${requestedQuality.toLowerCase()}`;
+  if (!skipCache && useDefaultFetcher) {
+    const cached = isaiDubSeriesEpisodesCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < SERIES_EPISODES_CACHE_TTL_MS) {
+      return cached.response;
+    }
+  }
+
+  const fetcher = opts.fetcher || getDefaultFetcher();
+  const verifySafeUrl = async (candidate: string) => {
+    if (!isSafeExternalHttpUrl(candidate)) return false;
+    if (opts.dnsChecker) return opts.dnsChecker(candidate);
+    if (useDefaultFetcher) return assertSafeExternalUrlWithDns(candidate);
+    return true;
+  };
+  const sessionProfile = pickBrowserProfile();
+
+  const mirrorOrigin = await discoverIsaiDubMirrorOrigin({
+    fetcher,
+    dnsChecker: opts.dnsChecker,
+    timeoutMs: 4000,
+    skipCache,
+  });
+
+  const collected = new Map<string, IsaiDubDirectLinkCandidate>();
+
+  // Strategy 1: If explicit isaiDub series URL or idb:<slug> provided, crawl that tree directly!
+  let directRootUrl = opts.url && isIsaiDubRelatedUrl(opts.url) ? opts.url : '';
+  if (!directRootUrl && seriesId.startsWith('idb:')) {
+    const slug = seriesId.slice(4).replace(/^\/+|\/+$/g, '');
+    if (slug) directRootUrl = `${mirrorOrigin}/movie/${slug}/`;
+  }
+
+  if (directRootUrl) {
+    const visited = new Set<string>();
+    const queue: Array<{ url: string; depth: number; seasonHint?: number; episodeHint?: number }> = [
+      { url: directRootUrl, depth: 0 },
+    ];
+    let budget = 28;
+    const deadline = Date.now() + 12_000;
+
+    while (queue.length > 0 && budget > 0 && Date.now() < deadline) {
+      const batch = queue.splice(0, Math.min(4, queue.length));
+      const nodes = batch.filter((n) => !visited.has(n.url) && budget-- > 0);
+      if (nodes.length === 0) break;
+      for (const n of nodes) visited.add(n.url);
+
+      const pages = await Promise.all(
+        nodes.map(async (node) => {
+          const res = await fetchHtmlWithGuards(node.url, {
+            referer: `${mirrorOrigin}/`,
+            timeoutMs: 5000,
+            fetcher,
+            verifySafeUrl,
+            sessionProfile,
+          });
+          if (!res.ok || !res.html) return null;
+          return { node, parsed: parseIsaiDubDetailPageLinks(res.html, res.finalUrl, { isSeries: true }) };
+        })
+      );
+
+      for (const item of pages) {
+        if (!item) continue;
+        const { node, parsed } = item;
+        for (const dl of parsed.downloadLinks) {
+          const season = dl.season ?? node.seasonHint ?? 1;
+          const episode = dl.episode ?? node.episodeHint;
+          if (!episode) continue;
+          const enriched: IsaiDubDirectLinkCandidate = { ...dl, season, episode, isSeries: true };
+          const key = `${season}:${episode}`;
+          const prev = collected.get(key);
+          const wantsReq = (q: string) => q.toLowerCase() === requestedQuality.toLowerCase();
+          if (
+            !prev ||
+            (wantsReq(enriched.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
+            enriched.priorityScore > prev.priorityScore
+          ) {
+            collected.set(key, enriched);
+          }
+        }
+        if (node.depth < 4) {
+          for (const child of parsed.childPages.slice(0, 16)) {
+            if (!visited.has(child.url)) {
+              queue.push({
+                url: child.url,
+                depth: node.depth + 1,
+                seasonHint: child.season ?? node.seasonHint,
+                episodeHint: child.episode ?? node.episodeHint,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Strategy 2: Search isaiDub by series title & year across /tamil-dubbed-web-series/ + slugs
+  if (collected.size === 0 && opts.title && opts.title.trim().length >= 2) {
+    const candidates = await searchIsaiDubDirectLinks({
+      title: opts.title,
+      year: opts.year,
+      isSeries: true,
+      maxResults: 60,
+      timeoutMs: 11_000,
+      fetcher,
+      dnsChecker: opts.dnsChecker,
+      skipCache,
+    }).catch(() => [] as IsaiDubDirectLinkCandidate[]);
+
+    let fallbackEpIdx = 1;
+    for (const dl of candidates) {
+      if (/sample/i.test(dl.title)) continue;
+      const season = dl.season ?? 1;
+      const episode = dl.episode ?? (dl.isSeries ? fallbackEpIdx++ : undefined);
+      if (!episode) continue;
+      const key = `${season}:${episode}`;
+      const prev = collected.get(key);
+      const wantsReq = (q: string) => q.toLowerCase() === requestedQuality.toLowerCase();
+      if (
+        !prev ||
+        (wantsReq(dl.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
+        dl.priorityScore > prev.priorityScore
+      ) {
+        collected.set(key, { ...dl, season, episode, isSeries: true });
+      }
+    }
+  }
+
+  if (collected.size === 0) return null;
+
+  const sortedRaw = Array.from(collected.values()).sort((a, b) => {
+    const sa = a.season ?? 1;
+    const sb = b.season ?? 1;
+    if (sa !== sb) return sa - sb;
+    return (a.episode ?? 1) - (b.episode ?? 1);
+  });
+
+  const episodes: SeriesEpisodeOption[] = sortedRaw.map((ep) => {
+    const season = ep.season ?? 1;
+    const episode = ep.episode ?? 1;
+    const qLabel = ep.qualityLabel || '720p';
+    const qRank =
+      qLabel === '4K' ? 500 : qLabel === '1080p' ? 400 : qLabel === '720p' ? 300 : 200;
+    const cleanEpTitle = ep.title || `Episode ${episode}`;
+
+    return {
+      id: `idb_${seriesId}_s${season}_e${episode}`,
+      season,
+      episode,
+      label: `Episode ${episode}`,
+      episodeTitle: cleanEpTitle,
+      sizeLabel: ep.sizeLabel,
+      qualityLabel: qLabel,
+      audioLabel: 'Tamil Dubbed',
+      audioLanguages: ['Tamil'],
+      infoHash: '',
+      filename: `${cleanEpTitle}.mp4`,
+      resolveOnPlay: false,
+      stream: {
+        id: `idb_stream_s${season}_e${episode}`,
+        title: cleanEpTitle,
+        displayTitle: `S${String(season).padStart(2, '0')}E${String(episode).padStart(2, '0')} · ${cleanEpTitle}`,
+        sourceAddon: 'isaiDub Direct',
+        providerName: 'isaiDub · Tamil Dubbed Series',
+        qualityLabel: qLabel,
+        qualityRank: qRank,
+        audioLabel: 'Tamil Dubbed',
+        audioLanguages: ['Tamil'],
+        isTamilOrDual: true,
+        isPureTamil: true,
+        isMultiAudio: false,
+        sizeLabel: ep.sizeLabel,
+        seeders: 96,
+        pendingResolveUrl: ep.downloadPageUrl,
+        needsResolve: true,
+        isGoogleDrive: false,
+        isMultiHopAdLink: false,
+        fallbackOpenUrl: ep.downloadPageUrl,
+        filename: `${cleanEpTitle}.mp4`,
+        referer: ep.sourcePageUrl,
+        sourcesTrackers: [],
+        fastPlayScore: 5850,
+        isFastRecommended: true,
+      },
+    };
+  });
+
+  const seasons = Array.from(new Set(episodes.map((e) => e.season))).sort((a, b) => a - b);
+  const availQualities = Array.from(new Set(episodes.map((e) => e.qualityLabel)));
+  const selectedQuality = availQualities.includes(requestedQuality)
+    ? requestedQuality
+    : availQualities[0] || '720p';
+
+  const response: SeriesEpisodesResponse = {
+    seriesId,
+    selectedQuality,
+    preferredQuality: requestedQuality,
+    usedFallbackQuality: false,
+    availableQualities: availQualities.length > 0 ? availQualities : ['720p'],
+    seasons: seasons.length > 0 ? seasons : [1],
+    episodes,
+  };
+
+  if (useDefaultFetcher) {
+    if (isaiDubSeriesEpisodesCache.size > 120) isaiDubSeriesEpisodesCache.clear();
+    isaiDubSeriesEpisodesCache.set(cacheKey, { response, fetchedAt: Date.now() });
+  }
+  return response;
 }
