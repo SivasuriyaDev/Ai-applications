@@ -58,6 +58,11 @@ import {
   scoreTamilMvTopicMatch,
 } from './tamilMvDirectResolver.ts';
 import {
+  isIsaiDubRelatedUrl,
+  resolveIsaiDubDownloadUrl,
+  searchIsaiDubDirectLinks,
+} from './isaiDubDirectResolver.ts';
+import {
   pickBrowserProfile,
   stealthFetchBuffer,
   stealthFetchJson,
@@ -880,7 +885,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
   const seenHashes = new Set<string>();
   let idx = 0;
 
-  // 1. Parse Direct Download, Google Drive, and Multi-Hop Ad-Wrapped links from topic post body
+  // 1. Primary Direct Download, Google Drive, and Multi-Hop Ad-Wrapped links from 1TamilMV topic post body
   const allDirectCandidates = extractDirectLinksFromTopicHtml(html, resolvedTopicUrl);
   // Keep quality-diverse direct candidates (ensure 1080p, 720p, and 4K are all included)
   const pickedUrls = new Set<string>();
@@ -940,7 +945,6 @@ async function fetchTamilMvTopicStreamsAndPoster(
     const resolved = preResolvedByIndex.get(i) ?? null;
     const isResolvedReady = Boolean(resolved?.ok && resolved.streamUrl);
 
-    // Refine qualityLabel from actual resolved filename (e.g. GDrive Movie.2025.1080p.mp4) when available
     const fileResMatch = resolved?.filename
       ? RESOLUTION_REGEX.exec(resolved.filename)?.[1]?.toUpperCase()
       : null;
@@ -1111,7 +1115,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
       id: `tmv_${topicId}_${infoHash}_${idx++}`,
       title: displayTitle,
       displayTitle,
-      sourceAddon: '1TamilMV Direct',
+      sourceAddon: '1TamilMV',
       providerName: '1TamilMV',
       qualityLabel: qualityLabelWithTorrent,
       qualityRank,
@@ -3061,8 +3065,8 @@ export function registerMoviesRoutes(app: Express): void {
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
     const rawImdbHint = String(req.query.imdbId || '').trim();
     const imdbHint = /^tt\d{5,12}$/.test(rawImdbHint) ? rawImdbHint : undefined;
-    const titleHint = String(req.query.title || '').trim();
-    const yearHint = String(req.query.year || '').trim() || undefined;
+    let titleHint = String(req.query.title || '').trim();
+    let yearHint = String(req.query.year || '').trim() || undefined;
     const tamilOnly = String(req.query.tamilOnly ?? '1') !== '0';
     const mediaType = String(req.query.type || '').trim().toLowerCase() === 'series' ? 'series' : 'movie';
     const seasonNum = Number(req.query.season);
@@ -3076,8 +3080,8 @@ export function registerMoviesRoutes(app: Express): void {
 
     const forceRefresh = String(req.query.refresh || '') === '1';
     const streamsRecordKey = `${rawId}::${tamilOnly ? 'ta' : 'all'}::${
-      hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : 'movie'
-    }`;
+      hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : mediaType
+    }::hybrid_v4`;
 
     if (!forceRefresh) {
       const savedStreams = readJsonRecordEntry<{
@@ -3111,9 +3115,7 @@ export function registerMoviesRoutes(app: Express): void {
       }
     }
 
-    // Cross-source 1TamilMV discovery: for ALL movies (MediaFusion/Cinemeta/Continue Watching,
-    // or tmv topics that lacked direct/GDrive links), search & score matching 1TamilMV topics
-    // so direct download, Google Drive, and multi-hop links are added to the source list!
+    // 1. Primary cross-source 1TamilMV discovery: check 1TamilMV direct/GDrive links FIRST.
     const hasTmv1080pDirect = tmvStreams.some(
       (s) =>
         Boolean(s.directUrl || s.pendingResolveUrl) &&
@@ -3223,34 +3225,130 @@ export function registerMoviesRoutes(app: Express): void {
       }
     }
 
-    const stremioAll: MovieStreamOption[] = [];
-    if (resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId)) {
-      const stremioTarget = hasEpisodeSpec
-        ? `${resolvedImdbId}:${seasonNum}:${episodeNum}`
-        : resolvedImdbId;
-      const encodedId = encodeURIComponent(stremioTarget);
-      const streamPath = hasEpisodeSpec ? 'series' : 'movie';
-      const endpoints = [
-        { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
-        { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
-        { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
-        { addon: 'Comet', url: `${COMET_BASE}/stream/${streamPath}/${encodedId}.json` },
-      ];
-
-      const fetched = await Promise.all(
-        endpoints.map(async (ep) => {
-          try {
-            const data = await fetchJsonWithTimeout<{ streams?: RawStremioStream[] }>(ep.url, 8_500);
-            return parseStreams(data.streams, ep.addon);
-          } catch {
-            return [];
-          }
-        })
-      );
-      stremioAll.push(...fetched.flat());
+    // 2. Fallback direct link search: ONLY check isaiDub (https://www.isaiidub.net/)
+    // when 1TamilMV did NOT return any direct/GDrive links!
+    const hasTmvDirect = tmvStreams.some((s) => Boolean(s.directUrl || s.pendingResolveUrl));
+    if (
+      !hasTmvDirect &&
+      titleHint.length < 2 &&
+      resolvedImdbId &&
+      /^tt\d{5,12}$/.test(resolvedImdbId)
+    ) {
+      try {
+        const metaType = mediaType === 'series' || hasEpisodeSpec ? 'series' : 'movie';
+        const metaRes = await fetchJsonWithTimeout<{
+          meta?: { name?: string; releaseInfo?: string; year?: string | number };
+        }>(`${CINEMETA_BASE}/meta/${metaType}/${encodeURIComponent(resolvedImdbId)}.json`, 4500);
+        const derivedName = (metaRes.meta?.name || '').trim();
+        if (derivedName.length >= 2) {
+          titleHint = derivedName;
+        }
+        if (!yearHint) {
+          const yrSource = String(metaRes.meta?.releaseInfo || metaRes.meta?.year || '');
+          yearHint = yrSource.match(/\b(19\d{2}|20\d{2})\b/)?.[1];
+        }
+      } catch {
+        // Non-fatal Cinemeta title fallback failure
+      }
     }
+    const isaiDubFallbackPromise: Promise<MovieStreamOption[]> =
+      !hasTmvDirect && titleHint.length >= 2
+        ? searchIsaiDubDirectLinks({
+            title: titleHint,
+            year: yearHint,
+            isSeries: mediaType === 'series' || hasEpisodeSpec,
+            season: hasEpisodeSpec ? seasonNum : undefined,
+            episode: hasEpisodeSpec ? episodeNum : undefined,
+            maxResults: 10,
+            timeoutMs: 9000,
+            skipCache: forceRefresh,
+          })
+            .then((items) =>
+              items.map((cand, idx): MovieStreamOption => {
+                const qualityLabel = cand.qualityLabel || 'HD';
+                const qualityRank =
+                  qualityLabel === '4K'
+                    ? 500
+                    : qualityLabel === '1440p'
+                    ? 450
+                    : qualityLabel === '1080p'
+                    ? 400
+                    : qualityLabel === '720p'
+                    ? 300
+                    : 200;
+                const defaultBoost =
+                  qualityLabel === '1080p'
+                    ? 380
+                    : qualityLabel === '720p'
+                    ? 240
+                    : qualityLabel === 'HD'
+                    ? 160
+                    : 100;
+                const dlIdMatch = /\/download\/page\/(\d+)/i.exec(cand.downloadPageUrl)?.[1] || String(idx);
+                return {
+                  id: `isaidub_direct_${dlIdMatch}`,
+                  title: cand.title,
+                  displayTitle: cand.title,
+                  sourceAddon: 'isaiDub Direct',
+                  providerName: 'isaiDub · Direct',
+                  qualityLabel,
+                  qualityRank,
+                  audioLabel: 'Tamil',
+                  audioLanguages: ['Tamil'],
+                  isTamilOrDual: true,
+                  isPureTamil: true,
+                  isMultiAudio: false,
+                  sizeLabel: cand.sizeLabel,
+                  seeders: 95,
+                  pendingResolveUrl: cand.downloadPageUrl,
+                  needsResolve: true,
+                  isGoogleDrive: false,
+                  isMultiHopAdLink: false,
+                  fallbackOpenUrl: cand.downloadPageUrl,
+                  filename: `${cand.title}.mp4`,
+                  referer: cand.sourcePageUrl,
+                  sourcesTrackers: [],
+                  fastPlayScore: 5600 + defaultBoost,
+                };
+              })
+            )
+            .catch(() => [])
+        : Promise.resolve([]);
 
-    const combined = [...tmvStreams, ...stremioAll];
+    const stremioPromise: Promise<MovieStreamOption[]> =
+      resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId)
+        ? (async () => {
+            const stremioTarget = hasEpisodeSpec
+              ? `${resolvedImdbId}:${seasonNum}:${episodeNum}`
+              : resolvedImdbId;
+            const encodedId = encodeURIComponent(stremioTarget);
+            const streamPath = hasEpisodeSpec ? 'series' : 'movie';
+            const endpoints = [
+              { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
+              { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
+              { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
+              { addon: 'Comet', url: `${COMET_BASE}/stream/${streamPath}/${encodedId}.json` },
+            ];
+            const fetched = await Promise.all(
+              endpoints.map(async (ep) => {
+                try {
+                  const data = await fetchJsonWithTimeout<{ streams?: RawStremioStream[] }>(ep.url, 8_500);
+                  return parseStreams(data.streams, ep.addon);
+                } catch {
+                  return [];
+                }
+              })
+            );
+            return fetched.flat();
+          })()
+        : Promise.resolve([]);
+
+    const [isaiDubDirectStreams, stremioAll] = await Promise.all([
+      isaiDubFallbackPromise,
+      stremioPromise,
+    ]);
+
+    const combined = [...tmvStreams, ...isaiDubDirectStreams, ...stremioAll];
 
     const deduplicate = (list: MovieStreamOption[], enforceTamil: boolean): MovieStreamOption[] => {
       const deduped = new Map<string, MovieStreamOption>();
@@ -4439,11 +4537,17 @@ export function registerMoviesRoutes(app: Express): void {
       rawReferer && (await assertSafeExternalUrlWithDns(rawReferer)) ? rawReferer : undefined;
 
     try {
-      const result = await resolveMultiHopDirectUrl(rawUrl, {
-        referer: safeReferer,
-        maxHops: 10,
-        timeoutMs: 12_000,
-      });
+      const result = isIsaiDubRelatedUrl(rawUrl)
+        ? await resolveIsaiDubDownloadUrl(rawUrl, {
+            referer: safeReferer,
+            maxHops: 8,
+            timeoutMs: 12_000,
+          })
+        : await resolveMultiHopDirectUrl(rawUrl, {
+            referer: safeReferer,
+            maxHops: 10,
+            timeoutMs: 12_000,
+          });
       res.status(result.ok ? 200 : 422).json(result);
     } catch (err) {
       res.status(502).json({

@@ -804,9 +804,9 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleRawSourcesForSeries(true)}
-                    className="h-8 rounded-lg border border-white/12 bg-white/[0.04] px-3 text-[11px] font-semibold text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                    className="h-8 rounded-lg border border-cyan-400/25 bg-cyan-500/10 px-3 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/20 hover:text-white cursor-pointer"
                   >
-                    All Raw Sources
+                    Direct / Sources
                   </button>
                 </div>
               </div>
@@ -1038,7 +1038,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 <div className="space-y-3 py-4">
                   <div className="flex items-center gap-3 text-xs text-slate-300">
                     <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
-                    Fetching fast Tamil &amp; Multi-Audio streams from 1TamilMV, TorrentsDB, Torrentio &amp; MediaFusion...
+                    Fetching direct links from 1TamilMV (isaiDub fallback) and torrents from TorrentsDB, Torrentio &amp; MediaFusion...
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
                     {[1, 2, 3, 4].map((k) => (
@@ -1141,7 +1141,9 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                                     ? 'GDrive Direct'
                                     : 'Direct Ready'
                                   : stream.pendingResolveUrl
-                                  ? stream.isGoogleDrive
+                                  ? stream.sourceAddon.includes('isaiDub')
+                                    ? 'Direct MP4'
+                                    : stream.isGoogleDrive
                                     ? 'GDrive (Auto-Unwrap)'
                                     : stream.isMultiHopAdLink
                                     ? 'Ad-Cross -> Direct'

@@ -501,6 +501,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       const params = new URLSearchParams({
         tamilOnly: includeAllLanguages ? '0' : '1',
       });
+      if (isWebSeriesItem(movie)) params.set('type', 'series');
       if (movie.topicUrl) params.set('topicUrl', movie.topicUrl);
       if (movie.imdbId) params.set('imdbId', movie.imdbId);
       if (movie.name) params.set('title', movie.name);
@@ -535,6 +536,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         const params = new URLSearchParams({ quality });
         if (movie.topicUrl) params.set('topicUrl', movie.topicUrl);
         if (movie.imdbId) params.set('imdbId', movie.imdbId);
+        if (movie.name) params.set('title', movie.name);
+        if (movie.releaseYear) params.set('year', movie.releaseYear);
         if (forceRefresh) params.set('refresh', '1');
         const res = await fetch(
           `/api/movies/series-episodes/${encodeURIComponent(movie.id)}?${params.toString()}`
@@ -865,11 +868,16 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         }
 
         if (activeStream.pendingResolveUrl) {
+          const isIsaiDub =
+            activeStream.sourceAddon.includes('isaiDub') ||
+            /isaiidub|isaidub|dubpage|dubmv|uptodub/i.test(activeStream.pendingResolveUrl);
           setPreparingStreamLabel(
             attempt === 0
-              ? `${effectiveDisplayTitle} — Crossing 1TamilMV ad pages & unwrapping ${
-                  activeStream.isGoogleDrive ? 'Google Drive' : 'direct'
-                } link...`
+              ? isIsaiDub
+                ? `${effectiveDisplayTitle} — Fetching direct MP4 link from isaiDub...`
+                : `${effectiveDisplayTitle} — Crossing 1TamilMV ad pages & unwrapping ${
+                    activeStream.isGoogleDrive ? 'Google Drive' : 'direct'
+                  } link...`
               : `${effectiveDisplayTitle} — Trying backup direct/GDrive mirror (${activeStream.qualityLabel})...`
           );
           try {
@@ -1018,6 +1026,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               tamilOnly,
             });
             if (movie.imdbId) p.set('imdbId', movie.imdbId);
+            if (movie.name) p.set('title', movie.name);
+            if (movie.releaseYear) p.set('year', movie.releaseYear);
             return `/api/movies/streams/${encodeURIComponent(movie.id)}?${p.toString()}`;
           };
 
@@ -1351,6 +1361,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             tamilOnly,
           });
           if (movie.imdbId) p.set('imdbId', movie.imdbId);
+          if (movie.name) p.set('title', movie.name);
+          if (movie.releaseYear) p.set('year', movie.releaseYear);
           return `/api/movies/streams/${encodeURIComponent(movie.id)}?${p.toString()}`;
         };
 

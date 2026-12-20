@@ -186,6 +186,9 @@ class MoviesCategoryAdapter(
         private val binding: MoviesItemCategoryRowBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        private var boundAdapter: MoviesPosterAdapter? = null
+        private var boundIsContinue: Boolean? = null
+
         init {
             binding.rvCategoryPosters.layoutManager = LinearLayoutManager(
                 binding.root.context,
@@ -206,14 +209,21 @@ class MoviesCategoryAdapter(
             binding.layoutCategoryHeader.setOnClickListener { onCategorySeeAll(section) }
             binding.btnCategoryViewAll.setOnClickListener { onCategorySeeAll(section) }
 
-            val posterAdapter = MoviesPosterAdapter(
-                imageLoader = imageLoader,
-                isContinueWatching = section.isContinueWatching,
-                gridMode = false,
-                onMovieClick = onMovieClick
-            )
-            binding.rvCategoryPosters.adapter = posterAdapter
-            posterAdapter.submitList(section.movies)
+            val adapter = if (boundAdapter != null && boundIsContinue == section.isContinueWatching) {
+                boundAdapter!!
+            } else {
+                MoviesPosterAdapter(
+                    imageLoader = imageLoader,
+                    isContinueWatching = section.isContinueWatching,
+                    gridMode = false,
+                    onMovieClick = onMovieClick
+                ).also {
+                    boundAdapter = it
+                    boundIsContinue = section.isContinueWatching
+                    binding.rvCategoryPosters.adapter = it
+                }
+            }
+            adapter.submitList(section.movies)
         }
     }
 }
@@ -292,6 +302,10 @@ class MoviesStreamAdapter(
             }
             if (stream.isTorrent) {
                 parts.add("Peers: ${stream.seeders}")
+            } else if (!stream.pendingResolveUrl.isNullOrBlank() &&
+                stream.sourceAddon.contains("isaiDub", ignoreCase = true)
+            ) {
+                parts.add("Direct MP4")
             } else {
                 parts.add("Direct")
             }
@@ -304,7 +318,9 @@ class MoviesStreamAdapter(
 
             binding.tvStreamMeta.text = parts.joinToString(" · ")
             val isDownloadable = onStreamDownloadClick != null &&
-                (!stream.directUrl.isNullOrBlank() || !stream.infoHash.isNullOrBlank())
+                (!stream.directUrl.isNullOrBlank() ||
+                    !stream.pendingResolveUrl.isNullOrBlank() ||
+                    !stream.infoHash.isNullOrBlank())
             binding.btnStreamDownload.visibility = if (isDownloadable) View.VISIBLE else View.GONE
             binding.btnStreamDownload.setColorFilter(
                 Color.parseColor(if (stream.isTorrent) "#22D3EE" else "#34D399")

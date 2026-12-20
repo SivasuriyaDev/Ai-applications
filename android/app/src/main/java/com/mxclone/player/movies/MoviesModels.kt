@@ -67,10 +67,12 @@ data class MovieStreamOption(
     val fastPlayScore: Int = 0,
     val isFastRecommended: Boolean = false,
     val attachmentUrl: String? = null,
-    val topicPageUrl: String? = null
+    val topicPageUrl: String? = null,
+    val pendingResolveUrl: String? = null,
+    val needsResolve: Boolean = false
 ) {
     val isTorrent: Boolean
-        get() = !infoHash.isNullOrBlank() && directUrl.isNullOrBlank()
+        get() = !infoHash.isNullOrBlank() && directUrl.isNullOrBlank() && pendingResolveUrl.isNullOrBlank()
 
     fun toPlaybackCandidate(): MoviePlaybackCandidate {
         return MoviePlaybackCandidate(
@@ -88,7 +90,8 @@ data class MovieStreamOption(
             userAgent = userAgent?.takeIf { it.isNotBlank() },
             referer = referer?.takeIf { it.isNotBlank() },
             attachmentUrl = attachmentUrl?.takeIf { it.isNotBlank() },
-            topicPageUrl = topicPageUrl?.takeIf { it.isNotBlank() }
+            topicPageUrl = topicPageUrl?.takeIf { it.isNotBlank() },
+            pendingResolveUrl = pendingResolveUrl?.takeIf { it.isNotBlank() }
         )
     }
 
@@ -217,10 +220,14 @@ data class MoviePlaybackCandidate(
     val userAgent: String? = null,
     val referer: String? = null,
     val attachmentUrl: String? = null,
-    val topicPageUrl: String? = null
+    val topicPageUrl: String? = null,
+    val pendingResolveUrl: String? = null
 ) {
     val isPlayable: Boolean
-        get() = !directUrl.isNullOrBlank() || !magnetUri.isNullOrBlank() || !infoHash.isNullOrBlank()
+        get() = !directUrl.isNullOrBlank() ||
+            !pendingResolveUrl.isNullOrBlank() ||
+            !magnetUri.isNullOrBlank() ||
+            !infoHash.isNullOrBlank()
 
     fun shortLabel(): String {
         return buildString {
@@ -229,6 +236,8 @@ data class MoviePlaybackCandidate(
             if (!sizeLabel.isNullOrBlank()) append(" · $sizeLabel")
             if (directUrl != null) {
                 append(" · Direct")
+            } else if (!pendingResolveUrl.isNullOrBlank()) {
+                append(" · Direct MP4")
             } else if (seeders > 0) {
                 append(" · $seeders seeds")
             }
@@ -253,6 +262,7 @@ data class MoviePlaybackCandidate(
             if (referer != null) put("referer", referer)
             if (attachmentUrl != null) put("attachmentUrl", attachmentUrl)
             if (topicPageUrl != null) put("topicPageUrl", topicPageUrl)
+            if (pendingResolveUrl != null) put("pendingResolveUrl", pendingResolveUrl)
         }
     }
 
@@ -287,7 +297,8 @@ data class MoviePlaybackCandidate(
                         userAgent = o.optString("userAgent", "").takeIf { it.isNotBlank() },
                         referer = o.optString("referer", "").takeIf { it.isNotBlank() },
                         attachmentUrl = o.optString("attachmentUrl", "").takeIf { it.isNotBlank() },
-                        topicPageUrl = o.optString("topicPageUrl", "").takeIf { it.isNotBlank() }
+                        topicPageUrl = o.optString("topicPageUrl", "").takeIf { it.isNotBlank() },
+                        pendingResolveUrl = o.optString("pendingResolveUrl", "").takeIf { it.isNotBlank() }
                     )
                     if (cand.isPlayable) out.add(cand)
                 }

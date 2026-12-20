@@ -2,6 +2,9 @@ package com.mxclone.player.movies
 
 import android.content.Context
 import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -13,6 +16,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -22,6 +26,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.dnsoverhttps.DnsOverHttps
+import java.io.File
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -252,14 +257,14 @@ object MoviesNetworkClient {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "default"
         val isFastCdn = FAST_CDN_HOSTS.contains(host)
         val maxConcurrent = when {
-            isFastCdn -> 16
-            kind == "json" -> 8
-            else -> 4
+            isFastCdn -> 20
+            kind == "json" -> 10
+            else -> 6
         }
         val minSpacingMs = when {
             isFastCdn -> 0L
-            kind == "json" -> 10L
-            else -> 25L
+            kind == "json" -> 0L
+            else -> 12L
         }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
@@ -298,11 +303,29 @@ object MoviesNetworkClient {
         return waitMs
     }
 
+    private const val DNS_POSITIVE_TTL_MS = 10L * 60L * 1000L
+    private const val DNS_NEGATIVE_TTL_MS = 20L * 1000L
+    private const val DOH_COOLDOWN_MS = 60L * 1000L
+
+    private val LITERAL_IPV4_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
+    private val LITERAL_IPV6_REGEX = Regex("""^[0-9a-fA-F:]+(?:%[A-Za-z0-9._-]+)?$""")
+
+    private data class CachedDnsEntry(
+        val addresses: List<InetAddress>,
+        val expiresAtMs: Long,
+        val isError: Boolean = false
+    )
+
+    private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
+    @Volatile
+    private var dohUnavailableUntilMs: Long = 0L
+
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .writeTimeout(5, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -410,41 +433,108 @@ object MoviesNetworkClient {
 
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
-                if (isBlockedHostName(hostname)) {
-                    throw UnknownHostException("Blocked internal host: $hostname")
+                val normalized = hostname.trim().trimStart('[').trimEnd(']').trimEnd('.').lowercase(Locale.US)
+                if (isBlockedHostName(normalized)) {
+                    throw UnknownHostException("Blocked internal host: $normalized")
                 }
-                if (doh != null) {
+
+                // Fast-path literal IPv4 / IPv6 addresses without DoH round-trip
+                if (LITERAL_IPV4_REGEX.matches(normalized) ||
+                    (normalized.contains(':') && LITERAL_IPV6_REGEX.matches(normalized))
+                ) {
+                    val literal = InetAddress.getByName(normalized)
+                    if (isPrivateOrReservedInetAddress(literal)) {
+                        throw UnknownHostException("Blocked private address: $normalized")
+                    }
+                    return listOf(literal)
+                }
+
+                val now = System.currentTimeMillis()
+                dnsCache[normalized]?.let { entry ->
+                    if (entry.expiresAtMs > now) {
+                        if (entry.isError) {
+                            throw UnknownHostException("Cached DNS failure for $normalized")
+                        }
+                        return entry.addresses
+                    }
+                }
+
+                if (dnsCache.size > 400) {
+                    dnsCache.entries.removeAll { it.value.expiresAtMs <= now }
+                    if (dnsCache.size > 400) dnsCache.clear()
+                }
+
+                if (doh != null && now >= dohUnavailableUntilMs) {
                     try {
-                        val resolved = doh.lookup(hostname)
+                        val resolved = doh.lookup(normalized)
                         if (resolved.isNotEmpty()) {
                             if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
-                                throw UnknownHostException("Blocked private address returned for $hostname")
+                                throw UnknownHostException("Blocked private address returned for $normalized")
                             }
+                            dnsCache[normalized] = CachedDnsEntry(
+                                addresses = resolved,
+                                expiresAtMs = now + DNS_POSITIVE_TTL_MS
+                            )
                             return resolved
                         }
                     } catch (uhe: UnknownHostException) {
                         if (uhe.message?.startsWith("Blocked") == true) throw uhe
                     } catch (_: Throwable) {
+                        // Avoid stalling every hostname if DoH is blocked/unreachable on this network
+                        dohUnavailableUntilMs = System.currentTimeMillis() + DOH_COOLDOWN_MS
                     }
                 }
-                val fallback = Dns.SYSTEM.lookup(hostname)
-                if (fallback.isEmpty() || fallback.any { isPrivateOrReservedInetAddress(it) }) {
-                    throw UnknownHostException("Blocked private address in fallback DNS for $hostname")
+
+                val fallback = try {
+                    Dns.SYSTEM.lookup(normalized)
+                } catch (uhe: UnknownHostException) {
+                    dnsCache[normalized] = CachedDnsEntry(
+                        addresses = emptyList(),
+                        expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
+                        isError = true
+                    )
+                    throw uhe
                 }
+                if (fallback.isEmpty() || fallback.any { isPrivateOrReservedInetAddress(it) }) {
+                    throw UnknownHostException("Blocked private address in fallback DNS for $normalized")
+                }
+                dnsCache[normalized] = CachedDnsEntry(
+                    addresses = fallback,
+                    expiresAtMs = System.currentTimeMillis() + DNS_POSITIVE_TTL_MS
+                )
                 return fallback
             }
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 48
+            maxRequestsPerHost = 12
+        }
         OkHttpClient.Builder()
+            .dispatcher(dispatcher)
             .dns(cloudflareDohDns)
             .cookieJar(sharedCookieJar)
-            .connectionPool(ConnectionPool(8, 2, TimeUnit.MINUTES))
-            .connectTimeout(12, TimeUnit.SECONDS)
-            .readTimeout(22, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .build()
+    }
+
+    private val imageOkHttpClient: OkHttpClient by lazy {
+        val imgDispatcher = Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 10
+        }
+        okHttpClient.newBuilder()
+            .dispatcher(imgDispatcher)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .build()
     }
 
@@ -465,11 +555,25 @@ object MoviesNetworkClient {
         val existing = coilLoader
         if (existing != null) return existing
         return synchronized(this) {
-            coilLoader ?: ImageLoader.Builder(context.applicationContext)
-                .okHttpClient(okHttpClient)
-                .crossfade(true)
-                .build()
-                .also { coilLoader = it }
+            coilLoader ?: run {
+                val appCtx = context.applicationContext
+                ImageLoader.Builder(appCtx)
+                    .okHttpClient(imageOkHttpClient)
+                    .memoryCache {
+                        MemoryCache.Builder(appCtx)
+                            .maxSizePercent(0.20)
+                            .build()
+                    }
+                    .diskCache {
+                        DiskCache.Builder()
+                            .directory(File(appCtx.cacheDir, "movies_image_cache"))
+                            .maxSizeBytes(64L * 1024L * 1024L)
+                            .build()
+                    }
+                    .respectCacheHeaders(false)
+                    .crossfade(true)
+                    .build()
+            }.also { coilLoader = it }
         }
     }
 
@@ -531,12 +635,26 @@ object MoviesNetworkClient {
                             }
                         }
                         return@async result
+                    } catch (ce: CancellationException) {
+                        throw ce
                     } catch (e: RateLimitBackoffException) {
                         lastErr = e
-                        if (attempt == 0) delay(e.waitMs) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
+                        if (attempt == 0) delay(minOf(1500L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
+                    } catch (e: IllegalStateException) {
+                        lastErr = e
+                        val msg = e.message.orEmpty()
+                        val nonRetryableHttp = msg.startsWith("HTTP 400 ") ||
+                            msg.startsWith("HTTP 401 ") ||
+                            msg.startsWith("HTTP 403 ") ||
+                            msg.startsWith("HTTP 404 ") ||
+                            msg.startsWith("HTTP 410 ")
+                        if (nonRetryableHttp || attempt > 0) throw e
+                        delay(180L + Random.nextLong(40L, 140L))
                     } catch (e: Throwable) {
                         lastErr = e
-                        if (attempt == 0) delay(280L + Random.nextLong(80L, 250L)) else throw e
+                        val isHardHostFailure = e is UnknownHostException || e is IllegalArgumentException
+                        if (isHardHostFailure || attempt > 0) throw e
+                        delay(180L + Random.nextLong(40L, 140L))
                     }
                 }
                 throw lastErr ?: IllegalStateException("Request failed for $cleanUrl")

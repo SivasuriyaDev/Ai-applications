@@ -75,10 +75,17 @@ import com.mxclone.player.databinding.BottomSheetMusicQueueBinding
 import com.mxclone.player.databinding.DialogAudioStudioBinding
 import com.mxclone.player.databinding.ItemQueueTrackBinding
 import com.mxclone.player.model.MediaFormatter
+import androidx.lifecycle.lifecycleScope
+import com.mxclone.player.movies.IsaiDubDirectResolver
 import com.mxclone.player.movies.MoviePlaybackCandidate
 import com.mxclone.player.movies.MovieTorrentBridge
+import com.mxclone.player.movies.MoviesNetworkClient
 import com.mxclone.player.movies.MoviesPreferences
+import com.mxclone.player.movies.StremioMoviesRepository
 import com.mxclone.player.service.PlaybackService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -3192,6 +3199,95 @@ class PlayerActivity : AppCompatActivity() {
             directMovieWatchdog = watchdog
             handler.postDelayed(watchdog, 14_000L)
             playResolvedMovieUrl(direct, candidate)
+            return
+        }
+
+        val pendingResolve = candidate.pendingResolveUrl?.takeIf { it.isNotBlank() }
+        if (pendingResolve != null) {
+            movieTorrentBridge?.stop()
+            val isIsaiDub = candidate.sourceAddon.contains("isaiDub", ignoreCase = true) ||
+                IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)
+            showMovieBufferOverlay(
+                if (isIsaiDub) "Fetching direct MP4 link..." else "Unwrapping direct link...",
+                if (isIsaiDub) "isaiDub Direct (${candidate.qualityLabel})" else sourceBanner
+            )
+            lifecycleScope.launch {
+                val resolved: Triple<String, String?, String?>? = try {
+                    withContext(Dispatchers.IO) {
+                        if (IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)) {
+                            val r = IsaiDubDirectResolver.resolveIsaiDubDownloadUrl(
+                                initialUrl = pendingResolve,
+                                referer = candidate.referer,
+                                maxHops = 8,
+                                timeoutMs = 12_000L
+                            )
+                            val finalUrl = r.finalUrl?.takeIf {
+                                r.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
+                            }
+                            if (finalUrl != null) {
+                                Triple(finalUrl, r.referer, r.userAgent)
+                            } else null
+                        } else {
+                            val tempStream = com.mxclone.player.movies.MovieStreamOption(
+                                id = candidate.id,
+                                title = candidate.displayTitle,
+                                displayTitle = candidate.displayTitle,
+                                sourceAddon = candidate.sourceAddon,
+                                providerName = candidate.sourceAddon,
+                                qualityLabel = candidate.qualityLabel,
+                                qualityRank = 0,
+                                audioLabel = candidate.audioLabel,
+                                isTamilOrDual = true,
+                                sizeLabel = candidate.sizeLabel,
+                                seeders = candidate.seeders,
+                                directUrl = pendingResolve,
+                                infoHash = null,
+                                fileIdx = null,
+                                filename = null,
+                                userAgent = candidate.userAgent,
+                                referer = candidate.referer
+                            )
+                            val target = StremioMoviesRepository.resolveDirectDownloadTarget(
+                                mediaTitle,
+                                tempStream
+                            )
+                            target?.let { Triple(it.finalUrl, it.referer, it.userAgent) }
+                        }
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (isFinishing || isDestroyed || !isMovieMode || activeMovieCandidateIdx != index) {
+                    return@launch
+                }
+                if (resolved == null) {
+                    if (!tryNextMovieCandidate("Direct link unavailable — switching source")) {
+                        hideMovieBufferOverlay()
+                        showMovieAllSourcesFailedDialog("Could not unwrap a direct MP4 link from ${candidate.sourceAddon}.")
+                    }
+                    return@launch
+                }
+                val (resolvedUrl, resolvedReferer, resolvedUa) = resolved
+                StreamHeadersRegistry.register(resolvedUrl, resolvedReferer, resolvedUa)
+                val watchdog = Runnable {
+                    if (isMovieMode && !movieFirstFrameReady && activeMovieCandidateIdx == index && !isFinishing && !isDestroyed) {
+                        if (!tryNextMovieCandidate("Direct stream timed out — switching source")) {
+                            hideMovieBufferOverlay()
+                            showMovieAllSourcesFailedDialog("Direct stream timed out.")
+                        }
+                    }
+                }
+                directMovieWatchdog = watchdog
+                handler.postDelayed(watchdog, 14_000L)
+                playResolvedMovieUrl(
+                    resolvedUrl,
+                    candidate.copy(
+                        directUrl = resolvedUrl,
+                        referer = resolvedReferer,
+                        userAgent = resolvedUa
+                    )
+                )
+            }
             return
         }
 

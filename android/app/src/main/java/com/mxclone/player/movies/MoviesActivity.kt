@@ -196,8 +196,8 @@ class MoviesActivity : AppCompatActivity() {
         }
         if (remoteSections.isNotEmpty()) {
             renderCombinedSections()
-            if (System.currentTimeMillis() - lastSyncedAtMs > 45_000L) {
-                syncTamilMvUpdates(silent = false)
+            if (System.currentTimeMillis() - lastSyncedAtMs > 120_000L) {
+                syncTamilMvUpdates(silent = true)
             }
         }
         mainHandler.removeCallbacks(slideAutoRunnable)
@@ -500,7 +500,7 @@ class MoviesActivity : AppCompatActivity() {
 
         searchJob = lifecycleScope.launch {
             try {
-                val rawResults = StremioMoviesRepository.searchMovies(query)
+                val rawResults = StremioMoviesRepository.searchMovies(query, context = this@MoviesActivity)
                 val results = if (tamilAudioOnly) {
                     rawResults.filter { it.hasTamilAudio }
                 } else {
@@ -521,50 +521,85 @@ class MoviesActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyHomeResultUi(homeResult: MoviesHomeResult) {
+        remoteSections = homeResult.sections
+        lastTmvSignature = homeResult.tamilmvSignature.orEmpty()
+        lastSyncedAtMs = if (homeResult.tamilmvSyncedAt > 0L) {
+            homeResult.tamilmvSyncedAt
+        } else {
+            System.currentTimeMillis()
+        }
+
+        updateSourceBadge(
+            hasTmv = !homeResult.tamilmvActiveMirror.isNullOrBlank(),
+            usedFallbackOnly = homeResult.usedFallbackOnly,
+            syncedAtMs = lastSyncedAtMs
+        )
+
+        slideIndex = 0
+        renderHeroBanner()
+        renderCombinedSections()
+
+        binding.shimmerMoviesHome.stopShimmer()
+        binding.shimmerMoviesHome.visibility = View.GONE
+        binding.layoutMoviesError.visibility = View.GONE
+        binding.scrollMoviesContent.visibility = View.VISIBLE
+    }
+
     private fun loadMoviesHome(forceRefresh: Boolean) {
         homeLoadJob?.cancel()
         binding.layoutMoviesError.visibility = View.GONE
         binding.layoutExpandedCategory.visibility = View.GONE
         expandedSection = null
-        binding.scrollMoviesContent.visibility = View.GONE
-        binding.shimmerMoviesHome.visibility = View.VISIBLE
-        binding.shimmerMoviesHome.startShimmer()
+
+        val hasVisibleData = remoteSections.isNotEmpty()
+        if (!hasVisibleData || forceRefresh) {
+            binding.scrollMoviesContent.visibility = View.GONE
+            binding.shimmerMoviesHome.visibility = View.VISIBLE
+            binding.shimmerMoviesHome.startShimmer()
+        }
 
         homeLoadJob = lifecycleScope.launch {
             try {
+                if (!forceRefresh) {
+                    val cached = withContext(Dispatchers.IO) {
+                        MoviesDiskCache.readHomeCacheSync(this@MoviesActivity)
+                    }
+                    if (cached != null && cached.result.sections.isNotEmpty()) {
+                        applyHomeResultUi(cached.result)
+                        if (cached.isStale) {
+                            if (cached.result.sections.any { it.id.startsWith("tmv_") }) {
+                                syncTamilMvUpdates(silent = true)
+                            } else {
+                                val fresh = StremioMoviesRepository.loadHomeCatalogs(
+                                    context = this@MoviesActivity,
+                                    forceRefresh = true
+                                )
+                                applyHomeResultUi(fresh)
+                            }
+                        }
+                        return@launch
+                    }
+                }
+
                 val homeResult = StremioMoviesRepository.loadHomeCatalogs(
                     context = this@MoviesActivity,
                     forceRefresh = forceRefresh
                 )
-                remoteSections = homeResult.sections
-                lastTmvSignature = homeResult.tamilmvSignature.orEmpty()
-                lastSyncedAtMs = if (homeResult.tamilmvSyncedAt > 0L) {
-                    homeResult.tamilmvSyncedAt
-                } else {
-                    System.currentTimeMillis()
-                }
-
-                updateSourceBadge(
-                    hasTmv = !homeResult.tamilmvActiveMirror.isNullOrBlank(),
-                    usedFallbackOnly = homeResult.usedFallbackOnly,
-                    syncedAtMs = lastSyncedAtMs
-                )
-
-                slideIndex = 0
-                renderHeroBanner()
-                renderCombinedSections()
-
-                binding.shimmerMoviesHome.stopShimmer()
-                binding.shimmerMoviesHome.visibility = View.GONE
-                binding.layoutMoviesError.visibility = View.GONE
-                binding.scrollMoviesContent.visibility = View.VISIBLE
+                applyHomeResultUi(homeResult)
             } catch (e: Exception) {
-                binding.shimmerMoviesHome.stopShimmer()
-                binding.shimmerMoviesHome.visibility = View.GONE
-                binding.scrollMoviesContent.visibility = View.GONE
-                binding.layoutMoviesError.visibility = View.VISIBLE
-                binding.tvMoviesErrorMsg.text = e.message?.takeIf { it.isNotBlank() }
-                    ?: "Unable to load movie catalogs. Check your internet connection."
+                if (remoteSections.isNotEmpty()) {
+                    binding.shimmerMoviesHome.stopShimmer()
+                    binding.shimmerMoviesHome.visibility = View.GONE
+                    binding.scrollMoviesContent.visibility = View.VISIBLE
+                } else {
+                    binding.shimmerMoviesHome.stopShimmer()
+                    binding.shimmerMoviesHome.visibility = View.GONE
+                    binding.scrollMoviesContent.visibility = View.GONE
+                    binding.layoutMoviesError.visibility = View.VISIBLE
+                    binding.tvMoviesErrorMsg.text = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Unable to load movie catalogs. Check your internet connection."
+                }
             }
         }
     }
@@ -580,24 +615,34 @@ class MoviesActivity : AppCompatActivity() {
 
                 lastSyncedAtMs = bundle.syncedAt
                 if (bundle.signature.isNotBlank() && bundle.signature != lastTmvSignature) {
-                    val prevIds = remoteSections
-                        .filter { it.id.startsWith("tmv_") }
-                        .flatMap { it.movies }
-                        .mapTo(HashSet()) { it.id }
-
-                    val nextIds = bundle.sections.flatMap { it.movies }.mapTo(HashSet()) { it.id }
-                    val newCount = nextIds.count { !prevIds.contains(it) }
+                    val (mergedSections, newCount) = MoviesDiskCache.mergeTamilMvSectionsIncremental(
+                        previousSections = remoteSections,
+                        freshTmvSections = bundle.sections
+                    )
 
                     lastTmvSignature = bundle.signature
-                    val nonTmv = remoteSections.filterNot { it.id.startsWith("tmv_") }
-                    remoteSections = bundle.sections + nonTmv
+                    remoteSections = mergedSections
+
+                    withContext(Dispatchers.IO) {
+                        MoviesDiskCache.writeHomeCache(
+                            this@MoviesActivity,
+                            MoviesHomeResult(
+                                sections = mergedSections,
+                                activeSourceSummary = "1TamilMV + MediaFusion + Marvel + Genres",
+                                usedFallbackOnly = false,
+                                tamilmvActiveMirror = bundle.mirrorUsed,
+                                tamilmvSignature = bundle.signature,
+                                tamilmvSyncedAt = bundle.syncedAt
+                            )
+                        )
+                    }
 
                     renderHeroBanner()
                     renderCombinedSections()
 
                     val openSec = expandedSection
                     if (openSec != null && openSec.id.startsWith("tmv_")) {
-                        bundle.sections.firstOrNull { it.id == openSec.id }?.let { updated ->
+                        mergedSections.firstOrNull { it.id == openSec.id }?.let { updated ->
                             expandedSection = updated
                             binding.tvExpandedTitle.text = updated.title
                             refreshExpandedGridList()
@@ -1258,7 +1303,7 @@ class MoviesActivity : AppCompatActivity() {
                     if (totalBeforeFilter > 0 && !includeOtherAudio) {
                         "$totalBeforeFilter non-Tamil streams hidden. Tap 'Include Other Audio' above or Retry."
                     } else {
-                        "No playable streams found from 1TamilMV, TorrentsDB, Torrentio or MediaFusion."
+                        "No playable streams found from 1TamilMV, isaiDub, TorrentsDB, Torrentio or MediaFusion."
                     }
                 } else {
                     "No streams match the selected filter. Tap All Tamil."
@@ -1270,10 +1315,10 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
 
-        fun fetchStreams() {
+        fun fetchStreams(forceRefresh: Boolean = false) {
             detailStreamsJob?.cancel()
             detail.tvStreamsLoadingMsg.text =
-                "Fetching Tamil & Multi-Audio streams from 1TamilMV, TorrentsDB, Torrentio & MediaFusion..."
+                "Fetching direct links from 1TamilMV (isaiDub fallback) and torrents from TorrentsDB, Torrentio & MediaFusion..."
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1287,7 +1332,8 @@ class MoviesActivity : AppCompatActivity() {
                         imdbIdHint = currentMovie.imdbId,
                         tamilOnly = !includeOtherAudio,
                         movieTitleHint = currentMovie.name,
-                        releaseYearHint = currentMovie.releaseYear
+                        releaseYearHint = currentMovie.releaseYear,
+                        forceRefresh = forceRefresh
                     )
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
@@ -1327,7 +1373,7 @@ class MoviesActivity : AppCompatActivity() {
             return tv
         }
 
-        var fetchSeriesEpisodes: ((String) -> Unit)? = null
+        var fetchSeriesEpisodes: ((String, Boolean) -> Unit)? = null
 
         fun renderSeriesEpisodesUi() {
             val res = seriesResult
@@ -1371,7 +1417,7 @@ class MoviesActivity : AppCompatActivity() {
                         createSmallPillChip(label, isSelected) {
                             if (!q.equals(res.selectedQuality, ignoreCase = true)) {
                                 requestedSeriesQuality = q
-                                fetchSeriesEpisodes?.invoke(q)
+                                fetchSeriesEpisodes?.invoke(q, false)
                             }
                         }
                     )
@@ -1419,7 +1465,7 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
 
-        fetchSeriesEpisodes = { quality ->
+        fetchSeriesEpisodes = { quality, forceRefresh ->
             detailEpisodesJob?.cancel()
             detail.layoutSeriesControls.visibility = View.VISIBLE
             detail.scrollStreamFilters.visibility = View.GONE
@@ -1434,7 +1480,9 @@ class MoviesActivity : AppCompatActivity() {
                     StremioMoviesRepository.fetchSeriesEpisodes(
                         seriesId = currentMovie.id,
                         topicUrl = currentMovie.topicUrl,
-                        requestedQuality = quality
+                        requestedQuality = quality,
+                        context = this@MoviesActivity,
+                        forceRefresh = forceRefresh
                     )
                 } catch (_: Exception) {
                     SeriesEpisodesResult(
@@ -1577,7 +1625,7 @@ class MoviesActivity : AppCompatActivity() {
                 }
             } else {
                 if (seriesResult == null) {
-                    fetchSeriesEpisodes?.invoke(requestedSeriesQuality)
+                    fetchSeriesEpisodes?.invoke(requestedSeriesQuality, false)
                 } else {
                     renderSeriesEpisodesUi()
                 }
@@ -1615,10 +1663,10 @@ class MoviesActivity : AppCompatActivity() {
         }
         detail.btnRetryStreams.setOnClickListener {
             if (isSeries && !showRawSourcesMode) {
-                fetchSeriesEpisodes?.invoke(requestedSeriesQuality)
+                fetchSeriesEpisodes?.invoke(requestedSeriesQuality, true)
             } else {
                 activeFilter = "all"
-                fetchStreams()
+                fetchStreams(forceRefresh = true)
             }
         }
 
@@ -1635,7 +1683,7 @@ class MoviesActivity : AppCompatActivity() {
         }
         fetchAndPlayTrailers(initialMovie)
         if (isSeries) {
-            fetchSeriesEpisodes?.invoke("1080p")
+            fetchSeriesEpisodes?.invoke("1080p", false)
         } else {
             fetchStreams()
         }
@@ -1653,7 +1701,9 @@ class MoviesActivity : AppCompatActivity() {
             fun push(opt: MovieStreamOption) {
                 val cand = opt.toPlaybackCandidate()
                 if (!cand.isPlayable) return
-                val dedupKey = cand.directUrl ?: "${cand.infoHash.orEmpty().lowercase(Locale.US)}:${cand.fileIdx}"
+                val dedupKey = cand.directUrl
+                    ?: cand.pendingResolveUrl
+                    ?: "${cand.infoHash.orEmpty().lowercase(Locale.US)}:${cand.fileIdx}"
                 if (seen.add(dedupKey)) {
                     add(cand)
                 }
@@ -1702,9 +1752,16 @@ class MoviesActivity : AppCompatActivity() {
         stream: MovieStreamOption
     ) {
         if (isFinishing || isDestroyed) return
+        val isIsaiDub = !stream.pendingResolveUrl.isNullOrBlank() &&
+            (stream.sourceAddon.contains("isaiDub", ignoreCase = true) ||
+                IsaiDubDirectResolver.isIsaiDubRelatedUrl(stream.pendingResolveUrl))
         Toast.makeText(
             this,
-            "Preparing secure download for ${movie.name}...",
+            if (isIsaiDub) {
+                "Fetching direct MP4 link from isaiDub for ${movie.name}..."
+            } else {
+                "Preparing secure download for ${movie.name}..."
+            },
             Toast.LENGTH_SHORT
         ).show()
 

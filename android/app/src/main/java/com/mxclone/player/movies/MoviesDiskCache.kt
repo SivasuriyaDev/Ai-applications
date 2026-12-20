@@ -273,7 +273,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildStreamsKey(movieId: String, season: Int?, episode: Int?, tamilOnly: Boolean): String {
-        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly"
+        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly|hybrid_v4"
     }
 
     fun getStreamsCache(context: Context, cacheKey: String): CachedStreamsPayload? {
@@ -534,6 +534,8 @@ object MoviesDiskCache {
             put("isFastRecommended", s.isFastRecommended)
             put("attachmentUrl", s.attachmentUrl ?: JSONObject.NULL)
             put("topicPageUrl", s.topicPageUrl ?: JSONObject.NULL)
+            put("pendingResolveUrl", s.pendingResolveUrl ?: JSONObject.NULL)
+            put("needsResolve", s.needsResolve)
         }
     }
 
@@ -568,7 +570,9 @@ object MoviesDiskCache {
             fastPlayScore = obj.optInt("fastPlayScore", 0),
             isFastRecommended = obj.optBoolean("isFastRecommended", false),
             attachmentUrl = optNullableString(obj, "attachmentUrl"),
-            topicPageUrl = optNullableString(obj, "topicPageUrl")
+            topicPageUrl = optNullableString(obj, "topicPageUrl"),
+            pendingResolveUrl = optNullableString(obj, "pendingResolveUrl"),
+            needsResolve = obj.optBoolean("needsResolve", false)
         )
     }
 
