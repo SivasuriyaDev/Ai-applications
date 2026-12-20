@@ -553,10 +553,18 @@ class MoviesActivity : AppCompatActivity() {
         expandedSection = null
 
         val hasVisibleData = remoteSections.isNotEmpty()
-        if (!hasVisibleData || forceRefresh) {
+        if (!hasVisibleData) {
             binding.scrollMoviesContent.visibility = View.GONE
             binding.shimmerMoviesHome.visibility = View.VISIBLE
             binding.shimmerMoviesHome.startShimmer()
+        }
+
+        val onPartial: (MoviesHomeResult) -> Unit = { partial ->
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed && partial.sections.isNotEmpty()) {
+                    applyHomeResultUi(partial)
+                }
+            }
         }
 
         homeLoadJob = lifecycleScope.launch {
@@ -573,7 +581,8 @@ class MoviesActivity : AppCompatActivity() {
                             } else {
                                 val fresh = StremioMoviesRepository.loadHomeCatalogs(
                                     context = this@MoviesActivity,
-                                    forceRefresh = true
+                                    forceRefresh = true,
+                                    onPartialResult = onPartial
                                 )
                                 applyHomeResultUi(fresh)
                             }
@@ -584,7 +593,8 @@ class MoviesActivity : AppCompatActivity() {
 
                 val homeResult = StremioMoviesRepository.loadHomeCatalogs(
                     context = this@MoviesActivity,
-                    forceRefresh = forceRefresh
+                    forceRefresh = forceRefresh,
+                    onPartialResult = onPartial
                 )
                 applyHomeResultUi(homeResult)
             } catch (e: Exception) {

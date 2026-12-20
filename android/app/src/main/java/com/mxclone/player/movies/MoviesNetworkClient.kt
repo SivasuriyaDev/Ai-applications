@@ -257,30 +257,16 @@ object MoviesNetworkClient {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "default"
         val isFastCdn = FAST_CDN_HOSTS.contains(host)
         val maxConcurrent = when {
-            isFastCdn -> 20
-            kind == "json" -> 10
-            else -> 6
-        }
-        val minSpacingMs = when {
-            isFastCdn -> 0L
-            kind == "json" -> 0L
-            else -> 12L
+            isFastCdn -> 24
+            kind == "json" -> 14
+            else -> 10
         }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
             val now = System.currentTimeMillis()
             val cooldown = hostCooldownUntil[host] ?: 0L
             if (cooldown > now) {
-                delay(minOf(4000L, cooldown - now))
-            }
-            if (minSpacingMs > 0L) {
-                val last = hostLastRequestAt[host] ?: 0L
-                val targetGap = minSpacingMs + Random.nextLong(10L, 45L)
-                val elapsed = System.currentTimeMillis() - last
-                if (elapsed < targetGap) {
-                    delay(targetGap - elapsed)
-                }
-                hostLastRequestAt[host] = System.currentTimeMillis()
+                delay(minOf(2500L, cooldown - now))
             }
             val profile = pickProfile(host)
             block(profile)
@@ -305,10 +291,18 @@ object MoviesNetworkClient {
 
     private const val DNS_POSITIVE_TTL_MS = 10L * 60L * 1000L
     private const val DNS_NEGATIVE_TTL_MS = 20L * 1000L
-    private const val DOH_COOLDOWN_MS = 60L * 1000L
+    private const val DOH_COOLDOWN_MS = 5L * 60L * 1000L
 
     private val LITERAL_IPV4_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
     private val LITERAL_IPV6_REGEX = Regex("""^[0-9a-fA-F:]+(?:%[A-Za-z0-9._-]+)?$""")
+    private val ISP_BLOCKED_HOST_REGEX = Regex(
+        """(?:^|\.)(?:1tamilmv|tamilmv|moviesda\d*|isaidub\d*|netmirror\.movie)(?:\.|$)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isKnownIspBlockedHost(host: String): Boolean {
+        return ISP_BLOCKED_HOST_REGEX.containsMatchIn(host)
+    }
 
     private data class CachedDnsEntry(
         val addresses: List<InetAddress>,
@@ -322,10 +316,11 @@ object MoviesNetworkClient {
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
+            .connectTimeout(2000, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .writeTimeout(2500, TimeUnit.MILLISECONDS)
+            .callTimeout(3000, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
             .build()
     }
 
@@ -464,62 +459,85 @@ object MoviesNetworkClient {
                     if (dnsCache.size > 400) dnsCache.clear()
                 }
 
-                if (doh != null && now >= dohUnavailableUntilMs) {
-                    try {
+                fun tryDoh(): List<InetAddress>? {
+                    if (doh == null || System.currentTimeMillis() < dohUnavailableUntilMs) return null
+                    return try {
                         val resolved = doh.lookup(normalized)
                         if (resolved.isNotEmpty()) {
                             if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
                                 throw UnknownHostException("Blocked private address returned for $normalized")
                             }
-                            dnsCache[normalized] = CachedDnsEntry(
-                                addresses = resolved,
-                                expiresAtMs = now + DNS_POSITIVE_TTL_MS
-                            )
-                            return resolved
-                        }
+                            resolved
+                        } else null
                     } catch (uhe: UnknownHostException) {
                         if (uhe.message?.startsWith("Blocked") == true) throw uhe
+                        null
                     } catch (_: Throwable) {
-                        // Avoid stalling every hostname if DoH is blocked/unreachable on this network
+                        // Avoid stalling every hostname if DoH is blocked/throttled on mobile networks
                         dohUnavailableUntilMs = System.currentTimeMillis() + DOH_COOLDOWN_MS
+                        null
                     }
                 }
 
-                val fallback = try {
-                    Dns.SYSTEM.lookup(normalized)
-                } catch (uhe: UnknownHostException) {
-                    dnsCache[normalized] = CachedDnsEntry(
-                        addresses = emptyList(),
-                        expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
-                        isError = true
-                    )
-                    throw uhe
+                fun trySystemDns(): List<InetAddress> {
+                    val sys = Dns.SYSTEM.lookup(normalized)
+                    if (sys.isEmpty() || sys.any { isPrivateOrReservedInetAddress(it) }) {
+                        throw UnknownHostException("Blocked private address in system DNS for $normalized")
+                    }
+                    return sys
                 }
-                if (fallback.isEmpty() || fallback.any { isPrivateOrReservedInetAddress(it) }) {
-                    throw UnknownHostException("Blocked private address in fallback DNS for $normalized")
+
+                val resolved = if (isKnownIspBlockedHost(normalized)) {
+                    // Known ISP-blocked mirrors: try fast DoH first, fall back immediately to system DNS
+                    tryDoh() ?: try {
+                        trySystemDns()
+                    } catch (uhe: UnknownHostException) {
+                        dnsCache[normalized] = CachedDnsEntry(
+                            addresses = emptyList(),
+                            expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
+                            isError = true
+                        )
+                        throw uhe
+                    }
+                } else {
+                    // Normal APIs & poster CDNs: instant system DNS first, DoH only if system DNS fails
+                    try {
+                        trySystemDns()
+                    } catch (uhe: UnknownHostException) {
+                        if (uhe.message?.startsWith("Blocked") == true) throw uhe
+                        tryDoh() ?: run {
+                            dnsCache[normalized] = CachedDnsEntry(
+                                addresses = emptyList(),
+                                expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
+                                isError = true
+                            )
+                            throw uhe
+                        }
+                    }
                 }
+
                 dnsCache[normalized] = CachedDnsEntry(
-                    addresses = fallback,
+                    addresses = resolved,
                     expiresAtMs = System.currentTimeMillis() + DNS_POSITIVE_TTL_MS
                 )
-                return fallback
+                return resolved
             }
         }
     }
 
     val okHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
-            maxRequests = 48
-            maxRequestsPerHost = 12
+            maxRequests = 64
+            maxRequestsPerHost = 16
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
             .dns(cloudflareDohDns)
             .cookieJar(sharedCookieJar)
-            .connectionPool(ConnectionPool(16, 3, TimeUnit.MINUTES))
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(10, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(20, 4, TimeUnit.MINUTES))
+            .connectTimeout(4500, TimeUnit.MILLISECONDS)
+            .readTimeout(7000, TimeUnit.MILLISECONDS)
+            .writeTimeout(6000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -527,14 +545,14 @@ object MoviesNetworkClient {
 
     private val imageOkHttpClient: OkHttpClient by lazy {
         val imgDispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 10
+            maxRequests = 48
+            maxRequestsPerHost = 12
         }
         okHttpClient.newBuilder()
             .dispatcher(imgDispatcher)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(7000, TimeUnit.MILLISECONDS)
+            .writeTimeout(5000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -579,10 +597,21 @@ object MoviesNetworkClient {
 
     suspend fun getString(
         url: String,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 0L,
+        maxRetries: Int = 1
     ): String = withContext(Dispatchers.IO) {
         val cleanUrl = stripTrackingParams(url)
-        if (!isSafePublicHttpUrl(cleanUrl)) {
+        val parsed = if (cleanUrl.length in 1..4096 && cleanUrl.none { it == '\r' || it == '\n' || it == '\u0000' }) {
+            cleanUrl.toHttpUrlOrNull()
+        } else null
+        if (parsed == null ||
+            (parsed.scheme != "http" && parsed.scheme != "https") ||
+            parsed.username.isNotEmpty() ||
+            parsed.password.isNotEmpty() ||
+            parsed.host.isBlank() ||
+            isBlockedHostName(parsed.host)
+        ) {
             throw IllegalArgumentException("Blocked unsafe URL")
         }
         val acceptHdr = headers["Accept"] ?: ""
@@ -594,11 +623,22 @@ object MoviesNetworkClient {
             return@withContext existing.await()
         }
 
+        val callClient = if (timeoutMs > 0L) {
+            okHttpClient.newBuilder()
+                .connectTimeout(minOf(timeoutMs, 4500L), TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs + 800L, TimeUnit.MILLISECONDS)
+                .build()
+        } else {
+            okHttpClient
+        }
+        val retries = maxRetries.coerceIn(0, 2)
+
         coroutineScope {
             val deferred = async {
                 val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
                 var lastErr: Throwable? = null
-                for (attempt in 0..1) {
+                for (attempt in 0..retries) {
                     try {
                         val result = withHostPacing(cleanUrl, kind) { profile ->
                             val activeProfile = if (attempt == 0) profile else pickProfile()
@@ -623,7 +663,7 @@ object MoviesNetworkClient {
                                     reqBuilder.header(sk, sv)
                                 }
                             }
-                            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
+                            callClient.newCall(reqBuilder.build()).execute().use { response ->
                                 if (response.code == 429 || response.code == 503 || response.code == 502) {
                                     val waitMs = recordHostRateLimit(cleanUrl, response.header("Retry-After"), response.code)
                                     throw RateLimitBackoffException(response.code, waitMs)
@@ -639,7 +679,7 @@ object MoviesNetworkClient {
                         throw ce
                     } catch (e: RateLimitBackoffException) {
                         lastErr = e
-                        if (attempt == 0) delay(minOf(1500L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
+                        if (attempt < retries) delay(minOf(1000L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
                     } catch (e: IllegalStateException) {
                         lastErr = e
                         val msg = e.message.orEmpty()
@@ -648,13 +688,13 @@ object MoviesNetworkClient {
                             msg.startsWith("HTTP 403 ") ||
                             msg.startsWith("HTTP 404 ") ||
                             msg.startsWith("HTTP 410 ")
-                        if (nonRetryableHttp || attempt > 0) throw e
-                        delay(180L + Random.nextLong(40L, 140L))
+                        if (nonRetryableHttp || attempt >= retries) throw e
+                        delay(150L + Random.nextLong(30L, 100L))
                     } catch (e: Throwable) {
                         lastErr = e
                         val isHardHostFailure = e is UnknownHostException || e is IllegalArgumentException
-                        if (isHardHostFailure || attempt > 0) throw e
-                        delay(180L + Random.nextLong(40L, 140L))
+                        if (isHardHostFailure || attempt >= retries) throw e
+                        delay(150L + Random.nextLong(30L, 100L))
                     }
                 }
                 throw lastErr ?: IllegalStateException("Request failed for $cleanUrl")

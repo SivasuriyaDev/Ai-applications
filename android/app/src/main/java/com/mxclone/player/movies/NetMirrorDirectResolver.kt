@@ -593,7 +593,9 @@ object NetMirrorDirectResolver {
                 headers = mapOf(
                     "Accept" to "application/json, text/plain, */*",
                     "Referer" to "$NETMIRROR_ORIGIN/"
-                )
+                ),
+                timeoutMs = 4_200L,
+                maxRetries = 0
             )
         }.getOrNull() ?: return@withContext null
 
@@ -612,7 +614,9 @@ object NetMirrorDirectResolver {
                 headers = mapOf(
                     "Accept" to "text/html,application/xhtml+xml,*/*",
                     "Referer" to "$NETMIRROR_ORIGIN/"
-                )
+                ),
+                timeoutMs = 4_200L,
+                maxRetries = 0
             )
         }.getOrNull() ?: return@withContext emptyList()
         parseSearchCardsHtml(html)
@@ -727,6 +731,11 @@ object NetMirrorDirectResolver {
             else -> null
         }
 
+        val se = if (isSeriesReq) season!! else 0
+        val ep = if (isSeriesReq) episode!! else 0
+        var prefetchedDlUrl: String? = null
+        var prefetchedDlFiles: List<NetMirrorQualityFile>? = null
+
         var matchedDetail: NetMirrorDetailData? = null
         if (isValidDetailPath(explicitDp)) {
             matchedDetail = fetchNetMirrorDetail(explicitDp!!, skipCache = forceRefresh)
@@ -748,27 +757,50 @@ object NetMirrorDirectResolver {
                 }
             }.sortedByDescending { it.second }.take(3)
 
-            val detailResults = coroutineScope {
-                scored.map { (cand, _) ->
+            if (scored.isEmpty()) return@withContext emptyList()
+            val topCand = scored.first().first
+            val candidatePrefetchUrl = if (topCand.subjectId.isNotBlank()) {
+                buildDownloadInfoUrl(
+                    subjectId = topCand.subjectId,
+                    detailPath = topCand.detailPath,
+                    season = se,
+                    episode = ep,
+                    subjectType = if (isSeriesReq) 2 else 1
+                )
+            } else null
+
+            val (detailResults, prefetched) = coroutineScope {
+                val detDefs = scored.map { (cand, _) ->
                     async {
                         val det = fetchNetMirrorDetail(cand.detailPath, skipCache = forceRefresh) ?: return@async null
                         val qualifiedTracks = extractQualifiedAudioTracks(det)
                         if (qualifiedTracks.isNotEmpty()) det else null
                     }
-                }.awaitAll()
+                }
+                val pfDef = async<List<NetMirrorQualityFile>?> {
+                    if (candidatePrefetchUrl != null) fetchNetMirrorDownloadInfo(candidatePrefetchUrl) else null
+                }
+                detDefs.awaitAll() to pfDef.await()
             }
             matchedDetail = detailResults.firstOrNull { it != null }
+            if (candidatePrefetchUrl != null && !prefetched.isNullOrEmpty()) {
+                prefetchedDlUrl = candidatePrefetchUrl
+                prefetchedDlFiles = prefetched
+            }
         }
 
         val detail = matchedDetail ?: return@withContext emptyList()
-        val se = if (isSeriesReq) season!! else 0
-        val ep = if (isSeriesReq) episode!! else 0
         val audioTracks = extractQualifiedAudioTracks(detail, season = se, episode = ep)
         if (audioTracks.isEmpty()) return@withContext emptyList()
 
         // Default audio track at index 0 is ALWAYS Tamil
         val tamilTrack = audioTracks.first()
-        val dlResult = fetchNetMirrorDownloadInfo(tamilTrack.downloadInfoUrl)
+        val pfFiles = prefetchedDlFiles
+        val dlResult = if (prefetchedDlUrl == tamilTrack.downloadInfoUrl && !pfFiles.isNullOrEmpty()) {
+            pfFiles
+        } else {
+            fetchNetMirrorDownloadInfo(tamilTrack.downloadInfoUrl)
+        }
         val qualities = dlResult.ifEmpty {
             val fallbackRes = detail.seasons.flatMap { it.resolutions }.ifEmpty { listOf(1080, 720) }.distinct().sortedDescending()
             fallbackRes.map { r ->
@@ -971,7 +1003,9 @@ object NetMirrorDirectResolver {
                 headers = mapOf(
                     "Accept" to "application/json, text/plain, */*",
                     "Referer" to "$NETMIRROR_ORIGIN/"
-                )
+                ),
+                timeoutMs = 4_200L,
+                maxRetries = 0
             )
         }.getOrNull() ?: return@withContext emptyList()
         parseDownloadInfoJson(raw)

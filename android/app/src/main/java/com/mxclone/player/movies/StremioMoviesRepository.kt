@@ -363,7 +363,8 @@ object StremioMoviesRepository {
 
     suspend fun loadHomeCatalogs(
         context: Context,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        onPartialResult: ((MoviesHomeResult) -> Unit)? = null
     ): MoviesHomeResult = withContext(Dispatchers.IO) {
         val existingHome = cachedHomeResult
         if (!forceRefresh && existingHome != null && existingHome.first > System.currentTimeMillis()) {
@@ -488,10 +489,31 @@ object StremioMoviesRepository {
 
             val tmvBundle = tmvDeferred.await()
             val mfSections = mfDeferred.await()
-            val netMirrorSection = netMirrorDef.await()
-            val moviesdaSection = moviesdaDef.await()
-            val isaiDubSeriesSection = isaiDubSeriesDef.await()
             val baseCombined = tmvBundle.sections + mfSections
+
+            // Emit fast core home sections immediately so Android UI paints before secondary scrapers finish
+            if (onPartialResult != null && baseCombined.isNotEmpty()) {
+                val quickOrdered = ArrayList<MovieCategorySection>(baseCombined.size)
+                val tmvTopIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
+                for (sec in baseCombined) if (tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
+                for (sec in baseCombined) if (!tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
+                runCatching {
+                    onPartialResult(
+                        MoviesHomeResult(
+                            sections = deduplicateSharedPosters(quickOrdered),
+                            activeSourceSummary = if (tmvBundle.mirrorUsed != null) "1TamilMV + MediaFusion" else "MediaFusion",
+                            usedFallbackOnly = false,
+                            tamilmvActiveMirror = tmvBundle.mirrorUsed,
+                            tamilmvSignature = tmvBundle.signature,
+                            tamilmvSyncedAt = tmvBundle.syncedAt
+                        )
+                    )
+                }
+            }
+
+            val netMirrorSection = withTimeoutOrNull(7_000L) { netMirrorDef.await() }
+            val moviesdaSection = withTimeoutOrNull(6_000L) { moviesdaDef.await() }
+            val isaiDubSeriesSection = withTimeoutOrNull(6_000L) { isaiDubSeriesDef.await() }
 
             if (baseCombined.isNotEmpty() || netMirrorSection != null || moviesdaSection != null || isaiDubSeriesSection != null) {
                 val enrichedBase = batchEnrichSectionsMetadata(baseCombined)
@@ -1074,11 +1096,37 @@ object StremioMoviesRepository {
         val q = query.trim()
         if (q.length < 2) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
-        for (base in orderedTamilMvMirrors()) {
+        val mirrors = orderedTamilMvMirrors()
+        val fastBatch = mirrors.take(2)
+        val raced = coroutineScope {
+            fastBatch.map { base ->
+                async<List<TamilMvParsedEntry>> {
+                    try {
+                        val html = MoviesNetworkClient.getString(
+                            "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
+                            HTML_HEADERS + ("Referer" to "$base/"),
+                            timeoutMs = 3_600L,
+                            maxRetries = 0
+                        )
+                        if (!html.contains("/forums/topic/")) return@async emptyList()
+                        val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false)
+                        if (entries.isNotEmpty()) markWorkingTmvMirror(base)
+                        entries
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+        }
+        raced.firstOrNull { it.isNotEmpty() }?.let { return it }
+
+        for (base in mirrors.drop(2)) {
             try {
                 val html = MoviesNetworkClient.getString(
                     "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
-                    HTML_HEADERS + ("Referer" to "$base/")
+                    HTML_HEADERS + ("Referer" to "$base/"),
+                    timeoutMs = 3_200L,
+                    maxRetries = 0
                 )
                 if (!html.contains("/forums/topic/")) continue
                 markWorkingTmvMirror(base)
@@ -1808,7 +1856,11 @@ object StremioMoviesRepository {
                 async<List<MovieStreamOption>> {
                     withTimeoutOrNull(3_200L) {
                         try {
-                            val raw = MoviesNetworkClient.getString(url)
+                            val raw = MoviesNetworkClient.getString(
+                                url = url,
+                                timeoutMs = 3_000L,
+                                maxRetries = 0
+                            )
                             val arr = JSONObject(raw).optJSONArray("streams")
                                 ?: return@withTimeoutOrNull emptyList<MovieStreamOption>()
                             parseStreamsArray(arr, addonName)
@@ -2748,24 +2800,47 @@ object StremioMoviesRepository {
                 val u = "$mirror/index.php?/forums/topic/$topicId-release/"
                 if (!candidates.contains(u)) candidates.add(u)
             }
-            for (url in candidates) {
-                try {
+            val hasPostContentRx = Regex(
+                """drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks""",
+                RegexOption.IGNORE_CASE
+            )
+            suspend fun fetchCandidate(url: String): Pair<String, String>? {
+                return try {
                     val originRef = url.toHttpUrlOrNull()?.let { "${it.scheme}://${it.host}/" }
                     val hdrs = if (originRef != null) HTML_HEADERS + ("Referer" to originRef) else HTML_HEADERS
-                    val fetched = MoviesNetworkClient.getString(url, hdrs)
-                    val hasPostContent =
-                        fetched.contains("magnet:?xt=") ||
-                            fetched.contains("cPost_contentWrap") ||
-                            fetched.contains("data-role=\"commentContent\"") ||
-                            Regex("""drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks""", RegexOption.IGNORE_CASE).containsMatchIn(fetched)
-                    if (hasPostContent) {
-                        markWorkingTmvMirror(url)
-                        html = fetched
-                        resolvedTopicUrl = url
-                        topicHtmlCache[topicId] = fetched to System.currentTimeMillis()
-                        break
-                    }
+                    val fetched = MoviesNetworkClient.getString(
+                        url = url,
+                        headers = hdrs,
+                        timeoutMs = 4_000L,
+                        maxRetries = 0
+                    )
+                    val ok = fetched.contains("magnet:?xt=") ||
+                        fetched.contains("cPost_contentWrap") ||
+                        fetched.contains("data-role=\"commentContent\"") ||
+                        hasPostContentRx.containsMatchIn(fetched)
+                    if (ok) url to fetched else null
                 } catch (_: Exception) {
+                    null
+                }
+            }
+
+            val fastRace = coroutineScope {
+                candidates.take(2).map { u -> async { fetchCandidate(u) } }.awaitAll()
+            }
+            val winner = fastRace.firstOrNull { it != null }
+            if (winner != null) {
+                markWorkingTmvMirror(winner.first)
+                resolvedTopicUrl = winner.first
+                html = winner.second
+                topicHtmlCache[topicId] = winner.second to System.currentTimeMillis()
+            } else {
+                for (url in candidates.drop(2)) {
+                    val res = fetchCandidate(url) ?: continue
+                    markWorkingTmvMirror(res.first)
+                    resolvedTopicUrl = res.first
+                    html = res.second
+                    topicHtmlCache[topicId] = res.second to System.currentTimeMillis()
+                    break
                 }
             }
         }
@@ -2876,35 +2951,20 @@ object StremioMoviesRepository {
             }
         }
 
-        val resolvedDirectList = coroutineScope {
-            topDirects.take(4).map { cand ->
-                async {
-                    val target = resolveMultiHopDirectTargetWithCookiesSync(
-                        initialUrl = cand.url,
-                        referer = resolvedTopicUrl,
-                        maxTotalMs = 6_000L
-                    )
-                    cand to target
-                }
-            }.awaitAll()
-        }
-
-        for ((cand, target) in resolvedDirectList) {
-            val playableUrl = target?.url ?: continue
-            if (!seenHashes.add(playableUrl)) continue
-            val suggestedName = target.suggestedFilename?.takeIf { it.isNotBlank() }
-            val qualityLabel = suggestedName?.let { extractQualityBadge(it) }
-                ?: cand.qualityLabel.takeIf { it != "HD" }
-                ?: extractQualityBadge("${cand.anchorText} ${cand.lineText} ${cand.url} $playableUrl")
+        // Emit direct/wrapper candidates immediately without blocking 6s unwrapping ad chains during listing;
+        // resolveDirectDownloadTarget unwraps pendingResolveUrl on demand when the user taps Play or Download.
+        for (cand in topDirects.take(8)) {
+            if (!seenHashes.add(cand.url)) continue
+            val qualityLabel = cand.qualityLabel.takeIf { it != "HD" }
+                ?: extractQualityBadge("${cand.anchorText} ${cand.lineText} ${cand.url}")
                 ?: "HD"
-            val usedGDrive = extractGoogleDriveId(cand.url) != null || extractGoogleDriveId(playableUrl) != null || playableUrl.contains("googleusercontent.com")
+            val usedGDrive = extractGoogleDriveId(cand.url) != null || cand.url.contains("drive.google.com", ignoreCase = true)
             val audioLangs = extractAudioLanguages("${cand.anchorText} ${cand.lineText} ${cand.url}")
             val finalAudio = if (audioLangs.contains("Tamil")) audioLangs else listOf("Tamil") + audioLangs
             val isMulti = finalAudio.size > 1
             val sizeLabel = (MAGNET_SIZE_REGEX.find(cand.anchorText) ?: MAGNET_SIZE_REGEX.find(cand.lineText))
                 ?.groupValues?.get(1)?.uppercase(Locale.US)
-            val displayTitle = suggestedName
-                ?: cand.anchorText.takeIf { it.length > 3 }
+            val displayTitle = cand.anchorText.takeIf { it.length > 3 }
                 ?: if (usedGDrive) "Google Drive Direct ($qualityLabel)" else "1TamilMV Direct ($qualityLabel)"
 
             streams.add(
@@ -2923,10 +2983,10 @@ object StremioMoviesRepository {
                     isMultiAudio = isMulti,
                     sizeLabel = sizeLabel,
                     seeders = 99,
-                    directUrl = playableUrl,
+                    directUrl = null,
                     infoHash = null,
                     fileIdx = null,
-                    filename = suggestedName ?: "$topicId.mp4",
+                    filename = "$topicId.$qualityLabel.mp4",
                     userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
                     referer = resolvedTopicUrl,
                     sourcesTrackers = emptyList(),
@@ -2941,7 +3001,9 @@ object StremioMoviesRepository {
                         )
                     ),
                     isFastRecommended = true,
-                    topicPageUrl = resolvedTopicUrl
+                    topicPageUrl = resolvedTopicUrl,
+                    pendingResolveUrl = cand.url,
+                    needsResolve = true
                 )
             )
         }
