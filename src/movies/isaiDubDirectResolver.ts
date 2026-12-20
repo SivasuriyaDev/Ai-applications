@@ -185,6 +185,8 @@ export function isEligibleForIsaiDub(input: IsaiDubEligibilityInput): boolean {
 }
 
 export function normalizeQualityLabel(text: string): string {
+  if (/\b(?:1920x1080|full[\s._-]*hd|fhd)\b/i.test(text)) return '1080p';
+  if (/\b(?:1280x720)\b/i.test(text)) return '720p';
   const m = RESOLUTION_REGEX.exec(text)?.[1]?.toUpperCase();
   if (!m) return 'HD';
   if (m === '2160P' || m === '4K') return '4K';
@@ -195,6 +197,48 @@ export function normalizeQualityLabel(text: string): string {
   if (m === '480P') return '480p';
   if (m === '360P') return '360p';
   return 'HD';
+}
+
+function qualityRankForCompare(q: string): number {
+  switch (q.toLowerCase()) {
+    case '1080p':
+      return 5;
+    case '4k':
+      return 4;
+    case '1440p':
+      return 4;
+    case '720p':
+      return 3;
+    case 'hd':
+      return 2;
+    case '576p':
+    case '480p':
+      return 1;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Strictly decides whether `candidate` should replace `prev` for the same (season, episode).
+ * Never downgrades a matching requested quality (e.g. 1080p) to a lower resolution.
+ */
+export function shouldReplaceIsaiDubEpisode(
+  prev: IsaiDubDirectLinkCandidate | undefined,
+  candidate: IsaiDubDirectLinkCandidate,
+  requestedQuality = '1080p'
+): boolean {
+  if (!prev) return true;
+  const reqLower = requestedQuality.toLowerCase();
+  const prevIsReq = prev.qualityLabel.toLowerCase() === reqLower;
+  const nextIsReq = candidate.qualityLabel.toLowerCase() === reqLower;
+  if (nextIsReq !== prevIsReq) return nextIsReq;
+
+  const prevRank = qualityRankForCompare(prev.qualityLabel);
+  const nextRank = qualityRankForCompare(candidate.qualityLabel);
+  if (nextRank !== prevRank) return nextRank > prevRank;
+
+  return candidate.priorityScore > prev.priorityScore;
 }
 
 export function parseSeasonEpisodeFromText(text: string): { season?: number; episode?: number } {
@@ -569,29 +613,31 @@ export function parseIsaiDubDetailPageLinks(
       const isQualityLink =
         RESOLUTION_REGEX.test(combined) ||
         isDimensionLink ||
-        /\b(original|hd|hdrip|web-dl|bluray|dvdrip)\b/i.test(combined);
+        /\b(original|full[\s._-]*hd|fhd|hd|hdrip|web-dl|bluray|dvdrip)\b/i.test(combined);
       if (!isPagination && !isSeasonLink && !isEpisodeLink && !isQualityLink) return;
 
       seenChildren.add(absUrl);
       const dimMatch = /\b\d{3,4}x(\d{3,4})\b/i.exec(combined)?.[1];
-      const q = RESOLUTION_REGEX.test(combined)
-        ? normalizeQualityLabel(combined)
-        : dimMatch
-        ? normalizeQualityLabel(`${dimMatch}p`)
-        : pageQuality;
+      const q =
+        RESOLUTION_REGEX.test(combined) || /\b(?:1920x1080|full[\s._-]*hd|fhd)\b/i.test(combined)
+          ? normalizeQualityLabel(combined)
+          : dimMatch
+          ? normalizeQualityLabel(`${dimMatch}p`)
+          : pageQuality;
       const parsedMeta = parseSeasonEpisodeFromText(combined);
       const season = parsedMeta.season ?? pageMeta.season;
       const episode = parsedMeta.episode ?? pageMeta.episode;
 
-      let priorityScore = isPagination ? 190 : 100;
+      let priorityScore = isPagination ? 380 : 100;
       if (q) priorityScore += qualityScore(q);
-      if (/\boriginal\b/i.test(combined)) priorityScore += 260;
+      if (q === '1080p') priorityScore += 320;
+      if (/\boriginal\b/i.test(combined)) priorityScore += 280;
       if (isSeasonLink) {
         if (options.targetSeason && season === options.targetSeason) priorityScore += 420;
         else if (options.targetSeason && season && season !== options.targetSeason) {
           priorityScore -= 600;
         } else {
-          priorityScore += 180;
+          priorityScore += 240;
         }
       }
       if (isEpisodeLink) {
@@ -599,7 +645,7 @@ export function parseIsaiDubDetailPageLinks(
         else if (options.targetEpisode && episode && episode !== options.targetEpisode) {
           priorityScore -= 600;
         } else {
-          priorityScore += 160;
+          priorityScore += 180;
         }
       }
 
@@ -868,23 +914,28 @@ export async function searchIsaiDubDirectLinks(
 
   const topPages = Array.from(matchedMoviePages.values())
     .sort((a, b) => b.score - a.score)
-    .slice(0, 2);
+    .slice(0, options.isSeries ? 4 : 2);
 
   if (topPages.length === 0) return [];
 
-  // Phase 2: bounded BFS traversal of movie/series -> Original/Season -> Episode -> Quality -> /download/page/<id>/
+  // Phase 2: priority-ordered crawl of movie/series -> Original/Season -> 1080p -> Pagination -> Episode -> /download/page/<id>/
   const collected = new Map<string, IsaiDubDirectLinkCandidate>();
   const visitedPages = new Set<string>();
   const fullSeriesCrawl = Boolean(options.isSeries && !options.episode);
-  let pageFetchBudget = fullSeriesCrawl ? 26 : options.isSeries ? 14 : 10;
+  let pageFetchBudget = fullSeriesCrawl ? 56 : options.isSeries ? 20 : 10;
 
   for (const rootPage of topPages) {
-    const queue: Array<{ url: string; html?: string; depth: number; seasonHint?: number }> = [
-      { url: rootPage.url, html: rootPage.html, depth: 0 },
-    ];
-    const maxDepth = rootPage.isSeries ? 4 : 3;
+    const queue: Array<{
+      url: string;
+      html?: string;
+      depth: number;
+      seasonHint?: number;
+      priority: number;
+    }> = [{ url: rootPage.url, html: rootPage.html, depth: 0, priority: 1000 }];
+    const maxDepth = rootPage.isSeries ? 5 : 3;
 
     while (queue.length > 0 && pageFetchBudget > 0 && Date.now() < deadline - 400) {
+      queue.sort((a, b) => b.priority - a.priority);
       const node = queue.shift()!;
       if (visitedPages.has(node.url)) continue;
       visitedPages.add(node.url);
@@ -923,7 +974,7 @@ export async function searchIsaiDubDirectLinks(
       }
 
       if (node.depth < maxDepth) {
-        const maxBranch = fullSeriesCrawl ? 14 : rootPage.isSeries ? 4 : 4;
+        const maxBranch = fullSeriesCrawl ? 36 : rootPage.isSeries ? 8 : 4;
         const nextChildren = parsed.childPages
           .filter((c) => {
             const effSeason = c.season ?? node.seasonHint;
@@ -938,6 +989,7 @@ export async function searchIsaiDubDirectLinks(
             url: child.url,
             depth: node.depth + 1,
             seasonHint: child.season ?? node.seasonHint,
+            priority: child.priorityScore,
           });
         }
       }
@@ -1483,14 +1535,19 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
 
   if (directRootUrl) {
     const visited = new Set<string>();
-    const queue: Array<{ url: string; depth: number; seasonHint?: number; episodeHint?: number }> = [
-      { url: directRootUrl, depth: 0 },
-    ];
-    let budget = 28;
-    const deadline = Date.now() + 12_000;
+    const queue: Array<{
+      url: string;
+      depth: number;
+      seasonHint?: number;
+      episodeHint?: number;
+      priority: number;
+    }> = [{ url: directRootUrl, depth: 0, priority: 1000 }];
+    let budget = 56;
+    const deadline = Date.now() + 16_000;
 
     while (queue.length > 0 && budget > 0 && Date.now() < deadline) {
-      const batch = queue.splice(0, Math.min(4, queue.length));
+      queue.sort((a, b) => b.priority - a.priority);
+      const batch = queue.splice(0, Math.min(5, queue.length));
       const nodes = batch.filter((n) => !visited.has(n.url) && budget-- > 0);
       if (nodes.length === 0) break;
       for (const n of nodes) visited.add(n.url);
@@ -1519,23 +1576,19 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
           const enriched: IsaiDubDirectLinkCandidate = { ...dl, season, episode, isSeries: true };
           const key = `${season}:${episode}`;
           const prev = collected.get(key);
-          const wantsReq = (q: string) => q.toLowerCase() === requestedQuality.toLowerCase();
-          if (
-            !prev ||
-            (wantsReq(enriched.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
-            enriched.priorityScore > prev.priorityScore
-          ) {
+          if (shouldReplaceIsaiDubEpisode(prev, enriched, requestedQuality)) {
             collected.set(key, enriched);
           }
         }
-        if (node.depth < 4) {
-          for (const child of parsed.childPages.slice(0, 16)) {
+        if (node.depth < 5) {
+          for (const child of parsed.childPages.slice(0, 36)) {
             if (!visited.has(child.url)) {
               queue.push({
                 url: child.url,
                 depth: node.depth + 1,
                 seasonHint: child.season ?? node.seasonHint,
                 episodeHint: child.episode ?? node.episodeHint,
+                priority: child.priorityScore,
               });
             }
           }
@@ -1545,13 +1598,23 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
   }
 
   // Strategy 2: Search isaiDub by series title & year across /tamil-dubbed-web-series/ + slugs
-  if (collected.size === 0 && opts.title && opts.title.trim().length >= 2) {
+  // Also run when Strategy 1 only returned a later season or started past Episode 1 so sibling seasons/1080p packs merge in!
+  const currentVals = Array.from(collected.values());
+  const currentSeasons = new Set(currentVals.map((c) => c.season ?? 1));
+  const minEpFound = currentVals.reduce((m, c) => Math.min(m, c.episode ?? 999), 999);
+  const needsSupplementSearch =
+    collected.size === 0 ||
+    (currentSeasons.size === 1 && !currentSeasons.has(1)) ||
+    (collected.size > 0 && minEpFound > 1) ||
+    !currentVals.some((c) => c.qualityLabel.toLowerCase() === requestedQuality.toLowerCase());
+
+  if (needsSupplementSearch && opts.title && opts.title.trim().length >= 2) {
     const candidates = await searchIsaiDubDirectLinks({
       title: opts.title,
       year: opts.year,
       isSeries: true,
-      maxResults: 60,
-      timeoutMs: 11_000,
+      maxResults: 120,
+      timeoutMs: 13_000,
       fetcher,
       dnsChecker: opts.dnsChecker,
       skipCache,
@@ -1565,13 +1628,9 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
       if (!episode) continue;
       const key = `${season}:${episode}`;
       const prev = collected.get(key);
-      const wantsReq = (q: string) => q.toLowerCase() === requestedQuality.toLowerCase();
-      if (
-        !prev ||
-        (wantsReq(dl.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
-        dl.priorityScore > prev.priorityScore
-      ) {
-        collected.set(key, { ...dl, season, episode, isSeries: true });
+      const enriched: IsaiDubDirectLinkCandidate = { ...dl, season, episode, isSeries: true };
+      if (shouldReplaceIsaiDubEpisode(prev, enriched, requestedQuality)) {
+        collected.set(key, enriched);
       }
     }
   }

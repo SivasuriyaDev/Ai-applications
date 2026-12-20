@@ -206,6 +206,8 @@ object IsaiDubDirectResolver {
     }
 
     fun normalizeQualityLabel(text: String): String {
+        if (Regex("""\b(?:1920x1080|full[\s._-]*hd|fhd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) return "1080p"
+        if (Regex("""\b1280x720\b""", RegexOption.IGNORE_CASE).containsMatchIn(text)) return "720p"
         val m = RESOLUTION_REGEX.find(text)?.groupValues?.get(1)?.uppercase(Locale.US) ?: return "HD"
         return when (m) {
             "2160P", "4K" -> "4K"
@@ -217,6 +219,34 @@ object IsaiDubDirectResolver {
             "360P" -> "360p"
             else -> "HD"
         }
+    }
+
+    private fun qualityRankForCompare(q: String): Int {
+        return when (q.lowercase(Locale.US)) {
+            "1080p" -> 5
+            "4k", "1440p" -> 4
+            "720p" -> 3
+            "hd" -> 2
+            "576p", "480p" -> 1
+            else -> 0
+        }
+    }
+
+    fun shouldReplaceIsaiDubEpisode(
+        prev: IsaiDubDirectLinkCandidate?,
+        candidate: IsaiDubDirectLinkCandidate,
+        requestedQuality: String = "1080p"
+    ): Boolean {
+        if (prev == null) return true
+        val prevIsReq = prev.qualityLabel.equals(requestedQuality, ignoreCase = true)
+        val nextIsReq = candidate.qualityLabel.equals(requestedQuality, ignoreCase = true)
+        if (nextIsReq != prevIsReq) return nextIsReq
+
+        val prevRank = qualityRankForCompare(prev.qualityLabel)
+        val nextRank = qualityRankForCompare(candidate.qualityLabel)
+        if (nextRank != prevRank) return nextRank > prevRank
+
+        return candidate.priorityScore > prev.priorityScore
     }
 
     private fun qualityScore(q: String): Int {
@@ -557,13 +587,16 @@ object IsaiDubDirectResolver {
                 val isDimensionLink = DIMENSION_REGEX.containsMatchIn(combined)
                 val isQualityLink =
                     RESOLUTION_REGEX.containsMatchIn(combined) ||
+                        Regex("""\b(?:1920x1080|full[\s._-]*hd|fhd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) ||
                         isDimensionLink ||
                         QUALITY_LINK_REGEX.containsMatchIn(combined)
                 if (!isPagination && !isSeasonLink && !isEpisodeLink && !isQualityLink) continue
 
                 val dimHeight = DIMENSION_REGEX.find(combined)?.groupValues?.get(1)
                 val q = when {
-                    RESOLUTION_REGEX.containsMatchIn(combined) -> normalizeQualityLabel(combined)
+                    RESOLUTION_REGEX.containsMatchIn(combined) ||
+                        Regex("""\b(?:1920x1080|full[\s._-]*hd|fhd)\b""", RegexOption.IGNORE_CASE).containsMatchIn(combined) ->
+                        normalizeQualityLabel(combined)
                     dimHeight != null -> normalizeQualityLabel("${dimHeight}p")
                     else -> pageQuality
                 }
@@ -571,21 +604,22 @@ object IsaiDubDirectResolver {
                 val season = parsedSe.first ?: pageSeason
                 val episode = parsedSe.second ?: pageEpisode
 
-                var priorityScore = if (isPagination) 190 else 100
+                var priorityScore = if (isPagination) 380 else 100
                 if (q != null) priorityScore += qualityScore(q)
-                if (ORIGINAL_REGEX.containsMatchIn(combined)) priorityScore += 260
+                if (q == "1080p") priorityScore += 320
+                if (ORIGINAL_REGEX.containsMatchIn(combined)) priorityScore += 280
                 if (isSeasonLink) {
                     priorityScore += when {
                         targetSeason != null && season == targetSeason -> 420
                         targetSeason != null && season != null && season != targetSeason -> -600
-                        else -> 180
+                        else -> 240
                     }
                 }
                 if (isEpisodeLink) {
                     priorityScore += when {
                         targetEpisode != null && episode == targetEpisode -> 500
                         targetEpisode != null && episode != null && episode != targetEpisode -> -600
-                        else -> 160
+                        else -> 180
                     }
                 }
                 childPages.add(
@@ -760,19 +794,20 @@ object IsaiDubDirectResolver {
         val visited = HashSet<String>()
         val fullSeriesCrawl = isSeries && episode == null
         var pageBudget = when {
-            fullSeriesCrawl -> 26
-            isSeries -> 14
+            fullSeriesCrawl -> 56
+            isSeries -> 20
             else -> 10
         }
 
         for (root in topPages) {
-            data class Node(val url: String, val html: String?, val depth: Int, val seasonHint: Int? = null)
-            val queue = ArrayDeque<Node>()
-            queue.add(Node(root.url, root.html, 0, null))
-            val maxDepth = if (root.isSeries) 4 else 3
+            data class Node(val url: String, val html: String?, val depth: Int, val seasonHint: Int? = null, val priority: Int = 1000)
+            val queue = ArrayList<Node>()
+            queue.add(Node(root.url, root.html, 0, null, 1000))
+            val maxDepth = if (root.isSeries) 5 else 3
 
             while (queue.isNotEmpty() && pageBudget > 0 && System.currentTimeMillis() < deadline - 400L) {
-                val node = queue.removeFirst()
+                queue.sortByDescending { it.priority }
+                val node = queue.removeAt(0)
                 if (!visited.add(node.url)) continue
 
                 val pageHtml = if (node.html != null) {
@@ -810,7 +845,7 @@ object IsaiDubDirectResolver {
                 }
 
                 if (node.depth < maxDepth) {
-                    val maxChildren = if (fullSeriesCrawl) 14 else if (root.isSeries) 4 else 4
+                    val maxChildren = if (fullSeriesCrawl) 36 else if (root.isSeries) 8 else 4
                     val nextChildren = parsed.childPages
                         .filter { child ->
                             val effSeason = child.season ?: node.seasonHint
@@ -820,7 +855,7 @@ object IsaiDubDirectResolver {
                         }
                         .take(maxChildren)
                     for (child in nextChildren) {
-                        queue.add(Node(child.url, null, node.depth + 1, child.season ?: node.seasonHint))
+                        queue.add(Node(child.url, null, node.depth + 1, child.season ?: node.seasonHint, child.priorityScore))
                     }
                 }
             }
@@ -1312,17 +1347,18 @@ object IsaiDubDirectResolver {
         }
 
         if (directRootUrl.isNotEmpty()) {
-            data class Node(val url: String, val depth: Int, val seasonHint: Int?, val episodeHint: Int?)
+            data class Node(val url: String, val depth: Int, val seasonHint: Int?, val episodeHint: Int?, val priority: Int)
             val visited = HashSet<String>()
-            val queue = ArrayDeque<Node>()
-            queue.add(Node(directRootUrl, 0, null, null))
-            var budget = 28
-            val deadline = System.currentTimeMillis() + 12_000L
+            val queue = ArrayList<Node>()
+            queue.add(Node(directRootUrl, 0, null, null, 1000))
+            var budget = 56
+            val deadline = System.currentTimeMillis() + 16_000L
 
             while (queue.isNotEmpty() && budget > 0 && System.currentTimeMillis() < deadline) {
-                val batch = ArrayList<Node>(4)
-                while (batch.size < 4 && queue.isNotEmpty() && budget > 0) {
-                    val n = queue.removeFirst()
+                queue.sortByDescending { it.priority }
+                val batch = ArrayList<Node>(5)
+                while (batch.size < 5 && queue.isNotEmpty() && budget > 0) {
+                    val n = queue.removeAt(0)
                     if (visited.add(n.url)) {
                         batch.add(n)
                         budget--
@@ -1348,24 +1384,20 @@ object IsaiDubDirectResolver {
                         val effEpisode = dl.episode ?: node.episodeHint ?: continue
                         val enriched = dl.copy(season = effSeason, episode = effEpisode, isSeries = true)
                         val key = "$effSeason:$effEpisode"
-                        val prev = collected[key]
-                        val wantsReq = { q: String -> q.equals(requestedQuality, ignoreCase = true) }
-                        if (prev == null ||
-                            (wantsReq(enriched.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
-                            enriched.priorityScore > prev.priorityScore
-                        ) {
+                        if (shouldReplaceIsaiDubEpisode(collected[key], enriched, requestedQuality)) {
                             collected[key] = enriched
                         }
                     }
-                    if (node.depth < 4) {
-                        for (child in parsed.childPages.take(16)) {
+                    if (node.depth < 5) {
+                        for (child in parsed.childPages.take(36)) {
                             if (!visited.contains(child.url)) {
                                 queue.add(
                                     Node(
                                         url = child.url,
                                         depth = node.depth + 1,
                                         seasonHint = child.season ?: node.seasonHint,
-                                        episodeHint = child.episode ?: node.episodeHint
+                                        episodeHint = child.episode ?: node.episodeHint,
+                                        priority = child.priorityScore
                                     )
                                 )
                             }
@@ -1375,14 +1407,22 @@ object IsaiDubDirectResolver {
             }
         }
 
-        if (collected.isEmpty() && !title.isNullOrBlank() && title.trim().length >= 2) {
+        val currentVals = collected.values.toList()
+        val currentSeasons = currentVals.map { it.season ?: 1 }.toSet()
+        val minEpFound = currentVals.minOfOrNull { it.episode ?: 999 } ?: 999
+        val needsSupplementSearch = collected.isEmpty() ||
+            (currentSeasons.size == 1 && !currentSeasons.contains(1)) ||
+            (currentVals.isNotEmpty() && minEpFound > 1) ||
+            currentVals.none { it.qualityLabel.equals(requestedQuality, ignoreCase = true) }
+
+        if (needsSupplementSearch && !title.isNullOrBlank() && title.trim().length >= 2) {
             val candidates = runCatching {
                 searchIsaiDubDirectLinks(
                     title = title,
                     year = year,
                     isSeries = true,
-                    maxResults = 60,
-                    timeoutMs = 11_000L,
+                    maxResults = 120,
+                    timeoutMs = 13_000L,
                     skipCache = skipCache
                 )
             }.getOrDefault(emptyList())
@@ -1393,13 +1433,9 @@ object IsaiDubDirectResolver {
                 val effSeason = dl.season ?: 1
                 val effEpisode = dl.episode ?: if (dl.isSeries) fallbackEpIdx++ else continue
                 val key = "$effSeason:$effEpisode"
-                val prev = collected[key]
-                val wantsReq = { q: String -> q.equals(requestedQuality, ignoreCase = true) }
-                if (prev == null ||
-                    (wantsReq(dl.qualityLabel) && !wantsReq(prev.qualityLabel)) ||
-                    dl.priorityScore > prev.priorityScore
-                ) {
-                    collected[key] = dl.copy(season = effSeason, episode = effEpisode, isSeries = true)
+                val enriched = dl.copy(season = effSeason, episode = effEpisode, isSeries = true)
+                if (shouldReplaceIsaiDubEpisode(collected[key], enriched, requestedQuality)) {
+                    collected[key] = enriched
                 }
             }
         }

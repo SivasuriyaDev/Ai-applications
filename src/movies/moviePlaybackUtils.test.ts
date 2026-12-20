@@ -4,6 +4,7 @@ import type { MovieCatalogItem, MovieCategorySection, MovieStreamOption, SeriesE
 import {
   buildOrderedMovieFallbackCandidates,
   cleanDisplayEpisodeTitle,
+  computeSeasonCoverageSummary,
   computeSequentialPieceRanges,
   formatMovieSourceShortLabel,
   formatTransferSpeed,
@@ -489,3 +490,83 @@ test('normalizeAndSortSeriesEpisodes merges multi-source episodes, keeps NetMirr
   assert.equal(getEpisodeSourceShortBadge(result.episodes[1]), '1TamilMV');
   assert.equal(getEpisodeSourceShortBadge(result.episodes[2]), 'Moviesda');
 });
+
+test('computeSeasonCoverageSummary reports complete range from 1 and accurately lists missing gaps', () => {
+  const full = Array.from({ length: 20 }, (_, i) => ({ episode: i + 1 }));
+  assert.deepEqual(computeSeasonCoverageSummary(full), {
+    minEp: 1,
+    maxEp: 20,
+    count: 20,
+    missingRanges: [],
+    isCompleteFromOne: true,
+  });
+
+  const missingStart = Array.from({ length: 12 }, (_, i) => ({ episode: i + 9 }));
+  assert.deepEqual(computeSeasonCoverageSummary(missingStart), {
+    minEp: 9,
+    maxEp: 20,
+    count: 12,
+    missingRanges: ['1–8'],
+    isCompleteFromOne: false,
+  });
+
+  const midGaps = [{ episode: 1 }, { episode: 2 }, { episode: 4 }, { episode: 5 }, { episode: 8 }];
+  assert.deepEqual(computeSeasonCoverageSummary(midGaps), {
+    minEp: 1,
+    maxEp: 8,
+    count: 5,
+    missingRanges: ['3', '6–7'],
+    isCompleteFromOne: false,
+  });
+
+  assert.equal(computeSeasonCoverageSummary([]), null);
+});
+
+test('normalizeAndSortSeriesEpisodes picks 1TamilMV/isaiDub 1080p over NetMirror 480p/720p while keeping NetMirror 1080p #1', () => {
+  const mkEp = (
+    id: string,
+    sourceAddon: string,
+    qualityLabel: string,
+    pendingResolveUrl?: string,
+    infoHash?: string
+  ): SeriesEpisodeOption => ({
+    id,
+    season: 1,
+    episode: 1,
+    label: 'Episode 1',
+    qualityLabel,
+    audioLabel: 'Tamil',
+    audioLanguages: ['Tamil'],
+    infoHash: infoHash ?? '',
+    filename: `Show.S01E01.${qualityLabel}.mp4`,
+    stream: makeStream({
+      id: `st_${id}`,
+      sourceAddon,
+      qualityLabel,
+      pendingResolveUrl,
+      infoHash,
+    }),
+  });
+
+  const nm480 = mkEp('nm_480', 'NetMirror Direct', '480p', 'https://netmirror.movie/api/download-info?q=480p');
+  const nm720 = mkEp('nm_720', 'NetMirror Direct', '720p', 'https://netmirror.movie/api/download-info?q=720p');
+  const tmv1080 = mkEp('tmv_1080', '1TamilMV Series', '1080p', undefined, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  const idb1080 = mkEp('idb_1080', 'isaiDub Direct', '1080p', 'https://isaidubmovies.com/download/99');
+  const nm1080 = mkEp('nm_1080', 'NetMirror Direct', '1080p', 'https://netmirror.movie/api/download-info?q=1080p');
+
+  const withoutNm1080 = normalizeAndSortSeriesEpisodes([nm480, nm720, tmv1080, idb1080], {
+    requestedQuality: '1080p',
+  });
+  assert.equal(withoutNm1080.episodes[0].id, 'idb_1080');
+
+  const withTmvOnly = normalizeAndSortSeriesEpisodes([nm480, nm720, tmv1080], {
+    requestedQuality: '1080p',
+  });
+  assert.equal(withTmvOnly.episodes[0].id, 'tmv_1080');
+
+  const withNm1080 = normalizeAndSortSeriesEpisodes([nm480, tmv1080, idb1080, nm1080], {
+    requestedQuality: '1080p',
+  });
+  assert.equal(withNm1080.episodes[0].id, 'nm_1080');
+});
+

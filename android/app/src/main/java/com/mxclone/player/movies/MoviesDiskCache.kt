@@ -344,7 +344,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildSeriesKey(seriesId: String, normQuality: String): String {
-        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality|nm_ep_v3"
+        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality|nm_ep_v4"
     }
 
     fun getSeriesCache(context: Context, cacheKey: String): CachedSeriesPayload? {

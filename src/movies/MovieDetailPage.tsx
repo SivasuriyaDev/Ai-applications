@@ -26,6 +26,7 @@ import type {
 } from './moviesTypes';
 import {
   cleanDisplayEpisodeTitle,
+  computeSeasonCoverageSummary,
   getEpisodeSourceShortBadge,
   isNetMirrorStream,
 } from './moviePlaybackUtils';
@@ -336,6 +337,10 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
 
   const isSmartDefaultNetMirror = Boolean(smartDefaultStream && isNetMirrorStream(smartDefaultStream));
   const firstEpisodeSource = firstEpisode ? getEpisodeSourceShortBadge(firstEpisode) : '';
+  const seasonCoverage = useMemo(
+    () => computeSeasonCoverageSummary(visibleSeriesEpisodes),
+    [visibleSeriesEpisodes]
+  );
 
   return (
     <div ref={pageTopRef} className="space-y-6">
@@ -882,47 +887,73 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               )}
 
               {seasons.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {seasons.map((seasonNum) => {
-                    const count = seasonEpisodeCounts.get(seasonNum) || 0;
-                    return (
-                      <button
-                        key={`season_${seasonNum}`}
-                        type="button"
-                        onClick={() => onSelectSeriesSeason(seasonNum)}
-                        className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer tabular-nums ${
-                          selectedSeriesSeason === seasonNum
-                            ? 'bg-rose-600 text-white'
-                            : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
-                        }`}
-                      >
-                        Season {seasonNum}
-                        {count > 0 ? ` (${count})` : ''}
-                      </button>
-                    );
-                  })}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {seasons.map((seasonNum) => {
+                      const count = seasonEpisodeCounts.get(seasonNum) || 0;
+                      return (
+                        <button
+                          key={`season_${seasonNum}`}
+                          type="button"
+                          onClick={() => onSelectSeriesSeason(seasonNum)}
+                          className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer tabular-nums ${
+                            selectedSeriesSeason === seasonNum
+                              ? 'bg-rose-600 text-white'
+                              : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                          }`}
+                        >
+                          Season {seasonNum}
+                          {count > 0 ? ` (${count})` : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {episodeChunks.length <= 1 && seasonCoverage && (
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        seasonCoverage.isCompleteFromOne ? 'text-emerald-300/90' : 'text-amber-300'
+                      }`}
+                    >
+                      {seasonCoverage.isCompleteFromOne
+                        ? `Ep ${seasonCoverage.minEp}–${seasonCoverage.maxEp}`
+                        : `Ep ${seasonCoverage.minEp}–${seasonCoverage.maxEp} · Missing ${seasonCoverage.missingRanges.slice(0, 3).join(', ')}`}
+                    </span>
+                  )}
                 </div>
               )}
 
               {episodeChunks.length > 1 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                  <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Range:
-                  </span>
-                  {episodeChunks.map((chunk) => (
-                    <button
-                      key={`ep_chunk_${chunk.index}`}
-                      type="button"
-                      onClick={() => setEpisodeChunkIdx(chunk.index)}
-                      className={`h-7 rounded-md px-2.5 font-mono text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
-                        safeChunkIdx === chunk.index
-                          ? 'bg-white text-slate-950'
-                          : 'border border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Range:
+                    </span>
+                    {episodeChunks.map((chunk) => (
+                      <button
+                        key={`ep_chunk_${chunk.index}`}
+                        type="button"
+                        onClick={() => setEpisodeChunkIdx(chunk.index)}
+                        className={`h-7 rounded-md px-2.5 font-mono text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
+                          safeChunkIdx === chunk.index
+                            ? 'bg-white text-slate-950'
+                            : 'border border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
+                        }`}
+                      >
+                        {chunk.label}
+                      </button>
+                    ))}
+                  </div>
+                  {seasonCoverage && (
+                    <span
+                      className={`font-mono text-[11px] font-semibold tabular-nums ${
+                        seasonCoverage.isCompleteFromOne ? 'text-emerald-300/90' : 'text-amber-300'
                       }`}
                     >
-                      {chunk.label}
-                    </button>
-                  ))}
+                      {seasonCoverage.isCompleteFromOne
+                        ? `Ep ${seasonCoverage.minEp}–${seasonCoverage.maxEp}`
+                        : `Ep ${seasonCoverage.minEp}–${seasonCoverage.maxEp} · Missing ${seasonCoverage.missingRanges.slice(0, 3).join(', ')}`}
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -1038,17 +1069,34 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                               <span className={`font-bold ${sourceBadgeClass}`}>
                                 · {sourceBadge}
                               </span>
-                              <span className="w-full font-semibold text-slate-200">
-                                {ep.audioLanguages.length > 0
-                                  ? ep.audioLanguages.map((lang, idx) => (
+                              <span
+                                className="w-full truncate font-semibold text-slate-200"
+                                title={
+                                  ep.audioLanguages.length > 0
+                                    ? ep.audioLanguages.join(' + ')
+                                    : ep.audioLabel
+                                }
+                              >
+                                {ep.audioLanguages.length > 0 ? (
+                                  <>
+                                    {ep.audioLanguages.slice(0, 3).map((lang, idx) => (
                                       <span key={`${ep.id}_${lang}`}>
                                         {idx > 0 && ' + '}
                                         <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
                                           {lang}
                                         </span>
                                       </span>
-                                    ))
-                                  : ep.audioLabel}
+                                    ))}
+                                    {ep.audioLanguages.length > 3 && (
+                                      <span className="text-slate-400">
+                                        {' '}
+                                        +{ep.audioLanguages.length - 3} more
+                                      </span>
+                                    )}
+                                  </>
+                                ) : (
+                                  ep.audioLabel
+                                )}
                               </span>
                             </div>
                           </div>

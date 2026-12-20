@@ -433,22 +433,80 @@ function scoreEpisodeLinkPriority(ep: SeriesEpisodeOption, requestedQuality = '1
   const hasDirectLink = Boolean(ep.stream?.directUrl || ep.stream?.pendingResolveUrl);
   const hasTorrent = Boolean(ep.infoHash || ep.stream?.infoHash);
   const isPlaceholder = Boolean(ep.resolveOnPlay) && !hasDirectLink && !hasTorrent;
+  const epQ = (ep.qualityLabel || '').toLowerCase();
+  const reqQ = requestedQuality.toLowerCase();
+  const matchesReq = epQ === reqQ;
+  const is1080p = epQ === '1080p';
+  const is720p = epQ === '720p';
 
   if (isPlaceholder) return -1000;
-  if (src.includes('netmirror') && hasDirectLink) score += 6000;
-  else if (hasDirectLink) score += 4200;
+
+  // Keep NetMirror 1080p strictly #1, then 1080p from any real source (1TamilMV / isaiDub / Moviesda),
+  // before falling back to lower-resolution NetMirror or torrent episodes.
+  if (src.includes('netmirror') && hasDirectLink && matchesReq) score += 7200;
+  else if (src.includes('netmirror') && hasDirectLink && is1080p) score += 7000;
+  else if (matchesReq) score += 5600;
+  else if (is1080p) score += 5400;
+  else if (src.includes('netmirror') && hasDirectLink) score += 4600;
+  else if (hasDirectLink) score += 3800;
   else if (hasTorrent) score += 2600;
 
-  if (ep.qualityLabel.toLowerCase() === requestedQuality.toLowerCase()) score += 600;
-  else if (ep.qualityLabel.toLowerCase() === '1080p') score += 450;
-  else if (ep.qualityLabel.toLowerCase() === '720p') score += 280;
+  if (hasDirectLink) score += 300;
+  if (is720p) score += 220;
+  else if (epQ === '4k' || epQ === '1440p') score += 260;
 
-  if (src.includes('1tamilmv')) score += 250;
+  if (src.includes('1tamilmv')) score += 240;
+  else if (src.includes('isaidub')) score += 180;
   else if (src.includes('moviesda')) score += 160;
-  else if (src.includes('isaidub')) score += 140;
 
   if ((ep.stream?.audioLanguages?.length ?? 0) > 1) score += 90;
   return score;
+}
+
+export interface SeasonCoverageSummary {
+  minEp: number;
+  maxEp: number;
+  count: number;
+  missingRanges: string[];
+  isCompleteFromOne: boolean;
+}
+
+/**
+ * Computes episode coverage & missing ranges inside a single season so UI can clearly indicate gaps.
+ */
+export function computeSeasonCoverageSummary(
+  episodes: readonly Pick<SeriesEpisodeOption, 'episode'>[]
+): SeasonCoverageSummary | null {
+  if (episodes.length === 0) return null;
+  const nums = Array.from(
+    new Set(
+      episodes
+        .map((e) => Math.floor(Number(e.episode) || 0))
+        .filter((n) => n > 0)
+    )
+  ).sort((a, b) => a - b);
+  if (nums.length === 0) return null;
+
+  const minEp = nums[0];
+  const maxEp = nums[nums.length - 1];
+  const present = new Set(nums);
+  const missingRanges: string[] = [];
+  let rangeStart: number | null = null;
+  for (let n = 1; n <= maxEp; n++) {
+    if (!present.has(n)) {
+      if (rangeStart === null) rangeStart = n;
+    } else if (rangeStart !== null) {
+      missingRanges.push(rangeStart === n - 1 ? `${rangeStart}` : `${rangeStart}–${n - 1}`);
+      rangeStart = null;
+    }
+  }
+  return {
+    minEp,
+    maxEp,
+    count: nums.length,
+    missingRanges,
+    isCompleteFromOne: missingRanges.length === 0 && minEp === 1,
+  };
 }
 
 /**
