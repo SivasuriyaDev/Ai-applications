@@ -838,6 +838,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               infoHash,
               fileIdx: resolvedFileIdx,
               defaultAudioIdx,
+              audioTrackOptions: activeStream.audioTrackOptions,
+              activeQualityLabel: activeStream.qualityLabel,
               candidateStreams: candidates,
               activeCandidateIndex: attempt,
             }
@@ -871,6 +873,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         }
 
         if (activeStream.pendingResolveUrl) {
+          const isNetMirror =
+            activeStream.sourceAddon.includes('NetMirror') ||
+            /netmirror\.movie/i.test(activeStream.pendingResolveUrl);
           const isIsaiDub =
             activeStream.sourceAddon.includes('isaiDub') ||
             /isaiidub|isaidub|dubpage|dubmv|uptodub/i.test(activeStream.pendingResolveUrl);
@@ -879,7 +884,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             /moviesda|moviespage|downloadpage|uptomkv|onestream|fastbytes/i.test(activeStream.pendingResolveUrl);
           setPreparingStreamLabel(
             attempt === 0
-              ? isMoviesda
+              ? isNetMirror
+                ? `${effectiveDisplayTitle} — Fetching Tamil Direct MP4 stream from NetMirror...`
+                : isMoviesda
                 ? `${effectiveDisplayTitle} — Fetching direct MP4 link from Moviesda...`
                 : isIsaiDub
                 ? `${effectiveDisplayTitle} — Fetching direct MP4 link from isaiDub...`
@@ -1060,7 +1067,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
           const targetQ = (seriesEpisodesData?.selectedQuality || ep.qualityLabel).toLowerCase();
           const preferred =
-            list.find((s) => s.qualityLabel.toLowerCase() === targetQ) ?? list[0];
+            selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly }) ||
+            list.find((s) => s.qualityLabel.toLowerCase() === targetQ) ||
+            list[0];
           const backups = list.filter((s) => s.id !== preferred.id).slice(0, 5);
 
           await startPlaybackWithStream(movie, preferred, {
@@ -1084,7 +1093,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         fileIdx: ep.fileIdx,
       });
     },
-    [seriesEpisodesData, startPlaybackWithStream]
+    [seriesEpisodesData, startPlaybackWithStream, tamilAudioOnly]
   );
 
   const triggerBrowserFileDownload = useCallback(
@@ -1592,15 +1601,55 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     return Array.from(seen.values());
   }, [visibleSections]);
 
-  // Smart Quick Play: for web series open Episode List; for movies reuse saved streams or launch fastest smooth HD stream
+  // Smart Quick Play: defaults to NetMirror 1080p for both movies and web series (plays Episode 1 directly on click)
   const handleQuickPlayMovie = useCallback(
     async (movie: MovieCatalogItem) => {
-      if (isWebSeriesItem(movie)) {
-        void openMovieDetails(movie);
-        return;
-      }
-      setPreparingStreamLabel(`Selecting best 1080p stream for ${movie.name}...`);
+      const seriesMode = isWebSeriesItem(movie);
       setPrepareError(null);
+
+      if (seriesMode) {
+        if (selectedMovie?.id === movie.id) {
+          const loadedFirst =
+            seriesEpisodesData?.episodes?.find((ep) => ep.season === selectedSeriesSeason) ||
+            seriesEpisodesData?.episodes?.[0];
+          if (loadedFirst) {
+            await handlePlaySeriesEpisode(movie, loadedFirst);
+            return;
+          }
+        }
+
+        setPreparingStreamLabel(`Finding NetMirror 1080p Episode 1 for ${movie.name}...`);
+        try {
+          const epParams = new URLSearchParams({ quality: '1080p' });
+          if (movie.topicUrl) epParams.set('topicUrl', movie.topicUrl);
+          if (movie.imdbId) epParams.set('imdbId', movie.imdbId);
+          if (movie.name) epParams.set('title', movie.name);
+          if (movie.releaseYear) epParams.set('year', movie.releaseYear);
+          if (movie.catalogSource) epParams.set('catalogSource', movie.catalogSource);
+          const epRes = await fetch(
+            `/api/movies/series-episodes/${encodeURIComponent(movie.id)}?${epParams.toString()}`
+          );
+          const epData = (await epRes.json()) as SeriesEpisodesResponse;
+          const firstEp = Array.isArray(epData.episodes) ? epData.episodes[0] : undefined;
+          if (firstEp) {
+            await handlePlaySeriesEpisode(movie, firstEp);
+            return;
+          }
+        } catch {
+          // Fall through to stream lookup fallback
+        }
+      }
+
+      if (selectedMovie?.id === movie.id && !seriesMode && streams.length > 0) {
+        const preloadedBest = selectSmartDefaultMovieStream(streams, { preferTamil: tamilAudioOnly });
+        if (preloadedBest) {
+          const backups = streams.filter((s) => s.id !== preloadedBest.id);
+          await startPlaybackWithStream(movie, preloadedBest, { fallbackStreams: backups });
+          return;
+        }
+      }
+
+      setPreparingStreamLabel(`Selecting NetMirror 1080p stream for ${movie.name}...`);
       try {
         const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
         const sPayload = (await sRes.json()) as {
@@ -1621,7 +1670,17 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         void openMovieDetails(movie);
       }
     },
-    [buildStreamsApiUrl, openMovieDetails, startPlaybackWithStream, tamilAudioOnly]
+    [
+      buildStreamsApiUrl,
+      handlePlaySeriesEpisode,
+      openMovieDetails,
+      selectedMovie,
+      selectedSeriesSeason,
+      seriesEpisodesData,
+      startPlaybackWithStream,
+      streams,
+      tamilAudioOnly,
+    ]
   );
 
   const visibleSeriesEpisodes = useMemo(() => {
@@ -1726,6 +1785,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           }}
           onPlaySeriesEpisode={(ep) => void handlePlaySeriesEpisode(selectedMovie, ep)}
           onDownloadSeriesEpisode={(ep) => void handleDownloadSeriesEpisode(selectedMovie, ep)}
+          onQuickPlayMovie={() => void handleQuickPlayMovie(selectedMovie)}
         />
       </section>
     );

@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { MovieCatalogItem, MovieCategorySection, MovieStreamOption } from './moviesTypes.ts';
+import type { MovieCatalogItem, MovieCategorySection, MovieStreamOption, SeriesEpisodeOption } from './moviesTypes.ts';
 import {
   buildOrderedMovieFallbackCandidates,
+  cleanDisplayEpisodeTitle,
   computeSequentialPieceRanges,
   formatMovieSourceShortLabel,
   formatTransferSpeed,
+  getEpisodeSourceShortBadge,
   hasMetPrebufferTarget,
+  isNetMirrorStream,
+  normalizeAndSortSeriesEpisodes,
   resolveNextMovieCandidateIndex,
   selectSmartDefaultMovieStream,
 } from './moviePlaybackUtils.ts';
@@ -352,4 +356,136 @@ test('mergeTamilMvSectionsIncremental merges only new 1TamilMV items while prese
   );
   assert.ok(result.sections.some((s) => s.id === 'genre_action'));
   assert.ok(result.sections.some((s) => s.id === 'tmv_dubbed'));
+});
+
+test('selectSmartDefaultMovieStream picks NetMirror 1080p by default over 720p, 4K, 1TamilMV Direct, and Torrents', () => {
+  const tmvDirect1080 = makeStream({
+    id: 'tmv_1080',
+    sourceAddon: '1TamilMV · Direct',
+    providerName: '1TamilMV',
+    qualityLabel: '1080p',
+    directUrl: 'https://cdn.example.com/tmv.mp4',
+  });
+  const nm720 = makeStream({
+    id: 'nm_720',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror · Tamil HD',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=720p',
+  });
+  const nm1080 = makeStream({
+    id: 'nm_1080',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror · Multi-Audio',
+    qualityLabel: '1080p',
+    isMultiAudio: true,
+    isPureTamil: false,
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=1080p',
+  });
+  const nm4k = makeStream({
+    id: 'nm_4k',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror · Multi-Audio',
+    qualityLabel: '4K',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=4K',
+  });
+
+  assert.equal(isNetMirrorStream(nm1080), true);
+  assert.equal(isNetMirrorStream(tmvDirect1080), false);
+
+  const picked = selectSmartDefaultMovieStream([tmvDirect1080, nm4k, nm720, nm1080]);
+  assert.equal(picked?.id, 'nm_1080');
+
+  // If 1080p is absent on NetMirror, falls back to NetMirror 720p before non-NetMirror sources
+  const pickedFallback720 = selectSmartDefaultMovieStream([tmvDirect1080, nm4k, nm720]);
+  assert.equal(pickedFallback720?.id, 'nm_720');
+});
+
+test('cleanDisplayEpisodeTitle strips redundant series prefixes & codec noise while keeping genuine episode titles', () => {
+  assert.equal(
+    cleanDisplayEpisodeTitle('Heart Beat S1-S3 S01E01.mkv', 'Heart Beat S1-S3', 1, 1),
+    undefined
+  );
+  assert.equal(
+    cleanDisplayEpisodeTitle('Beast Games · S01E02 1080p WEB-DL ESub', 'Beast Games', 1, 2),
+    undefined
+  );
+  assert.equal(
+    cleanDisplayEpisodeTitle('Heart Beat - S01E03 - The First Shift 1080p HEVC.mkv', 'Heart Beat', 1, 3),
+    'The First Shift'
+  );
+  assert.equal(
+    cleanDisplayEpisodeTitle('Beast Games (2026) (Epi 01)', 'Beast Games', 3, 1),
+    undefined
+  );
+  assert.equal(
+    cleanDisplayEpisodeTitle('LBW Love Beyond Wicket 2025 (Epi 01)', 'LBW Love Beyond Wicket 2025', 1, 1),
+    undefined
+  );
+});
+
+test('normalizeAndSortSeriesEpisodes merges multi-source episodes, keeps NetMirror 1080p links over placeholders, and sorts strictly', () => {
+  const mkEp = (
+    season: number,
+    episode: number,
+    overrides: Partial<SeriesEpisodeOption> & { sourceAddon?: string; pendingResolveUrl?: string } = {}
+  ): SeriesEpisodeOption => ({
+    id: overrides.id || `ep_s${season}e${episode}`,
+    season,
+    episode,
+    label: `Episode ${episode}`,
+    episodeTitle: overrides.episodeTitle,
+    qualityLabel: overrides.qualityLabel || '1080p',
+    audioLabel: 'Tamil',
+    audioLanguages: ['Tamil'],
+    infoHash: overrides.infoHash ?? '',
+    filename: `Show.S0${season}E0${episode}.mp4`,
+    resolveOnPlay: overrides.resolveOnPlay,
+    stream: makeStream({
+      id: `st_s${season}e${episode}`,
+      sourceAddon: overrides.sourceAddon ?? 'isaiDub Direct',
+      qualityLabel: overrides.qualityLabel || '1080p',
+      pendingResolveUrl: overrides.pendingResolveUrl,
+      infoHash: overrides.infoHash,
+    }),
+  });
+
+  const placeholderS1E1 = mkEp(1, 1, {
+    id: 'ph_1_1',
+    episodeTitle: 'Real Pilot Name',
+    resolveOnPlay: true,
+    pendingResolveUrl: undefined,
+  });
+  const nmS1E1 = mkEp(1, 1, {
+    id: 'nm_1_1',
+    sourceAddon: 'NetMirror Direct',
+    episodeTitle: 'Beast Games S01E01',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?se=1&ep=1',
+  });
+  const mdaS2E1 = mkEp(2, 1, {
+    id: 'mda_2_1',
+    sourceAddon: 'Moviesda Direct',
+    pendingResolveUrl: 'https://moviesda37.com/download/123',
+  });
+  const tmvS1E2 = mkEp(1, 2, {
+    id: 'tmv_1_2',
+    sourceAddon: '1TamilMV Series',
+    infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  });
+
+  const result = normalizeAndSortSeriesEpisodes([mdaS2E1, tmvS1E2, placeholderS1E1, nmS1E1], {
+    seriesTitle: 'Beast Games',
+    requestedQuality: '1080p',
+  });
+
+  assert.deepEqual(result.seasons, [1, 2]);
+  assert.deepEqual(
+    result.episodes.map((e) => `${e.season}:${e.episode}:${e.id}`),
+    ['1:1:nm_1_1', '1:2:tmv_1_2', '2:1:mda_2_1']
+  );
+  // Preserves clean episodeTitle enriched from placeholder metadata while preferring NetMirror stream link
+  assert.equal(result.episodes[0].episodeTitle, 'Real Pilot Name');
+  assert.equal(getEpisodeSourceShortBadge(result.episodes[0]), 'NetMirror');
+  assert.equal(getEpisodeSourceShortBadge(result.episodes[1]), '1TamilMV');
+  assert.equal(getEpisodeSourceShortBadge(result.episodes[2]), 'Moviesda');
 });

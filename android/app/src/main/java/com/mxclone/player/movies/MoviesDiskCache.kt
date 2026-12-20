@@ -14,10 +14,10 @@ import java.util.Locale
 object MoviesDiskCache {
 
     private const val CACHE_DIR = "mx_movies_cache"
-    private const val HOME_FILE = "home_catalog_v2.json"
-    private const val SEARCH_FILE = "search_cache_v1.json"
-    private const val STREAMS_FILE = "streams_cache_v1.json"
-    private const val SERIES_FILE = "series_cache_v1.json"
+    private const val HOME_FILE = "home_catalog_v3.json"
+    private const val SEARCH_FILE = "search_cache_v2.json"
+    private const val STREAMS_FILE = "streams_cache_v2.json"
+    private const val SERIES_FILE = "series_cache_v2.json"
 
     private const val HOME_RETENTION_MS = 72L * 60L * 60L * 1000L // 72h instant fallback
     private const val HOME_STALE_MS = 90L * 1000L // 90s background incremental sync
@@ -106,6 +106,7 @@ object MoviesDiskCache {
 
         val syncedAt = obj.optLong("tamilmvSyncedAt", cachedAt)
         val hasTmvSections = sections.any { it.id.startsWith("tmv_") }
+        val hasNetMirrorSection = sections.any { it.id == "netmirror_tamil" }
         val result = MoviesHomeResult(
             sections = sections,
             activeSourceSummary = obj.optString("activeSourceSummary", "Saved Catalog"),
@@ -117,7 +118,7 @@ object MoviesDiskCache {
         return CachedHomePayload(
             result = result,
             cachedAtMs = cachedAt,
-            isStale = age >= HOME_STALE_MS || !hasTmvSections || syncedAt <= 0L
+            isStale = age >= HOME_STALE_MS || !hasTmvSections || !hasNetMirrorSection || syncedAt <= 0L
         )
     }
 
@@ -206,8 +207,10 @@ object MoviesDiskCache {
         }
 
         val topTmvIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
+        val netMirrorMiddle = previousSections.filter { it.id == "netmirror_tamil" }
         val nonTmvMiddle = previousSections.filter {
             !it.id.startsWith("tmv_") &&
+                it.id != "netmirror_tamil" &&
                 (it.id == "moviesda_tamil_series" ||
                     it.id == "isaidub_dubbed_series" ||
                     it.id.startsWith("marvel_") ||
@@ -215,6 +218,7 @@ object MoviesDiskCache {
         }
         val nonTmvOther = previousSections.filter {
             !it.id.startsWith("tmv_") &&
+                it.id != "netmirror_tamil" &&
                 it.id != "moviesda_tamil_series" &&
                 it.id != "isaidub_dubbed_series" &&
                 !it.id.startsWith("marvel_") &&
@@ -222,11 +226,12 @@ object MoviesDiskCache {
         }
 
         val finalSections = ArrayList<MovieCategorySection>(
-            mergedTmvById.size + nonTmvMiddle.size + nonTmvOther.size
+            mergedTmvById.size + netMirrorMiddle.size + nonTmvMiddle.size + nonTmvOther.size
         )
         for (sec in mergedTmvById.values) {
             if (topTmvIds.contains(sec.id)) finalSections.add(sec)
         }
+        finalSections.addAll(netMirrorMiddle)
         finalSections.addAll(nonTmvMiddle)
         for (sec in mergedTmvById.values) {
             if (!topTmvIds.contains(sec.id)) finalSections.add(sec)
@@ -278,7 +283,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildStreamsKey(movieId: String, season: Int?, episode: Int?, tamilOnly: Boolean): String {
-        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly|hybrid_v7"
+        return "${movieId.trim()}|${season ?: 0}|${episode ?: 0}|$tamilOnly|hybrid_v8"
     }
 
     fun getStreamsCache(context: Context, cacheKey: String): CachedStreamsPayload? {
@@ -339,7 +344,7 @@ object MoviesDiskCache {
     // -------------------------------------------------------------------------
 
     fun buildSeriesKey(seriesId: String, normQuality: String): String {
-        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality|mda_idb_tmv_v1"
+        return "${seriesId.trim().lowercase(Locale.US)}|$normQuality|nm_ep_v3"
     }
 
     fun getSeriesCache(context: Context, cacheKey: String): CachedSeriesPayload? {
@@ -513,6 +518,8 @@ object MoviesDiskCache {
     }
 
     private fun streamToJson(s: MovieStreamOption): JSONObject {
+        val audioOptsArr = JSONArray()
+        s.audioTrackOptions.forEach { audioOptsArr.put(it.toJsonObject()) }
         return JSONObject().apply {
             put("id", s.id)
             put("title", s.title)
@@ -541,6 +548,7 @@ object MoviesDiskCache {
             put("topicPageUrl", s.topicPageUrl ?: JSONObject.NULL)
             put("pendingResolveUrl", s.pendingResolveUrl ?: JSONObject.NULL)
             put("needsResolve", s.needsResolve)
+            if (s.audioTrackOptions.isNotEmpty()) put("audioTrackOptions", audioOptsArr)
         }
     }
 
@@ -577,11 +585,14 @@ object MoviesDiskCache {
             attachmentUrl = optNullableString(obj, "attachmentUrl"),
             topicPageUrl = optNullableString(obj, "topicPageUrl"),
             pendingResolveUrl = optNullableString(obj, "pendingResolveUrl"),
-            needsResolve = obj.optBoolean("needsResolve", false)
+            needsResolve = obj.optBoolean("needsResolve", false),
+            audioTrackOptions = MovieAudioLanguageOption.fromJsonArray(obj.optJSONArray("audioTrackOptions"))
         )
     }
 
     private fun episodeToJson(ep: SeriesEpisodeOption): JSONObject {
+        val audioOptsArr = JSONArray()
+        ep.audioTrackOptions.forEach { audioOptsArr.put(it.toJsonObject()) }
         return JSONObject().apply {
             put("id", ep.id)
             put("season", ep.season)
@@ -600,6 +611,7 @@ object MoviesDiskCache {
             put("pendingResolveUrl", ep.pendingResolveUrl ?: JSONObject.NULL)
             put("referer", ep.referer ?: JSONObject.NULL)
             put("sourceAddon", ep.sourceAddon ?: JSONObject.NULL)
+            if (ep.audioTrackOptions.isNotEmpty()) put("audioTrackOptions", audioOptsArr)
         }
     }
 
@@ -624,7 +636,8 @@ object MoviesDiskCache {
             resolveOnPlay = obj.optBoolean("resolveOnPlay", false),
             pendingResolveUrl = optNullableString(obj, "pendingResolveUrl"),
             referer = optNullableString(obj, "referer"),
-            sourceAddon = optNullableString(obj, "sourceAddon")
+            sourceAddon = optNullableString(obj, "sourceAddon"),
+            audioTrackOptions = MovieAudioLanguageOption.fromJsonArray(obj.optJSONArray("audioTrackOptions"))
         )
     }
 

@@ -1629,7 +1629,7 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
         filename: `${cleanEpTitle}.mp4`,
         referer: ep.sourcePageUrl,
         sourcesTrackers: [],
-        fastPlayScore: 5850,
+        fastPlayScore: 5400,
         isFastRecommended: true,
       },
     };

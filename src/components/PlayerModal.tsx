@@ -349,9 +349,11 @@ export function PlayerModal({
     setVideoLoadStage(resolvePreferredInitialStage(item));
     setVideoPlaybackError(null);
     pendingResumeSeekRef.current =
-      item.resumeSec > 0
-        ? resolveInitialResumeSec(item.resumeSec, item.durationSec, settings.resumePlayback)
-        : null;
+      typeof item.forceResumeSec === 'number' && item.forceResumeSec > 0
+        ? item.forceResumeSec
+        : item.resumeSec > 0
+          ? resolveInitialResumeSec(item.resumeSec, item.durationSec, settings.resumePlayback)
+          : null;
     // Reset per-song adaptive spectral gains cleanly on every track change
     const ctx = audioCtxRef.current;
     const now = ctx?.currentTime ?? 0;

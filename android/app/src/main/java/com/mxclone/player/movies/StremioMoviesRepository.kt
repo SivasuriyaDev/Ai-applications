@@ -147,6 +147,14 @@ object StremioMoviesRepository {
         val qualityBadge: String
     )
 
+    private data class SearchLiveBundle(
+        val tmv: List<MovieCatalogItem>,
+        val netMirror: List<MovieCatalogItem>,
+        val moviesda: List<MovieCatalogItem>,
+        val isaiDub: List<MovieCatalogItem>,
+        val stremio: List<List<MovieCatalogItem>>
+    )
+
     private val DUBBED_ORIGIN_REGEX = Regex(
         """\b(hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|spanish|japanese|dubbed|original\s*audios|multi[\s._-]*audios?)\b""",
         RegexOption.IGNORE_CASE
@@ -232,6 +240,9 @@ object StremioMoviesRepository {
 
     @Volatile
     private var cachedMoviesdaSection: Pair<Long, MovieCategorySection>? = null
+
+    @Volatile
+    private var cachedNetMirrorSection: Pair<Long, MovieCategorySection>? = null
 
     @Volatile
     private var cachedIsaiDubSeriesSection: Pair<Long, MovieCategorySection>? = null
@@ -417,22 +428,64 @@ object StremioMoviesRepository {
                 }.getOrNull()
             }
 
+            val netMirrorDef = async {
+                runCatching {
+                    val items = NetMirrorDirectResolver.fetchNetMirrorTamilCatalog(
+                        limit = 28,
+                        skipCache = forceRefresh
+                    )
+                    if (items.isEmpty()) return@runCatching null
+                    val headCount = minOf(16, items.size)
+                    val enrichedHead = items.take(headCount).map { item ->
+                        async {
+                            runCatching {
+                                val meta = lookupPosterMetaByTitle(
+                                    item.name,
+                                    item.releaseYear,
+                                    if (item.isSeries) "series" else "movie"
+                                )
+                                item.copy(
+                                    posterUrl = item.posterUrl ?: meta.posterUrl,
+                                    backgroundUrl = item.backgroundUrl ?: meta.backgroundUrl ?: meta.posterUrl,
+                                    imdbId = meta.imdbId ?: item.imdbId,
+                                    imdbRating = item.imdbRating ?: meta.imdbRating,
+                                    description = item.description ?: meta.description,
+                                    genres = if (item.genres.isNotEmpty()) item.genres else meta.genres
+                                )
+                            }.getOrDefault(item)
+                        }
+                    }.awaitAll()
+                    val allItems = enrichedHead + items.drop(headCount)
+                    val sec = MovieCategorySection(
+                        id = "netmirror_tamil",
+                        title = "NetMirror · Tamil & Multi-Audio",
+                        subtitle = "${allItems.size} Tamil & Multi-Audio Direct MP4 (netmirror.movie)",
+                        sourceTag = "NetMirror",
+                        movies = allItems
+                    )
+                    cachedNetMirrorSection = (System.currentTimeMillis() + 15 * 60_000L) to sec
+                    sec
+                }.getOrNull()
+            }
+
             val tmvBundle = tmvDeferred.await()
             val mfSections = mfDeferred.await()
+            val netMirrorSection = netMirrorDef.await()
             val moviesdaSection = moviesdaDef.await()
             val isaiDubSeriesSection = isaiDubSeriesDef.await()
             val baseCombined = tmvBundle.sections + mfSections
 
-            if (baseCombined.isNotEmpty() || moviesdaSection != null || isaiDubSeriesSection != null) {
+            if (baseCombined.isNotEmpty() || netMirrorSection != null || moviesdaSection != null || isaiDubSeriesSection != null) {
                 val enrichedBase = batchEnrichSectionsMetadata(baseCombined)
                 val (marvelMovies, marvelSeries) = buildMarvelSections(enrichedBase, marvelSeedDef.await())
                 val genreSections = buildGenreCategorySections(enrichedBase)
 
-                val ordered = ArrayList<MovieCategorySection>(enrichedBase.size + 12)
+                val ordered = ArrayList<MovieCategorySection>(enrichedBase.size + 14)
                 val tmvTopIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
                 for (sec in enrichedBase) {
                     if (tmvTopIds.contains(sec.id)) ordered.add(sec)
                 }
+                if (netMirrorSection != null) ordered.add(netMirrorSection)
                 if (moviesdaSection != null) ordered.add(moviesdaSection)
                 if (isaiDubSeriesSection != null) ordered.add(isaiDubSeriesSection)
                 if (marvelMovies != null) ordered.add(marvelMovies)
@@ -446,11 +499,13 @@ object StremioMoviesRepository {
 
                 val result = MoviesHomeResult(
                     sections = finalSections,
-                    activeSourceSummary = if (tmvBundle.mirrorUsed != null) {
-                        "1TamilMV + Moviesda + isaiDub + MediaFusion + Marvel"
-                    } else {
-                        "Moviesda + isaiDub + MediaFusion + Marvel"
-                    },
+                    activeSourceSummary = buildList {
+                        if (tmvBundle.mirrorUsed != null) add("1TamilMV")
+                        if (netMirrorSection != null) add("NetMirror")
+                        add("Moviesda")
+                        add("isaiDub")
+                        add("MediaFusion")
+                    }.joinToString(" + "),
                     usedFallbackOnly = false,
                     tamilmvActiveMirror = tmvBundle.mirrorUsed,
                     tamilmvSignature = tmvBundle.signature,
@@ -1454,7 +1509,11 @@ object StremioMoviesRepository {
         val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
 
         val cachedLibraryMatches = (
-            listOfNotNull(cachedMoviesdaSection?.second, cachedIsaiDubSeriesSection?.second) +
+            listOfNotNull(
+                cachedNetMirrorSection?.second,
+                cachedMoviesdaSection?.second,
+                cachedIsaiDubSeriesSection?.second
+            ) +
                 cachedTmvBundle?.second?.sections.orEmpty() +
                 cachedMfSections?.second.orEmpty()
             )
@@ -1475,11 +1534,18 @@ object StremioMoviesRepository {
             SearchTarget("$CINEMETA_BASE_URL/catalog/series/top/search=$encoded.json", "Global Series", false, true)
         )
 
-        val (liveMatchesTriplet, stremioLists) = coroutineScope {
+        val (liveTmvMatches, liveNetMirrorMatches, liveMoviesdaMatches, liveIsaiDubMatches, stremioLists) = coroutineScope {
             val liveTmvDef = async<List<MovieCatalogItem>> {
                 try {
                     val raw = fetchTamilMvSearchEntries(trimmed)
                     enrichTamilMvEntries(raw, "1TamilMV · Search", 28, 18)
+                } catch (_: Exception) {
+                    emptyList<MovieCatalogItem>()
+                }
+            }
+            val liveNetMirrorDef = async<List<MovieCatalogItem>> {
+                try {
+                    NetMirrorDirectResolver.searchNetMirrorTamilCatalog(trimmed, limit = 12)
                 } catch (_: Exception) {
                     emptyList<MovieCatalogItem>()
                 }
@@ -1548,14 +1614,20 @@ object StremioMoviesRepository {
                 }
             }
             val tmvRes = liveTmvDef.await()
+            val nmRes = liveNetMirrorDef.await()
             val mdaRes = liveMoviesdaDef.await()
             val idbRes = liveIsaiDubSeriesDef.await()
             val strRes = stremioDef.awaitAll()
-            Triple(tmvRes, mdaRes, idbRes) to strRes
+            SearchLiveBundle(tmvRes, nmRes, mdaRes, idbRes, strRes)
         }
-        val (liveTmvMatches, liveMoviesdaMatches, liveIsaiDubMatches) = liveMatchesTriplet
 
         val merged = LinkedHashMap<String, MovieCatalogItem>()
+        for (m in liveTmvMatches) {
+            if (!merged.containsKey(m.id)) merged[m.id] = m
+        }
+        for (m in liveNetMirrorMatches) {
+            if (!merged.containsKey(m.id)) merged[m.id] = m
+        }
         for (m in liveMoviesdaMatches) {
             if (!merged.containsKey(m.id)) merged[m.id] = m
         }
@@ -1563,9 +1635,6 @@ object StremioMoviesRepository {
             if (!merged.containsKey(m.id)) merged[m.id] = m
         }
         for (m in cachedLibraryMatches) {
-            if (!merged.containsKey(m.id)) merged[m.id] = m
-        }
-        for (m in liveTmvMatches) {
             if (!merged.containsKey(m.id)) merged[m.id] = m
         }
         for (list in stremioLists) {
@@ -1588,9 +1657,10 @@ object StremioMoviesRepository {
             else if (qTokens.isNotEmpty() && qTokens.all { nameLow.contains(it) }) score += 500
 
             if (item.hasTamilAudio) score += 250
-            if (item.id.startsWith("mda:")) score += 210
-            if (item.id.startsWith("idb:")) score += 205
-            if (item.id.startsWith("tmv:")) score += 180
+            if (item.id.startsWith("tmv:")) score += 260
+            else if (item.id.startsWith("nm:")) score += 230
+            else if (item.id.startsWith("mda:")) score += 170
+            else if (item.id.startsWith("idb:")) score += 165
             if (!item.posterUrl.isNullOrBlank()) score += 60
             return score
         }
@@ -1841,7 +1911,8 @@ object StremioMoviesRepository {
             movieId.startsWith("mda:") ||
             movieId.startsWith("idb:")
 
-        // Moviesda direct episode lookup for native Tamil Web Series
+        // Moviesda direct episode lookup fallback for native Tamil Web Series
+        val mdaEpFallbackStreams = ArrayList<MovieStreamOption>()
         if (hasEpisodeSpec &&
             !movieId.startsWith("idb:") &&
             !IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) &&
@@ -1864,7 +1935,7 @@ object StremioMoviesRepository {
                     it.season == season && it.episode == episode
                 }
                 if (matchingEp != null && !matchingEp.pendingResolveUrl.isNullOrBlank()) {
-                    tmvStreams = listOf(matchingEp.toStreamOption()) + tmvStreams
+                    mdaEpFallbackStreams.add(matchingEp.toStreamOption())
                 }
             } catch (_: Exception) {
             }
@@ -1896,6 +1967,16 @@ object StremioMoviesRepository {
             }
         }
 
+        val netMirrorDpHint = run {
+            val fromTopic = topicUrl?.toHttpUrlOrNull()?.queryParameter("dp")?.trim()
+            val fromPath = topicUrl?.substringAfter("/watch/", "")?.substringBefore('?')?.substringBefore('/')?.trim()
+            when {
+                NetMirrorDirectResolver.isValidDetailPath(fromTopic) -> fromTopic
+                NetMirrorDirectResolver.isValidDetailPath(fromPath) -> fromPath
+                else -> null
+            }
+        }
+
         val allowIsaiDub = (isSeriesRequest || !hasTmvDirect) &&
             (effectiveTitleHint.length >= 2 || movieId.startsWith("idb:") || IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl)) &&
             IsaiDubDirectResolver.isEligibleForIsaiDub(
@@ -1907,7 +1988,26 @@ object StremioMoviesRepository {
                 country = cinemetaCountry
             )
 
-        val (isaiDubStreams, stremioAll) = coroutineScope {
+        val (netMirrorStreams, isaiDubStreams, stremioAll) = coroutineScope {
+            val netMirrorDef = async<List<MovieStreamOption>> {
+                try {
+                    if (!movieId.startsWith("nm:") && netMirrorDpHint == null && effectiveTitleHint.length < 2) {
+                        return@async emptyList()
+                    }
+                    NetMirrorDirectResolver.fetchNetMirrorStreamsForTarget(
+                        movieId = movieId,
+                        title = effectiveTitleHint,
+                        year = effectiveYearHint,
+                        detailPathHint = netMirrorDpHint,
+                        season = if (hasEpisodeSpec) season else null,
+                        episode = if (hasEpisodeSpec) episode else null,
+                        forceRefresh = forceRefresh
+                    )
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+
             val isaiDubDef = if (allowIsaiDub) {
                 async<List<MovieStreamOption>> {
                     try {
@@ -1964,7 +2064,7 @@ object StremioMoviesRepository {
                                 userAgent = null,
                                 referer = cand.sourcePageUrl,
                                 sourcesTrackers = emptyList(),
-                                fastPlayScore = (if (isSeriesRequest) 5900 else 5600) + defaultBoost,
+                                fastPlayScore = (if (isSeriesRequest) 5450 else 5400) + minOf(180, defaultBoost),
                                 isFastRecommended = true,
                                 pendingResolveUrl = cand.downloadPageUrl,
                                 needsResolve = true
@@ -1982,16 +2082,17 @@ object StremioMoviesRepository {
                 async { queryStremioAddons(finalImdbId) }
             } else null
 
+            val nmRes = netMirrorDef.await()
             val iRes = isaiDubDef?.await() ?: emptyList()
             val sRes = if (!initialStremioImdb.isNullOrBlank()) {
                 parallelStremio
             } else {
                 stremioDef?.await() ?: emptyList()
             }
-            iRes to sRes
+            Triple(nmRes, iRes, sRes)
         }
 
-        val combined = tmvStreams + isaiDubStreams + stremioAll
+        val combined = tmvStreams + netMirrorStreams + mdaEpFallbackStreams + isaiDubStreams + stremioAll
 
         fun deduplicate(list: List<MovieStreamOption>, enforceTamil: Boolean): List<MovieStreamOption> {
             val deduped = LinkedHashMap<String, MovieStreamOption>()
@@ -2026,7 +2127,8 @@ object StremioMoviesRepository {
                         topicPageUrl = existing.topicPageUrl ?: stream.topicPageUrl,
                         pendingResolveUrl = existing.pendingResolveUrl ?: stream.pendingResolveUrl,
                         needsResolve = existing.needsResolve || stream.needsResolve,
-                        sourcesTrackers = (existing.sourcesTrackers + stream.sourcesTrackers).distinct()
+                        sourcesTrackers = (existing.sourcesTrackers + stream.sourcesTrackers).distinct(),
+                        audioTrackOptions = if (existing.audioTrackOptions.isNotEmpty()) existing.audioTrackOptions else stream.audioTrackOptions
                     )
                 }
             }
@@ -2043,14 +2145,21 @@ object StremioMoviesRepository {
         val healthyPool = allDeduped.filter { !it.isTorrent || it.seeders > 0 }
         val activePool = if (healthyPool.size >= 2) healthyPool else allDeduped
 
-        val sortedRaw = activePool.sortedWith(
-            compareByDescending<MovieStreamOption> {
-                when {
-                    !it.directUrl.isNullOrBlank() -> 2
-                    !it.pendingResolveUrl.isNullOrBlank() -> 1
-                    else -> 0
-                }
+        // Priority tier order: 1TamilMV Direct (4) > NetMirror Direct (3) > Moviesda/isaiDub Fallback (2) > Other Direct (1) > Torrents (0)
+        fun sourcePriorityTier(opt: MovieStreamOption): Int {
+            val isDirect = !opt.directUrl.isNullOrBlank() || !opt.pendingResolveUrl.isNullOrBlank()
+            if (!isDirect) return 0
+            val src = "${opt.sourceAddon} ${opt.providerName}".lowercase(Locale.US)
+            return when {
+                src.contains("1tamilmv") -> 4
+                src.contains("netmirror") -> 3
+                src.contains("moviesda") || src.contains("isaidub") -> 2
+                else -> 1
             }
+        }
+
+        val sortedRaw = activePool.sortedWith(
+            compareByDescending<MovieStreamOption> { sourcePriorityTier(it) }
                 .thenByDescending { it.isTamilOrDual }
                 .thenByDescending { it.fastPlayScore }
                 .thenByDescending { it.qualityRank }
@@ -2478,6 +2587,30 @@ object StremioMoviesRepository {
             ?: return@withContext null
         if (!isSafeExternalHttpUrlAndroid(rawUrl)) return@withContext null
 
+        if (NetMirrorDirectResolver.isNetMirrorRelatedUrl(rawUrl) ||
+            stream.sourceAddon.contains("NetMirror", ignoreCase = true)
+        ) {
+            val nmRes = NetMirrorDirectResolver.resolveNetMirrorDownloadUrl(
+                initialUrl = rawUrl,
+                preferredQuality = stream.qualityLabel
+            )
+            val resolvedUrl = nmRes.finalUrl?.takeIf { nmRes.ok && isSafeExternalHttpUrlAndroid(it) }
+                ?: return@withContext null
+            val safeName = sanitizeDownloadFilenameAndroid(
+                rawName = nmRes.filename ?: stream.filename,
+                urlOrMimeHint = "${nmRes.contentType.orEmpty()} $resolvedUrl",
+                fallbackTitle = "${movieTitle}_${stream.qualityLabel}"
+            )
+            return@withContext ResolvedDirectDownload(
+                finalUrl = resolvedUrl,
+                safeFilename = safeName,
+                cookieHeader = null,
+                referer = nmRes.referer ?: NetMirrorDirectResolver.NETMIRROR_CDN_REFERER,
+                userAgent = nmRes.userAgent?.takeIf { it.isNotBlank() && !it.contains('\r') && !it.contains('\n') }
+                    ?: "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+            )
+        }
+
         if (MoviesdaDirectResolver.isMoviesdaRelatedUrl(rawUrl) ||
             stream.sourceAddon.contains("Moviesda", ignoreCase = true)
         ) {
@@ -2747,12 +2880,15 @@ object StremioMoviesRepository {
                     userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36",
                     referer = resolvedTopicUrl,
                     sourcesTrackers = emptyList(),
-                    fastPlayScore = TorrentTrackersConfig.computeSmartStreamScore(
-                        qualityLabel = qualityLabel,
-                        sizeLabel = sizeLabel,
-                        seeders = 99,
-                        isDirect = true,
-                        titleText = displayTitle
+                    fastPlayScore = maxOf(
+                        6150,
+                        TorrentTrackersConfig.computeSmartStreamScore(
+                            qualityLabel = qualityLabel,
+                            sizeLabel = sizeLabel,
+                            seeders = 99,
+                            isDirect = true,
+                            titleText = displayTitle
+                        )
                     ),
                     isFastRecommended = true,
                     topicPageUrl = resolvedTopicUrl
@@ -3240,43 +3376,102 @@ object StremioMoviesRepository {
         return emptyList()
     }
 
-    private fun parseEpisodeMetaFromFilename(filename: String, fallbackIndex: Int): Triple<Int, Int, String> {
-        val cleaned = filename
+    private fun cleanDisplayEpisodeTitle(
+        rawTitle: String?,
+        seriesTitle: String? = null,
+        season: Int = 1,
+        episode: Int = 1
+    ): String {
+        if (rawTitle.isNullOrBlank()) return ""
+        var cleaned = rawTitle
+            .replace(Regex("""\.[a-z0-9]{2,4}$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^www\.1TamilMV\.[a-z]+\s*[-–]\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^www\.[a-z0-9.-]+\.[a-z]{2,}\s*[-–]\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        if (!seriesTitle.isNullOrBlank() && seriesTitle.trim().length >= 2) {
+            val escapedSeries = Regex.escape(seriesTitle.trim())
+                .replace("\\ ", "[\\s._-]+")
+            cleaned = cleaned.replace(Regex("""^$escapedSeries[\s._:-]*""", RegexOption.IGNORE_CASE), "").trim()
+        }
+
+        cleaned = cleaned
+            .replace(Regex("""\(\s*(?:19|20)\d{2}\s*\)"""), " ")
+            .replace(Regex("""\(\s*(?:Epi|Ep|Episode)\s*0?\d{1,3}\s*\)""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\bS\d{1,2}\s*[-–]\s*S\d{1,2}\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\bS\d{1,2}\s*[-._ ]?\s*(?:Episode|Epi|EP?)\s*\d{1,3}\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\bSeason\s*\d{1,2}\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("""\b(?:Episode|Epi|EP?)\s*\d{1,3}\b""", RegexOption.IGNORE_CASE), " ")
+            .replace(
+                Regex(
+                    """\b(1080p|720p|480p|576p|2160p|4K|1440p|TRUE|WEB[\s._-]?DL|WEBRip|HDRip|BluRay|AVC|HEVC|x264|x265|H\.?264|H\.?265|10bit|DDP?\s*5\.1|AAC|ESub|HC-ESub|Multi[\s._-]?Audio|Dual[\s._-]?Audio|Tamil|Telugu|Hindi|Malayalam|Kannada|English|Tam|Tel|Hin|Mal|Kan|Eng|Kor)\b.*$""",
+                    RegexOption.IGNORE_CASE
+                ),
+                ""
+            )
+            .replace(Regex("""\(\s*\)"""), " ")
+            .replace(Regex("""[.\-_]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .replace(Regex("""^[:\s\-–|·]+|[:\s\-–|·]+$"""), "")
+            .trim()
+
+        if (cleaned.length < 2) return ""
+        if (Regex("""^(?:19|20)\d{2}$""").matches(cleaned)) return ""
+        if (Regex("""^\d{1,3}$""").matches(cleaned)) return ""
+        if (Regex("""^(?:s0?${season}\s*e0?${episode}|episode\s*0?${episode}|ep\s*0?${episode})$""", RegexOption.IGNORE_CASE).matches(cleaned)) {
+            return ""
+        }
+        return cleaned
+    }
+
+    private fun parseEpisodeMetaFromFilename(
+        filenameOrPath: String,
+        fallbackIndex: Int,
+        packTitleHint: String? = null,
+        seriesTitle: String? = null
+    ): Triple<Int, Int, String> {
+        val normPath = filenameOrPath.replace('\\', '/')
+        val folderHint = if (normPath.contains('/')) normPath.substringBeforeLast('/') else ""
+        val baseName = if (normPath.contains('/')) normPath.substringAfterLast('/') else normPath
+        val cleaned = baseName
             .replace(Regex("""^www\.1TamilMV\.[a-z]+\s*-\s*""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\.[a-z0-9]{2,4}$""", RegexOption.IGNORE_CASE), "")
             .trim()
 
         var season = 1
+        var seasonExplicit = false
         var episode = fallbackIndex
 
-        val sxe = Regex("""S(\d{1,2})\s*[._-]?\s*(?:EP|E)\s*(\d{1,3})""", RegexOption.IGNORE_CASE).find(cleaned)
+        val sxe = Regex("""\bS(\d{1,2})\s*[._-]?\s*(?:EP?|Episode)\s*(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(cleaned)
+            ?: Regex("""\b(\d{1,2})x(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(cleaned)
         if (sxe != null) {
             season = sxe.groupValues[1].toIntOrNull() ?: 1
             episode = sxe.groupValues[2].toIntOrNull() ?: fallbackIndex
+            seasonExplicit = true
         } else {
-            val seasonOnly = Regex("""(?:Season|S)\s*0?(\d{1,2})""", RegexOption.IGNORE_CASE).find(cleaned)
+            val seasonOnly = Regex("""\b(?:Season|S)[-._ ]?0?(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(cleaned)
+                ?: Regex("""\b(?:Season|S)[-._ ]?0?(\d{1,2})\b""", RegexOption.IGNORE_CASE).find(folderHint)
             if (seasonOnly != null) {
                 season = seasonOnly.groupValues[1].toIntOrNull() ?: 1
+                seasonExplicit = true
             }
-            val epOnly = Regex("""\b(?:EP|Episode|E)\s*0?(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(cleaned)
-                ?: Regex("""\b(\d{1,2})x(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(cleaned)
+            val epOnly = Regex("""\b(?:EP|Episode|E)[-._ ]?0?(\d{1,3})\b""", RegexOption.IGNORE_CASE).find(cleaned)
+                ?: Regex("""^(?:0?(\d{1,3}))\s*[-._–]""").find(cleaned)
             if (epOnly != null) {
-                if (epOnly.groupValues.size >= 3 && epOnly.groupValues[2].isNotEmpty()) {
-                    season = epOnly.groupValues[1].toIntOrNull() ?: season
-                    episode = epOnly.groupValues[2].toIntOrNull() ?: fallbackIndex
-                } else {
-                    episode = epOnly.groupValues[1].toIntOrNull() ?: fallbackIndex
-                }
+                episode = epOnly.groupValues[1].toIntOrNull() ?: fallbackIndex
             }
         }
 
-        val cleanTitle = cleaned
-            .replace(Regex("""[._]+"""), " ")
-            .replace(Regex("""\b(1080p|720p|480p|2160p|4K|TRUE|WEB-DL|HDRip|HEVC|x264|x265|DDP5\.?1|AAC|ESub|HC-ESub|Multi\s*Audio|Tam|Tel|Hin|Mal|Kan|Eng)\b.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .ifBlank { "Episode $episode" }
+        if (!seasonExplicit && !packTitleHint.isNullOrBlank()) {
+            val packSeason = Regex("""\b(?:Season|S)[-._ ]?0?(\d{1,2})\b(?!\s*[-–]\s*S\d)""", RegexOption.IGNORE_CASE)
+                .find(packTitleHint)
+            if (packSeason != null) {
+                season = packSeason.groupValues[1].toIntOrNull() ?: season
+            }
+        }
 
+        val afterMatch = if (sxe != null) cleaned.substring(sxe.range.last + 1) else cleaned
+        val cleanTitle = cleanDisplayEpisodeTitle(afterMatch, seriesTitle, season, episode)
         return Triple(season, episode, cleanTitle)
     }
 
@@ -3328,7 +3523,7 @@ object StremioMoviesRepository {
         imdbIdHint: String? = null
     ): SeriesEpisodesResult = withContext(Dispatchers.IO) {
         val normRequested = normalizeQualityChoice(requestedQuality)
-        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested|mda_idb_tmv_v1"
+        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested|nm_ep_v3"
         if (!forceRefresh) {
             seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
                 if (System.currentTimeMillis() - ts < 15 * 60_000L) return@withContext cachedRes
@@ -3398,9 +3593,10 @@ object StremioMoviesRepository {
                         val eNum = v.optInt("episode", v.optInt("number", 0))
                         if (sNum <= 0 || eNum <= 0) continue
                         if (!seenEp.add("$sNum:$eNum")) continue
-                        val epTitle = v.optString("title", "").ifBlank {
-                            v.optString("name", "Episode $eNum")
+                        val rawEpTitle = v.optString("title", "").ifBlank {
+                            v.optString("name", "")
                         }
+                        val epTitle = cleanDisplayEpisodeTitle(rawEpTitle, seriesTitle, sNum, eNum)
                         cinemetaEpisodes.add(
                             SeriesEpisodeOption(
                                 id = "${imdbIdForMeta}_s${sNum}_e${eNum}",
@@ -3424,40 +3620,120 @@ object StremioMoviesRepository {
             }
         }
 
-        fun mergeWithCinemetaGuide(
-            directResult: SeriesEpisodesResult,
-            includeCinemetaPlaceholders: Boolean
-        ): SeriesEpisodesResult {
-            if (cinemetaEpisodes.isEmpty()) return directResult
-            val directByKey = LinkedHashMap<String, SeriesEpisodeOption>()
-            for (ep in directResult.episodes) {
-                directByKey["${ep.season}:${ep.episode}"] = ep
+        fun episodeSourceScore(ep: SeriesEpisodeOption): Int {
+            val src = ep.sourceAddon.orEmpty().lowercase(Locale.US)
+            val hasDirect = !ep.pendingResolveUrl.isNullOrBlank()
+            val hasTorrent = ep.infoHash.isNotBlank()
+            if (ep.resolveOnPlay && !hasDirect && !hasTorrent) return -1000
+            var score = when {
+                src.contains("netmirror") && hasDirect -> 6000
+                hasDirect -> 4200
+                hasTorrent -> 2600
+                else -> 0
             }
-            val mergedMap = LinkedHashMap<String, SeriesEpisodeOption>()
-            for (cm in cinemetaEpisodes) {
-                val key = "${cm.season}:${cm.episode}"
-                val direct = directByKey[key]
-                if (direct != null) {
-                    mergedMap[key] = direct.copy(
-                        title = cm.title.takeIf { it.isNotBlank() } ?: direct.title
-                    )
-                } else if (includeCinemetaPlaceholders) {
-                    mergedMap[key] = cm
-                }
+            score += when {
+                ep.qualityLabel.equals(normRequested, ignoreCase = true) -> 600
+                ep.qualityLabel.equals("1080p", ignoreCase = true) -> 450
+                ep.qualityLabel.equals("720p", ignoreCase = true) -> 280
+                else -> 100
             }
-            for ((key, ep) in directByKey) {
-                if (!mergedMap.containsKey(key)) mergedMap[key] = ep
-            }
-            val mergedEps = mergedMap.values.sortedWith(
-                compareBy<SeriesEpisodeOption> { it.season }.thenBy { it.episode }
-            )
-            val mergedSeasons = mergedEps.map { it.season }.distinct().sorted().ifEmpty { directResult.seasons }
-            return directResult.copy(seasons = mergedSeasons, episodes = mergedEps)
+            if (src.contains("1tamilmv")) score += 250
+            else if (src.contains("moviesda")) score += 160
+            else if (src.contains("isaidub")) score += 140
+            if (ep.audioTrackOptions.size > 1 || ep.audioLabel.contains("+")) score += 90
+            return score
         }
 
-        // 1a. Tamil Web Series Default: Moviesda (https://moviesda37.com/)
-        if (!isExplicitDubbedSeries) {
-            val mdaResult = runCatching {
+        fun mergeMultipleSeriesResults(payloads: List<SeriesEpisodesResult>): SeriesEpisodesResult? {
+            val valid = payloads.filter { it.episodes.isNotEmpty() }
+            if (valid.isEmpty()) return null
+            val metaByKey = LinkedHashMap<String, SeriesEpisodeOption>()
+            for (cm in cinemetaEpisodes) {
+                metaByKey["${cm.season}:${cm.episode}"] = cm
+            }
+            val mergedMap = LinkedHashMap<String, SeriesEpisodeOption>()
+            for (payload in valid) {
+                for (rawEp in payload.episodes) {
+                    val s = rawEp.season.coerceAtLeast(1)
+                    val e = rawEp.episode.coerceAtLeast(1)
+                    val key = "$s:$e"
+                    val cmTitle = metaByKey[key]?.title.orEmpty()
+                    val cleanedRaw = cleanDisplayEpisodeTitle(rawEp.title, resolvedSeriesTitle, s, e)
+                    val normEp = rawEp.copy(
+                        season = s,
+                        episode = e,
+                        label = "Episode $e",
+                        title = cleanedRaw.ifBlank { cmTitle }
+                    )
+                    val prev = mergedMap[key]
+                    if (prev == null) {
+                        mergedMap[key] = normEp
+                    } else if (episodeSourceScore(normEp) > episodeSourceScore(prev)) {
+                        mergedMap[key] = normEp.copy(
+                            title = normEp.title.ifBlank { prev.title }
+                        )
+                    } else if (prev.title.isBlank() && normEp.title.isNotBlank()) {
+                        mergedMap[key] = prev.copy(title = normEp.title)
+                    }
+                }
+            }
+            val sortedEps = mergedMap.values.sortedWith(
+                compareBy<SeriesEpisodeOption> { it.season }.thenBy { it.episode }
+            )
+            val seasons = sortedEps.map { it.season }.distinct().sorted().ifEmpty { listOf(1) }
+            val qSet = valid.flatMap { it.availableQualities }.distinct()
+            val orderedQualities = EPISODE_QUALITY_ORDER.filter { q ->
+                qSet.any { it.equals(q, ignoreCase = true) }
+            } + qSet.filter { q -> EPISODE_QUALITY_ORDER.none { it.equals(q, ignoreCase = true) } }
+            val finalSelectedQuality = orderedQualities.firstOrNull {
+                it.equals(normRequested, ignoreCase = true)
+            } ?: valid.first().selectedQuality
+            val usedFallback = !finalSelectedQuality.equals(normRequested, ignoreCase = true)
+            return SeriesEpisodesResult(
+                seriesId = seriesId,
+                requestedQuality = normRequested,
+                selectedQuality = finalSelectedQuality,
+                usedFallbackQuality = usedFallback,
+                fallbackMessage = if (usedFallback) {
+                    "$normRequested unavailable — showing $finalSelectedQuality episodes"
+                } else null,
+                availableQualities = orderedQualities.ifEmpty { listOf(finalSelectedQuality) },
+                seasons = seasons,
+                episodes = sortedEps
+            )
+        }
+
+        val netMirrorDpHint = run {
+            val fromTopic = topicUrl?.toHttpUrlOrNull()?.queryParameter("dp")?.trim()
+            val fromPath = topicUrl?.substringAfter("/watch/", "")?.substringBefore('?')?.substringBefore('/')?.trim()
+            when {
+                NetMirrorDirectResolver.isValidDetailPath(fromTopic) -> fromTopic
+                NetMirrorDirectResolver.isValidDetailPath(fromPath) -> fromPath
+                else -> null
+            }
+        }
+
+        suspend fun tryNetMirrorSeries(): SeriesEpisodesResult? {
+            if (!seriesId.startsWith("nm:") && netMirrorDpHint == null && resolvedSeriesTitle.length < 2) {
+                return null
+            }
+            return runCatching {
+                NetMirrorDirectResolver.fetchNetMirrorSeriesEpisodes(
+                    seriesId = seriesId,
+                    title = resolvedSeriesTitle,
+                    year = resolvedSeriesYear,
+                    detailPathHint = netMirrorDpHint,
+                    requestedQuality = normRequested,
+                    skipCache = forceRefresh
+                )
+            }.getOrNull()?.takeIf { it.episodes.isNotEmpty() }
+        }
+
+        suspend fun tryMoviesdaSeries(): SeriesEpisodesResult? {
+            if (isExplicitDubbedSeries && !seriesId.startsWith("mda:") && !MoviesdaDirectResolver.isMoviesdaRelatedUrl(topicUrl)) {
+                return null
+            }
+            return runCatching {
                 MoviesdaDirectResolver.fetchMoviesdaSeriesEpisodes(
                     seriesId = seriesId,
                     url = topicUrl,
@@ -3466,19 +3742,10 @@ object StremioMoviesRepository {
                     requestedQuality = normRequested,
                     skipCache = forceRefresh
                 )
-            }.getOrNull()
-            if (mdaResult != null && mdaResult.episodes.isNotEmpty()) {
-                val finalMda = mergeWithCinemetaGuide(mdaResult, includeCinemetaPlaceholders = false)
-                seriesEpisodesCache[cacheKey] = finalMda to System.currentTimeMillis()
-                if (context != null) {
-                    MoviesDiskCache.putSeriesCache(context, cacheKey, finalMda)
-                }
-                return@withContext finalMda
-            }
+            }.getOrNull()?.takeIf { it.episodes.isNotEmpty() }
         }
 
-        // 1b. Dubbed Web Series Default: isaiDub
-        if (isExplicitDubbedSeries) {
+        suspend fun tryIsaiDubSeries(): SeriesEpisodesResult? {
             val isIsaiDubSeriesEligible = seriesId.startsWith("idb:") ||
                 IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) ||
                 IsaiDubDirectResolver.isEligibleForIsaiDub(
@@ -3489,31 +3756,23 @@ object StremioMoviesRepository {
                     language = metaLang,
                     country = metaCountry
                 )
-
-            if (isIsaiDubSeriesEligible) {
-                val isaiDubResult = runCatching {
-                    IsaiDubDirectResolver.fetchIsaiDubSeriesEpisodes(
-                        seriesId = seriesId,
-                        url = topicUrl,
-                        title = resolvedSeriesTitle,
-                        year = resolvedSeriesYear,
-                        requestedQuality = normRequested,
-                        skipCache = forceRefresh
-                    )
-                }.getOrNull()
-
-                if (isaiDubResult != null && isaiDubResult.episodes.isNotEmpty()) {
-                    val finalIsaiDubResult = mergeWithCinemetaGuide(isaiDubResult, includeCinemetaPlaceholders = true)
-                    seriesEpisodesCache[cacheKey] = finalIsaiDubResult to System.currentTimeMillis()
-                    if (context != null) {
-                        MoviesDiskCache.putSeriesCache(context, cacheKey, finalIsaiDubResult)
-                    }
-                    return@withContext finalIsaiDubResult
-                }
-            }
+            if (!isIsaiDubSeriesEligible) return null
+            return runCatching {
+                IsaiDubDirectResolver.fetchIsaiDubSeriesEpisodes(
+                    seriesId = seriesId,
+                    url = topicUrl,
+                    title = resolvedSeriesTitle,
+                    year = resolvedSeriesYear,
+                    requestedQuality = normRequested,
+                    skipCache = forceRefresh
+                )
+            }.getOrNull()?.takeIf { it.episodes.isNotEmpty() }
         }
 
-        // 2. Fallback for BOTH Tamil Web Series & Dubbed Web Series: 1TamilMV (episode-wise!)
+        val isExplicitMda = seriesId.startsWith("mda:") || MoviesdaDirectResolver.isMoviesdaRelatedUrl(topicUrl)
+        val isExplicitIdb = seriesId.startsWith("idb:") || IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl)
+
+        suspend fun try1TamilMvSeries(): SeriesEpisodesResult? {
         val candidateTopics = ArrayList<Pair<String, String?>>()
         val seenTopicIds = HashSet<String>()
         val directTmvId = if (seriesId.startsWith("tmv:")) seriesId.removePrefix("tmv:") else ""
@@ -3705,7 +3964,12 @@ object StremioMoviesRepository {
 
                 if (videoFiles.isNotEmpty()) {
                     for ((localIdx, vf) in videoFiles.withIndex()) {
-                        val (season, episode, cleanEpTitle) = parseEpisodeMetaFromFilename(vf.name, localIdx + 1)
+                        val (season, episode, cleanEpTitle) = parseEpisodeMetaFromFilename(
+                            filenameOrPath = vf.path.ifBlank { vf.name },
+                            fallbackIndex = localIdx + 1,
+                            packTitleHint = cand.displayTitle,
+                            seriesTitle = resolvedSeriesTitle
+                        )
                         val epKey = "S${season}E${episode}"
                         if (!episodeMap.containsKey(epKey)) {
                             episodeMap[epKey] = SeriesEpisodeOption(
@@ -3727,7 +3991,12 @@ object StremioMoviesRepository {
                         }
                     }
                 } else {
-                    val (season, episode, cleanEpTitle) = parseEpisodeMetaFromFilename(cand.displayTitle, sequentialFallbackIdx)
+                    val (season, episode, cleanEpTitle) = parseEpisodeMetaFromFilename(
+                        filenameOrPath = cand.displayTitle,
+                        fallbackIndex = sequentialFallbackIdx,
+                        packTitleHint = cand.displayTitle,
+                        seriesTitle = resolvedSeriesTitle
+                    )
                     val epKey = "S${season}E${episode}"
                     if (!episodeMap.containsKey(epKey)) {
                         episodeMap[epKey] = SeriesEpisodeOption(
@@ -3758,26 +4027,44 @@ object StremioMoviesRepository {
                         .thenBy { it.fileIdx }
                 )
                 val seasons = sortedEpisodes.map { it.season }.distinct().sorted()
-
-                val tmvResult = mergeWithCinemetaGuide(
-                    SeriesEpisodesResult(
-                        seriesId = seriesId,
-                        requestedQuality = normRequested,
-                        selectedQuality = selectedQuality,
-                        usedFallbackQuality = usedFallback,
-                        fallbackMessage = fallbackMsg,
-                        availableQualities = availableQualities,
-                        seasons = seasons,
-                        episodes = sortedEpisodes
-                    ),
-                    includeCinemetaPlaceholders = isExplicitDubbedSeries
+                return SeriesEpisodesResult(
+                    seriesId = seriesId,
+                    requestedQuality = normRequested,
+                    selectedQuality = selectedQuality,
+                    usedFallbackQuality = usedFallback,
+                    fallbackMessage = fallbackMsg,
+                    availableQualities = availableQualities,
+                    seasons = seasons,
+                    episodes = sortedEpisodes
                 )
-                seriesEpisodesCache[cacheKey] = tmvResult to System.currentTimeMillis()
-                if (context != null) {
-                    MoviesDiskCache.putSeriesCache(context, cacheKey, tmvResult)
-                }
-                return@withContext tmvResult
             }
+        }
+        return null
+        }
+
+        // Fetch NetMirror + primary catalog source concurrently and merge per (season, episode)
+        val initialPayloads = coroutineScope {
+            val nmDef = async { tryNetMirrorSeries() }
+            val tmvDef = async { if (!isExplicitMda && !isExplicitIdb) try1TamilMvSeries() else null }
+            val mdaDef = async { if (isExplicitMda) tryMoviesdaSeries() else null }
+            val idbDef = async { if (isExplicitIdb) tryIsaiDubSeries() else null }
+            listOfNotNull(nmDef.await(), tmvDef.await(), mdaDef.await(), idbDef.await())
+        }.toMutableList()
+
+        if (initialPayloads.isEmpty()) {
+            val fallbackPayloads = coroutineScope {
+                val fbMda = async { if (!isExplicitMda) tryMoviesdaSeries() else null }
+                val fbIdb = async { if (!isExplicitIdb) tryIsaiDubSeries() else null }
+                val fbTmv = async { if (isExplicitMda || isExplicitIdb) try1TamilMvSeries() else null }
+                listOfNotNull(fbMda.await(), fbIdb.await(), fbTmv.await())
+            }
+            initialPayloads.addAll(fallbackPayloads)
+        }
+
+        mergeMultipleSeriesResults(initialPayloads)?.let { finalMerged ->
+            seriesEpisodesCache[cacheKey] = finalMerged to System.currentTimeMillis()
+            if (context != null) MoviesDiskCache.putSeriesCache(context, cacheKey, finalMerged)
+            return@withContext finalMerged
         }
 
         if (cinemetaEpisodes.isNotEmpty()) {
@@ -3804,11 +4091,7 @@ object StremioMoviesRepository {
             requestedQuality = normRequested,
             selectedQuality = normRequested,
             usedFallbackQuality = false,
-            fallbackMessage = if (isExplicitDubbedSeries) {
-                "No episodes found on isaiDub or 1TamilMV right now."
-            } else {
-                "No episodes found on Moviesda or 1TamilMV right now."
-            }
+            fallbackMessage = "No episodes found on 1TamilMV, NetMirror, Moviesda or isaiDub right now."
         )
     }
 }

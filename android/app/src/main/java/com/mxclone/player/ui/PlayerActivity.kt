@@ -78,6 +78,7 @@ import com.mxclone.player.model.MediaFormatter
 import androidx.lifecycle.lifecycleScope
 import com.mxclone.player.movies.IsaiDubDirectResolver
 import com.mxclone.player.movies.MoviesdaDirectResolver
+import com.mxclone.player.movies.NetMirrorDirectResolver
 import com.mxclone.player.movies.MoviePlaybackCandidate
 import com.mxclone.player.movies.MovieTorrentBridge
 import com.mxclone.player.movies.MoviesNetworkClient
@@ -139,6 +140,7 @@ class PlayerActivity : AppCompatActivity() {
     private var movieDesc: String? = null
     private var movieCandidates: List<MoviePlaybackCandidate> = emptyList()
     private var activeMovieCandidateIdx: Int = 0
+    private var activeNetMirrorAudioIdx: Int = 0
     private var movieTorrentBridge: MovieTorrentBridge? = null
     private var movieResumeApplied: Boolean = false
     private var movieFirstFrameReady: Boolean = false
@@ -2183,9 +2185,87 @@ class PlayerActivity : AppCompatActivity() {
     private fun showAudioTrackDialog() {
         val ctrl = player ?: return
         val audioGroups = ctrl.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        val activeCand = if (isMovieMode) movieCandidates.getOrNull(activeMovieCandidateIdx) else null
+        val multiAudioOpts = activeCand?.audioTrackOptions.orEmpty()
 
         val labels = mutableListOf<String>()
-        val selections = mutableListOf<Pair<androidx.media3.common.TrackGroup, Int>>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (multiAudioOpts.size > 1) {
+            multiAudioOpts.forEachIndexed { idx, opt ->
+                val activeTag = if (idx == activeNetMirrorAudioIdx) " (Active)" else " · Switch Audio"
+                labels.add("🔊 ${opt.language}$activeTag")
+                actions.add {
+                    if (idx == activeNetMirrorAudioIdx) {
+                        Toast.makeText(this, "Already playing ${opt.language}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val resumePosMs = ctrl.currentPosition.coerceAtLeast(0L)
+                        val candIdxSnapshot = activeMovieCandidateIdx
+                        movieFirstFrameReady = false
+                        movieResumeApplied = true
+                        cancelDirectMovieWatchdog()
+                        showMovieBufferOverlay(
+                            "Switching audio to ${opt.language}...",
+                            "${activeCand?.qualityLabel ?: "HD"} · Resuming playback"
+                        )
+                        lifecycleScope.launch {
+                            val res = try {
+                                withContext(Dispatchers.IO) {
+                                    NetMirrorDirectResolver.resolveNetMirrorDownloadUrl(
+                                        initialUrl = opt.downloadInfoUrl,
+                                        preferredQuality = activeCand?.qualityLabel
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                com.mxclone.player.movies.NetMirrorDirectResolver.NetMirrorResolveResult(
+                                    ok = false,
+                                    error = e.message
+                                )
+                            }
+                            if (isFinishing || isDestroyed || !isMovieMode || activeMovieCandidateIdx != candIdxSnapshot) {
+                                return@launch
+                            }
+                            val finalUrl = res.finalUrl?.takeIf {
+                                res.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
+                            }
+                            if (finalUrl == null) {
+                                hideMovieBufferOverlay()
+                                Toast.makeText(
+                                    this@PlayerActivity,
+                                    res.error ?: "Could not switch audio to ${opt.language}",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                                return@launch
+                            }
+                            val ref = res.referer ?: NetMirrorDirectResolver.NETMIRROR_CDN_REFERER
+                            val orig = res.origin ?: NetMirrorDirectResolver.NETMIRROR_CDN_ORIGIN
+                            StreamHeadersRegistry.register(finalUrl, ref, res.userAgent, origin = orig)
+                            activeNetMirrorAudioIdx = idx
+                            val watchdog = Runnable {
+                                if (isMovieMode && !movieFirstFrameReady && activeMovieCandidateIdx == candIdxSnapshot && !isFinishing && !isDestroyed) {
+                                    hideMovieBufferOverlay()
+                                    Toast.makeText(
+                                        this@PlayerActivity,
+                                        "Audio switch timed out",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
+                            directMovieWatchdog = watchdog
+                            handler.postDelayed(watchdog, 14_000L)
+                            val updatedCand = activeCand!!.copy(
+                                directUrl = finalUrl,
+                                referer = ref,
+                                userAgent = res.userAgent,
+                                audioLabel = opt.language
+                            )
+                            playResolvedMovieUrl(finalUrl, updatedCand, startPositionMs = resumePosMs)
+                            showHud("Audio: ${opt.language}")
+                        }
+                    }
+                }
+            }
+        }
 
         audioGroups.forEachIndexed { groupIdx, group ->
             for (trackIdx in 0 until group.length) {
@@ -2194,20 +2274,33 @@ class PlayerActivity : AppCompatActivity() {
                 val codec = format.sampleMimeType?.substringAfter('/')?.uppercase() ?: "AUDIO"
                 val channels = if (format.channelCount > 0) "${format.channelCount}ch" else ""
                 val selectedTag = if (group.isTrackSelected(trackIdx)) " (Active)" else ""
-                labels.add("$lang · $codec $channels$selectedTag".trim())
-                selections.add(group.mediaTrackGroup to trackIdx)
+                val label = "$lang · $codec $channels$selectedTag".trim()
+                labels.add(label)
+                actions.add {
+                    ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
+                        .buildUpon()
+                        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, trackIdx))
+                        .build()
+                    Toast.makeText(this, "Audio: $label", Toast.LENGTH_SHORT).show()
+                }
             }
         }
 
+        if (labels.isEmpty()) {
+            labels.add("Default Audio Track (Active)")
+            actions.add {}
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("Audio Language & External File")
+            .setTitle(
+                if (multiAudioOpts.size > 1) {
+                    "Audio Track (Tamil Default · ${multiAudioOpts.size} Languages)"
+                } else {
+                    "Audio Language & External File"
+                }
+            )
             .setItems(labels.toTypedArray()) { _, which ->
-                val (trackGroup, trackIdx) = selections[which]
-                ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
-                    .buildUpon()
-                    .setOverrideForType(TrackSelectionOverride(trackGroup, trackIdx))
-                    .build()
-                Toast.makeText(this, "Audio: ${labels[which]}", Toast.LENGTH_SHORT).show()
+                actions.getOrNull(which)?.invoke()
             }
             .setNeutralButton("+ Select Audio File") { _, _ ->
                 externalAudioPickerLauncher.launch(arrayOf("audio/*", "*/*"))
@@ -3176,6 +3269,7 @@ class PlayerActivity : AppCompatActivity() {
             return
         }
         activeMovieCandidateIdx = index
+        activeNetMirrorAudioIdx = 0
         autoFallbackAttemptsForTrack = 0
         movieFirstFrameReady = false
         cancelDirectMovieWatchdog()
@@ -3188,7 +3282,14 @@ class PlayerActivity : AppCompatActivity() {
         val direct = candidate.directUrl?.takeIf { it.isNotBlank() }
         if (direct != null) {
             movieTorrentBridge?.stop()
-            StreamHeadersRegistry.register(direct, candidate.referer, candidate.userAgent)
+            val isNmCdn = NetMirrorDirectResolver.isNetMirrorCdnUrl(direct) ||
+                candidate.sourceAddon.contains("NetMirror", ignoreCase = true)
+            StreamHeadersRegistry.register(
+                url = direct,
+                referer = if (isNmCdn) (candidate.referer ?: NetMirrorDirectResolver.NETMIRROR_CDN_REFERER) else candidate.referer,
+                userAgent = candidate.userAgent,
+                origin = if (isNmCdn) NetMirrorDirectResolver.NETMIRROR_CDN_ORIGIN else null
+            )
             val watchdog = Runnable {
                 if (isMovieMode && !movieFirstFrameReady && activeMovieCandidateIdx == index && !isFinishing && !isDestroyed) {
                     if (!tryNextMovieCandidate("Direct stream timed out — switching source")) {
@@ -3206,13 +3307,20 @@ class PlayerActivity : AppCompatActivity() {
         val pendingResolve = candidate.pendingResolveUrl?.takeIf { it.isNotBlank() }
         if (pendingResolve != null) {
             movieTorrentBridge?.stop()
-            val isIsaiDub = candidate.sourceAddon.contains("isaiDub", ignoreCase = true) ||
-                IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)
-            val isMoviesda = candidate.sourceAddon.contains("Moviesda", ignoreCase = true) ||
-                MoviesdaDirectResolver.isMoviesdaRelatedUrl(pendingResolve)
+            val isNetMirror = candidate.sourceAddon.contains("NetMirror", ignoreCase = true) ||
+                NetMirrorDirectResolver.isNetMirrorRelatedUrl(pendingResolve)
+            val isIsaiDub = !isNetMirror && (
+                candidate.sourceAddon.contains("isaiDub", ignoreCase = true) ||
+                    IsaiDubDirectResolver.isIsaiDubRelatedUrl(pendingResolve)
+                )
+            val isMoviesda = !isNetMirror && (
+                candidate.sourceAddon.contains("Moviesda", ignoreCase = true) ||
+                    MoviesdaDirectResolver.isMoviesdaRelatedUrl(pendingResolve)
+                )
             showMovieBufferOverlay(
-                if (isIsaiDub || isMoviesda) "Fetching direct MP4 link..." else "Unwrapping direct link...",
+                if (isNetMirror || isIsaiDub || isMoviesda) "Fetching direct MP4 link..." else "Unwrapping direct link...",
                 when {
+                    isNetMirror -> "NetMirror Direct (${candidate.qualityLabel} · Tamil)"
                     isMoviesda -> "Moviesda Direct (${candidate.qualityLabel})"
                     isIsaiDub -> "isaiDub Direct (${candidate.qualityLabel})"
                     else -> sourceBanner
@@ -3220,9 +3328,25 @@ class PlayerActivity : AppCompatActivity() {
             )
             lifecycleScope.launch {
                 var unwrapErrorDetail: String? = null
+                var resolvedOrigin: String? = null
                 val resolved: Triple<String, String?, String?>? = try {
                     withContext(Dispatchers.IO) {
-                        if (isMoviesda) {
+                        if (isNetMirror) {
+                            val r = NetMirrorDirectResolver.resolveNetMirrorDownloadUrl(
+                                initialUrl = pendingResolve,
+                                preferredQuality = candidate.qualityLabel
+                            )
+                            val finalUrl = r.finalUrl?.takeIf {
+                                r.ok && MoviesNetworkClient.isSafePublicHttpUrl(it)
+                            }
+                            if (finalUrl != null) {
+                                resolvedOrigin = r.origin
+                                Triple(finalUrl, r.referer, r.userAgent)
+                            } else {
+                                unwrapErrorDetail = r.error
+                                null
+                            }
+                        } else if (isMoviesda) {
                             val r = MoviesdaDirectResolver.resolveMoviesdaDownloadUrl(
                                 initialUrl = pendingResolve,
                                 referer = candidate.referer,
@@ -3299,7 +3423,12 @@ class PlayerActivity : AppCompatActivity() {
                     return@launch
                 }
                 val (resolvedUrl, resolvedReferer, resolvedUa) = resolved
-                StreamHeadersRegistry.register(resolvedUrl, resolvedReferer, resolvedUa)
+                StreamHeadersRegistry.register(
+                    url = resolvedUrl,
+                    referer = resolvedReferer,
+                    userAgent = resolvedUa,
+                    origin = resolvedOrigin
+                )
                 val watchdog = Runnable {
                     if (isMovieMode && !movieFirstFrameReady && activeMovieCandidateIdx == index && !isFinishing && !isDestroyed) {
                         if (!tryNextMovieCandidate("Direct stream timed out — switching source")) {
@@ -3349,7 +3478,11 @@ class PlayerActivity : AppCompatActivity() {
         bridge.startCandidate(candidate)
     }
 
-    private fun playResolvedMovieUrl(url: String, candidate: MoviePlaybackCandidate) {
+    private fun playResolvedMovieUrl(
+        url: String,
+        candidate: MoviePlaybackCandidate,
+        startPositionMs: Long = 0L
+    ) {
         val ctrl = player ?: return
         val uri = Uri.parse(url)
         mediaUri = uri
@@ -3369,7 +3502,9 @@ class PlayerActivity : AppCompatActivity() {
             probeSidecar = false,
             mimeTypeOverride = inferredMime
         )
-        ctrl.setMediaItems(listOf(item), 0, 0L)
+        val safeStartMs = startPositionMs.coerceAtLeast(0L)
+        if (safeStartMs > 0L) movieResumeApplied = true
+        ctrl.setMediaItems(listOf(item), 0, safeStartMs)
         ctrl.trackSelectionParameters = ctrl.trackSelectionParameters
             .buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subtitlesEnabled)

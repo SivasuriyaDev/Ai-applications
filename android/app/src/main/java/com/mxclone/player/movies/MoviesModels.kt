@@ -42,6 +42,46 @@ data class MovieCategorySection(
     val isContinueWatching: Boolean = false
 )
 
+data class MovieAudioLanguageOption(
+    val language: String,
+    val detailPath: String,
+    val downloadInfoUrl: String,
+    val label: String = language
+) {
+    fun toJsonObject(): JSONObject {
+        return JSONObject().apply {
+            put("language", language)
+            put("detailPath", detailPath)
+            put("downloadInfoUrl", downloadInfoUrl)
+            put("label", label)
+        }
+    }
+
+    companion object {
+        fun fromJsonArray(arr: JSONArray?): List<MovieAudioLanguageOption> {
+            if (arr == null) return emptyList()
+            val out = ArrayList<MovieAudioLanguageOption>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val lang = o.optString("language", "").trim()
+                val dp = o.optString("detailPath", "").trim()
+                val dl = o.optString("downloadInfoUrl", "").trim()
+                if (lang.isEmpty() || dl.isEmpty()) continue
+                val lbl = o.optString("label", lang).trim().ifEmpty { lang }
+                out.add(
+                    MovieAudioLanguageOption(
+                        language = lang,
+                        detailPath = dp,
+                        downloadInfoUrl = dl,
+                        label = lbl
+                    )
+                )
+            }
+            return out
+        }
+    }
+}
+
 data class MovieStreamOption(
     val id: String,
     val title: String,
@@ -69,7 +109,8 @@ data class MovieStreamOption(
     val attachmentUrl: String? = null,
     val topicPageUrl: String? = null,
     val pendingResolveUrl: String? = null,
-    val needsResolve: Boolean = false
+    val needsResolve: Boolean = false,
+    val audioTrackOptions: List<MovieAudioLanguageOption> = emptyList()
 ) {
     val isTorrent: Boolean
         get() = !infoHash.isNullOrBlank() && directUrl.isNullOrBlank() && pendingResolveUrl.isNullOrBlank()
@@ -91,7 +132,8 @@ data class MovieStreamOption(
             referer = referer?.takeIf { it.isNotBlank() },
             attachmentUrl = attachmentUrl?.takeIf { it.isNotBlank() },
             topicPageUrl = topicPageUrl?.takeIf { it.isNotBlank() },
-            pendingResolveUrl = pendingResolveUrl?.takeIf { it.isNotBlank() }
+            pendingResolveUrl = pendingResolveUrl?.takeIf { it.isNotBlank() },
+            audioTrackOptions = audioTrackOptions
         )
     }
 
@@ -157,7 +199,8 @@ data class SeriesEpisodeOption(
     val resolveOnPlay: Boolean = false,
     val pendingResolveUrl: String? = null,
     val referer: String? = null,
-    val sourceAddon: String? = null
+    val sourceAddon: String? = null,
+    val audioTrackOptions: List<MovieAudioLanguageOption> = emptyList()
 ) {
     fun toStreamOption(): MovieStreamOption {
         val qRank = when (qualityLabel.uppercase()) {
@@ -171,6 +214,18 @@ data class SeriesEpisodeOption(
         }
         val effectiveAddon = sourceAddon?.takeIf { it.isNotBlank() } ?: "1TamilMV"
         val effectiveProvider = if (sourceAddon.isNullOrBlank()) "1TamilMV Episode" else effectiveAddon
+        val langs = if (audioTrackOptions.isNotEmpty()) {
+            audioTrackOptions.map { it.language }.distinct()
+        } else {
+            audioLabel.split("+", "·").map { it.trim() }.filter { it.isNotEmpty() && !it.equals("Multi", ignoreCase = true) }
+        }
+        val hasPending = !pendingResolveUrl.isNullOrBlank()
+        val score = when {
+            effectiveAddon.contains("NetMirror", ignoreCase = true) -> if (hasPending) 8150 else 5900
+            effectiveAddon.contains("1TamilMV", ignoreCase = true) -> if (hasPending) 6150 else 360
+            hasPending -> 5450
+            else -> 360
+        }
         return MovieStreamOption(
             id = id,
             title = filename,
@@ -180,10 +235,10 @@ data class SeriesEpisodeOption(
             qualityLabel = qualityLabel,
             qualityRank = qRank,
             audioLabel = audioLabel,
-            audioLanguages = audioLabel.split("+").map { it.trim() }.filter { it.isNotEmpty() },
+            audioLanguages = langs.ifEmpty { listOf("Tamil") },
             isTamilOrDual = true,
-            isPureTamil = !audioLabel.contains("+"),
-            isMultiAudio = audioLabel.contains("+"),
+            isPureTamil = langs.size <= 1 && !audioLabel.contains("+") && !audioLabel.contains("Multi", ignoreCase = true),
+            isMultiAudio = langs.size > 1 || audioLabel.contains("+") || audioLabel.contains("Multi", ignoreCase = true),
             sizeLabel = sizeLabel,
             seeders = 25,
             directUrl = null,
@@ -193,10 +248,11 @@ data class SeriesEpisodeOption(
             userAgent = null,
             referer = referer,
             sourcesTrackers = sourcesTrackers,
-            fastPlayScore = if (!pendingResolveUrl.isNullOrBlank()) 5900 else 360,
+            fastPlayScore = score,
             isFastRecommended = true,
             pendingResolveUrl = pendingResolveUrl,
-            needsResolve = !pendingResolveUrl.isNullOrBlank()
+            needsResolve = hasPending,
+            audioTrackOptions = audioTrackOptions
         )
     }
 }
@@ -228,7 +284,8 @@ data class MoviePlaybackCandidate(
     val referer: String? = null,
     val attachmentUrl: String? = null,
     val topicPageUrl: String? = null,
-    val pendingResolveUrl: String? = null
+    val pendingResolveUrl: String? = null,
+    val audioTrackOptions: List<MovieAudioLanguageOption> = emptyList()
 ) {
     val isPlayable: Boolean
         get() = !directUrl.isNullOrBlank() ||
@@ -270,6 +327,11 @@ data class MoviePlaybackCandidate(
             if (attachmentUrl != null) put("attachmentUrl", attachmentUrl)
             if (topicPageUrl != null) put("topicPageUrl", topicPageUrl)
             if (pendingResolveUrl != null) put("pendingResolveUrl", pendingResolveUrl)
+            if (audioTrackOptions.isNotEmpty()) {
+                val arr = JSONArray()
+                for (opt in audioTrackOptions) arr.put(opt.toJsonObject())
+                put("audioTrackOptions", arr)
+            }
         }
     }
 
@@ -305,7 +367,8 @@ data class MoviePlaybackCandidate(
                         referer = o.optString("referer", "").takeIf { it.isNotBlank() },
                         attachmentUrl = o.optString("attachmentUrl", "").takeIf { it.isNotBlank() },
                         topicPageUrl = o.optString("topicPageUrl", "").takeIf { it.isNotBlank() },
-                        pendingResolveUrl = o.optString("pendingResolveUrl", "").takeIf { it.isNotBlank() }
+                        pendingResolveUrl = o.optString("pendingResolveUrl", "").takeIf { it.isNotBlank() },
+                        audioTrackOptions = MovieAudioLanguageOption.fromJsonArray(o.optJSONArray("audioTrackOptions"))
                     )
                     if (cand.isPlayable) out.add(cand)
                 }

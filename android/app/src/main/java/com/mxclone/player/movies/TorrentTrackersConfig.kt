@@ -166,8 +166,19 @@ object TorrentTrackersConfig {
         return if (m.groupValues[2].startsWith("M", ignoreCase = true)) n / 1024.0 else n
     }
 
+    /** Returns true when a stream originates from NetMirror Direct MP4 CDN. */
+    fun isNetMirrorStream(stream: MovieStreamOption): Boolean {
+        val src = "${stream.sourceAddon} ${stream.providerName}".lowercase(Locale.US)
+        if (src.contains("netmirror")) return true
+        val urls = "${stream.pendingResolveUrl.orEmpty()} ${stream.directUrl.orEmpty()}".lowercase(Locale.US)
+        return urls.contains("netmirror.movie") ||
+            urls.contains("aoneroom.com") ||
+            urls.contains("hakunaymatata.com")
+    }
+
     /**
-     * Scores streams to prioritize stream-friendly 1080p (<= 3GB, x265/HEVC or compressed WEB-DL/HDRip)
+     * Scores streams to prioritize NetMirror Direct 1080p first, then NetMirror 720p/other,
+     * then other direct sources, then stream-friendly 1080p (<= 3GB, x265/HEVC or compressed WEB-DL/HDRip)
      * over huge 8GB+ raw REMUX files, while keeping 720p as the clean automatic fallback.
      */
     fun computeSmartStreamScore(
@@ -175,15 +186,22 @@ object TorrentTrackersConfig {
         sizeLabel: String?,
         seeders: Int,
         isDirect: Boolean,
-        titleText: String
+        titleText: String,
+        isNetMirror: Boolean = false
     ): Int {
         val q = qualityLabel.uppercase(Locale.US)
+        val directQualityBonus = when (q) {
+            "1080P" -> 520
+            "720P" -> 320
+            "4K", "2160P", "1440P" -> 240
+            "HD", "WEB-DL" -> 210
+            else -> 120
+        }
+        if (isDirect && isNetMirror) {
+            return 8000 + directQualityBonus
+        }
         if (isDirect) {
-            return 5000 + when (q) {
-                "1080P" -> 400
-                "720P" -> 220
-                else -> 120
-            }
+            return 5000 + directQualityBonus
         }
 
         val sizeGb = parseStreamSizeGb(sizeLabel)
@@ -227,9 +245,10 @@ object TorrentTrackersConfig {
 
     /**
      * Smart default quality selector:
-     * 1. Best stream-friendly 1080p (<=3GB / x265 / compressed over 8GB+ remux).
-     * 2. Automatic fallback to best 720p when no 1080p stream is present.
-     * 3. Highest-scoring stream otherwise.
+     * 1. NetMirror Direct 1080p (default Play button target), then NetMirror 720p / other NetMirror.
+     * 2. Fallback: best stream-friendly 1080p (<=3GB / x265 / direct over 8GB+ remux).
+     * 3. Automatic fallback to best 720p when no 1080p stream is present.
+     * 4. Highest-scoring stream otherwise.
      */
     fun selectSmartDefaultStream(
         streams: List<MovieStreamOption>,
@@ -248,9 +267,22 @@ object TorrentTrackersConfig {
                     sizeLabel = st.sizeLabel,
                     seeders = st.seeders,
                     isDirect = !st.isTorrent,
-                    titleText = "${st.displayTitle} ${st.title} ${st.filename.orEmpty()}"
+                    titleText = "${st.displayTitle} ${st.title} ${st.filename.orEmpty()}",
+                    isNetMirror = isNetMirrorStream(st)
                 )
             }
+
+        // Tier 0 (Default Play): NetMirror 1080p first, then NetMirror 720p / other NetMirror
+        val netMirrorPool = workingPool.filter {
+            isNetMirrorStream(it) && (!it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank())
+        }
+        if (netMirrorPool.isNotEmpty()) {
+            val nm1080 = netMirrorPool.filter { it.qualityLabel.equals("1080p", ignoreCase = true) }
+            if (nm1080.isNotEmpty()) return pickBest(nm1080)
+            val nm720 = netMirrorPool.filter { it.qualityLabel.equals("720p", ignoreCase = true) }
+            if (nm720.isNotEmpty()) return pickBest(nm720)
+            return pickBest(netMirrorPool)
+        }
 
         val fullHd = workingPool.filter { it.qualityLabel.equals("1080p", ignoreCase = true) }
         if (fullHd.isNotEmpty()) return pickBest(fullHd)

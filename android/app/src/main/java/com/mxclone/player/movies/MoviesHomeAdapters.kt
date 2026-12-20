@@ -378,11 +378,13 @@ class MoviesEpisodeAdapter(
             }
             binding.tvEpNumber.setTextColor(Color.parseColor(qColor))
 
-            binding.tvEpTitle.text = if (
-                ep.title.isNotBlank() &&
-                !ep.title.equals(ep.label, ignoreCase = true)
-            ) {
-                "${ep.label} · ${ep.title}"
+            val rawEpTitle = ep.title.trim()
+            val redundantTitle = rawEpTitle.isBlank() ||
+                rawEpTitle.equals(ep.label, ignoreCase = true) ||
+                Regex("""^(?:S\d{1,2}\s*E\d{1,3}|Episode\s*\d{1,3}|EP\s*\d{1,3})$""", RegexOption.IGNORE_CASE)
+                    .matches(rawEpTitle)
+            binding.tvEpTitle.text = if (!redundantTitle) {
+                "${ep.label} · $rawEpTitle"
             } else {
                 ep.label
             }
@@ -390,10 +392,19 @@ class MoviesEpisodeAdapter(
             binding.tvEpQuality.text = ep.qualityLabel
             binding.tvEpAudio.text = ep.audioLabel
 
-            val metaParts = ArrayList<String>(3)
+            val srcLower = ep.sourceAddon.orEmpty().lowercase(java.util.Locale.US)
+            val sourceTag = when {
+                srcLower.contains("netmirror") -> "NetMirror"
+                srcLower.contains("moviesda") -> "Moviesda"
+                srcLower.contains("isaidub") -> "isaiDub"
+                srcLower.contains("1tamilmv") -> "1TamilMV"
+                ep.resolveOnPlay -> "Auto"
+                else -> "Direct"
+            }
+            val metaParts = ArrayList<String>(4)
             metaParts.add("S${ep.season}E${ep.episode.toString().padStart(2, '0')}")
             ep.sizeLabel?.takeIf { it.isNotBlank() }?.let { metaParts.add(it) }
-            metaParts.add("Tap to Play")
+            metaParts.add(sourceTag)
             binding.tvEpMeta.text = metaParts.joinToString(" · ")
 
             val canDownload = onEpisodeDownloadClick != null

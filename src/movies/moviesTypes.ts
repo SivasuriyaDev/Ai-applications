@@ -44,6 +44,15 @@ export interface MovieCategorySection {
   isContinueWatching?: boolean;
 }
 
+export interface MovieAudioLanguageOption {
+  language: string;
+  lanCode: string;
+  subjectId: string;
+  detailPath: string;
+  isOriginal: boolean;
+  downloadInfoUrl: string;
+}
+
 export interface MovieStreamOption {
   id: string;
   title: string;
@@ -54,6 +63,7 @@ export interface MovieStreamOption {
   qualityRank: number;
   audioLabel: string;
   audioLanguages: string[];
+  audioTrackOptions?: MovieAudioLanguageOption[];
   isTamilOrDual: boolean;
   isPureTamil: boolean;
   isMultiAudio: boolean;
@@ -140,6 +150,8 @@ export interface MovieTorrentPlaybackSession {
   infoHash?: string;
   fileIdx?: number;
   defaultAudioIdx: number;
+  audioTrackOptions?: MovieAudioLanguageOption[];
+  activeQualityLabel?: string;
   candidateStreams?: MovieStreamOption[];
   activeCandidateIndex?: number;
 }

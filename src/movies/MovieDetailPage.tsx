@@ -24,6 +24,11 @@ import type {
   SeriesEpisodeOption,
   SeriesEpisodesResponse,
 } from './moviesTypes';
+import {
+  cleanDisplayEpisodeTitle,
+  getEpisodeSourceShortBadge,
+  isNetMirrorStream,
+} from './moviePlaybackUtils';
 
 export type DetailStreamFilter =
   | 'all'
@@ -80,7 +85,10 @@ interface MovieDetailPageProps {
   onToggleRawSourcesForSeries: (showRaw: boolean) => void;
   onPlaySeriesEpisode: (ep: SeriesEpisodeOption) => void;
   onDownloadSeriesEpisode?: (ep: SeriesEpisodeOption) => void;
+  onQuickPlayMovie?: () => void;
 }
+
+const EPISODES_PER_RANGE = 24;
 
 export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   movie,
@@ -116,6 +124,8 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   onFetchSeriesEpisodes,
   onToggleRawSourcesForSeries,
   onPlaySeriesEpisode,
+  onDownloadSeriesEpisode,
+  onQuickPlayMovie,
 }) => {
   const [selectedYtId, setSelectedYtId] = useState<string>(() => {
     if (initialTrailerId && trailers.some((t) => t.ytId === initialTrailerId)) {
@@ -127,6 +137,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   const [useNoCookie, setUseNoCookie] = useState(false);
   const [retriedMirrorForId, setRetriedMirrorForId] = useState<string | null>(null);
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
+  const [episodeChunkIdx, setEpisodeChunkIdx] = useState<number>(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const lastInitSyncKeyRef = useRef<string>('');
@@ -276,11 +287,55 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
     `${movie.name} ${movie.releaseYear || ''} official trailer`.trim()
   )}`;
 
+  // Reset episode range tab whenever movie or selected season changes
+  useEffect(() => {
+    setEpisodeChunkIdx(0);
+  }, [movie.id, selectedSeriesSeason]);
+
   const isSeriesSheet = isSeries && !showRawSourcesForSeries;
   const activeQuality = seriesEpisodesData?.selectedQuality || '1080p';
   const availableQualities = seriesEpisodesData?.availableQualities || [];
-  const seasons = seriesEpisodesData?.seasons || [];
+  const seasons = useMemo(
+    () => [...(seriesEpisodesData?.seasons || [])].sort((a, b) => a - b),
+    [seriesEpisodesData?.seasons]
+  );
+  const seasonEpisodeCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    for (const ep of seriesEpisodesData?.episodes || []) {
+      counts.set(ep.season, (counts.get(ep.season) || 0) + 1);
+    }
+    return counts;
+  }, [seriesEpisodesData?.episodes]);
+
   const firstEpisode = visibleSeriesEpisodes[0] || seriesEpisodesData?.episodes?.[0] || null;
+
+  const episodeChunks = useMemo(() => {
+    if (visibleSeriesEpisodes.length <= EPISODES_PER_RANGE) return [];
+    const chunks: { index: number; label: string; startEp: number; endEp: number }[] = [];
+    for (let i = 0; i < visibleSeriesEpisodes.length; i += EPISODES_PER_RANGE) {
+      const slice = visibleSeriesEpisodes.slice(i, i + EPISODES_PER_RANGE);
+      const firstNum = slice[0]?.episode ?? i + 1;
+      const lastNum = slice[slice.length - 1]?.episode ?? i + slice.length;
+      chunks.push({
+        index: chunks.length,
+        label: firstNum === lastNum ? `Ep ${firstNum}` : `${firstNum}–${lastNum}`,
+        startEp: firstNum,
+        endEp: lastNum,
+      });
+    }
+    return chunks;
+  }, [visibleSeriesEpisodes]);
+
+  const safeChunkIdx =
+    episodeChunks.length > 0 ? Math.min(episodeChunkIdx, episodeChunks.length - 1) : 0;
+  const displayedSeriesEpisodes = useMemo(() => {
+    if (visibleSeriesEpisodes.length <= EPISODES_PER_RANGE) return visibleSeriesEpisodes;
+    const start = safeChunkIdx * EPISODES_PER_RANGE;
+    return visibleSeriesEpisodes.slice(start, start + EPISODES_PER_RANGE);
+  }, [visibleSeriesEpisodes, safeChunkIdx]);
+
+  const isSmartDefaultNetMirror = Boolean(smartDefaultStream && isNetMirrorStream(smartDefaultStream));
+  const firstEpisodeSource = firstEpisode ? getEpisodeSourceShortBadge(firstEpisode) : '';
 
   return (
     <div ref={pageTopRef} className="space-y-6">
@@ -307,26 +362,41 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {!isSeriesSheet && smartDefaultStream && (
+          {!isSeriesSheet ? (
             <button
               type="button"
-              onClick={() => onPlayStream(smartDefaultStream)}
+              onClick={() => {
+                if (smartDefaultStream) onPlayStream(smartDefaultStream);
+                else if (onQuickPlayMovie) onQuickPlayMovie();
+                else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }}
               disabled={Boolean(preparingStreamLabel)}
               className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
-              <span>Play Movie ({smartDefaultStream.qualityLabel})</span>
+              <span>
+                {smartDefaultStream
+                  ? `Play Movie (${smartDefaultStream.qualityLabel}${isSmartDefaultNetMirror ? ' · NetMirror' : ''})`
+                  : 'Play Movie (1080p)'}
+              </span>
             </button>
-          )}
-          {isSeriesSheet && firstEpisode && (
+          ) : (
             <button
               type="button"
-              onClick={() => onPlaySeriesEpisode(firstEpisode)}
+              onClick={() => {
+                if (firstEpisode) onPlaySeriesEpisode(firstEpisode);
+                else if (onQuickPlayMovie) onQuickPlayMovie();
+                else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+              }}
               disabled={Boolean(preparingStreamLabel)}
               className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
             >
               <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
-              <span>Play {firstEpisode.label}</span>
+              <span>
+                {firstEpisode
+                  ? `Play ${firstEpisode.label}${firstEpisodeSource === 'NetMirror' ? ' · NetMirror' : ''}`
+                  : 'Play Episode 1 (1080p)'}
+              </span>
             </button>
           )}
         </div>
@@ -671,39 +741,27 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           <div className="space-y-3 border-t border-white/[0.08] pt-4">
             {!isSeriesSheet ? (
               <div className="flex flex-col gap-2.5 sm:flex-row">
-                {smartDefaultStream ? (
-                  <button
-                    type="button"
-                    onClick={() => onPlayStream(smartDefaultStream)}
-                    disabled={Boolean(preparingStreamLabel)}
-                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 cursor-pointer"
-                  >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (smartDefaultStream) onPlayStream(smartDefaultStream);
+                    else if (onQuickPlayMovie) onQuickPlayMovie();
+                    else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  disabled={Boolean(preparingStreamLabel)}
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 cursor-pointer"
+                >
+                  {streamsLoading && !smartDefaultStream ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-white" aria-hidden="true" />
+                  ) : (
                     <Play className="h-4 w-4 fill-white" aria-hidden="true" />
-                    <span>
-                      Play Movie · {smartDefaultStream.qualityLabel}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
-                    }
-                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-5 text-sm font-bold text-white hover:bg-white/15 cursor-pointer"
-                  >
-                    {streamsLoading ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
-                        <span>Loading Fast Sources...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Play className="h-4 w-4 fill-white" />
-                        <span>Browse Sources Below</span>
-                      </>
-                    )}
-                  </button>
-                )}
+                  )}
+                  <span>
+                    {smartDefaultStream
+                      ? `Play Movie · ${smartDefaultStream.qualityLabel}${isSmartDefaultNetMirror ? ' (NetMirror)' : ''}`
+                      : 'Play Movie · 1080p'}
+                  </span>
+                </button>
 
                 <button
                   type="button"
@@ -721,36 +779,41 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               </div>
             ) : (
               <div className="flex flex-col gap-2.5 sm:flex-row">
-                {firstEpisode ? (
-                  <button
-                    type="button"
-                    onClick={() => onPlaySeriesEpisode(firstEpisode)}
-                    disabled={Boolean(preparingStreamLabel)}
-                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] disabled:opacity-60 cursor-pointer"
-                  >
-                    <Play className="h-4 w-4 fill-white" aria-hidden="true" />
-                    <span>
-                      Play {firstEpisode.label} · {firstEpisode.qualityLabel}
-                    </span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
-                    }
-                    className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/10 px-5 text-sm font-bold text-white cursor-pointer"
-                  >
-                    {seriesEpisodesLoading ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
-                        <span>Loading Episodes...</span>
-                      </>
-                    ) : (
-                      <span>Select Episode Below</span>
-                    )}
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (firstEpisode) onPlaySeriesEpisode(firstEpisode);
+                    else if (onQuickPlayMovie) onQuickPlayMovie();
+                    else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
+                  disabled={Boolean(preparingStreamLabel)}
+                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-4 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] disabled:opacity-60 sm:text-sm cursor-pointer"
+                >
+                  {seriesEpisodesLoading && !firstEpisode ? (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-white" aria-hidden="true" />
+                  ) : (
+                    <Play className="h-4 w-4 shrink-0 fill-white" aria-hidden="true" />
+                  )}
+                  <span className="truncate">
+                    {firstEpisode
+                      ? `Play Ep ${firstEpisode.episode} · ${firstEpisode.qualityLabel}${firstEpisodeSource === 'NetMirror' ? ' (NetMirror)' : ''}`
+                      : 'Play Ep 1 · 1080p'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' })
+                  }
+                  className="inline-flex h-12 shrink-0 items-center justify-center gap-2 rounded-xl border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-slate-200 hover:bg-white/10 hover:text-white cursor-pointer"
+                >
+                  <span>
+                    {seriesEpisodesLoading
+                      ? 'Episodes...'
+                      : `${seriesEpisodesData?.episodes.length ?? 0} Episodes`}
+                  </span>
+                </button>
               </div>
             )}
 
@@ -758,7 +821,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
                 <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
                 <span className="truncate">
-                  Recommended: {smartDefaultStream.audioLabel} ·{' '}
+                  Default Play: {smartDefaultStream.audioLabel} ·{' '}
                   {smartDefaultStream.sizeLabel || smartDefaultStream.providerName}
                 </span>
               </p>
@@ -818,20 +881,46 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 </div>
               )}
 
-              {seasons.length > 1 && (
+              {seasons.length > 0 && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {seasons.map((seasonNum) => (
+                  {seasons.map((seasonNum) => {
+                    const count = seasonEpisodeCounts.get(seasonNum) || 0;
+                    return (
+                      <button
+                        key={`season_${seasonNum}`}
+                        type="button"
+                        onClick={() => onSelectSeriesSeason(seasonNum)}
+                        className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer tabular-nums ${
+                          selectedSeriesSeason === seasonNum
+                            ? 'bg-rose-600 text-white'
+                            : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                        }`}
+                      >
+                        Season {seasonNum}
+                        {count > 0 ? ` (${count})` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {episodeChunks.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <span className="mr-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Range:
+                  </span>
+                  {episodeChunks.map((chunk) => (
                     <button
-                      key={`season_${seasonNum}`}
+                      key={`ep_chunk_${chunk.index}`}
                       type="button"
-                      onClick={() => onSelectSeriesSeason(seasonNum)}
-                      className={`h-8 rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
-                        selectedSeriesSeason === seasonNum
-                          ? 'bg-rose-600 text-white'
-                          : 'border border-white/12 bg-white/[0.04] text-slate-300 hover:bg-white/10'
+                      onClick={() => setEpisodeChunkIdx(chunk.index)}
+                      className={`h-7 rounded-md px-2.5 font-mono text-[11px] font-bold transition-colors cursor-pointer tabular-nums ${
+                        safeChunkIdx === chunk.index
+                          ? 'bg-white text-slate-950'
+                          : 'border border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/10 hover:text-white'
                       }`}
                     >
-                      Season {seasonNum}
+                      {chunk.label}
                     </button>
                   ))}
                 </div>
@@ -842,7 +931,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               {seriesEpisodesLoading ? (
                 <div className="flex items-center gap-3 py-8 text-xs text-slate-300">
                   <Loader2 className="h-5 w-5 animate-spin text-rose-400" />
-                  Loading episodes from Moviesda / isaiDub / 1TamilMV...
+                  Loading episodes from NetMirror, 1TamilMV, Moviesda &amp; isaiDub...
                 </div>
               ) : seriesEpisodesError ? (
                 <div className="space-y-3 py-8 text-center">
@@ -850,7 +939,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   <div className="flex items-center justify-center gap-2">
                     <button
                       type="button"
-                      onClick={() => onFetchSeriesEpisodes('1080p')}
+                      onClick={() => onFetchSeriesEpisodes('1080p', true)}
                       className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
@@ -865,7 +954,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     </button>
                   </div>
                 </div>
-              ) : visibleSeriesEpisodes.length === 0 ? (
+              ) : displayedSeriesEpisodes.length === 0 ? (
                 <div className="space-y-3 py-8 text-center">
                   <p className="text-xs text-slate-400">
                     No individual episode files were found for this release.
@@ -880,7 +969,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                  {visibleSeriesEpisodes.map((ep) => {
+                  {displayedSeriesEpisodes.map((ep) => {
                     const epNumPadded = String(ep.episode).padStart(2, '0');
                     const qColor =
                       ep.qualityLabel === '4K' || ep.qualityLabel === '1440p'
@@ -890,61 +979,102 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         : ep.qualityLabel === '720p'
                         ? 'text-cyan-300'
                         : 'text-slate-300';
+                    const sourceBadge = getEpisodeSourceShortBadge(ep);
+                    const sourceBadgeClass =
+                      sourceBadge === 'NetMirror'
+                        ? 'text-emerald-300'
+                        : sourceBadge === '1TamilMV'
+                        ? 'text-rose-300'
+                        : sourceBadge === 'Moviesda'
+                        ? 'text-amber-300'
+                        : sourceBadge === 'isaiDub'
+                        ? 'text-sky-300'
+                        : 'text-slate-400';
+                    const cleanTitle = cleanDisplayEpisodeTitle(
+                      ep.episodeTitle,
+                      movie.name,
+                      ep.season,
+                      ep.episode
+                    );
+                    const isDownloadingThis = downloadingStreamId === ep.id;
 
                     return (
-                      <button
+                      <div
                         key={ep.id}
-                        type="button"
-                        onClick={() => onPlaySeriesEpisode(ep)}
-                        className="group flex w-full items-center gap-3.5 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-3 text-left transition-colors hover:border-rose-400/55 hover:bg-white/[0.06] cursor-pointer"
+                        className="group flex w-full items-center gap-2 rounded-xl border border-white/10 bg-[#050608] px-3.5 py-3 transition-colors hover:border-rose-400/55 hover:bg-white/[0.06]"
                       >
-                        <div className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-lg bg-[#161D2F] font-mono">
-                          <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
-                            EP
-                          </span>
-                          <span className="text-sm font-black leading-none text-white tabular-nums">
-                            {epNumPadded}
-                          </span>
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-white group-hover:text-rose-200">
-                              {ep.label}
+                        <button
+                          type="button"
+                          onClick={() => onPlaySeriesEpisode(ep)}
+                          className="flex min-w-0 flex-1 items-center gap-3.5 text-left cursor-pointer"
+                        >
+                          <div className="flex h-11 w-12 shrink-0 flex-col items-center justify-center rounded-lg bg-[#161D2F] font-mono">
+                            <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                              EP
                             </span>
-                            {ep.episodeTitle && (
-                              <span className="truncate text-xs font-medium text-slate-300">
-                                · {ep.episodeTitle}
+                            <span className="text-sm font-black leading-none text-white tabular-nums">
+                              {epNumPadded}
+                            </span>
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="shrink-0 text-sm font-bold text-white group-hover:text-rose-200">
+                                {ep.label}
                               </span>
-                            )}
-                          </div>
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
-                            <span className={`font-mono font-bold ${qColor}`}>
-                              {ep.qualityLabel}
-                            </span>
-                            {ep.sizeLabel && (
-                              <span className="text-slate-400">· {ep.sizeLabel}</span>
-                            )}
-                            <span className="font-semibold text-slate-200">
-                              ·{' '}
-                              {ep.audioLanguages.length > 0
-                                ? ep.audioLanguages.map((lang, idx) => (
-                                    <span key={`${ep.id}_${lang}`}>
-                                      {idx > 0 && ' + '}
-                                      <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
-                                        {lang}
+                              {cleanTitle && (
+                                <span className="truncate text-xs font-medium text-slate-300">
+                                  · {cleanTitle}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums">
+                              <span className={`font-mono font-bold ${qColor}`}>
+                                {ep.qualityLabel}
+                              </span>
+                              {ep.sizeLabel && (
+                                <span className="text-slate-400">· {ep.sizeLabel}</span>
+                              )}
+                              <span className={`font-bold ${sourceBadgeClass}`}>
+                                · {sourceBadge}
+                              </span>
+                              <span className="w-full font-semibold text-slate-200">
+                                {ep.audioLanguages.length > 0
+                                  ? ep.audioLanguages.map((lang, idx) => (
+                                      <span key={`${ep.id}_${lang}`}>
+                                        {idx > 0 && ' + '}
+                                        <span className={LANG_LABEL_COLORS[lang] || 'text-slate-200'}>
+                                          {lang}
+                                        </span>
                                       </span>
-                                    </span>
-                                  ))
-                                : ep.audioLabel}
-                            </span>
+                                    ))
+                                  : ep.audioLabel}
+                              </span>
+                            </div>
                           </div>
-                        </div>
 
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 transition-colors group-hover:bg-rose-600 group-hover:text-white">
-                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
-                        </div>
-                      </button>
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400 transition-colors group-hover:bg-rose-600 group-hover:text-white">
+                            <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                          </div>
+                        </button>
+
+                        {onDownloadSeriesEpisode && (
+                          <button
+                            type="button"
+                            onClick={() => onDownloadSeriesEpisode(ep)}
+                            disabled={Boolean(downloadingStreamId)}
+                            aria-label={`Download S${String(ep.season).padStart(2, '0')}E${epNumPadded}`}
+                            title="Download episode"
+                            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                          >
+                            {isDownloadingThis ? (
+                              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Download className="h-4 w-4" aria-hidden="true" />
+                            )}
+                          </button>
+                        )}
+                      </div>
                     );
                   })}
                 </div>

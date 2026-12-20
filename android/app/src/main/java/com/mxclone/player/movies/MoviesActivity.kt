@@ -843,12 +843,41 @@ class MoviesActivity : AppCompatActivity() {
     }
 
     private fun quickPlayHeroMovie(movie: MovieCatalogItem) {
-        if (isSeriesItem(movie)) {
-            openMovieDetail(movie)
-            return
-        }
-        Toast.makeText(this, "Finding smooth fast Tamil HD stream for ${movie.name}...", Toast.LENGTH_SHORT).show()
+        val seriesMode = isSeriesItem(movie)
+        Toast.makeText(
+            this,
+            if (seriesMode) "Finding NetMirror 1080p Episode 1 for ${movie.name}..."
+            else "Finding NetMirror 1080p stream for ${movie.name}...",
+            Toast.LENGTH_SHORT
+        ).show()
         lifecycleScope.launch {
+            if (seriesMode) {
+                val epRes = try {
+                    StremioMoviesRepository.fetchSeriesEpisodes(
+                        seriesId = movie.id,
+                        topicUrl = movie.topicUrl,
+                        requestedQuality = "1080p",
+                        context = this@MoviesActivity,
+                        forceRefresh = false,
+                        titleHint = movie.name,
+                        yearHint = movie.releaseYear,
+                        catalogSourceHint = movie.catalogSource,
+                        imdbIdHint = movie.imdbId
+                    )
+                } catch (_: Exception) {
+                    null
+                }
+                if (isFinishing || isDestroyed) return@launch
+                val firstEp = epRes?.episodes?.firstOrNull()
+                if (firstEp != null && !firstEp.resolveOnPlay) {
+                    val epMovie = movie.copy(
+                        id = "${movie.id}_s${firstEp.season}e${firstEp.episode}",
+                        name = "${movie.name} · S${firstEp.season}E${firstEp.episode.toString().padStart(2, '0')}"
+                    )
+                    launchMoviePlayer(epMovie, firstEp.toStreamOption(), emptyList())
+                    return@launch
+                }
+            }
             val (streams, _) = try {
                 StremioMoviesRepository.fetchStreamsForMovie(
                     context = this@MoviesActivity,
@@ -1133,6 +1162,7 @@ class MoviesActivity : AppCompatActivity() {
             initialMovie.id.startsWith("mda:") ||
                 initialMovie.id.startsWith("idb:") ||
                 initialMovie.id.startsWith("tmv:") ||
+                initialMovie.id.startsWith("nm:") ||
                 initialMovie.id.startsWith("tt")
             )
         var currentMovie = initialMovie
@@ -1145,6 +1175,7 @@ class MoviesActivity : AppCompatActivity() {
         var seriesResult: SeriesEpisodesResult? = null
         var requestedSeriesQuality = "1080p"
         var selectedSeriesSeason: Int? = null
+        var selectedEpRangeIdx = 0
         activeTrailerList = emptyList()
         activeTrailerItem = null
         trailerUseNoCookieMirror = false
@@ -1203,7 +1234,7 @@ class MoviesActivity : AppCompatActivity() {
                 launchMoviePlayer(currentMovie, chosenStream, allStreams)
             }
         )
-        val episodeAdapter = MoviesEpisodeAdapter { ep ->
+        fun playSeriesEpisode(ep: SeriesEpisodeOption) {
             val epMovie = currentMovie.copy(
                 id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
                 name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
@@ -1211,11 +1242,11 @@ class MoviesActivity : AppCompatActivity() {
             if (!ep.resolveOnPlay) {
                 stopTrailerPlayback()
                 launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
-                return@MoviesEpisodeAdapter
+                return
             }
             Toast.makeText(
                 this,
-                "Finding fastest ${ep.qualityLabel} source for ${epMovie.name}...",
+                "Finding NetMirror ${ep.qualityLabel} source for ${epMovie.name}...",
                 Toast.LENGTH_SHORT
             ).show()
             lifecycleScope.launch {
@@ -1256,7 +1287,10 @@ class MoviesActivity : AppCompatActivity() {
                     }
                 }
                 if (isFinishing || isDestroyed) return@launch
-                val chosen = finalStreams.firstOrNull {
+                val chosen = TorrentTrackersConfig.selectSmartDefaultStream(
+                    streams = finalStreams,
+                    preferTamil = true
+                ) ?: finalStreams.firstOrNull {
                     it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
                 } ?: finalStreams.firstOrNull()
                 if (chosen != null) {
@@ -1271,8 +1305,84 @@ class MoviesActivity : AppCompatActivity() {
                 }
             }
         }
+
+        val episodeAdapter = MoviesEpisodeAdapter(
+            onEpisodeDownloadClick = { ep ->
+                val epMovie = currentMovie.copy(
+                    id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
+                    name = "${currentMovie.name} S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
+                )
+                if (!ep.resolveOnPlay) {
+                    startDirectMovieDownload(epMovie, ep.toStreamOption())
+                } else {
+                    lifecycleScope.launch {
+                        val (found, _) = runCatching {
+                            StremioMoviesRepository.fetchStreamsForMovie(
+                                context = this@MoviesActivity,
+                                movieId = currentMovie.id,
+                                topicUrl = currentMovie.topicUrl,
+                                imdbIdHint = currentMovie.imdbId,
+                                tamilOnly = true,
+                                season = ep.season,
+                                episode = ep.episode,
+                                movieTitleHint = currentMovie.name,
+                                releaseYearHint = currentMovie.releaseYear,
+                                catalogSourceHint = currentMovie.catalogSource
+                            )
+                        }.getOrDefault(emptyList<MovieStreamOption>() to 0)
+                        if (isFinishing || isDestroyed) return@launch
+                        val chosen = TorrentTrackersConfig.selectSmartDefaultStream(found, preferTamil = true)
+                        if (chosen != null) {
+                            startDirectMovieDownload(epMovie, chosen)
+                        } else {
+                            Toast.makeText(
+                                this@MoviesActivity,
+                                "No downloadable source found for S${ep.season}E${ep.episode}.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            },
+            onEpisodeClick = { ep -> playSeriesEpisode(ep) }
+        )
         detail.rvMovieStreams.layoutManager = LinearLayoutManager(this)
         detail.rvMovieStreams.adapter = if (showRawSourcesMode) streamAdapter else episodeAdapter
+
+        fun updateQuickPlayLabels() {
+            if (isSeries && !showRawSourcesMode) {
+                val activeSeason = selectedSeriesSeason ?: seriesResult?.seasons?.firstOrNull()
+                val firstEp = seriesResult?.episodes?.firstOrNull {
+                    activeSeason == null || it.season == activeSeason
+                } ?: seriesResult?.episodes?.firstOrNull()
+                val isNm = firstEp?.sourceAddon?.contains("NetMirror", ignoreCase = true) == true
+                val nmTag = if (isNm) " · NetMirror" else ""
+                detail.btnDetailQuickPlayTop.text = if (firstEp != null) {
+                    "▶ Ep ${firstEp.episode}"
+                } else {
+                    "▶ Play 1080p"
+                }
+                detail.btnDetailQuickPlayMain.text = if (firstEp != null) {
+                    "▶  Play ${firstEp.label} · ${firstEp.qualityLabel}$nmTag"
+                } else {
+                    "▶  Play Episode 1 · 1080p"
+                }
+            } else {
+                val best = TorrentTrackersConfig.selectSmartDefaultStream(allStreams, preferTamil = true)
+                val isNm = best != null && TorrentTrackersConfig.isNetMirrorStream(best)
+                val nmTag = if (isNm) " (NetMirror)" else ""
+                detail.btnDetailQuickPlayTop.text = if (best != null) {
+                    "▶ ${best.qualityLabel}"
+                } else {
+                    "▶ Play"
+                }
+                detail.btnDetailQuickPlayMain.text = if (best != null) {
+                    "▶  Play Movie · ${best.qualityLabel}$nmTag"
+                } else {
+                    "▶  Play Movie · 1080p"
+                }
+            }
+        }
 
         fun updateFilterChipsUi() {
             val activeText = Color.parseColor("#FFFFFF")
@@ -1321,7 +1431,7 @@ class MoviesActivity : AppCompatActivity() {
                     if (totalBeforeFilter > 0 && !includeOtherAudio) {
                         "$totalBeforeFilter non-Tamil streams hidden. Tap 'Include Other Audio' above or Retry."
                     } else {
-                        "No playable streams found from 1TamilMV, isaiDub, TorrentsDB, Torrentio or MediaFusion."
+                        "No playable streams found from 1TamilMV, NetMirror, Moviesda, isaiDub, TorrentsDB, Torrentio or MediaFusion."
                     }
                 } else {
                     "No streams match the selected filter. Tap All Tamil."
@@ -1336,7 +1446,7 @@ class MoviesActivity : AppCompatActivity() {
         fun fetchStreams(forceRefresh: Boolean = false) {
             detailStreamsJob?.cancel()
             detail.tvStreamsLoadingMsg.text =
-                "Fetching direct links (Moviesda for Tamil Series, isaiDub for Dubbed & Hollywood) and torrents..."
+                "Fetching 1TamilMV, NetMirror, fallback direct links (Moviesda / isaiDub) and torrents..."
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1361,6 +1471,7 @@ class MoviesActivity : AppCompatActivity() {
                 allStreams = streams
                 totalBeforeFilter = rawTotal
                 detail.layoutStreamsLoading.visibility = View.GONE
+                updateQuickPlayLabels()
                 if (showRawSourcesMode) {
                     applyStreamFilter()
                 }
@@ -1405,7 +1516,9 @@ class MoviesActivity : AppCompatActivity() {
                 detail.tvSeriesFallbackMsg.visibility = View.GONE
                 detail.scrollSeriesQualities.visibility = View.GONE
                 detail.scrollSeriesSeasons.visibility = View.GONE
+                detail.scrollSeriesEpRanges.visibility = View.GONE
                 detail.tvSeriesQualityStatus.text = "All Raw Sources"
+                updateQuickPlayLabels()
                 return
             }
 
@@ -1445,18 +1558,24 @@ class MoviesActivity : AppCompatActivity() {
                 detail.scrollSeriesQualities.visibility = View.GONE
             }
 
-            val seasons = res.seasons
-            if (seasons.size > 1) {
+            val seasons = res.seasons.sorted()
+            if (seasons.isNotEmpty()) {
                 if (selectedSeriesSeason == null || !seasons.contains(selectedSeriesSeason)) {
                     selectedSeriesSeason = seasons.first()
+                    selectedEpRangeIdx = 0
                 }
                 detail.llSeriesSeasonChips.removeAllViews()
                 detail.scrollSeriesSeasons.visibility = View.VISIBLE
                 for (s in seasons) {
+                    val count = res.episodes.count { it.season == s }
+                    val sLabel = if (count > 0) "Season $s ($count)" else "Season $s"
                     detail.llSeriesSeasonChips.addView(
-                        createSmallPillChip("Season $s", s == selectedSeriesSeason) {
-                            selectedSeriesSeason = s
-                            renderSeriesEpisodesUi()
+                        createSmallPillChip(sLabel, s == selectedSeriesSeason) {
+                            if (selectedSeriesSeason != s) {
+                                selectedSeriesSeason = s
+                                selectedEpRangeIdx = 0
+                                renderSeriesEpisodesUi()
+                            }
                         }
                     )
                 }
@@ -1465,14 +1584,44 @@ class MoviesActivity : AppCompatActivity() {
                 detail.scrollSeriesSeasons.visibility = View.GONE
             }
 
-            val visibleEpisodes = if (selectedSeriesSeason != null && seasons.size > 1) {
+            val seasonEpisodes = if (selectedSeriesSeason != null && seasons.size > 1) {
                 res.episodes.filter { it.season == selectedSeriesSeason }
             } else {
                 res.episodes
+            }.sortedWith(compareBy<SeriesEpisodeOption> { it.season }.thenBy { it.episode })
+
+            val epRangeSize = 24
+            val displayedEpisodes = if (seasonEpisodes.size > epRangeSize) {
+                val chunkCount = (seasonEpisodes.size + epRangeSize - 1) / epRangeSize
+                selectedEpRangeIdx = selectedEpRangeIdx.coerceIn(0, chunkCount - 1)
+                detail.llSeriesEpRangeChips.removeAllViews()
+                detail.scrollSeriesEpRanges.visibility = View.VISIBLE
+                for (cIdx in 0 until chunkCount) {
+                    val fromIdx = cIdx * epRangeSize
+                    val toIdx = minOf(seasonEpisodes.size, fromIdx + epRangeSize)
+                    val firstNum = seasonEpisodes[fromIdx].episode
+                    val lastNum = seasonEpisodes[toIdx - 1].episode
+                    val label = if (firstNum == lastNum) "Ep $firstNum" else "$firstNum–$lastNum"
+                    detail.llSeriesEpRangeChips.addView(
+                        createSmallPillChip(label, cIdx == selectedEpRangeIdx) {
+                            if (selectedEpRangeIdx != cIdx) {
+                                selectedEpRangeIdx = cIdx
+                                renderSeriesEpisodesUi()
+                            }
+                        }
+                    )
+                }
+                val start = selectedEpRangeIdx * epRangeSize
+                seasonEpisodes.subList(start, minOf(seasonEpisodes.size, start + epRangeSize))
+            } else {
+                selectedEpRangeIdx = 0
+                detail.scrollSeriesEpRanges.visibility = View.GONE
+                seasonEpisodes
             }
 
+            updateQuickPlayLabels()
             detail.rvMovieStreams.adapter = episodeAdapter
-            if (visibleEpisodes.isEmpty()) {
+            if (displayedEpisodes.isEmpty()) {
                 detail.rvMovieStreams.visibility = View.GONE
                 detail.layoutStreamsEmpty.visibility = View.VISIBLE
                 detail.tvStreamsEmptyMsg.text =
@@ -1480,7 +1629,7 @@ class MoviesActivity : AppCompatActivity() {
             } else {
                 detail.layoutStreamsEmpty.visibility = View.GONE
                 detail.rvMovieStreams.visibility = View.VISIBLE
-                episodeAdapter.submitList(visibleEpisodes)
+                episodeAdapter.submitList(displayedEpisodes)
             }
         }
 
@@ -1489,7 +1638,7 @@ class MoviesActivity : AppCompatActivity() {
             detail.layoutSeriesControls.visibility = View.VISIBLE
             detail.scrollStreamFilters.visibility = View.GONE
             detail.tvStreamsLoadingMsg.text =
-                "Loading $quality episodes (Moviesda / isaiDub default · 1TamilMV fallback)..."
+                "Loading $quality episodes (1TamilMV -> NetMirror -> Moviesda / isaiDub fallback)..."
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1577,25 +1726,26 @@ class MoviesActivity : AppCompatActivity() {
 
         val quickPlayHandler = View.OnClickListener {
             stopTrailerPlayback()
-            val best = TorrentTrackersConfig.selectSmartDefaultStream(
-                streams = allStreams,
-                preferTamil = true
-            )
-            if (best != null) {
-                launchMoviePlayer(currentMovie, best, allStreams)
-            } else if (isSeries) {
-                val ep = seriesResult?.episodes?.firstOrNull()
-                if (ep != null && !ep.resolveOnPlay) {
-                    val epMovie = currentMovie.copy(
-                        id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
-                        name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
-                    )
-                    launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
+            if (isSeries && !showRawSourcesMode) {
+                val activeSeason = selectedSeriesSeason ?: seriesResult?.seasons?.firstOrNull()
+                val ep = seriesResult?.episodes?.firstOrNull {
+                    activeSeason == null || it.season == activeSeason
+                } ?: seriesResult?.episodes?.firstOrNull()
+                if (ep != null) {
+                    playSeriesEpisode(ep)
                 } else {
                     quickPlayHeroMovie(currentMovie)
                 }
             } else {
-                quickPlayHeroMovie(currentMovie)
+                val best = TorrentTrackersConfig.selectSmartDefaultStream(
+                    streams = allStreams,
+                    preferTamil = true
+                )
+                if (best != null) {
+                    launchMoviePlayer(currentMovie, best, allStreams)
+                } else {
+                    quickPlayHeroMovie(currentMovie)
+                }
             }
         }
 
@@ -1695,6 +1845,7 @@ class MoviesActivity : AppCompatActivity() {
 
         bindMovieHeader(initialMovie)
         updateFilterChipsUi()
+        updateQuickPlayLabels()
 
         // Enrich metadata from Cinemeta while loading trailers & multi-source streams in parallel
         detailMetaJob = lifecycleScope.launch {

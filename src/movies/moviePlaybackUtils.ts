@@ -1,4 +1,4 @@
-import type { MovieStreamOption } from './moviesTypes';
+import type { MovieStreamOption, SeriesEpisodeOption } from './moviesTypes';
 
 /**
  * Parses a human-readable size label ("1.85 GB", "920 MB", "12.4 GiB") into gigabytes.
@@ -12,11 +12,20 @@ export function parseStreamSizeGb(sizeLabel?: string): number {
   return /M/i.test(m[2]) ? n / 1024 : n;
 }
 
+export function isNetMirrorStream(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>
+): boolean {
+  const src = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
+  if (src.includes('netmirror')) return true;
+  const urls = `${stream.pendingResolveUrl || ''} ${stream.directUrl || ''}`.toLowerCase();
+  return urls.includes('netmirror.movie') || urls.includes('aoneroom.com') || urls.includes('hakunaymatata.com');
+}
+
 /**
  * Scores a stream for smart default playback:
- * - Strongly prefers stream-friendly 1080p files (compressed <= 3.0 GB, x265/HEVC/WEB-DL/HDRip)
- *   over bloated 8GB+ raw/BluRay REMUX files.
- * - Keeps 720p as the clean second tier when 1080p is unavailable.
+ * - Default Play button prioritizes NetMirror Direct 1080p (fast MP4 CDN + Tamil default & multi-audio),
+ *   then NetMirror 720p/other, then 1TamilMV Direct/GDrive, then Moviesda/isaiDub, then fast healthy torrents.
+ * - Keeps stream-friendly <= 3GB x265/HEVC/WEB-DL ahead of bloated 8GB+ REMUX files.
  */
 export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
   const titleText = `${stream.displayTitle || ''} ${stream.title || ''} ${stream.filename || ''}`;
@@ -30,14 +39,32 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
   if (stream.isTamilOrDual) score += 600;
   if (stream.isPureTamil) score += 400;
 
+  const qualityTierBonus =
+    quality === '1080P'
+      ? 520
+      : quality === '720P'
+      ? 320
+      : quality === '4K' || quality === '2160P' || quality === '1440P'
+      ? 240
+      : quality === 'HD' || quality === 'WEB-DL'
+      ? 210
+      : 120;
+
+  if (isNetMirrorStream(stream) && (stream.directUrl || stream.pendingResolveUrl)) {
+    return 8000 + score + qualityTierBonus;
+  }
+
   if (stream.directUrl && stream.directUrl.trim().length > 0) {
-    return 6000 + score + (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120);
+    return 6000 + score + qualityTierBonus;
   }
   if (stream.pendingResolveUrl && stream.pendingResolveUrl.trim().length > 0) {
+    const srcLower = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
+    const tmvBonus = srcLower.includes('1tamilmv') ? 320 : 0;
     return (
-      (stream.isGoogleDrive ? 1800 : 1400) +
+      (stream.isGoogleDrive ? 2000 : 1500) +
+      tmvBonus +
       score +
-      (quality === '1080P' ? 400 : quality === '720P' ? 220 : 120)
+      qualityTierBonus
     );
   }
 
@@ -80,11 +107,10 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
 }
 
 /**
- * Selects the best default movie stream:
- * 1. Stream-friendly 1080p (<= 3GB, x265/HEVC or compressed WEB-DL/HDRip preferred over 8GB+ remux).
- * 2. Automatic fallback to best 720p if no 1080p stream exists.
- * 3. Fallback to highest-scoring available stream otherwise.
- * Users can still manually choose any other quality from the stream list.
+ * Selects the best default movie stream for the primary Play button:
+ * 1. NetMirror Direct 1080p (default Play target, instant CDN MP4 + Tamil/Multi-Audio).
+ * 2. NetMirror Direct 720p / highest NetMirror quality if 1080p is missing on NetMirror.
+ * 3. Fallback when NetMirror has no match: stream-friendly 1080p (<= 3GB / Direct / GDrive) -> 720p -> best remaining.
  */
 export function selectSmartDefaultMovieStream(
   streams: readonly MovieStreamOption[],
@@ -106,6 +132,18 @@ export function selectSmartDefaultMovieStream(
       (a, b) => scoreStreamForSmartDefault(b) - scoreStreamForSmartDefault(a)
     )[0];
   };
+
+  // Tier 0 (Default Play): NetMirror 1080p first, then NetMirror 720p / other NetMirror
+  const netMirrorPool = workingPool.filter(
+    (s) => isNetMirrorStream(s) && Boolean(s.directUrl || s.pendingResolveUrl)
+  );
+  if (netMirrorPool.length > 0) {
+    const nm1080 = netMirrorPool.filter((s) => (s.qualityLabel || '').toUpperCase() === '1080P');
+    if (nm1080.length > 0) return pickHighest(nm1080);
+    const nm720 = netMirrorPool.filter((s) => (s.qualityLabel || '').toUpperCase() === '720P');
+    if (nm720.length > 0) return pickHighest(nm720);
+    return pickHighest(netMirrorPool);
+  }
 
   // Tier 1: Default to 1080p (prioritizing stream-friendly <=3GB / x265 over 8GB+ remux)
   const fullHdStreams = workingPool.filter(
@@ -314,4 +352,159 @@ export function formatMovieSourceShortLabel(
   }
   const suffix = total > 1 ? ` (${index + 1}/${total})` : '';
   return `${parts.join(' · ')}${suffix}`;
+}
+
+/**
+ * Strips redundant series titles, "S01E01" tags, "Episode N" boilerplate, codec/rip noise,
+ * and file extensions from an episode subtitle so UI cards never render noisy labels like
+ * "Episode 1 · Heart Beat S1-S3 S01E01". Returns undefined if nothing distinct remains.
+ */
+export function cleanDisplayEpisodeTitle(
+  rawTitle: string | undefined,
+  seriesTitle?: string,
+  season?: number,
+  episode?: number
+): string | undefined {
+  if (!rawTitle) return undefined;
+  let cleaned = rawTitle
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .replace(/^www\.1TamilMV\.[a-z]+\s*[-–]\s*/i, '')
+    .replace(/^www\.[a-z0-9.-]+\.[a-z]{2,}\s*[-–]\s*/i, '')
+    .trim();
+
+  if (seriesTitle && seriesTitle.trim().length >= 2) {
+    const escapedSeries = seriesTitle
+      .trim()
+      .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\s+/g, '[\\s._-]+');
+    cleaned = cleaned.replace(new RegExp(`^${escapedSeries}[\\s._:-]*`, 'i'), '').trim();
+  }
+
+  // Strip "S01-S03", "S01E01", "Season 1", "Episode 01", "(Epi 01)", "(2026)", codec/release tags
+  cleaned = cleaned
+    .replace(/\(\s*(?:19|20)\d{2}\s*\)/g, ' ')
+    .replace(/\(\s*(?:Epi|Ep|Episode)\s*0?\d{1,3}\s*\)/gi, ' ')
+    .replace(/\bS\d{1,2}\s*[-–]\s*S\d{1,2}\b/gi, ' ')
+    .replace(/\bS\d{1,2}\s*[-._ ]?\s*(?:Episode|Epi|EP?)\s*\d{1,3}\b/gi, ' ')
+    .replace(/\bSeason\s*\d{1,2}\b/gi, ' ')
+    .replace(/\b(?:Episode|Epi|EP?)\s*\d{1,3}\b/gi, ' ')
+    .replace(
+      /\b(1080p|720p|480p|576p|2160p|4K|1440p|TRUE|WEB[\s._-]?DL|WEBRip|HDRip|BluRay|AVC|HEVC|x264|x265|H\.?264|H\.?265|10bit|DDP?\s*5\.1|AAC|ESub|Multi[\s._-]?Audio|Dual[\s._-]?Audio|Tamil|Telugu|Hindi|Malayalam|Kannada|English|Tam|Tel|Hin|Mal|Kan|Eng|Kor)\b.*$/i,
+      ''
+    )
+    .replace(/\(\s*\)/g, ' ')
+    .replace(/[.\-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[:\s\-–|·]+|[:\s\-–|·]+$/g, '')
+    .trim();
+
+  if (!cleaned || cleaned.length < 2) return undefined;
+  if (/^(?:19|20)\d{2}$/.test(cleaned)) return undefined;
+  if (/^\d{1,3}$/.test(cleaned)) return undefined;
+  if (
+    typeof season === 'number' &&
+    typeof episode === 'number' &&
+    new RegExp(`^(?:s0?${season}\\s*e0?${episode}|episode\\s*0?${episode}|ep\\s*0?${episode})$`, 'i').test(
+      cleaned
+    )
+  ) {
+    return undefined;
+  }
+
+  return cleaned;
+}
+
+/**
+ * Returns a concise human-readable source tag for an episode item.
+ */
+export function getEpisodeSourceShortBadge(ep: Pick<SeriesEpisodeOption, 'stream' | 'resolveOnPlay'>): string {
+  const src = `${ep.stream?.sourceAddon || ''} ${ep.stream?.providerName || ''}`.toLowerCase();
+  if (src.includes('netmirror')) return 'NetMirror';
+  if (src.includes('moviesda')) return 'Moviesda';
+  if (src.includes('isaidub')) return 'isaiDub';
+  if (src.includes('1tamilmv')) return '1TamilMV';
+  if (ep.resolveOnPlay) return 'Auto Search';
+  return 'Direct';
+}
+
+function scoreEpisodeLinkPriority(ep: SeriesEpisodeOption, requestedQuality = '1080p'): number {
+  let score = 0;
+  const src = `${ep.stream?.sourceAddon || ''} ${ep.stream?.providerName || ''}`.toLowerCase();
+  const hasDirectLink = Boolean(ep.stream?.directUrl || ep.stream?.pendingResolveUrl);
+  const hasTorrent = Boolean(ep.infoHash || ep.stream?.infoHash);
+  const isPlaceholder = Boolean(ep.resolveOnPlay) && !hasDirectLink && !hasTorrent;
+
+  if (isPlaceholder) return -1000;
+  if (src.includes('netmirror') && hasDirectLink) score += 6000;
+  else if (hasDirectLink) score += 4200;
+  else if (hasTorrent) score += 2600;
+
+  if (ep.qualityLabel.toLowerCase() === requestedQuality.toLowerCase()) score += 600;
+  else if (ep.qualityLabel.toLowerCase() === '1080p') score += 450;
+  else if (ep.qualityLabel.toLowerCase() === '720p') score += 280;
+
+  if (src.includes('1tamilmv')) score += 250;
+  else if (src.includes('moviesda')) score += 160;
+  else if (src.includes('isaidub')) score += 140;
+
+  if ((ep.stream?.audioLanguages?.length ?? 0) > 1) score += 90;
+  return score;
+}
+
+/**
+ * Deduplicates by (season, episode), keeps playable links over placeholders, cleans boilerplate titles,
+ * and returns strictly sorted ascending seasons & episodes.
+ */
+export function normalizeAndSortSeriesEpisodes(
+  episodes: readonly SeriesEpisodeOption[],
+  options?: { seriesTitle?: string; requestedQuality?: string }
+): { seasons: number[]; episodes: SeriesEpisodeOption[] } {
+  const reqQ = options?.requestedQuality || '1080p';
+  const byKey = new Map<string, SeriesEpisodeOption>();
+
+  for (const rawEp of episodes) {
+    const season = Math.max(1, Math.floor(Number(rawEp.season) || 1));
+    const episode = Math.max(1, Math.floor(Number(rawEp.episode) || 1));
+    const key = `${season}:${episode}`;
+    const cleanedEpTitle = cleanDisplayEpisodeTitle(
+      rawEp.episodeTitle,
+      options?.seriesTitle,
+      season,
+      episode
+    );
+    const normalized: SeriesEpisodeOption = {
+      ...rawEp,
+      season,
+      episode,
+      label: `Episode ${episode}`,
+      episodeTitle: cleanedEpTitle,
+    };
+
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, normalized);
+    } else {
+      const existingScore = scoreEpisodeLinkPriority(existing, reqQ);
+      const nextScore = scoreEpisodeLinkPriority(normalized, reqQ);
+      if (nextScore > existingScore) {
+        byKey.set(key, {
+          ...normalized,
+          episodeTitle: normalized.episodeTitle || existing.episodeTitle,
+          thumbnailUrl: normalized.thumbnailUrl || existing.thumbnailUrl,
+        });
+      } else {
+        byKey.set(key, {
+          ...existing,
+          episodeTitle: existing.episodeTitle || normalized.episodeTitle,
+          thumbnailUrl: existing.thumbnailUrl || normalized.thumbnailUrl,
+        });
+      }
+    }
+  }
+
+  const sortedEpisodes = Array.from(byKey.values()).sort((a, b) =>
+    a.season !== b.season ? a.season - b.season : a.episode - b.episode
+  );
+  const seasons = Array.from(new Set(sortedEpisodes.map((e) => e.season))).sort((a, b) => a - b);
+  return { seasons: seasons.length > 0 ? seasons : [1], episodes: sortedEpisodes };
 }

@@ -108,6 +108,7 @@ import {
   resolveNextMovieCandidateIndex,
 } from './movies/moviePlaybackUtils';
 import type {
+  MovieAudioLanguageOption,
   MovieAudioTrackInfo,
   MovieCatalogItem,
   MovieStreamOption,
@@ -462,6 +463,8 @@ export default function App() {
     fileIdx?: number;
     startOffsetSec: number;
     activeAudioIdx: number;
+    audioTrackOptions?: MovieAudioLanguageOption[];
+    qualityLabel?: string;
   }>({ startOffsetSec: 0, activeAudioIdx: 0 });
   const [activeMovieAudioIdx, setActiveMovieAudioIdx] = useState<number>(0);
   const [activeMovieCandidates, setActiveMovieCandidates] = useState<MovieStreamOption[]>([]);
@@ -1665,6 +1668,8 @@ export default function App() {
         fileIdx: torrentSession?.fileIdx,
         startOffsetSec: 0,
         activeAudioIdx: initialIdx,
+        audioTrackOptions: torrentSession?.audioTrackOptions,
+        qualityLabel: torrentSession?.activeQualityLabel || mediaItem.resolution,
       };
       triedMovieCandidateIndicesRef.current = new Set([initialCandIdx]);
       switchingMovieSourceRef.current = false;
@@ -1747,6 +1752,8 @@ export default function App() {
             fileIdx: undefined,
             startOffsetSec: 0,
             activeAudioIdx: 0,
+            audioTrackOptions: candidate.audioTrackOptions,
+            qualityLabel: candidate.qualityLabel,
           };
           setActiveMovieCandidateIdx(nextIdx);
           setActiveMovieTorrentHash(null);
@@ -1838,10 +1845,52 @@ export default function App() {
   }, []);
 
   const handleSwitchMovieAudioTrack = useCallback(
-    (trackIndex: number, _label: string, currentSec: number) => {
+    async (trackIndex: number, label: string, currentSec: number) => {
       const ctx = activeMovieStreamContextRef.current;
       setActiveMovieAudioIdx(trackIndex);
       ctx.activeAudioIdx = trackIndex;
+
+      const selectedOpt = ctx.audioTrackOptions?.[trackIndex];
+      if (selectedOpt?.downloadInfoUrl) {
+        try {
+          const res = await fetch('/api/movies/resolve-direct', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: selectedOpt.downloadInfoUrl,
+              quality: ctx.qualityLabel,
+            }),
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            streamUrl?: string;
+            needsRemux?: boolean;
+          };
+          if (res.ok && data.ok && data.streamUrl) {
+            const seekTarget = Math.max(0, Math.floor(Number.isFinite(currentSec) ? currentSec : 0));
+            const nextUrl =
+              data.needsRemux && !data.streamUrl.includes('remux=1')
+                ? `${data.streamUrl}${data.streamUrl.includes('?') ? '&' : '?'}remux=1`
+                : data.streamUrl;
+            setActivePlayerFallback((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    sourceUrl: nextUrl,
+                    codec: `${ctx.qualityLabel || prev.resolution || 'HD'} Direct · ${label}`,
+                    forceResumeSec: seekTarget > 0 ? seekTarget : undefined,
+                    resumeSec: seekTarget,
+                    lastPlayedAt: Date.now(),
+                  }
+                : prev
+            );
+          }
+        } catch {
+          // Keep current stream if target language fails to resolve
+        }
+        return;
+      }
+
       if (!ctx.infoHash) return;
 
       const seekTarget = Math.max(0, Math.floor(ctx.startOffsetSec + (Number.isFinite(currentSec) ? currentSec : 0)));
@@ -1855,6 +1904,7 @@ export default function App() {
           ? {
               ...prev,
               sourceUrl: nextUrl,
+              forceResumeSec: undefined,
               resumeSec: 0,
               lastPlayedAt: Date.now(),
             }

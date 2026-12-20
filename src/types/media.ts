@@ -132,6 +132,7 @@ export interface MediaItem {
   kind: MediaKind;
   durationSec: number;
   resumeSec: number;
+  forceResumeSec?: number;
   lastPlayedAt?: number;
   sizeBytes: number;
   resolution: string;

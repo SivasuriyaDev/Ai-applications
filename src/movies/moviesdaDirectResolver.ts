@@ -741,7 +741,7 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
         filename: ep.filename,
         referer: ep.sourcePageUrl,
         sourcesTrackers: [],
-        fastPlayScore: 5900,
+        fastPlayScore: 5450,
         isFastRecommended: true,
       },
     };
