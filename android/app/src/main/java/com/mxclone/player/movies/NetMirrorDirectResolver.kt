@@ -748,14 +748,16 @@ object NetMirrorDirectResolver {
                 }
             }.sortedByDescending { it.second }.take(3)
 
-            for ((cand, _) in scored) {
-                val det = fetchNetMirrorDetail(cand.detailPath, skipCache = forceRefresh) ?: continue
-                val qualifiedTracks = extractQualifiedAudioTracks(det)
-                if (qualifiedTracks.isNotEmpty()) {
-                    matchedDetail = det
-                    break
-                }
+            val detailResults = coroutineScope {
+                scored.map { (cand, _) ->
+                    async {
+                        val det = fetchNetMirrorDetail(cand.detailPath, skipCache = forceRefresh) ?: return@async null
+                        val qualifiedTracks = extractQualifiedAudioTracks(det)
+                        if (qualifiedTracks.isNotEmpty()) det else null
+                    }
+                }.awaitAll()
             }
+            matchedDetail = detailResults.firstOrNull { it != null }
         }
 
         val detail = matchedDetail ?: return@withContext emptyList()

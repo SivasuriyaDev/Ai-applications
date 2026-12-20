@@ -58,6 +58,7 @@ import {
   resolveMultiHopDirectUrl,
   sanitizeMovieDownloadFilename,
   scoreTamilMvTopicMatch,
+  type MultiHopResolveResult,
 } from './tamilMvDirectResolver.ts';
 import {
   fetchIsaiDubSeriesEpisodes,
@@ -233,26 +234,74 @@ try {
 async function fetchTextWithTimeout(
   url: string,
   timeoutMs = 9000,
-  referer?: string
+  referer?: string,
+  maxRetries = 1
 ): Promise<string> {
   return stealthFetchText(url, {
     timeoutMs,
     referer,
     kind: 'html',
-    maxRetries: 1,
+    maxRetries,
   });
 }
 
 async function fetchJsonWithTimeout<T>(
   url: string,
   timeoutMs = 11_000,
-  referer?: string
+  referer?: string,
+  maxRetries = 1
 ): Promise<T> {
   return stealthFetchJson<T>(url, {
     timeoutMs,
     referer,
     kind: 'json',
-    maxRetries: 1,
+    maxRetries,
+  });
+}
+
+const STREAMS_MEMORY_CACHE_TTL_MS = 15 * 60 * 1000;
+const STREAMS_MEMORY_CACHE_MAX = 200;
+const streamsMemoryCache = new Map<
+  string,
+  { streams: MovieStreamOption[]; totalBeforeTamilFilter: number; fetchedAt: number }
+>();
+
+function setStreamsMemoryCache(
+  key: string,
+  entry: { streams: MovieStreamOption[]; totalBeforeTamilFilter: number; fetchedAt: number }
+): void {
+  if (streamsMemoryCache.size >= STREAMS_MEMORY_CACHE_MAX) {
+    const oldestKey = streamsMemoryCache.keys().next().value;
+    if (oldestKey) streamsMemoryCache.delete(oldestKey);
+  }
+  streamsMemoryCache.set(key, entry);
+}
+
+function withSoftTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        resolve(fallback);
+      }
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(val);
+        }
+      },
+      () => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(fallback);
+        }
+      }
+    );
   });
 }
 
@@ -707,19 +756,31 @@ async function fetchTamilMvForumEntries(
 async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEntry[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  for (const base of TAMILMV_MIRRORS) {
+  const searchMirrors = TAMILMV_MIRRORS.slice(0, 2);
+  const raceSearch = async (mirrors: readonly string[]): Promise<TamilMvParsedEntry[]> => {
     try {
-      const html = await fetchTextWithTimeout(
-        `${base}/index.php?/search/&q=${encodeURIComponent(q)}&type=forums_topic&sortby=newest`,
-        7500,
-        `${base}/`
+      return await Promise.any(
+        mirrors.map(async (base) => {
+          const html = await fetchTextWithTimeout(
+            `${base}/index.php?/search/&q=${encodeURIComponent(q)}&type=forums_topic&sortby=newest`,
+            3800,
+            `${base}/`,
+            0
+          );
+          if (!html.includes('/forums/topic/')) throw new Error('No topic links');
+          const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
+          if (entries.length === 0) throw new Error('Empty search results');
+          return entries;
+        })
       );
-      if (!html.includes('/forums/topic/')) continue;
-      const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
-      if (entries.length > 0) return entries;
     } catch {
-      // Try next mirror
+      return [];
     }
+  };
+  const primary = await raceSearch(searchMirrors);
+  if (primary.length > 0) return primary;
+  if (TAMILMV_MIRRORS.length > 2) {
+    return raceSearch(TAMILMV_MIRRORS.slice(2, 4));
   }
   return [];
 }
@@ -839,7 +900,8 @@ async function enrichTamilMvEntriesToMovies(
 async function fetchTamilMvTopicStreamsAndPoster(
   topicId: string,
   preferredTopicUrl?: string,
-  forceRefresh = false
+  forceRefresh = false,
+  options?: { skipPreResolve?: boolean }
 ): Promise<{
   streams: MovieStreamOption[];
   posterUrl?: string;
@@ -866,30 +928,50 @@ async function fetchTamilMvTopicStreamsAndPoster(
   if (!html) {
     const candidateUrls = [
       ...(safePreferredUrl ? [safePreferredUrl] : []),
-      ...TAMILMV_MIRRORS.map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
+      ...TAMILMV_MIRRORS.slice(0, 3).map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
     ];
-    for (const u of candidateUrls) {
-      try {
-        const originReferer = `${new URL(u).origin}/`;
-        const resHtml = await fetchTextWithTimeout(u, 9000, originReferer);
-        const hasTopicPostContent =
-          resHtml.includes('magnet:?xt=') ||
-          resHtml.includes('cPost_contentWrap') ||
-          resHtml.includes('data-role="commentContent"') ||
-          /drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks/i.test(resHtml);
-        if (hasTopicPostContent) {
-          html = resHtml;
-          resolvedTopicUrl = u;
-          writeJsonRecordEntry(
-            TOPIC_PAGES_JSON_FILE,
-            topicId,
-            { html: resHtml, topicUrl: u },
-            120
-          );
-          break;
+    const hasPostContent = (resHtml: string) =>
+      resHtml.includes('magnet:?xt=') ||
+      resHtml.includes('cPost_contentWrap') ||
+      resHtml.includes('data-role="commentContent"') ||
+      /drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks/i.test(resHtml);
+
+    try {
+      const winner = await Promise.any(
+        candidateUrls.slice(0, 2).map(async (u) => {
+          const originReferer = `${new URL(u).origin}/`;
+          const resHtml = await fetchTextWithTimeout(u, 4500, originReferer, 0);
+          if (!hasPostContent(resHtml)) throw new Error('No topic content');
+          return { html: resHtml, url: u };
+        })
+      );
+      html = winner.html;
+      resolvedTopicUrl = winner.url;
+      writeJsonRecordEntry(
+        TOPIC_PAGES_JSON_FILE,
+        topicId,
+        { html: winner.html, topicUrl: winner.url },
+        120
+      );
+    } catch {
+      for (const u of candidateUrls.slice(2)) {
+        try {
+          const originReferer = `${new URL(u).origin}/`;
+          const resHtml = await fetchTextWithTimeout(u, 4000, originReferer, 0);
+          if (hasPostContent(resHtml)) {
+            html = resHtml;
+            resolvedTopicUrl = u;
+            writeJsonRecordEntry(
+              TOPIC_PAGES_JSON_FILE,
+              topicId,
+              { html: resHtml, topicUrl: u },
+              120
+            );
+            break;
+          }
+        } catch {
+          // Try next mirror
         }
-      } catch {
-        // Try next mirror
       }
     }
   }
@@ -932,32 +1014,10 @@ async function fetchTamilMvTopicStreamsAndPoster(
     }
   }
 
-  // Pick up to 5 quality-diverse targets to pre-resolve (prioritize 1080p first, plus 720p & 4K)
-  const preResolveUrls = new Set<string>();
-  for (const q of ['1080p', '720p', '4K']) {
-    const match = directCandidates.find((c) => c.qualityLabel === q && !preResolveUrls.has(c.url));
-    if (match) preResolveUrls.add(match.url);
-  }
-  for (const c of directCandidates) {
-    if (preResolveUrls.size >= 5) break;
-    if (!preResolveUrls.has(c.url)) preResolveUrls.add(c.url);
-  }
-
-  const preResolveIndices: number[] = [];
-  directCandidates.forEach((c, idxCand) => {
-    if (preResolveUrls.has(c.url)) preResolveIndices.push(idxCand);
-  });
-  const preResolvedPairs = await Promise.all(
-    preResolveIndices.map(async (candIdx) => {
-      const cand = directCandidates[candIdx];
-      const res = await resolveMultiHopDirectUrl(cand.url, {
-        referer: resolvedTopicUrl,
-        maxHops: 8,
-        timeoutMs: 3200,
-      }).catch(() => null);
-      return [candIdx, res] as const;
-    })
-  );
+  // Never block stream listing on multi-hop ad-link unwrapping;
+  // full multi-hop resolution runs on demand via /api/movies/resolve-direct when the user clicks Play.
+  const preResolvedPairs: ReadonlyArray<readonly [number, MultiHopResolveResult | null]> = [];
+  void options?.skipPreResolve;
   const preResolvedByIndex = new Map(preResolvedPairs);
 
   for (let i = 0; i < directCandidates.length; i++) {
@@ -3365,12 +3425,22 @@ export function registerMoviesRoutes(app: Express): void {
     }::hybrid_v8`;
 
     if (!forceRefresh) {
+      const memStreams = streamsMemoryCache.get(streamsRecordKey);
+      if (memStreams && Date.now() - memStreams.fetchedAt < STREAMS_MEMORY_CACHE_TTL_MS && memStreams.streams.length > 0) {
+        res.json({
+          streams: memStreams.streams,
+          totalBeforeTamilFilter: memStreams.totalBeforeTamilFilter,
+          fetchedAt: memStreams.fetchedAt,
+        });
+        return;
+      }
       const savedStreams = readJsonRecordEntry<{
         streams: MovieStreamOption[];
         totalBeforeTamilFilter: number;
         fetchedAt: number;
       }>(MOVIES_STREAMS_JSON_FILE, streamsRecordKey);
       if (savedStreams && Array.isArray(savedStreams.streams) && savedStreams.streams.length > 0) {
+        setStreamsMemoryCache(streamsRecordKey, savedStreams);
         res.json({
           streams: savedStreams.streams,
           totalBeforeTamilFilter: savedStreams.totalBeforeTamilFilter,
@@ -3380,29 +3450,43 @@ export function registerMoviesRoutes(app: Express): void {
       }
     }
 
-    let tmvStreams: MovieStreamOption[] = [];
-    let resolvedImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
-    let primaryTopicId: string | undefined;
+    const initialImdbId = /^tt\d{5,12}$/.test(rawId) ? rawId : imdbHint;
+    let resolvedImdbId = initialImdbId;
+    const isSeriesRequest =
+      mediaType === 'series' || hasEpisodeSpec || rawId.startsWith('idb:') || rawId.startsWith('mda:');
+    const primaryTopicId =
+      rawId.startsWith('tmv:') && /^\d{1,12}$/.test(rawId.slice(4)) ? rawId.slice(4) : undefined;
 
-    if (rawId.startsWith('tmv:')) {
-      const topicId = rawId.slice(4);
-      if (/^\d{1,12}$/.test(topicId)) {
-        primaryTopicId = topicId;
-        const scraped = await fetchTamilMvTopicStreamsAndPoster(topicId, topicUrl, forceRefresh);
-        tmvStreams = scraped.streams;
-        if (!resolvedImdbId && scraped.imdbId) {
-          resolvedImdbId = scraped.imdbId;
-        }
-      }
-    }
+    const queryStremioByImdb = (imdbId: string): Promise<MovieStreamOption[]> => {
+      const stremioTarget = hasEpisodeSpec
+        ? `${imdbId}:${seasonNum}:${episodeNum}`
+        : imdbId;
+      const encodedId = encodeURIComponent(stremioTarget);
+      const streamPath = hasEpisodeSpec ? 'series' : 'movie';
+      const endpoints = [
+        { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
+        { addon: 'Comet', url: `${COMET_BASE}/stream/${streamPath}/${encodedId}.json` },
+      ];
+      return Promise.all(
+        endpoints.map((ep) =>
+          withSoftTimeout(
+            fetchJsonWithTimeout<{ streams?: RawStremioStream[] }>(ep.url, 3200, undefined, 0)
+              .then((data) => parseStreams(data.streams, ep.addon))
+              .catch(() => [] as MovieStreamOption[]),
+            3400,
+            [] as MovieStreamOption[]
+          )
+        )
+      ).then((chunks) => chunks.flat());
+    };
 
-    // 1. Primary cross-source 1TamilMV discovery: check 1TamilMV direct/GDrive links FIRST.
-    const hasTmv1080pDirect = tmvStreams.some(
-      (s) =>
-        Boolean(s.directUrl || s.pendingResolveUrl) &&
-        s.qualityLabel.toUpperCase() === '1080P'
-    );
-    if (titleHint.length >= 2 && (!rawId.startsWith('tmv:') || !hasTmv1080pDirect)) {
+    const runTmvCrossSourceSearch = async (): Promise<{
+      streams: MovieStreamOption[];
+      imdbId?: string;
+    }> => {
+      if (titleHint.length < 2) return { streams: [] };
       try {
         const normalizedQuery = normalizeMovieTitleForMatch(titleHint) || titleHint;
         const savedTmvBundle = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
@@ -3428,7 +3512,11 @@ export function registerMoviesRoutes(app: Express): void {
           }
         }
 
-        const liveEntries = await fetchTamilMvSearchEntries(normalizedQuery).catch(() => []);
+        const liveEntries = await withSoftTimeout(
+          fetchTamilMvSearchEntries(normalizedQuery).catch(() => []),
+          3000,
+          []
+        );
         const combinedTmvCandidates = [
           ...liveEntries.map((e) => ({
             topicId: e.topicId,
@@ -3470,126 +3558,34 @@ export function registerMoviesRoutes(app: Express): void {
 
         const topMatches = Array.from(scoredMap.values())
           .sort((a, b) => b.score - a.score)
-          .slice(0, 3);
+          .slice(0, 2);
 
-        if (topMatches.length > 0) {
-          const extraScraped = await Promise.all(
-            topMatches.map((m) =>
-              fetchTamilMvTopicStreamsAndPoster(m.topicId, m.topicUrl).catch(() => ({
+        if (topMatches.length === 0) return { streams: [] };
+        const extraScraped = await Promise.all(
+          topMatches.map((m) =>
+            withSoftTimeout(
+              fetchTamilMvTopicStreamsAndPoster(m.topicId, m.topicUrl, false, {
+                skipPreResolve: true,
+              }).catch(() => ({
                 streams: [] as MovieStreamOption[],
                 imdbId: undefined,
-              }))
+              })),
+              3600,
+              { streams: [] as MovieStreamOption[], imdbId: undefined }
             )
-          );
-          for (const resItem of extraScraped) {
-            if (resItem.streams.length > 0) {
-              tmvStreams.push(...resItem.streams);
-            }
-            if (!resolvedImdbId && resItem.imdbId) {
-              resolvedImdbId = resItem.imdbId;
-            }
-          }
-        }
-      } catch {
-        // Non-fatal cross-source 1TamilMV discovery failure
-      }
-    }
-
-    if (!resolvedImdbId && titleHint.length >= 2) {
-      try {
-        const lookedUp = await lookupPosterMetaByTitle(titleHint, yearHint, mediaType);
-        if (lookedUp.imdbId && /^tt\d{5,12}$/.test(lookedUp.imdbId)) {
-          resolvedImdbId = lookedUp.imdbId;
-        }
-      } catch {
-        // Non-fatal Cinemeta lookup failure
-      }
-    }
-
-    // 1b. Tamil Web Series episode resolution via Moviesda (default for Tamil Web Series)
-    if (
-      hasEpisodeSpec &&
-      (rawId.startsWith('mda:') ||
-        Boolean(moviesdaUrl) ||
-        !/\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese)\b/i.test(
-          catalogSourceHint
-        ))
-    ) {
-      try {
-        const mdaEpResult = await fetchMoviesdaSeriesEpisodes({
-          seriesId: rawId,
-          url: moviesdaUrl,
-          title: titleHint,
-          year: yearHint,
-          skipCache: forceRefresh,
-        });
-        const epMatch = mdaEpResult?.episodes.find(
-          (e) => e.season === seasonNum && e.episode === episodeNum
+          )
         );
-        if (epMatch?.stream) {
-          tmvStreams.unshift(epMatch.stream);
+        const outStreams: MovieStreamOption[] = [];
+        let foundImdb: string | undefined;
+        for (const resItem of extraScraped) {
+          if (resItem.streams.length > 0) outStreams.push(...resItem.streams);
+          if (!foundImdb && resItem.imdbId) foundImdb = resItem.imdbId;
         }
+        return { streams: outStreams, imdbId: foundImdb };
       } catch {
-        // Non-fatal Moviesda episode fallback failure
+        return { streams: [] };
       }
-    }
-
-    // 2. Fallback / Series Default link search:
-    //   - Dubbed / Hollywood Web Series -> isaiDub default episode direct MP4 (never skipped by 1TamilMV links!)
-    //   - Tamil Web Series -> Moviesda default (handled above) + 1TamilMV fallback
-    //   - Movies -> 1TamilMV direct first, then isaiDub for Dubbed & Hollywood
-    const hasTmvDirect = tmvStreams.some((s) => Boolean(s.directUrl || s.pendingResolveUrl));
-    const isSeriesRequest =
-      mediaType === 'series' || hasEpisodeSpec || rawId.startsWith('idb:') || rawId.startsWith('mda:');
-    let cinemetaLanguage = '';
-    let cinemetaCountry = '';
-
-    if (
-      (!hasTmvDirect || isSeriesRequest) &&
-      resolvedImdbId &&
-      /^tt\d{5,12}$/.test(resolvedImdbId)
-    ) {
-      try {
-        const metaRes = await fetchJsonWithTimeout<{
-          meta?: {
-            name?: string;
-            releaseInfo?: string;
-            year?: string | number;
-            language?: string;
-            country?: string;
-          };
-        }>(
-          `${CINEMETA_BASE}/meta/${isSeriesRequest ? 'series' : 'movie'}/${encodeURIComponent(
-            resolvedImdbId
-          )}.json`,
-          4500
-        );
-        const derivedName = (metaRes.meta?.name || '').trim();
-        if (titleHint.length < 2 && derivedName.length >= 2) {
-          titleHint = derivedName;
-        }
-        if (!yearHint) {
-          const yrSource = String(metaRes.meta?.releaseInfo || metaRes.meta?.year || '');
-          yearHint = yrSource.match(/\b(19\d{2}|20\d{2})\b/)?.[1];
-        }
-        cinemetaLanguage = String(metaRes.meta?.language || '').trim();
-        cinemetaCountry = String(metaRes.meta?.country || '').trim();
-      } catch {
-        // Non-fatal Cinemeta metadata fallback failure
-      }
-    }
-
-    const allowIsaiDub =
-      (isSeriesRequest || !hasTmvDirect) &&
-      (titleHint.length >= 2 || rawId.startsWith('idb:') || Boolean(isaiDubUrl)) &&
-      isEligibleForIsaiDub({
-        isSeries: isSeriesRequest,
-        movieId: rawId,
-        catalogSource: catalogSourceHint,
-        title: titleHint,
-        language: cinemetaLanguage,
-        country: cinemetaCountry,
-      });
+    };
 
     const netMirrorDetailPathHint =
       rawId.startsWith('nm:')
@@ -3604,28 +3600,25 @@ export function registerMoviesRoutes(app: Express): void {
           })()
         : undefined;
 
-    const netMirrorStreamsPromise: Promise<MovieStreamOption[]> =
-      titleHint.length >= 2 || Boolean(netMirrorDetailPathHint)
-        ? fetchNetMirrorStreamsForTarget({
-            title: titleHint,
-            year: yearHint,
-            mediaType: isSeriesRequest ? 'series' : 'movie',
-            season: hasEpisodeSpec ? seasonNum : 1,
-            episode: hasEpisodeSpec ? episodeNum : 1,
-            detailPathHint: netMirrorDetailPathHint,
-            skipCache: forceRefresh,
-          }).catch(() => [])
-        : Promise.resolve([]);
+    const earlyIsaiDubEligible =
+      (titleHint.length >= 2 || rawId.startsWith('idb:') || Boolean(isaiDubUrl)) &&
+      isEligibleForIsaiDub({
+        isSeries: isSeriesRequest,
+        movieId: rawId,
+        catalogSource: catalogSourceHint,
+        title: titleHint,
+      });
 
-    const isaiDubFallbackPromise: Promise<MovieStreamOption[]> = allowIsaiDub
-      ? searchIsaiDubDirectLinks({
-          title: titleHint,
-          year: yearHint,
+    const runIsaiDubSearch = (effectiveTitle: string, effectiveYear?: string): Promise<MovieStreamOption[]> =>
+      withSoftTimeout(
+        searchIsaiDubDirectLinks({
+          title: effectiveTitle,
+          year: effectiveYear,
           isSeries: isSeriesRequest,
           season: hasEpisodeSpec ? seasonNum : undefined,
           episode: hasEpisodeSpec ? episodeNum : undefined,
           maxResults: 12,
-          timeoutMs: 9000,
+          timeoutMs: 4200,
           skipCache: forceRefresh,
         })
           .then((items) =>
@@ -3681,48 +3674,196 @@ export function registerMoviesRoutes(app: Express): void {
                 };
               })
           )
-          .catch(() => [])
-      : Promise.resolve([]);
+          .catch(() => [] as MovieStreamOption[]),
+        4500,
+        [] as MovieStreamOption[]
+      );
 
-    const stremioPromise: Promise<MovieStreamOption[]> =
-      resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId)
-        ? (async () => {
-            const stremioTarget = hasEpisodeSpec
-              ? `${resolvedImdbId}:${seasonNum}:${episodeNum}`
-              : resolvedImdbId;
-            const encodedId = encodeURIComponent(stremioTarget);
-            const streamPath = hasEpisodeSpec ? 'series' : 'movie';
-            const endpoints = [
-              { addon: 'TorrentsDB', url: `${TORRENTSDB_BASE}/stream/${streamPath}/${encodedId}.json` },
-              { addon: 'Torrentio', url: `${TORRENTIO_BASE}/stream/${streamPath}/${encodedId}.json` },
-              { addon: 'MediaFusion', url: `${MEDIAFUSION_BASE}/stream/${streamPath}/${encodedId}.json` },
-              { addon: 'Comet', url: `${COMET_BASE}/stream/${streamPath}/${encodedId}.json` },
-            ];
-            const fetched = await Promise.all(
-              endpoints.map(async (ep) => {
-                try {
-                  const data = await fetchJsonWithTimeout<{ streams?: RawStremioStream[] }>(ep.url, 8_500);
-                  return parseStreams(data.streams, ep.addon);
-                } catch {
-                  return [];
-                }
-              })
-            );
-            return fetched.flat();
-          })()
+    // Launch ALL independent sources concurrently at t = 0 instead of serializing them!
+    const tmvPrimaryPromise = primaryTopicId
+      ? withSoftTimeout(
+          fetchTamilMvTopicStreamsAndPoster(primaryTopicId, topicUrl, forceRefresh).catch(() => ({
+            streams: [] as MovieStreamOption[],
+            imdbId: undefined,
+          })),
+          5000,
+          { streams: [] as MovieStreamOption[], imdbId: undefined }
+        )
+      : Promise.resolve({ streams: [] as MovieStreamOption[], imdbId: undefined });
+
+    const tmvCrossEarlyPromise =
+      titleHint.length >= 2
+        ? withSoftTimeout(runTmvCrossSourceSearch(), 4500, { streams: [] as MovieStreamOption[], imdbId: undefined })
+        : Promise.resolve(null);
+
+    const netMirrorPromise: Promise<MovieStreamOption[]> =
+      titleHint.length >= 2 || Boolean(netMirrorDetailPathHint)
+        ? withSoftTimeout(
+            fetchNetMirrorStreamsForTarget({
+              title: titleHint,
+              year: yearHint,
+              mediaType: isSeriesRequest ? 'series' : 'movie',
+              season: hasEpisodeSpec ? seasonNum : 1,
+              episode: hasEpisodeSpec ? episodeNum : 1,
+              detailPathHint: netMirrorDetailPathHint,
+              skipCache: forceRefresh,
+            }).catch(() => [] as MovieStreamOption[]),
+            6200,
+            [] as MovieStreamOption[]
+          )
         : Promise.resolve([]);
 
-    const [netMirrorStreams, isaiDubDirectStreams, stremioAll] = await Promise.all([
-      netMirrorStreamsPromise,
-      isaiDubFallbackPromise,
-      stremioPromise,
+    const stremioEarlyPromise: Promise<MovieStreamOption[]> =
+      initialImdbId ? queryStremioByImdb(initialImdbId) : Promise.resolve([]);
+
+    const cinemetaEarlyPromise =
+      initialImdbId
+        ? withSoftTimeout(
+            fetchJsonWithTimeout<{
+              meta?: {
+                name?: string;
+                releaseInfo?: string;
+                year?: string | number;
+                language?: string;
+                country?: string;
+              };
+            }>(
+              `${CINEMETA_BASE}/meta/${isSeriesRequest ? 'series' : 'movie'}/${encodeURIComponent(initialImdbId)}.json`,
+              2200,
+              undefined,
+              0
+            ).catch(() => null),
+            2400,
+            null
+          )
+        : Promise.resolve(null);
+
+    const lookupImdbEarlyPromise =
+      !initialImdbId && titleHint.length >= 2
+        ? withSoftTimeout(
+            lookupPosterMetaByTitle(titleHint, yearHint, mediaType).catch(() => null),
+            2400,
+            null
+          )
+        : Promise.resolve(null);
+
+    const mdaEpEarlyPromise: Promise<MovieStreamOption[]> =
+      hasEpisodeSpec &&
+      (rawId.startsWith('mda:') ||
+        Boolean(moviesdaUrl) ||
+        !/\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese)\b/i.test(catalogSourceHint))
+        ? withSoftTimeout(
+            fetchMoviesdaSeriesEpisodes({
+              seriesId: rawId,
+              url: moviesdaUrl,
+              title: titleHint,
+              year: yearHint,
+              skipCache: forceRefresh,
+            })
+              .then((resEp) => {
+                const match = resEp?.episodes.find((e) => e.season === seasonNum && e.episode === episodeNum);
+                return match?.stream ? [match.stream] : [];
+              })
+              .catch(() => [] as MovieStreamOption[]),
+            4500,
+            [] as MovieStreamOption[]
+          )
+        : Promise.resolve([]);
+
+    const isaiDubEarlyPromise: Promise<MovieStreamOption[]> = earlyIsaiDubEligible
+      ? runIsaiDubSearch(titleHint, yearHint)
+      : Promise.resolve([]);
+
+    const [
+      tmvPrimaryRes,
+      tmvCrossEarlyRes,
+      netMirrorStreams,
+      stremioEarlyStreams,
+      cinemetaEarlyRes,
+      lookupImdbEarlyRes,
+      mdaEpStreams,
+      isaiDubEarlyStreams,
+    ] = await Promise.all([
+      tmvPrimaryPromise,
+      tmvCrossEarlyPromise,
+      netMirrorPromise,
+      stremioEarlyPromise,
+      cinemetaEarlyPromise,
+      lookupImdbEarlyPromise,
+      mdaEpEarlyPromise,
+      isaiDubEarlyPromise,
     ]);
+
+    const tmvStreams: MovieStreamOption[] = [...mdaEpStreams, ...tmvPrimaryRes.streams];
+    if (!resolvedImdbId && tmvPrimaryRes.imdbId) resolvedImdbId = tmvPrimaryRes.imdbId;
+    if (tmvCrossEarlyRes) {
+      if (tmvCrossEarlyRes.streams.length > 0) tmvStreams.push(...tmvCrossEarlyRes.streams);
+      if (!resolvedImdbId && tmvCrossEarlyRes.imdbId) resolvedImdbId = tmvCrossEarlyRes.imdbId;
+    }
+    if (!resolvedImdbId && lookupImdbEarlyRes?.imdbId && /^tt\d{5,12}$/.test(lookupImdbEarlyRes.imdbId)) {
+      resolvedImdbId = lookupImdbEarlyRes.imdbId;
+    }
+
+    let cinemetaLanguage = '';
+    let cinemetaCountry = '';
+    if (cinemetaEarlyRes?.meta) {
+      const derivedName = (cinemetaEarlyRes.meta.name || '').trim();
+      if (titleHint.length < 2 && derivedName.length >= 2) titleHint = derivedName;
+      if (!yearHint) {
+        const yrSource = String(cinemetaEarlyRes.meta.releaseInfo || cinemetaEarlyRes.meta.year || '');
+        yearHint = yrSource.match(/\b(19\d{2}|20\d{2})\b/)?.[1];
+      }
+      cinemetaLanguage = String(cinemetaEarlyRes.meta.language || '').trim();
+      cinemetaCountry = String(cinemetaEarlyRes.meta.country || '').trim();
+    }
+
+    // Secondary fast round ONLY for missing discoveries (e.g., tmv: without 1080p direct, or newly discovered IMDb/foreign language)
+    const hasTmv1080pDirect = tmvStreams.some(
+      (s) => Boolean(s.directUrl || s.pendingResolveUrl) && s.qualityLabel.toUpperCase() === '1080P'
+    );
+    const hasAnyDirect =
+      tmvStreams.some((s) => Boolean(s.directUrl || s.pendingResolveUrl)) ||
+      netMirrorStreams.some((s) => Boolean(s.directUrl || s.pendingResolveUrl));
+
+    const needLateTmvCross = Boolean(primaryTopicId && !tmvCrossEarlyRes && !hasTmv1080pDirect && !hasAnyDirect && titleHint.length >= 2);
+    const needLateStremio = Boolean(!initialImdbId && resolvedImdbId && /^tt\d{5,12}$/.test(resolvedImdbId));
+    const needLateIsaiDub =
+      !earlyIsaiDubEligible &&
+      (isSeriesRequest || !hasAnyDirect) &&
+      titleHint.length >= 2 &&
+      isEligibleForIsaiDub({
+        isSeries: isSeriesRequest,
+        movieId: rawId,
+        catalogSource: catalogSourceHint,
+        title: titleHint,
+        language: cinemetaLanguage,
+        country: cinemetaCountry,
+      });
+
+    let lateTmvStreams: MovieStreamOption[] = [];
+    let lateStremioStreams: MovieStreamOption[] = [];
+    let lateIsaiDubStreams: MovieStreamOption[] = [];
+    if (needLateTmvCross || needLateStremio || needLateIsaiDub) {
+      const [lt, ls, li] = await Promise.all([
+        needLateTmvCross
+          ? withSoftTimeout(runTmvCrossSourceSearch(), 3800, { streams: [] as MovieStreamOption[], imdbId: undefined })
+          : Promise.resolve({ streams: [] as MovieStreamOption[], imdbId: undefined }),
+        needLateStremio ? queryStremioByImdb(resolvedImdbId!) : Promise.resolve([]),
+        needLateIsaiDub ? runIsaiDubSearch(titleHint, yearHint) : Promise.resolve([]),
+      ]);
+      lateTmvStreams = lt.streams;
+      lateStremioStreams = ls;
+      lateIsaiDubStreams = li;
+    }
 
     const combined = [
       ...tmvStreams,
+      ...lateTmvStreams,
       ...netMirrorStreams,
-      ...isaiDubDirectStreams,
-      ...stremioAll,
+      ...isaiDubEarlyStreams,
+      ...lateIsaiDubStreams,
+      ...stremioEarlyStreams,
+      ...lateStremioStreams,
     ];
 
     const deduplicate = (list: MovieStreamOption[], enforceTamil: boolean): MovieStreamOption[] => {
@@ -3812,16 +3953,13 @@ export function registerMoviesRoutes(app: Express): void {
 
     const fetchedAt = Date.now();
     if (marked.length > 0) {
-      writeJsonRecordEntry(
-        MOVIES_STREAMS_JSON_FILE,
-        streamsRecordKey,
-        {
-          streams: marked,
-          totalBeforeTamilFilter: combined.length,
-          fetchedAt,
-        },
-        80
-      );
+      const payload = {
+        streams: marked,
+        totalBeforeTamilFilter: combined.length,
+        fetchedAt,
+      };
+      setStreamsMemoryCache(streamsRecordKey, payload);
+      writeJsonRecordEntry(MOVIES_STREAMS_JSON_FILE, streamsRecordKey, payload, 80);
     }
 
     res.json({

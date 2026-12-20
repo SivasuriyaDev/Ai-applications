@@ -225,9 +225,27 @@ object StremioMoviesRepository {
         CuratedMarvelSeed("tt16027014", "Marvel Zombies", "2025", true)
     )
 
+    private data class CachedStreamsEntry(
+        val streams: List<MovieStreamOption>,
+        val rawTotal: Int,
+        val fetchedAtMs: Long
+    )
+
+    private data class StreamBatch8(
+        val tmvInitial: Pair<List<MovieStreamOption>, String?>,
+        val tmvCrossEarly: Pair<List<MovieStreamOption>, String?>,
+        val nmEarly: List<MovieStreamOption>,
+        val stremioEarly: List<MovieStreamOption>,
+        val metaEarly: ImdbMetaRecord?,
+        val lookedUpImdb: PosterLookupMeta?,
+        val mdaEpFallback: List<MovieStreamOption>,
+        val isaiDubEarly: List<MovieStreamOption>
+    )
+
     private val posterCache = ConcurrentHashMap<String, PosterLookupMeta>()
     private val imdbMetaCache = ConcurrentHashMap<String, ImdbMetaRecord>()
     private val topicHtmlCache = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val inMemoryStreamsCache = ConcurrentHashMap<String, CachedStreamsEntry>()
 
     @Volatile
     private var cachedTmvBundle: Pair<Long, TamilMvLiveBundle>? = null
@@ -1758,7 +1776,13 @@ object StremioMoviesRepository {
 
         val diskKey = MoviesDiskCache.buildStreamsKey(movieId, season, episode, tamilOnly)
         if (!forceRefresh) {
+            inMemoryStreamsCache[diskKey]?.let { mem ->
+                if (System.currentTimeMillis() - mem.fetchedAtMs < 10 * 60 * 1000L && mem.streams.isNotEmpty()) {
+                    return@withContext (mem.streams to mem.rawTotal)
+                }
+            }
             MoviesDiskCache.getStreamsCache(context, diskKey)?.let { cached ->
+                inMemoryStreamsCache[diskKey] = CachedStreamsEntry(cached.streams, cached.rawTotal, System.currentTimeMillis())
                 return@withContext (cached.streams to cached.rawTotal)
             }
         }
@@ -1782,57 +1806,47 @@ object StremioMoviesRepository {
             }
             endpoints.map { (addonName, url) ->
                 async<List<MovieStreamOption>> {
-                    try {
-                        val raw = MoviesNetworkClient.getString(url)
-                        val arr = JSONObject(raw).optJSONArray("streams")
-                            ?: return@async emptyList<MovieStreamOption>()
-                        parseStreamsArray(arr, addonName)
-                    } catch (_: Exception) {
-                        emptyList<MovieStreamOption>()
-                    }
+                    withTimeoutOrNull(3_200L) {
+                        try {
+                            val raw = MoviesNetworkClient.getString(url)
+                            val arr = JSONObject(raw).optJSONArray("streams")
+                                ?: return@withTimeoutOrNull emptyList<MovieStreamOption>()
+                            parseStreamsArray(arr, addonName)
+                        } catch (_: Exception) {
+                            emptyList<MovieStreamOption>()
+                        }
+                    } ?: emptyList()
                 }
             }.awaitAll().flatten()
         }
 
-        var resolvedImdbId: String? = when {
+        val initialImdbId: String? = when {
             movieId.startsWith("tt") -> movieId
             !imdbIdHint.isNullOrBlank() && imdbIdHint.startsWith("tt") -> imdbIdHint
             else -> null
         }
-
-        val initialStremioImdb = resolvedImdbId
-        val (tmvStreamsInitial, parallelStremio) = coroutineScope {
-            // Query Stremio torrent addons in parallel immediately when IMDb ID is already known
-            val stremioDef = if (!initialStremioImdb.isNullOrBlank()) {
-                async { queryStremioAddons(initialStremioImdb) }
-            } else null
-
-            val tmvDef = async {
-                if (movieId.startsWith("tmv:")) {
-                    val topicId = movieId.removePrefix("tmv:")
-                    fetchTamilMvTopicStreams(topicId, topicUrl)
-                } else {
-                    emptyList<MovieStreamOption>() to null
-                }
-            }
-
-            val tmvRes = tmvDef.await()
-            val stRes = stremioDef?.await() ?: emptyList()
-            tmvRes to stRes
-        }
-
-        var tmvStreams: List<MovieStreamOption> = tmvStreamsInitial.first
-        if (resolvedImdbId == null && !tmvStreamsInitial.second.isNullOrBlank()) {
-            resolvedImdbId = tmvStreamsInitial.second
-        }
-
-        // Cross-source 1TamilMV discovery (bounded so slow search/wrappers never stall the movie page)
-        val hasTmv1080pDirect = tmvStreams.any {
-            !it.directUrl.isNullOrBlank() && it.qualityLabel.equals("1080p", ignoreCase = true)
-        }
+        var resolvedImdbId: String? = initialImdbId
         val primaryTopicId = if (movieId.startsWith("tmv:")) movieId.removePrefix("tmv:") else null
-        if (!movieTitleHint.isNullOrBlank() && movieTitleHint.trim().length >= 2 && (!movieId.startsWith("tmv:") || !hasTmv1080pDirect)) {
-            withTimeoutOrNull(7_000L) {
+        val isSeriesRequest = hasEpisodeSpec || (season != null && season > 0) ||
+            catalogSourceHint.orEmpty().contains("series", ignoreCase = true) ||
+            movieId.startsWith("mda:") ||
+            movieId.startsWith("idb:")
+
+        val netMirrorDpHint = run {
+            val fromTopic = topicUrl?.toHttpUrlOrNull()?.queryParameter("dp")?.trim()
+            val fromPath = topicUrl?.substringAfter("/watch/", "")?.substringBefore('?')?.substringBefore('/')?.trim()
+            when {
+                NetMirrorDirectResolver.isValidDetailPath(fromTopic) -> fromTopic
+                NetMirrorDirectResolver.isValidDetailPath(fromPath) -> fromPath
+                else -> null
+            }
+        }
+
+        suspend fun runCrossSourceTamilMv(): Pair<List<MovieStreamOption>, String?> {
+            if (movieTitleHint.isNullOrBlank() || movieTitleHint.trim().length < 2) {
+                return emptyList<MovieStreamOption>() to null
+            }
+            return withTimeoutOrNull(4_200L) {
                 try {
                     val normalizedQuery = normalizeMatchTitle(movieTitleHint).ifBlank { movieTitleHint.trim() }
                     val cachedCandidates = cachedTmvBundle?.second?.sections
@@ -1852,7 +1866,9 @@ object StremioMoviesRepository {
                                 qualityBadge = m.qualityBadge ?: "HD"
                             )
                         }
-                    val liveSearchCandidates = fetchTamilMvSearchEntries(normalizedQuery)
+                    val liveSearchCandidates = withTimeoutOrNull(2_800L) {
+                        fetchTamilMvSearchEntries(normalizedQuery)
+                    } ?: emptyList()
                     val prefer1080pRx = Regex("""\b(1080p|web-dl|hdrip)\b""", RegexOption.IGNORE_CASE)
                     val scoredMatches = (liveSearchCandidates + cachedCandidates)
                         .filter { it.topicId != primaryTopicId }
@@ -1872,113 +1888,231 @@ object StremioMoviesRepository {
                         .sortedByDescending { it.second }
                         .take(2)
 
-                    if (scoredMatches.isNotEmpty()) {
-                        val extraResults = coroutineScope {
-                            scoredMatches.map { (cand, _) ->
-                                async {
+                    if (scoredMatches.isEmpty()) return@withTimeoutOrNull emptyList<MovieStreamOption>() to null
+                    val extraResults = coroutineScope {
+                        scoredMatches.map { (cand, _) ->
+                            async {
+                                withTimeoutOrNull(3_200L) {
                                     runCatching {
                                         fetchTamilMvTopicStreams(cand.topicId, cand.topicUrl.takeIf { it.isNotBlank() })
                                     }.getOrElse { emptyList<MovieStreamOption>() to null }
-                                }
-                            }.awaitAll()
-                        }
-                        val mergedTmv = ArrayList(tmvStreams)
-                        for ((extraList, extraImdb) in extraResults) {
-                            mergedTmv.addAll(extraList)
-                            if (resolvedImdbId == null && !extraImdb.isNullOrBlank()) {
-                                resolvedImdbId = extraImdb
+                                } ?: (emptyList<MovieStreamOption>() to null)
                             }
+                        }.awaitAll()
+                    }
+                    val merged = ArrayList<MovieStreamOption>()
+                    var foundImdb: String? = null
+                    for ((extraList, extraImdb) in extraResults) {
+                        merged.addAll(extraList)
+                        if (foundImdb == null && !extraImdb.isNullOrBlank()) foundImdb = extraImdb
+                    }
+                    merged to foundImdb
+                } catch (_: Exception) {
+                    emptyList<MovieStreamOption>() to null
+                }
+            } ?: (emptyList<MovieStreamOption>() to null)
+        }
+
+        suspend fun runIsaiDubSearch(effTitle: String, effYear: String?): List<MovieStreamOption> {
+            return withTimeoutOrNull(4_500L) {
+                try {
+                    val items = IsaiDubDirectResolver.searchIsaiDubDirectLinks(
+                        title = effTitle,
+                        year = effYear,
+                        isSeries = isSeriesRequest,
+                        season = if (hasEpisodeSpec) season else null,
+                        episode = if (hasEpisodeSpec) episode else null,
+                        maxResults = 12,
+                        timeoutMs = 4_200L,
+                        skipCache = forceRefresh
+                    )
+                    items.filter { if (isSeriesRequest) true else !it.isSeries }.mapIndexed { idx, cand ->
+                        val qLabel = cand.qualityLabel.ifBlank { "HD" }
+                        val qRank = when (qLabel.uppercase(Locale.US)) {
+                            "4K" -> 500
+                            "1440P" -> 450
+                            "1080P" -> 400
+                            "720P" -> 300
+                            else -> 200
                         }
-                        tmvStreams = mergedTmv
+                        val defaultBoost = when (qLabel.lowercase(Locale.US)) {
+                            "1080p" -> 380
+                            "720p" -> 240
+                            "hd" -> 160
+                            else -> 100
+                        }
+                        val dlId = Regex("""/download/page/(\d+)""", RegexOption.IGNORE_CASE)
+                            .find(cand.downloadPageUrl)?.groupValues?.get(1) ?: idx.toString()
+                        MovieStreamOption(
+                            id = "isaidub_direct_$dlId",
+                            title = cand.title,
+                            displayTitle = cand.title,
+                            sourceAddon = "isaiDub Direct",
+                            providerName = if (isSeriesRequest) {
+                                "isaiDub · Tamil Dubbed Series"
+                            } else {
+                                "isaiDub · Dubbed & Hollywood"
+                            },
+                            qualityLabel = qLabel,
+                            qualityRank = qRank,
+                            audioLabel = if (isSeriesRequest) "Tamil Dubbed" else "Tamil",
+                            audioLanguages = listOf("Tamil"),
+                            isTamilOrDual = true,
+                            isPureTamil = true,
+                            isMultiAudio = false,
+                            sizeLabel = cand.sizeLabel,
+                            seeders = 95,
+                            directUrl = null,
+                            infoHash = null,
+                            fileIdx = null,
+                            filename = "${cand.title}.mp4",
+                            userAgent = null,
+                            referer = cand.sourcePageUrl,
+                            sourcesTrackers = emptyList(),
+                            fastPlayScore = (if (isSeriesRequest) 5450 else 5400) + minOf(180, defaultBoost),
+                            isFastRecommended = true,
+                            pendingResolveUrl = cand.downloadPageUrl,
+                            needsResolve = true
+                        )
                     }
                 } catch (_: Exception) {
+                    emptyList()
                 }
-            }
+            } ?: emptyList()
         }
 
-        // If a 1TamilMV movie didn't include an inline IMDb link, resolve via Cinemeta title search
-        if (resolvedImdbId == null && !movieTitleHint.isNullOrBlank()) {
-            val mediaType = if (season != null && season > 0) "series" else "movie"
-            val lookedUp = lookupPosterMetaByTitle(movieTitleHint, releaseYearHint, mediaType)
-            if (!lookedUp.imdbId.isNullOrBlank() && lookedUp.imdbId.startsWith("tt")) {
-                resolvedImdbId = lookedUp.imdbId
-            }
-        }
+        val rawTitleHint = movieTitleHint?.trim().orEmpty()
+        val earlyIsaiDubEligible =
+            (rawTitleHint.length >= 2 || movieId.startsWith("idb:") || IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl)) &&
+                IsaiDubDirectResolver.isEligibleForIsaiDub(
+                    isSeries = isSeriesRequest,
+                    movieId = movieId,
+                    catalogSource = catalogSourceHint.orEmpty(),
+                    title = rawTitleHint,
+                    language = "",
+                    country = ""
+                )
 
-        val finalImdbId = resolvedImdbId
-        val isSeriesRequest = hasEpisodeSpec || (season != null && season > 0) ||
-            catalogSourceHint.orEmpty().contains("series", ignoreCase = true) ||
-            movieId.startsWith("mda:") ||
-            movieId.startsWith("idb:")
-
-        // Moviesda direct episode lookup fallback for native Tamil Web Series
-        val mdaEpFallbackStreams = ArrayList<MovieStreamOption>()
-        if (hasEpisodeSpec &&
+        val needMdaEpLookup = hasEpisodeSpec &&
             !movieId.startsWith("idb:") &&
             !IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) &&
-            (
-                movieId.startsWith("mda:") ||
-                    MoviesdaDirectResolver.isMoviesdaRelatedUrl(topicUrl) ||
-                    !Regex("""\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|dubbed|isaidub)\b""", RegexOption.IGNORE_CASE)
-                        .containsMatchIn(catalogSourceHint.orEmpty())
-                )
-        ) {
-            try {
-                val mdaRes = MoviesdaDirectResolver.fetchMoviesdaSeriesEpisodes(
-                    seriesId = movieId,
-                    url = topicUrl,
-                    title = movieTitleHint,
-                    year = releaseYearHint,
-                    skipCache = forceRefresh
-                )
-                val matchingEp = mdaRes?.episodes?.firstOrNull {
-                    it.season == season && it.episode == episode
-                }
-                if (matchingEp != null && !matchingEp.pendingResolveUrl.isNullOrBlank()) {
-                    mdaEpFallbackStreams.add(matchingEp.toStreamOption())
-                }
-            } catch (_: Exception) {
+            (movieId.startsWith("mda:") ||
+                MoviesdaDirectResolver.isMoviesdaRelatedUrl(topicUrl) ||
+                !Regex("""\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|dubbed|isaidub)\b""", RegexOption.IGNORE_CASE)
+                    .containsMatchIn(catalogSourceHint.orEmpty()))
+
+        // Launch ALL independent sources concurrently at t = 0 instead of serializing them!
+        val (tmvInitialPair, tmvCrossEarlyPair, nmEarly, stremioEarly, metaEarly, lookedUpImdb, mdaEpFallbackStreams, isaiDubEarly) = coroutineScope {
+            val tmvDef = async {
+                if (primaryTopicId != null) {
+                    withTimeoutOrNull(4_800L) {
+                        fetchTamilMvTopicStreams(primaryTopicId, topicUrl)
+                    } ?: (emptyList<MovieStreamOption>() to null)
+                } else emptyList<MovieStreamOption>() to null
             }
+            val tmvCrossDef = async {
+                if (rawTitleHint.length >= 2) runCrossSourceTamilMv()
+                else emptyList<MovieStreamOption>() to null
+            }
+            val nmDef = async<List<MovieStreamOption>> {
+                if (!movieId.startsWith("nm:") && netMirrorDpHint == null && rawTitleHint.length < 2) {
+                    emptyList()
+                } else {
+                    withTimeoutOrNull(6_200L) {
+                        runCatching {
+                            NetMirrorDirectResolver.fetchNetMirrorStreamsForTarget(
+                                movieId = movieId,
+                                title = rawTitleHint,
+                                year = releaseYearHint?.trim()?.takeIf { it.isNotEmpty() },
+                                detailPathHint = netMirrorDpHint,
+                                season = if (hasEpisodeSpec) season else null,
+                                episode = if (hasEpisodeSpec) episode else null,
+                                forceRefresh = forceRefresh
+                            )
+                        }.getOrElse { emptyList() }
+                    } ?: emptyList()
+                }
+            }
+            val stremioDef = async {
+                if (!initialImdbId.isNullOrBlank()) queryStremioAddons(initialImdbId) else emptyList()
+            }
+            val metaDef = async {
+                if (!initialImdbId.isNullOrBlank() && initialImdbId.startsWith("tt")) {
+                    withTimeoutOrNull(2_200L) { runCatching { fetchCinemetaImdbMeta(initialImdbId, isSeriesRequest) }.getOrNull() }
+                } else null
+            }
+            val imdbLookupDef = async {
+                if (initialImdbId == null && rawTitleHint.length >= 2) {
+                    withTimeoutOrNull(2_200L) {
+                        val mediaType = if (season != null && season > 0) "series" else "movie"
+                        runCatching { lookupPosterMetaByTitle(rawTitleHint, releaseYearHint, mediaType) }.getOrNull()
+                    }
+                } else null
+            }
+            val mdaDef = async<List<MovieStreamOption>> {
+                if (!needMdaEpLookup) emptyList()
+                else {
+                    withTimeoutOrNull(4_500L) {
+                        try {
+                            val mdaRes = MoviesdaDirectResolver.fetchMoviesdaSeriesEpisodes(
+                                seriesId = movieId,
+                                url = topicUrl,
+                                title = movieTitleHint,
+                                year = releaseYearHint,
+                                skipCache = forceRefresh
+                            )
+                            val matchingEp = mdaRes?.episodes?.firstOrNull { it.season == season && it.episode == episode }
+                            if (matchingEp != null && !matchingEp.pendingResolveUrl.isNullOrBlank()) listOf(matchingEp.toStreamOption())
+                            else emptyList()
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                    } ?: emptyList()
+                }
+            }
+            val idbDef = async {
+                if (earlyIsaiDubEligible) runIsaiDubSearch(rawTitleHint, releaseYearHint?.trim()?.takeIf { it.isNotEmpty() })
+                else emptyList()
+            }
+            StreamBatch8(
+                tmvDef.await(),
+                tmvCrossDef.await(),
+                nmDef.await(),
+                stremioDef.await(),
+                metaDef.await(),
+                imdbLookupDef.await(),
+                mdaDef.await(),
+                idbDef.await()
+            )
         }
 
-        val hasTmvDirect = tmvStreams.any {
-            !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank()
+        var tmvStreams: List<MovieStreamOption> = tmvInitialPair.first + tmvCrossEarlyPair.first
+        if (resolvedImdbId == null && !tmvInitialPair.second.isNullOrBlank()) resolvedImdbId = tmvInitialPair.second
+        if (resolvedImdbId == null && !tmvCrossEarlyPair.second.isNullOrBlank()) resolvedImdbId = tmvCrossEarlyPair.second
+        if (resolvedImdbId == null && !lookedUpImdb?.imdbId.isNullOrBlank() && lookedUpImdb!!.imdbId!!.startsWith("tt")) {
+            resolvedImdbId = lookedUpImdb.imdbId
         }
-        var effectiveTitleHint = movieTitleHint?.trim().orEmpty()
+
+        var effectiveTitleHint = rawTitleHint
         var effectiveYearHint = releaseYearHint?.trim()?.takeIf { it.isNotEmpty() }
         var cinemetaLanguage = ""
         var cinemetaCountry = ""
-
-        if ((!hasTmvDirect || isSeriesRequest) &&
-            !finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")
-        ) {
-            try {
-                val meta = fetchCinemetaImdbMeta(finalImdbId, isSeriesRequest)
-                val derivedName = meta?.name?.trim().orEmpty()
-                if (effectiveTitleHint.length < 2 && derivedName.length >= 2) {
-                    effectiveTitleHint = derivedName
-                }
-                if (effectiveYearHint == null) {
-                    effectiveYearHint = meta?.releaseYear?.trim()?.takeIf { it.isNotEmpty() }
-                }
-                cinemetaLanguage = meta?.language.orEmpty()
-                cinemetaCountry = meta?.country.orEmpty()
-            } catch (_: Exception) {
-            }
+        if (metaEarly != null) {
+            val derivedName = metaEarly.name.trim()
+            if (effectiveTitleHint.length < 2 && derivedName.length >= 2) effectiveTitleHint = derivedName
+            if (effectiveYearHint == null) effectiveYearHint = metaEarly.releaseYear?.trim()?.takeIf { it.isNotEmpty() }
+            cinemetaLanguage = metaEarly.language.orEmpty()
+            cinemetaCountry = metaEarly.country.orEmpty()
         }
 
-        val netMirrorDpHint = run {
-            val fromTopic = topicUrl?.toHttpUrlOrNull()?.queryParameter("dp")?.trim()
-            val fromPath = topicUrl?.substringAfter("/watch/", "")?.substringBefore('?')?.substringBefore('/')?.trim()
-            when {
-                NetMirrorDirectResolver.isValidDetailPath(fromTopic) -> fromTopic
-                NetMirrorDirectResolver.isValidDetailPath(fromPath) -> fromPath
-                else -> null
-            }
-        }
-
-        val allowIsaiDub = (isSeriesRequest || !hasTmvDirect) &&
-            (effectiveTitleHint.length >= 2 || movieId.startsWith("idb:") || IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl)) &&
+        val hasAnyDirect = tmvStreams.any { !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank() } ||
+            nmEarly.any { !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank() }
+        val needLateTmvCross = primaryTopicId != null && !hasAnyDirect && effectiveTitleHint.length >= 2
+        val lateImdbId = resolvedImdbId
+        val needLateStremio = initialImdbId == null && !lateImdbId.isNullOrBlank() && lateImdbId.startsWith("tt")
+        val needLateIsaiDub = !earlyIsaiDubEligible &&
+            (isSeriesRequest || !hasAnyDirect) &&
+            effectiveTitleHint.length >= 2 &&
             IsaiDubDirectResolver.isEligibleForIsaiDub(
                 isSeries = isSeriesRequest,
                 movieId = movieId,
@@ -1988,109 +2122,19 @@ object StremioMoviesRepository {
                 country = cinemetaCountry
             )
 
-        val (netMirrorStreams, isaiDubStreams, stremioAll) = coroutineScope {
-            val netMirrorDef = async<List<MovieStreamOption>> {
-                try {
-                    if (!movieId.startsWith("nm:") && netMirrorDpHint == null && effectiveTitleHint.length < 2) {
-                        return@async emptyList()
-                    }
-                    NetMirrorDirectResolver.fetchNetMirrorStreamsForTarget(
-                        movieId = movieId,
-                        title = effectiveTitleHint,
-                        year = effectiveYearHint,
-                        detailPathHint = netMirrorDpHint,
-                        season = if (hasEpisodeSpec) season else null,
-                        episode = if (hasEpisodeSpec) episode else null,
-                        forceRefresh = forceRefresh
-                    )
-                } catch (_: Exception) {
-                    emptyList()
-                }
+        val (lateTmv, lateStremio, lateIsaiDub) = if (needLateTmvCross || needLateStremio || needLateIsaiDub) {
+            coroutineScope {
+                val lt = async { if (needLateTmvCross) runCrossSourceTamilMv().first else emptyList() }
+                val ls = async { if (needLateStremio && lateImdbId != null) queryStremioAddons(lateImdbId) else emptyList() }
+                val li = async { if (needLateIsaiDub) runIsaiDubSearch(effectiveTitleHint, effectiveYearHint) else emptyList() }
+                Triple(lt.await(), ls.await(), li.await())
             }
+        } else Triple(emptyList(), emptyList(), emptyList())
 
-            val isaiDubDef = if (allowIsaiDub) {
-                async<List<MovieStreamOption>> {
-                    try {
-                        val items = IsaiDubDirectResolver.searchIsaiDubDirectLinks(
-                            title = effectiveTitleHint,
-                            year = effectiveYearHint,
-                            isSeries = isSeriesRequest,
-                            season = if (hasEpisodeSpec) season else null,
-                            episode = if (hasEpisodeSpec) episode else null,
-                            maxResults = 12,
-                            timeoutMs = 9_000L,
-                            skipCache = forceRefresh
-                        )
-                        items.filter { if (isSeriesRequest) true else !it.isSeries }.mapIndexed { idx, cand ->
-                            val qLabel = cand.qualityLabel.ifBlank { "HD" }
-                            val qRank = when (qLabel.uppercase(Locale.US)) {
-                                "4K" -> 500
-                                "1440P" -> 450
-                                "1080P" -> 400
-                                "720P" -> 300
-                                else -> 200
-                            }
-                            val defaultBoost = when (qLabel.lowercase(Locale.US)) {
-                                "1080p" -> 380
-                                "720p" -> 240
-                                "hd" -> 160
-                                else -> 100
-                            }
-                            val dlId = Regex("""/download/page/(\d+)""", RegexOption.IGNORE_CASE)
-                                .find(cand.downloadPageUrl)?.groupValues?.get(1) ?: idx.toString()
-                            MovieStreamOption(
-                                id = "isaidub_direct_$dlId",
-                                title = cand.title,
-                                displayTitle = cand.title,
-                                sourceAddon = "isaiDub Direct",
-                                providerName = if (isSeriesRequest) {
-                                    "isaiDub · Tamil Dubbed Series"
-                                } else {
-                                    "isaiDub · Dubbed & Hollywood"
-                                },
-                                qualityLabel = qLabel,
-                                qualityRank = qRank,
-                                audioLabel = if (isSeriesRequest) "Tamil Dubbed" else "Tamil",
-                                audioLanguages = listOf("Tamil"),
-                                isTamilOrDual = true,
-                                isPureTamil = true,
-                                isMultiAudio = false,
-                                sizeLabel = cand.sizeLabel,
-                                seeders = 95,
-                                directUrl = null,
-                                infoHash = null,
-                                fileIdx = null,
-                                filename = "${cand.title}.mp4",
-                                userAgent = null,
-                                referer = cand.sourcePageUrl,
-                                sourcesTrackers = emptyList(),
-                                fastPlayScore = (if (isSeriesRequest) 5450 else 5400) + minOf(180, defaultBoost),
-                                isFastRecommended = true,
-                                pendingResolveUrl = cand.downloadPageUrl,
-                                needsResolve = true
-                            )
-                        }
-                    } catch (_: Exception) {
-                        emptyList()
-                    }
-                }
-            } else null
-
-            val stremioDef = if (!initialStremioImdb.isNullOrBlank()) {
-                null
-            } else if (!finalImdbId.isNullOrBlank() && finalImdbId.startsWith("tt")) {
-                async { queryStremioAddons(finalImdbId) }
-            } else null
-
-            val nmRes = netMirrorDef.await()
-            val iRes = isaiDubDef?.await() ?: emptyList()
-            val sRes = if (!initialStremioImdb.isNullOrBlank()) {
-                parallelStremio
-            } else {
-                stremioDef?.await() ?: emptyList()
-            }
-            Triple(nmRes, iRes, sRes)
-        }
+        tmvStreams = tmvStreams + lateTmv
+        val netMirrorStreams = nmEarly
+        val isaiDubStreams = isaiDubEarly + lateIsaiDub
+        val stremioAll = stremioEarly + lateStremio
 
         val combined = tmvStreams + netMirrorStreams + mdaEpFallbackStreams + isaiDubStreams + stremioAll
 
@@ -2174,6 +2218,11 @@ object StremioMoviesRepository {
             } else st
         }
         if (tagged.isNotEmpty()) {
+            if (inMemoryStreamsCache.size > 150) {
+                val oldestKey = inMemoryStreamsCache.entries.minByOrNull { it.value.fetchedAtMs }?.key
+                if (oldestKey != null) inMemoryStreamsCache.remove(oldestKey)
+            }
+            inMemoryStreamsCache[diskKey] = CachedStreamsEntry(tagged, combined.size, System.currentTimeMillis())
             MoviesDiskCache.putStreamsCache(context, diskKey, tagged, combined.size)
         }
         tagged to combined.size

@@ -711,10 +711,10 @@ export async function fetchNetMirrorDetail(
   if (!(await assertSafeExternalUrlWithDns(url))) return null;
 
   const payload = await stealthFetchJson<unknown>(url, {
-    timeoutMs: 8500,
+    timeoutMs: 4500,
     kind: 'json',
     referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 1,
+    maxRetries: 0,
   });
   const parsed = parseNetMirrorDetailJson(payload, cleanDp);
   if (parsed) {
@@ -738,10 +738,10 @@ export async function fetchNetMirrorSearchCards(
   const searchUrl = `${NETMIRROR_ORIGIN}/search?q=${encodeURIComponent(trimmed)}`;
   if (!(await assertSafeExternalUrlWithDns(searchUrl))) return [];
   const html = await stealthFetchText(searchUrl, {
-    timeoutMs: 9000,
+    timeoutMs: 4500,
     kind: 'html',
     referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 1,
+    maxRetries: 0,
   });
   const cards = parseNetMirrorSearchCardsHtml(html);
   if (cards.length > 0) {
@@ -860,10 +860,10 @@ export async function fetchNetMirrorDownloadInfo(
   }
 
   const payload = await stealthFetchJson<unknown>(cleanUrl.toString(), {
-    timeoutMs: 9000,
+    timeoutMs: 4500,
     kind: 'json',
     referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 1,
+    maxRetries: 0,
   });
   const parsed = parseNetMirrorDownloadInfoJson(payload);
   if (parsed.qualities.length > 0) {
@@ -890,39 +890,26 @@ export async function fetchNetMirrorStreamsForTarget(options: {
   const se = options.mediaType === 'series' ? options.season || 1 : 0;
   const ep = options.mediaType === 'series' ? options.episode || 1 : 0;
 
-  let candidateDetailPaths: string[] = [];
-  if (options.detailPathHint) {
-    candidateDetailPaths.push(options.detailPathHint);
-  }
-
-  if (options.title.trim().length >= 2) {
-    const searchCards = await fetchNetMirrorSearchCards(options.title, skipCache).catch(() => []);
-    const scored = searchCards
-      .map((card) => ({
-        card,
-        score: scoreNetMirrorSearchMatch(options.title, options.year, options.mediaType, card),
-      }))
-      .filter((x) => x.score >= 520)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 4);
-
-    for (const entry of scored) {
-      if (!candidateDetailPaths.includes(entry.card.detailPath)) {
-        candidateDetailPaths.push(entry.card.detailPath);
-      }
-    }
-  }
-
-  if (candidateDetailPaths.length === 0) return [];
-
-  // Inspect top candidate details and keep ONLY those having Tamil audio (pure or multi-audio)
-  for (const dp of candidateDetailPaths.slice(0, 3)) {
+  const resolveStreamsFromDetailPath = async (
+    dp: string,
+    prefetchedSubjectId?: string
+  ): Promise<MovieStreamOption[]> => {
     try {
-      const detail = await fetchNetMirrorDetail(dp, skipCache);
-      if (!detail) continue;
+      const prefetchPromise = prefetchedSubjectId
+        ? fetchNetMirrorDownloadInfo(
+            buildNetMirrorDownloadInfoUrl(prefetchedSubjectId, dp, typeNum, se, ep),
+            skipCache
+          ).catch(() => null)
+        : Promise.resolve(null);
+
+      const [detail, prefetchedDlInfo] = await Promise.all([
+        fetchNetMirrorDetail(dp, skipCache),
+        prefetchPromise,
+      ]);
+      if (!detail) return [];
 
       if (options.mediaType === 'series' && detail.subjectType !== 2 && detail.seasons.length === 0) {
-        continue;
+        return [];
       }
 
       const audio = extractQualifiedNetMirrorAudioTracks(detail.dubs, {
@@ -932,20 +919,28 @@ export async function fetchNetMirrorStreamsForTarget(options: {
         countryName: detail.countryName,
         genre: detail.genre,
       });
-      if (!audio) continue; // Reject non-Tamil titles!
+      if (!audio) return []; // Reject non-Tamil titles!
 
-      const tamilDownloadInfoUrl = buildNetMirrorDownloadInfoUrl(
-        audio.tamilTrack.subjectId,
-        audio.tamilTrack.detailPath,
-        typeNum,
-        se,
-        ep
-      );
-      const dlInfo = await fetchNetMirrorDownloadInfo(tamilDownloadInfoUrl, skipCache).catch(() => ({
-        qualities: [] as NetMirrorQualityEntry[],
-        hasStream: false,
-      }));
-      if (dlInfo.qualities.length === 0) continue;
+      const dlInfo =
+        prefetchedDlInfo &&
+        prefetchedSubjectId === audio.tamilTrack.subjectId &&
+        dp === audio.tamilTrack.detailPath &&
+        prefetchedDlInfo.qualities.length > 0
+          ? prefetchedDlInfo
+          : await fetchNetMirrorDownloadInfo(
+              buildNetMirrorDownloadInfoUrl(
+                audio.tamilTrack.subjectId,
+                audio.tamilTrack.detailPath,
+                typeNum,
+                se,
+                ep
+              ),
+              skipCache
+            ).catch(() => ({
+              qualities: [] as NetMirrorQualityEntry[],
+              hasStream: false,
+            }));
+      if (dlInfo.qualities.length === 0) return [];
 
       const epTag =
         options.mediaType === 'series'
@@ -1013,8 +1008,46 @@ export async function fetchNetMirrorStreamsForTarget(options: {
         };
       });
     } catch {
-      // Try next matched detail path
+      return [];
     }
+  };
+
+  // Fast path: when a direct NetMirror detailPath hint is already known, skip the search roundtrip entirely.
+  if (options.detailPathHint) {
+    const hintedStreams = await resolveStreamsFromDetailPath(options.detailPathHint);
+    if (hintedStreams.length > 0) return hintedStreams;
+  }
+
+  let candidateCards: Array<{ detailPath: string; subjectId?: string }> = [];
+  if (options.title.trim().length >= 2) {
+    const searchCards = await fetchNetMirrorSearchCards(options.title, skipCache).catch(() => []);
+    const scored = searchCards
+      .map((card) => ({
+        card,
+        score: scoreNetMirrorSearchMatch(options.title, options.year, options.mediaType, card),
+      }))
+      .filter((x) => x.score >= 520)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 3);
+
+    candidateCards = scored
+      .map((entry) => ({
+        detailPath: entry.card.detailPath,
+        subjectId: entry.card.subjectId,
+      }))
+      .filter((c) => c.detailPath && c.detailPath !== options.detailPathHint);
+  }
+
+  if (candidateCards.length === 0) return [];
+
+  // Inspect top candidate details + prefetched download-info concurrently in parallel.
+  const settled = await Promise.all(
+    candidateCards.map((c, idx) =>
+      resolveStreamsFromDetailPath(c.detailPath, idx === 0 ? c.subjectId : undefined)
+    )
+  );
+  for (const list of settled) {
+    if (list.length > 0) return list;
   }
 
   return [];
