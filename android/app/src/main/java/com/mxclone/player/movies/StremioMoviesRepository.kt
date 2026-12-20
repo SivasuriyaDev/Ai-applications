@@ -2089,8 +2089,9 @@ object StremioMoviesRepository {
         var tmvStreams: List<MovieStreamOption> = tmvInitialPair.first + tmvCrossEarlyPair.first
         if (resolvedImdbId == null && !tmvInitialPair.second.isNullOrBlank()) resolvedImdbId = tmvInitialPair.second
         if (resolvedImdbId == null && !tmvCrossEarlyPair.second.isNullOrBlank()) resolvedImdbId = tmvCrossEarlyPair.second
-        if (resolvedImdbId == null && !lookedUpImdb?.imdbId.isNullOrBlank() && lookedUpImdb!!.imdbId!!.startsWith("tt")) {
-            resolvedImdbId = lookedUpImdb.imdbId
+        val lookedImdb = lookedUpImdb?.imdbId
+        if (resolvedImdbId == null && !lookedImdb.isNullOrBlank() && lookedImdb.startsWith("tt")) {
+            resolvedImdbId = lookedImdb
         }
 
         var effectiveTitleHint = rawTitleHint
@@ -2098,7 +2099,7 @@ object StremioMoviesRepository {
         var cinemetaLanguage = ""
         var cinemetaCountry = ""
         if (metaEarly != null) {
-            val derivedName = metaEarly.name.trim()
+            val derivedName = metaEarly.name?.trim().orEmpty()
             if (effectiveTitleHint.length < 2 && derivedName.length >= 2) effectiveTitleHint = derivedName
             if (effectiveYearHint == null) effectiveYearHint = metaEarly.releaseYear?.trim()?.takeIf { it.isNotEmpty() }
             cinemetaLanguage = metaEarly.language.orEmpty()

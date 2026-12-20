@@ -9,3 +9,6 @@ coverage/
 .env*
 !.env.example
 data/*.json
+public/assets/aistudio/
+**/Screenshot_*.jpg
+**/Screenshot_*.png
