@@ -5,10 +5,11 @@ import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -23,17 +24,25 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
+import java.io.FilterOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.Socket
+import java.net.SocketAddress
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import javax.net.SocketFactory
 import kotlin.random.Random
 
 object MoviesNetworkClient {
@@ -110,7 +119,9 @@ object MoviesNetworkClient {
     private val hostSemaphores = ConcurrentHashMap<String, Semaphore>()
     private val hostLastRequestAt = ConcurrentHashMap<String, Long>()
     private val hostCooldownUntil = ConcurrentHashMap<String, Long>()
+    private val sniSplitPreferredHosts = ConcurrentHashMap.newKeySet<String>()
     private val inFlightGetStrings = ConcurrentHashMap<String, Deferred<String>>()
+    private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
 
@@ -252,14 +263,16 @@ object MoviesNetworkClient {
     private suspend fun <T> withHostPacing(
         url: String,
         kind: String,
-        block: (BrowserProfile) -> T
+        block: suspend (BrowserProfile) -> T
     ): T {
         val host = url.toHttpUrlOrNull()?.host?.lowercase(Locale.US) ?: "default"
         val isFastCdn = FAST_CDN_HOSTS.contains(host)
+        val isIspBlocked = isKnownIspBlockedHost(host)
         val maxConcurrent = when {
             isFastCdn -> 24
-            kind == "json" -> 14
-            else -> 10
+            isIspBlocked -> 4
+            kind == "json" -> 12
+            else -> 8
         }
         val sem = semaphoreForHost(host, maxConcurrent)
         return sem.withPermit {
@@ -267,6 +280,15 @@ object MoviesNetworkClient {
             val cooldown = hostCooldownUntil[host] ?: 0L
             if (cooldown > now) {
                 delay(minOf(2500L, cooldown - now))
+            }
+            if (isIspBlocked) {
+                val lastAt = hostLastRequestAt[host] ?: 0L
+                val minGap = 45L + Random.nextLong(20L, 65L)
+                val elapsed = System.currentTimeMillis() - lastAt
+                if (elapsed in 0 until minGap) {
+                    delay(minGap - elapsed)
+                }
+                hostLastRequestAt[host] = System.currentTimeMillis()
             }
             val profile = pickProfile(host)
             block(profile)
@@ -291,7 +313,7 @@ object MoviesNetworkClient {
 
     private const val DNS_POSITIVE_TTL_MS = 10L * 60L * 1000L
     private const val DNS_NEGATIVE_TTL_MS = 20L * 1000L
-    private const val DOH_COOLDOWN_MS = 5L * 60L * 1000L
+    private const val DOH_PROVIDER_COOLDOWN_MS = 45L * 1000L
 
     private val LITERAL_IPV4_REGEX = Regex("""^\d{1,3}(?:\.\d{1,3}){3}$""")
     private val LITERAL_IPV6_REGEX = Regex("""^[0-9a-fA-F:]+(?:%[A-Za-z0-9._-]+)?$""")
@@ -310,17 +332,21 @@ object MoviesNetworkClient {
         val isError: Boolean = false
     )
 
+    private data class DohProviderSlot(
+        val name: String,
+        val dns: DnsOverHttps,
+        @Volatile var cooldownUntilMs: Long = 0L
+    )
+
     private val dnsCache = ConcurrentHashMap<String, CachedDnsEntry>()
-    @Volatile
-    private var dohUnavailableUntilMs: Long = 0L
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(2000, TimeUnit.MILLISECONDS)
-            .readTimeout(2500, TimeUnit.MILLISECONDS)
-            .writeTimeout(2500, TimeUnit.MILLISECONDS)
-            .callTimeout(3000, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(false)
+            .connectTimeout(4000, TimeUnit.MILLISECONDS)
+            .readTimeout(4500, TimeUnit.MILLISECONDS)
+            .writeTimeout(4500, TimeUnit.MILLISECONDS)
+            .callTimeout(6000, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -408,24 +434,38 @@ object MoviesNetworkClient {
         return raw.trim().takeIf { it.isNotEmpty() }
     }
 
-    private val cloudflareDohDns: Dns by lazy {
-        val doh = try {
-            DnsOverHttps.Builder()
+    private fun buildDohProvider(name: String, url: String, vararg bootstrapIps: String): DohProviderSlot? {
+        return try {
+            val dns = DnsOverHttps.Builder()
                 .client(bootstrapClient)
-                .url("https://cloudflare-dns.com/dns-query".toHttpUrl())
-                .bootstrapDnsHosts(
-                    InetAddress.getByName("1.1.1.1"),
-                    InetAddress.getByName("1.0.0.1"),
-                    InetAddress.getByName("2606:4700:4700::1111"),
-                    InetAddress.getByName("2606:4700:4700::1001")
-                )
+                .url(url.toHttpUrl())
+                .bootstrapDnsHosts(bootstrapIps.map { InetAddress.getByName(it) })
+                .includeIPv6(false)
                 .resolvePrivateAddresses(false)
                 .resolvePublicAddresses(true)
                 .build()
+            DohProviderSlot(name = name, dns = dns)
         } catch (_: Throwable) {
             null
         }
+    }
 
+    private val dohProviders: List<DohProviderSlot> by lazy {
+        listOfNotNull(
+            buildDohProvider("cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
+            buildDohProvider("google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
+            buildDohProvider("quad9", "https://dns.quad9.net/dns-query", "9.9.9.9", "149.112.112.112"),
+            buildDohProvider("adguard", "https://dns.adguard-dns.com/dns-query", "94.140.14.14", "94.140.15.15")
+        )
+    }
+
+    private fun preferIpv4First(addrs: List<InetAddress>): List<InetAddress> {
+        val v4 = addrs.filterIsInstance<Inet4Address>()
+        val v6 = addrs.filterIsInstance<Inet6Address>()
+        return if (v4.isNotEmpty()) v4 + v6 else addrs
+    }
+
+    private val cloudflareDohDns: Dns by lazy {
         object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
                 val normalized = hostname.trim().trimStart('[').trimEnd(']').trimEnd('.').lowercase(Locale.US)
@@ -459,24 +499,28 @@ object MoviesNetworkClient {
                     if (dnsCache.size > 400) dnsCache.clear()
                 }
 
-                fun tryDoh(): List<InetAddress>? {
-                    if (doh == null || System.currentTimeMillis() < dohUnavailableUntilMs) return null
-                    return try {
-                        val resolved = doh.lookup(normalized)
-                        if (resolved.isNotEmpty()) {
-                            if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
-                                throw UnknownHostException("Blocked private address returned for $normalized")
+                fun tryDohChain(): List<InetAddress>? {
+                    val currentMs = System.currentTimeMillis()
+                    // Try active providers first, then cooled-down providers as last resort
+                    val ordered = dohProviders.sortedBy { if (it.cooldownUntilMs <= currentMs) 0 else 1 }
+                    for (slot in ordered) {
+                        try {
+                            val resolved = slot.dns.lookup(normalized)
+                            if (resolved.isNotEmpty()) {
+                                if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
+                                    throw UnknownHostException("Blocked private address returned for $normalized")
+                                }
+                                slot.cooldownUntilMs = 0L
+                                return preferIpv4First(resolved)
                             }
-                            resolved
-                        } else null
-                    } catch (uhe: UnknownHostException) {
-                        if (uhe.message?.startsWith("Blocked") == true) throw uhe
-                        null
-                    } catch (_: Throwable) {
-                        // Avoid stalling every hostname if DoH is blocked/throttled on mobile networks
-                        dohUnavailableUntilMs = System.currentTimeMillis() + DOH_COOLDOWN_MS
-                        null
+                        } catch (uhe: UnknownHostException) {
+                            if (uhe.message?.startsWith("Blocked") == true) throw uhe
+                            // Host might not exist on this resolver; try next DoH provider before cooling down
+                        } catch (_: Throwable) {
+                            slot.cooldownUntilMs = System.currentTimeMillis() + DOH_PROVIDER_COOLDOWN_MS
+                        }
                     }
+                    return null
                 }
 
                 fun trySystemDns(): List<InetAddress> {
@@ -484,28 +528,25 @@ object MoviesNetworkClient {
                     if (sys.isEmpty() || sys.any { isPrivateOrReservedInetAddress(it) }) {
                         throw UnknownHostException("Blocked private address in system DNS for $normalized")
                     }
-                    return sys
+                    return preferIpv4First(sys)
                 }
 
-                val resolved = if (isKnownIspBlockedHost(normalized)) {
-                    // Known ISP-blocked mirrors: try fast DoH first, fall back immediately to system DNS
-                    tryDoh() ?: try {
+                val isIspBlocked = isKnownIspBlockedHost(normalized)
+                val resolved = if (isIspBlocked) {
+                    // Known ISP-blocked mirrors: try Multi-DoH first; only fall back to system DNS if all DoH providers failed
+                    tryDohChain() ?: try {
                         trySystemDns()
                     } catch (uhe: UnknownHostException) {
-                        dnsCache[normalized] = CachedDnsEntry(
-                            addresses = emptyList(),
-                            expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
-                            isError = true
-                        )
+                        // Do not negative-cache ISP-blocked hosts so Wi-Fi/4G transitions recover immediately
                         throw uhe
                     }
                 } else {
-                    // Normal APIs & poster CDNs: instant system DNS first, DoH only if system DNS fails
+                    // Normal APIs & poster CDNs: instant system DNS first, Multi-DoH if system DNS fails
                     try {
                         trySystemDns()
                     } catch (uhe: UnknownHostException) {
                         if (uhe.message?.startsWith("Blocked") == true) throw uhe
-                        tryDoh() ?: run {
+                        tryDohChain() ?: run {
                             dnsCache[normalized] = CachedDnsEntry(
                                 addresses = emptyList(),
                                 expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
@@ -525,6 +566,110 @@ object MoviesNetworkClient {
         }
     }
 
+    /**
+     * Custom SocketFactory that splits only the very first outbound TLS ClientHello record
+     * into small TCP segments with TCP_NODELAY enabled. Preserves 100% standard TLS certificate
+     * verification while bypassing stateless SNI DPI middleboxes on Indian mobile ISPs.
+     */
+    private class SniFragmentingSocket(private val delegate: Socket) : Socket() {
+        @Volatile
+        private var handshakeSplitDone = false
+
+        override fun connect(endpoint: SocketAddress) = delegate.connect(endpoint)
+        override fun connect(endpoint: SocketAddress, timeout: Int) = delegate.connect(endpoint, timeout)
+        override fun bind(bindpoint: SocketAddress?) = delegate.bind(bindpoint)
+        override fun getInetAddress(): InetAddress? = delegate.inetAddress
+        override fun getLocalAddress(): InetAddress = delegate.localAddress
+        override fun getPort(): Int = delegate.port
+        override fun getLocalPort(): Int = delegate.localPort
+        override fun getRemoteSocketAddress(): SocketAddress? = delegate.remoteSocketAddress
+        override fun getLocalSocketAddress(): SocketAddress? = delegate.localSocketAddress
+        override fun getInputStream(): InputStream = delegate.getInputStream()
+
+        override fun getOutputStream(): OutputStream {
+            val rawOut = delegate.getOutputStream()
+            return object : FilterOutputStream(rawOut) {
+                override fun write(b: Int) {
+                    out.write(b)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    if (!handshakeSplitDone && len > 24 && b[off] == 0x16.toByte()) {
+                        handshakeSplitDone = true
+                        runCatching { delegate.tcpNoDelay = true }
+                        // Send 5-byte TLS record header first, then fragment ClientHello body across small TCP segments
+                        val headerLen = minOf(5, len)
+                        out.write(b, off, headerLen)
+                        out.flush()
+                        var pos = off + headerLen
+                        val end = off + len
+                        var chunkIdx = 0
+                        while (pos < end) {
+                            val step = minOf(12, end - pos)
+                            if (chunkIdx < 4) {
+                                try {
+                                    Thread.sleep(1L)
+                                } catch (_: InterruptedException) {
+                                }
+                            }
+                            out.write(b, pos, step)
+                            out.flush()
+                            pos += step
+                            chunkIdx++
+                        }
+                        return
+                    }
+                    out.write(b, off, len)
+                }
+            }
+        }
+
+        override fun setTcpNoDelay(on: Boolean) { delegate.tcpNoDelay = on }
+        override fun getTcpNoDelay(): Boolean = delegate.tcpNoDelay
+        override fun setSoLinger(on: Boolean, linger: Int) = delegate.setSoLinger(on, linger)
+        override fun getSoLinger(): Int = delegate.getSoLinger()
+        override fun sendUrgentData(data: Int) = delegate.sendUrgentData(data)
+        override fun setOOBInline(on: Boolean) { delegate.oobInline = on }
+        override fun getOOBInline(): Boolean = delegate.oobInline
+        override fun setSoTimeout(timeout: Int) { delegate.soTimeout = timeout }
+        override fun getSoTimeout(): Int = delegate.soTimeout
+        override fun setSendBufferSize(size: Int) { delegate.sendBufferSize = size }
+        override fun getSendBufferSize(): Int = delegate.sendBufferSize
+        override fun setReceiveBufferSize(size: Int) { delegate.receiveBufferSize = size }
+        override fun getReceiveBufferSize(): Int = delegate.receiveBufferSize
+        override fun setKeepAlive(on: Boolean) { delegate.keepAlive = on }
+        override fun getKeepAlive(): Boolean = delegate.keepAlive
+        override fun setTrafficClass(tc: Int) { delegate.trafficClass = tc }
+        override fun getTrafficClass(): Int = delegate.trafficClass
+        override fun setReuseAddress(on: Boolean) { delegate.reuseAddress = on }
+        override fun getReuseAddress(): Boolean = delegate.reuseAddress
+        override fun close() = delegate.close()
+        override fun shutdownInput() = delegate.shutdownInput()
+        override fun shutdownOutput() = delegate.shutdownOutput()
+        override fun isConnected(): Boolean = delegate.isConnected
+        override fun isBound(): Boolean = delegate.isBound
+        override fun isClosed(): Boolean = delegate.isClosed
+        override fun isInputShutdown(): Boolean = delegate.isInputShutdown
+        override fun isOutputShutdown(): Boolean = delegate.isOutputShutdown
+        override fun setPerformancePreferences(connectionTime: Int, latency: Int, bandwidth: Int) =
+            delegate.setPerformancePreferences(connectionTime, latency, bandwidth)
+    }
+
+    private val sniFragmentSocketFactory: SocketFactory by lazy {
+        val base = SocketFactory.getDefault()
+        object : SocketFactory() {
+            override fun createSocket(): Socket = SniFragmentingSocket(base.createSocket())
+            override fun createSocket(host: String, port: Int): Socket =
+                SniFragmentingSocket(base.createSocket(host, port))
+            override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+                SniFragmentingSocket(base.createSocket(host, port, localHost, localPort))
+            override fun createSocket(host: InetAddress, port: Int): Socket =
+                SniFragmentingSocket(base.createSocket(host, port))
+            override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+                SniFragmentingSocket(base.createSocket(address, port, localAddress, localPort))
+        }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 64
@@ -535,11 +680,20 @@ object MoviesNetworkClient {
             .dns(cloudflareDohDns)
             .cookieJar(sharedCookieJar)
             .connectionPool(ConnectionPool(20, 4, TimeUnit.MINUTES))
-            .connectTimeout(4500, TimeUnit.MILLISECONDS)
-            .readTimeout(7000, TimeUnit.MILLISECONDS)
-            .writeTimeout(6000, TimeUnit.MILLISECONDS)
+            .connectTimeout(7000, TimeUnit.MILLISECONDS)
+            .readTimeout(12000, TimeUnit.MILLISECONDS)
+            .writeTimeout(8000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .build()
+    }
+
+    private val sniFragmentOkHttpClient: OkHttpClient by lazy {
+        okHttpClient.newBuilder()
+            .socketFactory(sniFragmentSocketFactory)
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(8500, TimeUnit.MILLISECONDS)
+            .readTimeout(14000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -550,8 +704,8 @@ object MoviesNetworkClient {
         }
         okHttpClient.newBuilder()
             .dispatcher(imgDispatcher)
-            .connectTimeout(4000, TimeUnit.MILLISECONDS)
-            .readTimeout(7000, TimeUnit.MILLISECONDS)
+            .connectTimeout(5000, TimeUnit.MILLISECONDS)
+            .readTimeout(8500, TimeUnit.MILLISECONDS)
             .writeTimeout(5000, TimeUnit.MILLISECONDS)
             .build()
     }
@@ -623,31 +777,37 @@ object MoviesNetworkClient {
             return@withContext existing.await()
         }
 
-        val callClient = if (timeoutMs > 0L) {
-            okHttpClient.newBuilder()
-                .connectTimeout(minOf(timeoutMs, 4500L), TimeUnit.MILLISECONDS)
-                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                .callTimeout(timeoutMs + 800L, TimeUnit.MILLISECONDS)
-                .build()
-        } else {
-            okHttpClient
+        val hostKey = parsed.host.lowercase(Locale.US)
+        val isIspBlocked = isKnownIspBlockedHost(hostKey)
+        fun clientForAttempt(useSniSplit: Boolean): OkHttpClient {
+            val base = if (useSniSplit) sniFragmentOkHttpClient else okHttpClient
+            return if (timeoutMs > 0L) {
+                base.newBuilder()
+                    .connectTimeout(minOf(timeoutMs, 6500L), TimeUnit.MILLISECONDS)
+                    .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                    .callTimeout(timeoutMs + 1500L, TimeUnit.MILLISECONDS)
+                    .build()
+            } else {
+                base
+            }
         }
         val retries = maxRetries.coerceIn(0, 2)
 
-        coroutineScope {
-            val deferred = async {
-                val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
-                var lastErr: Throwable? = null
-                for (attempt in 0..retries) {
-                    try {
-                        val result = withHostPacing(cleanUrl, kind) { profile ->
-                            val activeProfile = if (attempt == 0) profile else pickProfile()
-                            val stealth = buildStealthHeaders(
-                                url = cleanUrl,
-                                referer = explicitReferer,
-                                kind = kind,
-                                profile = activeProfile
-                            )
+        val deferred = inFlightGetStrings[coalesceKey]?.takeIf { it.isActive } ?: networkScope.async {
+            val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
+            var lastErr: Throwable? = null
+            var useSniSplit = isIspBlocked && sniSplitPreferredHosts.contains(hostKey)
+            for (attempt in 0..retries) {
+                try {
+                    val result = withHostPacing(cleanUrl, kind) { profile ->
+                        val activeProfile = if (attempt == 0) profile else pickProfile()
+                        val stealth = buildStealthHeaders(
+                            url = cleanUrl,
+                            referer = explicitReferer,
+                            kind = kind,
+                            profile = activeProfile
+                        )
+                        fun buildReq(): Request {
                             val reqBuilder = Request.Builder().url(cleanUrl).get()
                             for ((k, v) in stealth) {
                                 val sk = sanitizeHeaderName(k)
@@ -663,7 +823,11 @@ object MoviesNetworkClient {
                                     reqBuilder.header(sk, sv)
                                 }
                             }
-                            callClient.newCall(reqBuilder.build()).execute().use { response ->
+                            return reqBuilder.build()
+                        }
+
+                        fun executeWithClient(client: OkHttpClient): String {
+                            client.newCall(buildReq()).execute().use { response ->
                                 if (response.code == 429 || response.code == 503 || response.code == 502) {
                                     val waitMs = recordHostRateLimit(cleanUrl, response.header("Retry-After"), response.code)
                                     throw RateLimitBackoffException(response.code, waitMs)
@@ -671,38 +835,54 @@ object MoviesNetworkClient {
                                 if (!response.isSuccessful) {
                                     throw IllegalStateException("HTTP ${response.code} for $cleanUrl")
                                 }
-                                response.body?.string().orEmpty()
+                                return response.body?.string().orEmpty()
                             }
                         }
-                        return@async result
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: RateLimitBackoffException) {
-                        lastErr = e
-                        if (attempt < retries) delay(minOf(1000L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
-                    } catch (e: IllegalStateException) {
-                        lastErr = e
-                        val msg = e.message.orEmpty()
-                        val nonRetryableHttp = msg.startsWith("HTTP 400 ") ||
-                            msg.startsWith("HTTP 401 ") ||
-                            msg.startsWith("HTTP 403 ") ||
-                            msg.startsWith("HTTP 404 ") ||
-                            msg.startsWith("HTTP 410 ")
-                        if (nonRetryableHttp || attempt >= retries) throw e
-                        delay(150L + Random.nextLong(30L, 100L))
-                    } catch (e: Throwable) {
-                        lastErr = e
-                        val isHardHostFailure = e is UnknownHostException || e is IllegalArgumentException
-                        if (isHardHostFailure || attempt >= retries) throw e
-                        delay(150L + Random.nextLong(30L, 100L))
+
+                        try {
+                            executeWithClient(clientForAttempt(useSniSplit))
+                        } catch (ioe: IOException) {
+                            if (isIspBlocked && !useSniSplit && ioe !is IllegalArgumentException) {
+                                // ISP SNI DPI fallback: retry immediately with ClientHello TCP segmentation
+                                val res = executeWithClient(clientForAttempt(true))
+                                useSniSplit = true
+                                sniSplitPreferredHosts.add(hostKey)
+                                res
+                            } else {
+                                throw ioe
+                            }
+                        }
                     }
+                    return@async result
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: RateLimitBackoffException) {
+                    lastErr = e
+                    if (attempt < retries) delay(minOf(1000L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
+                } catch (e: IllegalStateException) {
+                    lastErr = e
+                    val msg = e.message.orEmpty()
+                    val nonRetryableHttp = msg.startsWith("HTTP 400 ") ||
+                        msg.startsWith("HTTP 401 ") ||
+                        msg.startsWith("HTTP 403 ") ||
+                        msg.startsWith("HTTP 404 ") ||
+                        msg.startsWith("HTTP 410 ")
+                    if (nonRetryableHttp || attempt >= retries) throw e
+                    delay(150L + Random.nextLong(30L, 100L))
+                } catch (e: Throwable) {
+                    lastErr = e
+                    val isHardHostFailure = e is IllegalArgumentException
+                    if (isHardHostFailure || attempt >= retries) throw e
+                    delay(180L + Random.nextLong(40L, 120L))
                 }
-                throw lastErr ?: IllegalStateException("Request failed for $cleanUrl")
             }
-            inFlightGetStrings[coalesceKey] = deferred
-            try {
-                deferred.await()
-            } finally {
+            throw lastErr ?: IllegalStateException("Request failed for $cleanUrl")
+        }
+        inFlightGetStrings[coalesceKey] = deferred
+        try {
+            deferred.await()
+        } finally {
+            if (deferred.isCompleted || deferred.isCancelled) {
                 inFlightGetStrings.remove(coalesceKey, deferred)
             }
         }
@@ -719,6 +899,8 @@ object MoviesNetworkClient {
         if (!isSafePublicHttpUrl(cleanUrl)) {
             throw IllegalArgumentException("Blocked unsafe URL")
         }
+        val hostKey = cleanUrl.toHttpUrlOrNull()?.host?.lowercase(Locale.US).orEmpty()
+        val isIspBlocked = isKnownIspBlockedHost(hostKey)
         val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
         withHostPacing(cleanUrl, "binary") { profile ->
             val stealth = buildStealthHeaders(
@@ -727,26 +909,46 @@ object MoviesNetworkClient {
                 kind = "binary",
                 profile = profile
             )
-            val reqBuilder = Request.Builder().url(cleanUrl).get()
-            for ((k, v) in stealth) {
-                val sk = sanitizeHeaderName(k)
-                val sv = sanitizeHeaderValue(v)
-                if (sk != null && sv != null) {
-                    reqBuilder.header(sk, sv)
+            fun buildReq(): Request {
+                val reqBuilder = Request.Builder().url(cleanUrl).get()
+                for ((k, v) in stealth) {
+                    val sk = sanitizeHeaderName(k)
+                    val sv = sanitizeHeaderValue(v)
+                    if (sk != null && sv != null) {
+                        reqBuilder.header(sk, sv)
+                    }
                 }
+                for ((k, v) in headers) {
+                    val sk = sanitizeHeaderName(k)
+                    val sv = sanitizeHeaderValue(v)
+                    if (sk != null && sv != null) {
+                        reqBuilder.header(sk, sv)
+                    }
+                }
+                return reqBuilder.build()
             }
-            for ((k, v) in headers) {
-                val sk = sanitizeHeaderName(k)
-                val sv = sanitizeHeaderValue(v)
-                if (sk != null && sv != null) {
-                    reqBuilder.header(sk, sv)
+
+            val preferSni = isIspBlocked && sniSplitPreferredHosts.contains(hostKey)
+            val primaryClient = if (preferSni) sniFragmentOkHttpClient else okHttpClient
+            try {
+                primaryClient.newCall(buildReq()).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("HTTP ${response.code} for $cleanUrl")
+                    }
+                    response.body?.bytes() ?: ByteArray(0)
                 }
-            }
-            okHttpClient.newCall(reqBuilder.build()).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("HTTP ${response.code} for $cleanUrl")
+            } catch (ioe: IOException) {
+                if (isIspBlocked && !preferSni) {
+                    sniFragmentOkHttpClient.newCall(buildReq()).execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IllegalStateException("HTTP ${response.code} for $cleanUrl")
+                        }
+                        sniSplitPreferredHosts.add(hostKey)
+                        response.body?.bytes() ?: ByteArray(0)
+                    }
+                } else {
+                    throw ioe
                 }
-                response.body?.bytes() ?: ByteArray(0)
             }
         }
     }

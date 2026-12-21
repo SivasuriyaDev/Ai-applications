@@ -36,7 +36,7 @@ object StremioMoviesRepository {
     private val TAMILMV_MIRRORS = listOf(
         "https://www.1tamilmv.de",
         "https://www.1tamilmv.fi",
-        "https://www.1tamilmv.pink"
+        "https://www.1tamilmv.io"
     )
 
     private val DEFAULT_TAMIL_CATALOGS = listOf(
@@ -371,8 +371,72 @@ object StremioMoviesRepository {
             return@withContext existingHome.second
         }
         coroutineScope {
-            val tmvDeferred = async { fetchLiveTamilMvBundle(forceRefresh) }
-            val mfDeferred = async { loadMediaFusionSections(forceRefresh) }
+            val stateLock = Any()
+            val callbackLock = Any()
+            var latestTmv: TamilMvLiveBundle? = null
+            var latestMf: List<MovieCategorySection>? = null
+            var finalEmitted = false
+
+            fun emitPartialSnapshot() {
+                val cb = onPartialResult ?: return
+                synchronized(callbackLock) {
+                    val snapTmv: TamilMvLiveBundle?
+                    val snapMf: List<MovieCategorySection>?
+                    val done: Boolean
+                    synchronized(stateLock) {
+                        snapTmv = latestTmv
+                        snapMf = latestMf
+                        done = finalEmitted
+                    }
+                    if (done) return
+                    val tmvSecs = snapTmv?.sections.orEmpty()
+                    val mfSecs = snapMf.orEmpty()
+                    val combined = tmvSecs + mfSecs
+                    if (combined.isEmpty()) return
+
+                    val quickOrdered = ArrayList<MovieCategorySection>(combined.size)
+                    val tmvTopIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
+                    for (sec in combined) if (tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
+                    for (sec in combined) if (!tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
+
+                    runCatching {
+                        cb(
+                            MoviesHomeResult(
+                                sections = deduplicateSharedPosters(quickOrdered),
+                                activeSourceSummary = when {
+                                    snapTmv?.mirrorUsed != null && mfSecs.isNotEmpty() -> "1TamilMV + MediaFusion"
+                                    snapTmv?.mirrorUsed != null -> "1TamilMV"
+                                    else -> "MediaFusion"
+                                },
+                                usedFallbackOnly = false,
+                                tamilmvActiveMirror = snapTmv?.mirrorUsed,
+                                tamilmvSignature = snapTmv?.signature,
+                                tamilmvSyncedAt = snapTmv?.syncedAt ?: 0L
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Load core 1TamilMV & MediaFusion first without Dispatcher congestion from 150 secondary poster/Cinemeta calls
+            val tmvDeferred = async {
+                fetchLiveTamilMvBundle(forceRefresh).also { res ->
+                    synchronized(stateLock) { latestTmv = res }
+                    emitPartialSnapshot()
+                }
+            }
+            val mfDeferred = async {
+                loadMediaFusionSections(forceRefresh).also { res ->
+                    synchronized(stateLock) { latestMf = res }
+                    emitPartialSnapshot()
+                }
+            }
+
+            val tmvBundle = tmvDeferred.await()
+            val mfSections = mfDeferred.await()
+            synchronized(stateLock) { finalEmitted = true }
+            val baseCombined = tmvBundle.sections + mfSections
+
             val marvelSeedDef = async { loadCuratedMarvelBundle() }
             val moviesdaDef = async {
                 runCatching {
@@ -446,7 +510,6 @@ object StremioMoviesRepository {
                     sec
                 }.getOrNull()
             }
-
             val netMirrorDef = async {
                 runCatching {
                     val items = NetMirrorDirectResolver.fetchNetMirrorTamilCatalog(
@@ -485,30 +548,6 @@ object StremioMoviesRepository {
                     cachedNetMirrorSection = (System.currentTimeMillis() + 15 * 60_000L) to sec
                     sec
                 }.getOrNull()
-            }
-
-            val tmvBundle = tmvDeferred.await()
-            val mfSections = mfDeferred.await()
-            val baseCombined = tmvBundle.sections + mfSections
-
-            // Emit fast core home sections immediately so Android UI paints before secondary scrapers finish
-            if (onPartialResult != null && baseCombined.isNotEmpty()) {
-                val quickOrdered = ArrayList<MovieCategorySection>(baseCombined.size)
-                val tmvTopIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
-                for (sec in baseCombined) if (tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
-                for (sec in baseCombined) if (!tmvTopIds.contains(sec.id)) quickOrdered.add(sec)
-                runCatching {
-                    onPartialResult(
-                        MoviesHomeResult(
-                            sections = deduplicateSharedPosters(quickOrdered),
-                            activeSourceSummary = if (tmvBundle.mirrorUsed != null) "1TamilMV + MediaFusion" else "MediaFusion",
-                            usedFallbackOnly = false,
-                            tamilmvActiveMirror = tmvBundle.mirrorUsed,
-                            tamilmvSignature = tmvBundle.signature,
-                            tamilmvSyncedAt = tmvBundle.syncedAt
-                        )
-                    )
-                }
             }
 
             val netMirrorSection = withTimeoutOrNull(7_000L) { netMirrorDef.await() }
@@ -551,7 +590,8 @@ object StremioMoviesRepository {
                     tamilmvSignature = tmvBundle.signature,
                     tamilmvSyncedAt = tmvBundle.syncedAt
                 )
-                cachedHomeResult = (System.currentTimeMillis() + 5 * 60_000L) to result
+                val cacheTtlMs = if (tmvBundle.sections.isNotEmpty()) 5 * 60_000L else 15_000L
+                cachedHomeResult = (System.currentTimeMillis() + cacheTtlMs) to result
                 MoviesDiskCache.writeHomeCache(context, result)
                 return@coroutineScope result
             }
@@ -614,8 +654,9 @@ object StremioMoviesRepository {
         }
 
         coroutineScope {
-            val hintMirror = lastWorkingTmvMirror
-            val homeDef = async { fetchTamilMvHomeStructuredEntries() }
+            // Warm homepage first to lock active mirror, IPS4 session cookies, DoH cache, and SNI-split mode
+            val (mirrorHome, homeEntries) = fetchTamilMvHomeStructuredEntries()
+            val hintMirror = mirrorHome ?: lastWorkingTmvMirror
             val webHdDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/11-web-hd-itunes-hd-bluray/", pages = 2, allowSeries = false, preferredMirror = hintMirror) }
             val hollywoodDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/17-hollywood-movies-in-multi-audios/", pages = 2, allowSeries = false, preferredMirror = hintMirror) }
             val hdRipsDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/12-hd-rips-dvd-rips-br-rips/", pages = 1, allowSeries = false, preferredMirror = hintMirror) }
@@ -628,7 +669,6 @@ object StremioMoviesRepository {
             val telSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/33-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = hintMirror) }
             val malSeriesDef = async { fetchTamilMvForumEntries("/index.php?/forums/forum/44-web-series-tv-shows/", pages = 1, allowSeries = true, preferredMirror = hintMirror) }
 
-            val (mirrorHome, homeEntries) = homeDef.await()
             val (mirrorWebHd, webHdEntries) = webHdDef.await()
             val (mirrorHollywood, hollywoodEntries) = hollywoodDef.await()
             val (mirrorHdRips, hdRipsEntries) = hdRipsDef.await()
@@ -688,13 +728,13 @@ object StremioMoviesRepository {
             )
 
             val tamilDef = async { enrichTamilMvEntries(rawTamilEntries, "1TamilMV · Tamil", 90, 14, "movie") }
-            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 14, "movie") }
-            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 12, "movie") }
-            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 14, "series") }
-            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 10, "movie") }
-            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 10, "movie") }
-            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 8, "movie") }
-            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 12, "series") }
+            val hollywoodMoviesDef = async { enrichTamilMvEntries(rawHollywoodEntries, "1TamilMV · Hollywood", 80, 12, "movie") }
+            val dubbedMoviesDef = async { enrichTamilMvEntries(rawDubbedEntries, "1TamilMV · Dubbed", 80, 10, "movie") }
+            val dubbedSeriesDef = async { enrichTamilMvEntries(rawDubbedSeriesEntries, "1TamilMV · Dubbed Series", 90, 10, "series") }
+            val webHdMoviesDef = async { enrichTamilMvEntries(webHdEntries, "1TamilMV · WEB-HD", 80, 6, "movie") }
+            val preDvdMoviesDef = async { enrichTamilMvEntries(preDvdEntries, "1TamilMV · PreDVD", 60, 6, "movie") }
+            val classicsMoviesDef = async { enrichTamilMvEntries(rawClassicsEntries, "1TamilMV · Classics", 60, 4, "movie") }
+            val seriesMoviesDef = async { enrichTamilMvEntries(seriesEntries, "1TamilMV · Series", 70, 6, "series") }
 
             val tamilMovies = tamilDef.await()
             val hollywoodMovies = hollywoodMoviesDef.await()
@@ -999,7 +1039,12 @@ object StremioMoviesRepository {
     private suspend fun fetchTamilMvHomeStructuredEntries(): Pair<String?, List<TamilMvParsedEntry>> {
         for (base in orderedTamilMvMirrors()) {
             try {
-                val html = MoviesNetworkClient.getString("$base/", HTML_HEADERS)
+                val html = MoviesNetworkClient.getString(
+                    "$base/",
+                    HTML_HEADERS,
+                    timeoutMs = 11_000L,
+                    maxRetries = 2
+                )
                 if (!html.contains("/forums/topic/")) continue
                 markWorkingTmvMirror(base)
 
@@ -1035,7 +1080,12 @@ object StremioMoviesRepository {
                         )
                     )
                 }
-                if (out.isNotEmpty()) return base to out
+                val parsed = if (out.isNotEmpty()) {
+                    out
+                } else {
+                    parseTopicsFromHtml(html, allowSeries = false, requireTamil = true)
+                }
+                if (parsed.isNotEmpty()) return base to parsed
             } catch (_: Exception) {
             }
         }
@@ -1062,7 +1112,9 @@ object StremioMoviesRepository {
                         try {
                             MoviesNetworkClient.getString(
                                 "$base$path",
-                                HTML_HEADERS + ("Referer" to "$base/")
+                                HTML_HEADERS + ("Referer" to "$base/"),
+                                timeoutMs = 10_000L,
+                                maxRetries = 1
                             )
                         } catch (_: Exception) {
                             ""
@@ -1105,8 +1157,8 @@ object StremioMoviesRepository {
                         val html = MoviesNetworkClient.getString(
                             "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                             HTML_HEADERS + ("Referer" to "$base/"),
-                            timeoutMs = 3_600L,
-                            maxRetries = 0
+                            timeoutMs = 7_000L,
+                            maxRetries = 1
                         )
                         if (!html.contains("/forums/topic/")) return@async emptyList()
                         val entries = parseTopicsFromHtml(html, allowSeries = true, requireTamil = false)
@@ -1125,7 +1177,7 @@ object StremioMoviesRepository {
                 val html = MoviesNetworkClient.getString(
                     "$base/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     HTML_HEADERS + ("Referer" to "$base/"),
-                    timeoutMs = 3_200L,
+                    timeoutMs = 6_000L,
                     maxRetries = 0
                 )
                 if (!html.contains("/forums/topic/")) continue
@@ -1158,7 +1210,11 @@ object StremioMoviesRepository {
                     val cacheKey = "$mediaType|${entry.cleanName.lowercase(Locale.US)}|${entry.year.orEmpty()}"
                     val meta = posterCache[cacheKey]
                         ?: if (idx < maxPosterLookups) {
-                            lookupPosterMetaByTitle(entry.cleanName, entry.year, mediaType)
+                            runCatching {
+                                withTimeoutOrNull(4_500L) {
+                                    lookupPosterMetaByTitle(entry.cleanName, entry.year, mediaType)
+                                }
+                            }.getOrNull() ?: PosterLookupMeta()
                         } else {
                             PosterLookupMeta()
                         }
@@ -2811,7 +2867,7 @@ object StremioMoviesRepository {
                     val fetched = MoviesNetworkClient.getString(
                         url = url,
                         headers = hdrs,
-                        timeoutMs = 4_000L,
+                        timeoutMs = 7_500L,
                         maxRetries = 0
                     )
                     val ok = fetched.contains("magnet:?xt=") ||

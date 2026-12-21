@@ -81,6 +81,7 @@ class MoviesActivity : AppCompatActivity() {
     private var currentSlideMovie: MovieCatalogItem? = null
 
     // Auto-update sync tracking
+    private var homeLoadGeneration: Int = 0
     private var lastTmvSignature: String = ""
     private var lastSyncedAtMs: Long = 0L
     private var isLaunchingPlayer: Boolean = false
@@ -293,6 +294,12 @@ class MoviesActivity : AppCompatActivity() {
             refreshFilterChips()
             renderHeroBanner()
             renderCombinedSections()
+            if (filter in setOf("1tamilmv", "hollywood", "dubbed", "webhd", "predvd", "classics") &&
+                remoteSections.isNotEmpty() &&
+                remoteSections.none { it.id.startsWith("tmv_") }
+            ) {
+                syncTamilMvUpdates(silent = false)
+            }
         }
 
         binding.chipCatAll.setOnClickListener { selectCategory("all") }
@@ -548,6 +555,8 @@ class MoviesActivity : AppCompatActivity() {
 
     private fun loadMoviesHome(forceRefresh: Boolean) {
         homeLoadJob?.cancel()
+        val generation = ++homeLoadGeneration
+        var finalApplied = false
         binding.layoutMoviesError.visibility = View.GONE
         binding.layoutExpandedCategory.visibility = View.GONE
         expandedSection = null
@@ -561,9 +570,15 @@ class MoviesActivity : AppCompatActivity() {
 
         val onPartial: (MoviesHomeResult) -> Unit = { partial ->
             mainHandler.post {
-                if (!isFinishing && !isDestroyed && partial.sections.isNotEmpty()) {
-                    applyHomeResultUi(partial)
+                if (isFinishing || isDestroyed || generation != homeLoadGeneration || finalApplied || partial.sections.isEmpty()) {
+                    return@post
                 }
+                val currentHasTmv = remoteSections.any { it.id.startsWith("tmv_") }
+                val partialHasTmv = partial.sections.any { it.id.startsWith("tmv_") }
+                if (currentHasTmv && !partialHasTmv) {
+                    return@post
+                }
+                applyHomeResultUi(partial)
             }
         }
 
@@ -577,6 +592,7 @@ class MoviesActivity : AppCompatActivity() {
                         applyHomeResultUi(cached.result)
                         if (cached.isStale) {
                             if (cached.result.sections.any { it.id.startsWith("tmv_") }) {
+                                finalApplied = true
                                 syncTamilMvUpdates(silent = true)
                             } else {
                                 val fresh = StremioMoviesRepository.loadHomeCatalogs(
@@ -584,8 +600,11 @@ class MoviesActivity : AppCompatActivity() {
                                     forceRefresh = true,
                                     onPartialResult = onPartial
                                 )
+                                finalApplied = true
                                 applyHomeResultUi(fresh)
                             }
+                        } else {
+                            finalApplied = true
                         }
                         return@launch
                     }
@@ -596,8 +615,10 @@ class MoviesActivity : AppCompatActivity() {
                     forceRefresh = forceRefresh,
                     onPartialResult = onPartial
                 )
+                finalApplied = true
                 applyHomeResultUi(homeResult)
             } catch (e: Exception) {
+                finalApplied = true
                 if (remoteSections.isNotEmpty()) {
                     binding.shimmerMoviesHome.stopShimmer()
                     binding.shimmerMoviesHome.visibility = View.GONE
@@ -621,10 +642,20 @@ class MoviesActivity : AppCompatActivity() {
         autoSyncJob = lifecycleScope.launch {
             try {
                 val bundle = StremioMoviesRepository.fetchLiveTamilMvBundle(forceRefresh = true)
-                if (bundle.sections.isEmpty()) return@launch
+                if (bundle.sections.isEmpty()) {
+                    if (!silent) {
+                        Toast.makeText(
+                            this@MoviesActivity,
+                            "1TamilMV mirror unreachable — try switching Wi-Fi / Mobile Data",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    return@launch
+                }
 
                 lastSyncedAtMs = bundle.syncedAt
-                if (bundle.signature.isNotBlank() && bundle.signature != lastTmvSignature) {
+                val hadTmvBefore = remoteSections.any { it.id.startsWith("tmv_") }
+                if (!hadTmvBefore || (bundle.signature.isNotBlank() && bundle.signature != lastTmvSignature)) {
                     val (mergedSections, newCount) = MoviesDiskCache.mergeTamilMvSectionsIncremental(
                         previousSections = remoteSections,
                         freshTmvSections = bundle.sections
