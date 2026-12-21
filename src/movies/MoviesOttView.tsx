@@ -42,7 +42,10 @@ import {
 } from './moviesStorage';
 import {
   buildOrderedMovieFallbackCandidates,
+  is1080pQuality,
   selectSmartDefaultMovieStream,
+  selectStrict1080pSeriesPlayTarget,
+  type ContentPriorityCategory,
 } from './moviePlaybackUtils';
 
 interface MoviesOttViewProps {
@@ -88,6 +91,23 @@ function isWebSeriesItem(movie: MovieCatalogItem): boolean {
     return true;
   }
   return false;
+}
+
+function getMoviePriorityCategory(movie: MovieCatalogItem): ContentPriorityCategory {
+  if (!isWebSeriesItem(movie)) return 'movie';
+  const idLower = (movie.id || '').toLowerCase();
+  const topicLower = (movie.topicUrl || '').toLowerCase();
+  if (idLower.startsWith('mda:') || topicLower.includes('moviesda')) return 'tamil_series';
+  if (idLower.startsWith('idb:') || topicLower.includes('isaidub')) return 'dubbed_series';
+  const hint = `${movie.catalogSource || ''} ${movie.name || ''}`;
+  if (
+    /\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b/i.test(
+      hint
+    )
+  ) {
+    return 'dubbed_series';
+  }
+  return 'tamil_series';
 }
 
 function MoviePosterCard({
@@ -678,44 +698,53 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         })();
       }
 
+      const loadMovieStreamsBackground = async () => {
+        setStreamsLoading(true);
+        try {
+          const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
+          const sPayload = (await sRes.json()) as {
+            streams?: MovieStreamOption[];
+            totalBeforeTamilFilter?: number;
+            fetchedAt?: number;
+          };
+          if (selectedDetailMovieIdRef.current !== movie.id) return;
+          const fetchedList = Array.isArray(sPayload.streams) ? sPayload.streams : [];
+          const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
+          setStreams(fetchedList);
+          setTotalStreamsBeforeFilter(totalBefore);
+          setStreamsSavedAt(fetchedList.length > 0 ? sPayload.fetchedAt || Date.now() : null);
+          if (!seriesMode) {
+            const smartDefault = selectSmartDefaultMovieStream(fetchedList, {
+              preferTamil: tamilAudioOnly,
+              category: getMoviePriorityCategory(movie),
+            });
+            const topFastTorrent =
+              (smartDefault && !smartDefault.directUrl && smartDefault.infoHash ? smartDefault : null) ??
+              fetchedList.find((s) => !s.directUrl && s.infoHash && s.seeders > 0) ??
+              fetchedList.find((s) => !s.directUrl && s.infoHash);
+            if (topFastTorrent) {
+              prewarmTorrentStream(topFastTorrent);
+            }
+          }
+        } catch {
+          if (selectedDetailMovieIdRef.current !== movie.id) return;
+          setStreams([]);
+        } finally {
+          if (selectedDetailMovieIdRef.current === movie.id) {
+            setStreamsLoading(false);
+          }
+        }
+      };
+
       if (seriesMode) {
-        setStreamsLoading(false);
-        await fetchSeriesEpisodes(movie, '1080p', false);
+        await Promise.all([
+          fetchSeriesEpisodes(movie, '1080p', false),
+          loadMovieStreamsBackground(),
+        ]);
         return;
       }
 
-      setStreamsLoading(true);
-      try {
-        const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
-        const sPayload = (await sRes.json()) as {
-          streams?: MovieStreamOption[];
-          totalBeforeTamilFilter?: number;
-          fetchedAt?: number;
-        };
-        if (selectedDetailMovieIdRef.current !== movie.id) return;
-        const fetchedList = Array.isArray(sPayload.streams) ? sPayload.streams : [];
-        const totalBefore = sPayload.totalBeforeTamilFilter ?? 0;
-        setStreams(fetchedList);
-        setTotalStreamsBeforeFilter(totalBefore);
-        setStreamsSavedAt(fetchedList.length > 0 ? sPayload.fetchedAt || Date.now() : null);
-        const smartDefault = selectSmartDefaultMovieStream(fetchedList, {
-          preferTamil: tamilAudioOnly,
-        });
-        const topFastTorrent =
-          (smartDefault && !smartDefault.directUrl && smartDefault.infoHash ? smartDefault : null) ??
-          fetchedList.find((s) => !s.directUrl && s.infoHash && s.seeders > 0) ??
-          fetchedList.find((s) => !s.directUrl && s.infoHash);
-        if (topFastTorrent) {
-          prewarmTorrentStream(topFastTorrent);
-        }
-      } catch {
-        if (selectedDetailMovieIdRef.current !== movie.id) return;
-        setStreams([]);
-      } finally {
-        if (selectedDetailMovieIdRef.current === movie.id) {
-          setStreamsLoading(false);
-        }
-      }
+      await loadMovieStreamsBackground();
     },
     [buildStreamsApiUrl, fetchSeriesEpisodes, prewarmTorrentStream, tamilAudioOnly]
   );
@@ -766,9 +795,17 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         playbackId?: string;
         fileIdx?: number;
         fallbackStreams?: MovieStreamOption[];
+        lock1080p?: boolean;
       }
     ) => {
       setPrepareError(null);
+      if (overrideOpts?.lock1080p && !is1080pQuality(stream.qualityLabel)) {
+        setPreparingStreamLabel(null);
+        setPrepareError(
+          `Play Video is locked to 1080p only — "${stream.qualityLabel}" cannot be auto-played.`
+        );
+        return;
+      }
       const effectivePlaybackId = overrideOpts?.playbackId || movie.id;
       const effectiveDisplayTitle = overrideOpts?.displayTitle || movie.name;
       const resumeSec = getMovieResumeSec(effectivePlaybackId);
@@ -776,10 +813,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       const candidates = buildOrderedMovieFallbackCandidates(
         stream,
         overrideOpts?.fallbackStreams || [],
-        6
+        6,
+        { lock1080p: Boolean(overrideOpts?.lock1080p) }
       );
 
-      let lastErrMsg = 'Unable to connect to torrent peers. Try another source.';
+      let lastErrMsg = overrideOpts?.lock1080p
+        ? 'No working 1080p source connected. Play Video is locked to 1080p only.'
+        : 'Unable to connect to torrent peers. Try another source.';
 
       for (let attempt = 0; attempt < candidates.length; attempt++) {
         const activeStream = candidates[attempt];
@@ -1021,7 +1061,19 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   );
 
   const handlePlaySeriesEpisode = useCallback(
-    async (movie: MovieCatalogItem, ep: SeriesEpisodeOption) => {
+    async (
+      movie: MovieCatalogItem,
+      ep: SeriesEpisodeOption,
+      opts?: { lock1080p?: boolean }
+    ) => {
+      const lock1080p = Boolean(opts?.lock1080p);
+      if (lock1080p && !is1080pQuality(ep.qualityLabel)) {
+        setPreparingStreamLabel(null);
+        setPrepareError(
+          `1080p is not available for Episode ${ep.episode}. Play Video is locked to 1080p only.`
+        );
+        return;
+      }
       const seasonTag =
         (seriesEpisodesData?.seasons.length ?? 0) > 1 ? `S${String(ep.season).padStart(2, '0')} · ` : '';
       const displayTitle = `${movie.name} · ${seasonTag}${ep.label} (${ep.qualityLabel})`;
@@ -1030,7 +1082,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       if (ep.resolveOnPlay) {
         setPrepareError(null);
         setPreparingStreamLabel(
-          `Finding fastest Tamil ${ep.qualityLabel} source for ${movie.name} S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}...`
+          `Finding fastest Tamil ${lock1080p ? '1080p' : ep.qualityLabel} source for ${movie.name} S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}...`
         );
         try {
           const buildEpUrl = (tamilOnly: string) => {
@@ -1051,10 +1103,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           let res = await fetch(buildEpUrl('1'));
           let payload = (await res.json()) as { streams?: MovieStreamOption[] };
           let list = Array.isArray(payload.streams) ? payload.streams : [];
-          if (list.length === 0) {
+          if (list.length === 0 || (lock1080p && !list.some((s) => is1080pQuality(s.qualityLabel)))) {
             res = await fetch(buildEpUrl('0'));
             payload = (await res.json()) as { streams?: MovieStreamOption[] };
-            list = Array.isArray(payload.streams) ? payload.streams : [];
+            const allLangList = Array.isArray(payload.streams) ? payload.streams : [];
+            if (allLangList.length > 0) {
+              list = lock1080p
+                ? [...list, ...allLangList.filter((s) => !list.some((x) => x.id === s.id))]
+                : allLangList;
+            }
           }
 
           if (list.length === 0) {
@@ -1067,16 +1124,33 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
           const targetQ = (seriesEpisodesData?.selectedQuality || ep.qualityLabel).toLowerCase();
           const preferred =
-            selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly }) ||
-            list.find((s) => s.qualityLabel.toLowerCase() === targetQ) ||
-            list[0];
-          const backups = list.filter((s) => s.id !== preferred.id).slice(0, 5);
+            selectSmartDefaultMovieStream(list, {
+              preferTamil: tamilAudioOnly,
+              category: getMoviePriorityCategory(movie),
+              lock1080p,
+            }) ||
+            (lock1080p
+              ? null
+              : list.find((s) => s.qualityLabel.toLowerCase() === targetQ) || list[0]);
+
+          if (!preferred) {
+            setPreparingStreamLabel(null);
+            setPrepareError(
+              `No 1080p source found for S${String(ep.season).padStart(2, '0')}E${String(ep.episode).padStart(2, '0')}. Play Video is locked to 1080p only.`
+            );
+            return;
+          }
+
+          const backups = list
+            .filter((s) => s.id !== preferred.id && (!lock1080p || is1080pQuality(s.qualityLabel)))
+            .slice(0, 5);
 
           await startPlaybackWithStream(movie, preferred, {
             displayTitle: `${movie.name} · ${seasonTag}${ep.label} (${preferred.qualityLabel})`,
             playbackId,
             fileIdx: preferred.fileIdx,
             fallbackStreams: backups,
+            lock1080p,
           });
         } catch (err) {
           setPreparingStreamLabel(null);
@@ -1091,9 +1165,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         displayTitle,
         playbackId,
         fileIdx: ep.fileIdx,
+        fallbackStreams: streams,
+        lock1080p,
       });
     },
-    [seriesEpisodesData, startPlaybackWithStream, tamilAudioOnly]
+    [seriesEpisodesData, startPlaybackWithStream, streams, tamilAudioOnly]
   );
 
   const triggerBrowserFileDownload = useCallback(
@@ -1601,24 +1677,43 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     return Array.from(seen.values());
   }, [visibleSections]);
 
-  // Smart Quick Play: defaults to NetMirror 1080p for both movies and web series (plays Episode 1 directly on click)
+  // Smart Quick Play: strictly locked to 1080p only for Play Video & Fast Play buttons
   const handleQuickPlayMovie = useCallback(
     async (movie: MovieCatalogItem) => {
       const seriesMode = isWebSeriesItem(movie);
+      const category = getMoviePriorityCategory(movie);
       setPrepareError(null);
 
       if (seriesMode) {
         if (selectedMovie?.id === movie.id) {
-          const loadedFirst =
-            seriesEpisodesData?.episodes?.find((ep) => ep.season === selectedSeriesSeason) ||
-            seriesEpisodesData?.episodes?.[0];
-          if (loadedFirst) {
-            await handlePlaySeriesEpisode(movie, loadedFirst);
+          const seasonEps =
+            seriesEpisodesData?.episodes?.filter((ep) => ep.season === selectedSeriesSeason) ||
+            seriesEpisodesData?.episodes ||
+            [];
+          const strictTarget = selectStrict1080pSeriesPlayTarget(seasonEps, streams, {
+            preferTamil: tamilAudioOnly,
+            category,
+          });
+          if (strictTarget?.kind === 'episode') {
+            await handlePlaySeriesEpisode(movie, strictTarget.episode, { lock1080p: true });
+            return;
+          }
+          if (strictTarget?.kind === 'stream') {
+            await startPlaybackWithStream(movie, strictTarget.stream, {
+              fallbackStreams: streams.filter((s) => is1080pQuality(s.qualityLabel)),
+              lock1080p: true,
+            });
+            return;
+          }
+          if (!seriesEpisodesLoading && !streamsLoading) {
+            setPrepareError(
+              `1080p video is not available for "${movie.name}". Play Video is locked to 1080p only.`
+            );
             return;
           }
         }
 
-        setPreparingStreamLabel(`Finding NetMirror 1080p Episode 1 for ${movie.name}...`);
+        setPreparingStreamLabel(`Finding 1080p Episode 1 for ${movie.name}...`);
         try {
           const epParams = new URLSearchParams({ quality: '1080p' });
           if (movie.topicUrl) epParams.set('topicUrl', movie.topicUrl);
@@ -1631,25 +1726,42 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           );
           const epData = (await epRes.json()) as SeriesEpisodesResponse;
           const firstEp = Array.isArray(epData.episodes) ? epData.episodes[0] : undefined;
-          if (firstEp) {
-            await handlePlaySeriesEpisode(movie, firstEp);
+          if (firstEp && is1080pQuality(firstEp.qualityLabel)) {
+            await handlePlaySeriesEpisode(movie, firstEp, { lock1080p: true });
             return;
           }
         } catch {
-          // Fall through to stream lookup fallback
+          // Fall through to strict 1080p stream lookup
         }
       }
 
-      if (selectedMovie?.id === movie.id && !seriesMode && streams.length > 0) {
-        const preloadedBest = selectSmartDefaultMovieStream(streams, { preferTamil: tamilAudioOnly });
-        if (preloadedBest) {
-          const backups = streams.filter((s) => s.id !== preloadedBest.id);
-          await startPlaybackWithStream(movie, preloadedBest, { fallbackStreams: backups });
+      if (selectedMovie?.id === movie.id && !seriesMode) {
+        if (streams.length > 0) {
+          const preloadedBest = selectSmartDefaultMovieStream(streams, {
+            preferTamil: tamilAudioOnly,
+            category,
+            lock1080p: true,
+          });
+          if (preloadedBest) {
+            const backups = streams.filter(
+              (s) => s.id !== preloadedBest.id && is1080pQuality(s.qualityLabel)
+            );
+            await startPlaybackWithStream(movie, preloadedBest, {
+              fallbackStreams: backups,
+              lock1080p: true,
+            });
+            return;
+          }
+        }
+        if (!streamsLoading) {
+          setPrepareError(
+            `1080p video is not available for "${movie.name}". Play Video is locked to 1080p only.`
+          );
           return;
         }
       }
 
-      setPreparingStreamLabel(`Selecting NetMirror 1080p stream for ${movie.name}...`);
+      setPreparingStreamLabel(`Finding 1080p stream for ${movie.name}...`);
       try {
         const sRes = await fetch(buildStreamsApiUrl(movie, false, false));
         const sPayload = (await sRes.json()) as {
@@ -1657,17 +1769,32 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           totalBeforeTamilFilter?: number;
         };
         const list = Array.isArray(sPayload.streams) ? sPayload.streams : [];
-        const best = selectSmartDefaultMovieStream(list, { preferTamil: tamilAudioOnly });
+        const best = selectSmartDefaultMovieStream(list, {
+          preferTamil: tamilAudioOnly,
+          category,
+          lock1080p: true,
+        });
         if (best) {
-          const backups = list.filter((s) => s.id !== best.id);
-          await startPlaybackWithStream(movie, best, { fallbackStreams: backups });
+          const backups = list.filter((s) => s.id !== best.id && is1080pQuality(s.qualityLabel));
+          await startPlaybackWithStream(movie, best, {
+            fallbackStreams: backups,
+            lock1080p: true,
+          });
         } else {
           setPreparingStreamLabel(null);
-          void openMovieDetails(movie);
+          setPrepareError(
+            `1080p video is not available for "${movie.name}". Play Video is locked to 1080p only.`
+          );
+          if (!selectedMovie || selectedMovie.id !== movie.id) {
+            void openMovieDetails(movie);
+          }
         }
       } catch {
         setPreparingStreamLabel(null);
-        void openMovieDetails(movie);
+        setPrepareError(`Unable to load 1080p stream for "${movie.name}".`);
+        if (!selectedMovie || selectedMovie.id !== movie.id) {
+          void openMovieDetails(movie);
+        }
       }
     },
     [
@@ -1677,8 +1804,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       selectedMovie,
       selectedSeriesSeason,
       seriesEpisodesData,
+      seriesEpisodesLoading,
       startPlaybackWithStream,
       streams,
+      streamsLoading,
       tamilAudioOnly,
     ]
   );
@@ -1721,8 +1850,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   }, [streams, streamFilter]);
 
   const smartDefaultStream = useMemo(
-    () => selectSmartDefaultMovieStream(streams, { preferTamil: tamilAudioOnly }),
-    [streams, tamilAudioOnly]
+    () =>
+      selectSmartDefaultMovieStream(streams, {
+        preferTamil: tamilAudioOnly,
+        category: selectedMovie ? getMoviePriorityCategory(selectedMovie) : 'movie',
+        lock1080p: true,
+      }),
+    [streams, tamilAudioOnly, selectedMovie]
   );
 
   const openCategoryGrid = useCallback((sectionId: string) => {
@@ -1752,6 +1886,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           streamFilter={streamFilter}
           showNonTamilStreams={showNonTamilStreams}
           smartDefaultStream={smartDefaultStream}
+          priorityCategory={getMoviePriorityCategory(selectedMovie)}
+          preferTamil={tamilAudioOnly}
           seriesEpisodesData={seriesEpisodesData}
           visibleSeriesEpisodes={visibleSeriesEpisodes}
           seriesEpisodesLoading={seriesEpisodesLoading}
@@ -1771,8 +1907,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           onSelectStreamFilter={setStreamFilter}
           onToggleNonTamilStreams={(includeAll) => void fetchStreamsForSelected(includeAll, false)}
           onRefreshStreams={() => void fetchStreamsForSelected(showNonTamilStreams, true)}
-          onPlayStream={(stream) =>
-            void startPlaybackWithStream(selectedMovie, stream, { fallbackStreams: streams })
+          onPlayStream={(stream, opts) =>
+            void startPlaybackWithStream(selectedMovie, stream, {
+              fallbackStreams: opts?.lock1080p
+                ? streams.filter((s) => is1080pQuality(s.qualityLabel))
+                : streams,
+              lock1080p: opts?.lock1080p,
+            })
           }
           onDownloadDirectStream={(stream) => void handleDownloadDirectStream(selectedMovie, stream)}
           onSelectSeriesSeason={setSelectedSeriesSeason}
@@ -1783,7 +1924,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             setShowRawSourcesForSeries(showRaw);
             if (showRaw) void fetchStreamsForSelected(false, false);
           }}
-          onPlaySeriesEpisode={(ep) => void handlePlaySeriesEpisode(selectedMovie, ep)}
+          onPlaySeriesEpisode={(ep, opts) => void handlePlaySeriesEpisode(selectedMovie, ep, opts)}
           onDownloadSeriesEpisode={(ep) => void handleDownloadSeriesEpisode(selectedMovie, ep)}
           onQuickPlayMovie={() => void handleQuickPlayMovie(selectedMovie)}
         />
@@ -2268,7 +2409,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                         className="inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-xs font-bold text-slate-950 shadow-lg transition-colors hover:bg-slate-100 cursor-pointer"
                       >
                         <Play className="h-4 w-4 fill-slate-950" aria-hidden="true" />
-                        Fast Play HD
+                        Fast Play 1080p
                       </button>
                       <button
                         type="button"

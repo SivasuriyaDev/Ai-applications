@@ -954,10 +954,17 @@ class MoviesActivity : AppCompatActivity() {
 
     private fun quickPlayHeroMovie(movie: MovieCatalogItem) {
         val seriesMode = isSeriesItem(movie)
+        val priorityCat = classifyMoviePriorityCategory(movie, seriesMode)
         Toast.makeText(
             this,
-            if (seriesMode) "Finding NetMirror 1080p Episode 1 for ${movie.name}..."
-            else "Finding NetMirror 1080p stream for ${movie.name}...",
+            when (priorityCat) {
+                TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES ->
+                    "Finding 1080p NetMirror / isaiDub / 1TamilMV for ${movie.name}..."
+                TorrentTrackersConfig.ContentPriorityCategory.TAMIL_SERIES ->
+                    "Finding 1080p NetMirror / Moviesda / 1TamilMV for ${movie.name}..."
+                TorrentTrackersConfig.ContentPriorityCategory.MOVIE ->
+                    "Finding 1080p NetMirror / 1TamilMV stream for ${movie.name}..."
+            },
             Toast.LENGTH_SHORT
         ).show()
         lifecycleScope.launch {
@@ -979,13 +986,47 @@ class MoviesActivity : AppCompatActivity() {
                 }
                 if (isFinishing || isDestroyed) return@launch
                 val firstEp = epRes?.episodes?.firstOrNull()
-                if (firstEp != null && !firstEp.resolveOnPlay) {
-                    val epMovie = movie.copy(
-                        id = "${movie.id}_s${firstEp.season}e${firstEp.episode}",
-                        name = "${movie.name} · S${firstEp.season}E${firstEp.episode.toString().padStart(2, '0')}"
-                    )
-                    launchMoviePlayer(epMovie, firstEp.toStreamOption(), emptyList())
-                    return@launch
+                if (firstEp != null && TorrentTrackersConfig.is1080pQuality(firstEp.qualityLabel)) {
+                    if (!firstEp.resolveOnPlay) {
+                        val epMovie = movie.copy(
+                            id = "${movie.id}_s${firstEp.season}e${firstEp.episode}",
+                            name = "${movie.name} · S${firstEp.season}E${firstEp.episode.toString().padStart(2, '0')}"
+                        )
+                        launchMoviePlayer(epMovie, firstEp.toStreamOption(), emptyList(), lock1080p = true)
+                        return@launch
+                    } else {
+                        val resolvedEpStreams = try {
+                            StremioMoviesRepository.fetchStreamsForMovie(
+                                context = this@MoviesActivity,
+                                movieId = movie.id,
+                                topicUrl = movie.topicUrl,
+                                imdbIdHint = movie.imdbId,
+                                tamilOnly = true,
+                                season = firstEp.season,
+                                episode = firstEp.episode,
+                                movieTitleHint = movie.name,
+                                releaseYearHint = movie.releaseYear,
+                                catalogSourceHint = movie.catalogSource
+                            ).first
+                        } catch (_: Exception) {
+                            emptyList<MovieStreamOption>()
+                        }
+                        if (isFinishing || isDestroyed) return@launch
+                        val bestEp1080 = TorrentTrackersConfig.selectSmartDefaultStream(
+                            streams = resolvedEpStreams,
+                            preferTamil = true,
+                            category = priorityCat,
+                            lock1080p = true
+                        )
+                        if (bestEp1080 != null) {
+                            val epMovie = movie.copy(
+                                id = "${movie.id}_s${firstEp.season}e${firstEp.episode}",
+                                name = "${movie.name} · S${firstEp.season}E${firstEp.episode.toString().padStart(2, '0')}"
+                            )
+                            launchMoviePlayer(epMovie, bestEp1080, resolvedEpStreams, lock1080p = true)
+                            return@launch
+                        }
+                    }
                 }
             }
             val (streams, _) = try {
@@ -1005,12 +1046,21 @@ class MoviesActivity : AppCompatActivity() {
             if (isFinishing || isDestroyed) return@launch
             val best = TorrentTrackersConfig.selectSmartDefaultStream(
                 streams = streams,
-                preferTamil = true
+                preferTamil = true,
+                category = priorityCat,
+                lock1080p = true
             )
             if (best != null) {
-                launchMoviePlayer(movie, best, streams)
+                launchMoviePlayer(movie, best, streams, lock1080p = true)
             } else {
-                openMovieDetail(movie)
+                Toast.makeText(
+                    this@MoviesActivity,
+                    "1080p video is not available for ${movie.name}. Play Video is locked to 1080p only.",
+                    Toast.LENGTH_LONG
+                ).show()
+                if (!isDetailPageOpen) {
+                    openMovieDetail(movie)
+                }
             }
         }
     }
@@ -1023,6 +1073,28 @@ class MoviesActivity : AppCompatActivity() {
         val name = movie.name.lowercase(Locale.US)
         return src.contains("series") ||
             Regex("""\b(s\d{1,2}\s*ep|season\s*\d+|web\s*series|ep\s*\(\d+)\b""").containsMatchIn("$name $desc")
+    }
+
+    private fun classifyMoviePriorityCategory(
+        movie: MovieCatalogItem,
+        isSeries: Boolean = isSeriesItem(movie)
+    ): TorrentTrackersConfig.ContentPriorityCategory {
+        if (!isSeries) return TorrentTrackersConfig.ContentPriorityCategory.MOVIE
+        if (movie.id.startsWith("mda:") || MoviesdaDirectResolver.isMoviesdaRelatedUrl(movie.topicUrl)) {
+            return TorrentTrackersConfig.ContentPriorityCategory.TAMIL_SERIES
+        }
+        if (movie.id.startsWith("idb:") || IsaiDubDirectResolver.isIsaiDubRelatedUrl(movie.topicUrl)) {
+            return TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES
+        }
+        val hint = "${movie.catalogSource} ${movie.name}"
+        if (Regex(
+                """\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(hint)
+        ) {
+            return TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES
+        }
+        return TorrentTrackersConfig.ContentPriorityCategory.TAMIL_SERIES
     }
 
     private inner class TrailerJsBridge(private val expectedSession: Int) {
@@ -1277,15 +1349,19 @@ class MoviesActivity : AppCompatActivity() {
             )
         var currentMovie = initialMovie
         var allStreams: List<MovieStreamOption> = emptyList()
+        var streamsFetchFinished = false
         var totalBeforeFilter = 0
         var activeFilter = "all" // "all" | "fast" | "pure_tamil" | "multi_audio" | "1080p" | "4k"
         var includeOtherAudio = false
 
         var showRawSourcesMode = !isSeries
         var seriesResult: SeriesEpisodesResult? = null
+        var episodesFetchFinished = !isSeries
         var requestedSeriesQuality = "1080p"
         var selectedSeriesSeason: Int? = null
         var selectedEpRangeIdx = 0
+        fun currentPriorityCategory(): TorrentTrackersConfig.ContentPriorityCategory =
+            classifyMoviePriorityCategory(currentMovie, isSeries)
         activeTrailerList = emptyList()
         activeTrailerItem = null
         trailerUseNoCookieMirror = false
@@ -1344,19 +1420,27 @@ class MoviesActivity : AppCompatActivity() {
                 launchMoviePlayer(currentMovie, chosenStream, allStreams)
             }
         )
-        fun playSeriesEpisode(ep: SeriesEpisodeOption) {
+        fun playSeriesEpisode(ep: SeriesEpisodeOption, lock1080p: Boolean = false) {
+            if (lock1080p && !TorrentTrackersConfig.is1080pQuality(ep.qualityLabel)) {
+                Toast.makeText(
+                    this,
+                    "1080p is not available for Episode ${ep.episode}. Play Video is locked to 1080p only.",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
             val epMovie = currentMovie.copy(
                 id = "${currentMovie.id}_s${ep.season}e${ep.episode}",
                 name = "${currentMovie.name} · S${ep.season}E${ep.episode.toString().padStart(2, '0')}"
             )
             if (!ep.resolveOnPlay) {
                 stopTrailerPlayback()
-                launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams)
+                launchMoviePlayer(epMovie, ep.toStreamOption(), allStreams, lock1080p = lock1080p)
                 return
             }
             Toast.makeText(
                 this,
-                "Finding NetMirror ${ep.qualityLabel} source for ${epMovie.name}...",
+                "Finding NetMirror ${if (lock1080p) "1080p" else ep.qualityLabel} source for ${epMovie.name}...",
                 Toast.LENGTH_SHORT
             ).show()
             lifecycleScope.launch {
@@ -1376,11 +1460,11 @@ class MoviesActivity : AppCompatActivity() {
                 } catch (_: Exception) {
                     emptyList<MovieStreamOption>() to 0
                 }
-                val finalStreams = if (tamilStreams.isNotEmpty()) {
+                val finalStreams = if (tamilStreams.isNotEmpty() && (!lock1080p || tamilStreams.any { TorrentTrackersConfig.is1080pQuality(it.qualityLabel) })) {
                     tamilStreams
                 } else {
                     try {
-                        StremioMoviesRepository.fetchStreamsForMovie(
+                        val allLangStreams = StremioMoviesRepository.fetchStreamsForMovie(
                             context = this@MoviesActivity,
                             movieId = currentMovie.id,
                             topicUrl = currentMovie.topicUrl,
@@ -1392,25 +1476,36 @@ class MoviesActivity : AppCompatActivity() {
                             releaseYearHint = currentMovie.releaseYear,
                             catalogSourceHint = currentMovie.catalogSource
                         ).first
+                        if (tamilStreams.isNotEmpty() && allLangStreams.isEmpty()) tamilStreams else allLangStreams
                     } catch (_: Exception) {
-                        emptyList<MovieStreamOption>()
+                        tamilStreams
                     }
                 }
                 if (isFinishing || isDestroyed) return@launch
                 val chosen = TorrentTrackersConfig.selectSmartDefaultStream(
                     streams = finalStreams,
-                    preferTamil = true
-                ) ?: finalStreams.firstOrNull {
-                    it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
-                } ?: finalStreams.firstOrNull()
+                    preferTamil = true,
+                    category = currentPriorityCategory(),
+                    lock1080p = lock1080p
+                ) ?: if (lock1080p) {
+                    null
+                } else {
+                    finalStreams.firstOrNull {
+                        it.qualityLabel.equals(ep.qualityLabel, ignoreCase = true)
+                    } ?: finalStreams.firstOrNull()
+                }
                 if (chosen != null) {
                     stopTrailerPlayback()
-                    launchMoviePlayer(epMovie, chosen, finalStreams)
+                    launchMoviePlayer(epMovie, chosen, finalStreams, lock1080p = lock1080p)
                 } else {
                     Toast.makeText(
                         this@MoviesActivity,
-                        "No playable sources found for S${ep.season}E${ep.episode} yet.",
-                        Toast.LENGTH_SHORT
+                        if (lock1080p) {
+                            "No 1080p source found for S${ep.season}E${ep.episode}. Play Video is locked to 1080p only."
+                        } else {
+                            "No playable sources found for S${ep.season}E${ep.episode} yet."
+                        },
+                        Toast.LENGTH_LONG
                     ).show()
                 }
             }
@@ -1441,7 +1536,11 @@ class MoviesActivity : AppCompatActivity() {
                             )
                         }.getOrDefault(emptyList<MovieStreamOption>() to 0)
                         if (isFinishing || isDestroyed) return@launch
-                        val chosen = TorrentTrackersConfig.selectSmartDefaultStream(found, preferTamil = true)
+                        val chosen = TorrentTrackersConfig.selectSmartDefaultStream(
+                            streams = found,
+                            preferTamil = true,
+                            category = currentPriorityCategory()
+                        )
                         if (chosen != null) {
                             startDirectMovieDownload(epMovie, chosen)
                         } else {
@@ -1459,38 +1558,121 @@ class MoviesActivity : AppCompatActivity() {
         detail.rvMovieStreams.layoutManager = LinearLayoutManager(this)
         detail.rvMovieStreams.adapter = if (showRawSourcesMode) streamAdapter else episodeAdapter
 
+        val tamilMvBelowAdapter = MoviesStreamAdapter(
+            onStreamDownloadClick = { chosenStream ->
+                startDirectMovieDownload(currentMovie, chosenStream)
+            },
+            onStreamClick = { chosenStream ->
+                stopTrailerPlayback()
+                launchMoviePlayer(currentMovie, chosenStream, allStreams)
+            }
+        )
+        detail.rvTamilMvBelowStreams.layoutManager = LinearLayoutManager(this)
+        detail.rvTamilMvBelowStreams.adapter = tamilMvBelowAdapter
+
+        fun renderTamilMvBelowSection() {
+            if (!isSeries || showRawSourcesMode) {
+                detail.layoutTamilMvBelowSection.visibility = View.GONE
+                return
+            }
+            detail.layoutTamilMvBelowSection.visibility = View.VISIBLE
+            val tmvLinks = allStreams.filter { TorrentTrackersConfig.is1TamilMvStream(it) }
+            if (tmvLinks.isNotEmpty()) {
+                detail.tvTamilMvBelowCount.text = "${tmvLinks.size} Links"
+                detail.tvTamilMvBelowStatus.visibility = View.GONE
+                detail.rvTamilMvBelowStreams.visibility = View.VISIBLE
+                tamilMvBelowAdapter.submitList(tmvLinks)
+            } else if (!streamsFetchFinished) {
+                detail.tvTamilMvBelowCount.text = "Loading..."
+                detail.tvTamilMvBelowStatus.text = "Loading 1TamilMV direct & pack links..."
+                detail.tvTamilMvBelowStatus.visibility = View.VISIBLE
+                detail.rvTamilMvBelowStreams.visibility = View.GONE
+            } else {
+                detail.tvTamilMvBelowCount.text = "0 Links"
+                detail.tvTamilMvBelowStatus.text = "No 1TamilMV links matched for this series right now."
+                detail.tvTamilMvBelowStatus.visibility = View.VISIBLE
+                detail.rvTamilMvBelowStreams.visibility = View.GONE
+            }
+        }
+
+        fun getActiveSeasonEpisodes(): List<SeriesEpisodeOption> {
+            val res = seriesResult ?: return emptyList()
+            val activeSeason = selectedSeriesSeason ?: res.seasons.firstOrNull()
+            return if (activeSeason != null) {
+                res.episodes.filter { it.season == activeSeason }.ifEmpty { res.episodes }
+            } else {
+                res.episodes
+            }
+        }
+
         fun updateQuickPlayLabels() {
             if (isSeries && !showRawSourcesMode) {
-                val activeSeason = selectedSeriesSeason ?: seriesResult?.seasons?.firstOrNull()
-                val firstEp = seriesResult?.episodes?.firstOrNull {
-                    activeSeason == null || it.season == activeSeason
-                } ?: seriesResult?.episodes?.firstOrNull()
-                val isNm = firstEp?.sourceAddon?.contains("NetMirror", ignoreCase = true) == true
-                val nmTag = if (isNm) " · NetMirror" else ""
-                detail.btnDetailQuickPlayTop.text = if (firstEp != null) {
-                    "▶ Ep ${firstEp.episode}"
-                } else {
-                    "▶ Play 1080p"
+                val target = TorrentTrackersConfig.selectStrict1080pSeriesTarget(
+                    episodes = getActiveSeasonEpisodes(),
+                    streams = allStreams,
+                    preferTamil = true,
+                    category = currentPriorityCategory()
+                )
+                val isLockedEmpty = streamsFetchFinished && episodesFetchFinished && target == null
+                when (target) {
+                    is TorrentTrackersConfig.Strict1080pSeriesTarget.Episode -> {
+                        val ep = target.ep
+                        val epSourceLower = ep.sourceAddon.orEmpty().lowercase(Locale.US)
+                        val sourceLabel = when {
+                            epSourceLower.contains("netmirror") -> "NetMirror"
+                            epSourceLower.contains("isaidub") -> "isaiDub"
+                            epSourceLower.contains("moviesda") -> "Moviesda"
+                            epSourceLower.contains("1tamilmv") -> "1TamilMV"
+                            else -> ""
+                        }
+                        val srcTag = if (sourceLabel.isNotBlank()) " ($sourceLabel)" else ""
+                        detail.btnDetailQuickPlayTop.text = "▶ Ep ${ep.episode} · 1080p"
+                        detail.btnDetailQuickPlayMain.text = "▶  Play Video · Ep ${ep.episode} · 1080p$srcTag"
+                    }
+                    is TorrentTrackersConfig.Strict1080pSeriesTarget.Stream -> {
+                        val srcLabel = TorrentTrackersConfig.prioritySourceLabel(target.stream)
+                        val srcTag = if (srcLabel.isNotBlank()) " ($srcLabel)" else ""
+                        detail.btnDetailQuickPlayTop.text = "▶ 1080p"
+                        detail.btnDetailQuickPlayMain.text = "▶  Play Video · 1080p$srcTag"
+                    }
+                    null -> {
+                        detail.btnDetailQuickPlayTop.text = if (isLockedEmpty) "🔒 1080p" else "▶ 1080p"
+                        detail.btnDetailQuickPlayMain.text = if (isLockedEmpty) {
+                            "🔒  1080p Locked · Unavailable"
+                        } else {
+                            "▶  Play Video · Ep 1 (1080p)"
+                        }
+                    }
                 }
-                detail.btnDetailQuickPlayMain.text = if (firstEp != null) {
-                    "▶  Play ${firstEp.label} · ${firstEp.qualityLabel}$nmTag"
-                } else {
-                    "▶  Play Episode 1 · 1080p"
-                }
+                detail.btnDetailQuickPlayTop.isEnabled = !isLockedEmpty
+                detail.btnDetailQuickPlayMain.isEnabled = !isLockedEmpty
+                detail.btnDetailQuickPlayTop.alpha = if (isLockedEmpty) 0.65f else 1.0f
+                detail.btnDetailQuickPlayMain.alpha = if (isLockedEmpty) 0.65f else 1.0f
             } else {
-                val best = TorrentTrackersConfig.selectSmartDefaultStream(allStreams, preferTamil = true)
-                val isNm = best != null && TorrentTrackersConfig.isNetMirrorStream(best)
-                val nmTag = if (isNm) " (NetMirror)" else ""
-                detail.btnDetailQuickPlayTop.text = if (best != null) {
-                    "▶ ${best.qualityLabel}"
-                } else {
-                    "▶ Play"
+                val best = TorrentTrackersConfig.selectSmartDefaultStream(
+                    streams = allStreams,
+                    preferTamil = true,
+                    category = currentPriorityCategory(),
+                    lock1080p = true
+                )
+                val isLockedEmpty = streamsFetchFinished && best == null
+                val srcLabel = best?.let { TorrentTrackersConfig.prioritySourceLabel(it) }.orEmpty()
+                val srcTag = if (srcLabel.isNotBlank()) " ($srcLabel)" else ""
+                val qLabel = best?.let { TorrentTrackersConfig.cleanQualityBadge(it.qualityLabel) } ?: "1080p"
+                detail.btnDetailQuickPlayTop.text = when {
+                    best != null -> "▶ $qLabel"
+                    isLockedEmpty -> "🔒 1080p"
+                    else -> "▶ 1080p"
                 }
-                detail.btnDetailQuickPlayMain.text = if (best != null) {
-                    "▶  Play Movie · ${best.qualityLabel}$nmTag"
-                } else {
-                    "▶  Play Movie · 1080p"
+                detail.btnDetailQuickPlayMain.text = when {
+                    best != null -> "▶  Play Video · $qLabel$srcTag"
+                    isLockedEmpty -> "🔒  1080p Locked · Unavailable"
+                    else -> "▶  Play Video (1080p)"
                 }
+                detail.btnDetailQuickPlayTop.isEnabled = !isLockedEmpty
+                detail.btnDetailQuickPlayMain.isEnabled = !isLockedEmpty
+                detail.btnDetailQuickPlayTop.alpha = if (isLockedEmpty) 0.65f else 1.0f
+                detail.btnDetailQuickPlayMain.alpha = if (isLockedEmpty) 0.65f else 1.0f
             }
         }
 
@@ -1555,11 +1737,22 @@ class MoviesActivity : AppCompatActivity() {
 
         fun fetchStreams(forceRefresh: Boolean = false) {
             detailStreamsJob?.cancel()
-            detail.tvStreamsLoadingMsg.text =
-                "Fetching 1TamilMV, NetMirror, fallback direct links (Moviesda / isaiDub) and torrents..."
-            detail.layoutStreamsLoading.visibility = View.VISIBLE
-            detail.layoutStreamsEmpty.visibility = View.GONE
-            detail.rvMovieStreams.visibility = View.GONE
+            streamsFetchFinished = false
+            if (showRawSourcesMode) {
+                detail.tvStreamsLoadingMsg.text = when (currentPriorityCategory()) {
+                    TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES ->
+                        "Fetching NetMirror, isaiDub, 1TamilMV links & torrents..."
+                    TorrentTrackersConfig.ContentPriorityCategory.TAMIL_SERIES ->
+                        "Fetching NetMirror, Moviesda, 1TamilMV links & torrents..."
+                    TorrentTrackersConfig.ContentPriorityCategory.MOVIE ->
+                        "Fetching NetMirror, 1TamilMV direct/magnet links & torrents..."
+                }
+                detail.layoutStreamsLoading.visibility = View.VISIBLE
+                detail.layoutStreamsEmpty.visibility = View.GONE
+                detail.rvMovieStreams.visibility = View.GONE
+            } else {
+                renderTamilMvBelowSection()
+            }
 
             detailStreamsJob = lifecycleScope.launch {
                 val (streams, rawTotal) = try {
@@ -1579,12 +1772,14 @@ class MoviesActivity : AppCompatActivity() {
                 }
                 if (!isDetailPageOpen || detailSessionToken != session) return@launch
                 allStreams = streams
+                streamsFetchFinished = true
                 totalBeforeFilter = rawTotal
-                detail.layoutStreamsLoading.visibility = View.GONE
-                updateQuickPlayLabels()
                 if (showRawSourcesMode) {
+                    detail.layoutStreamsLoading.visibility = View.GONE
                     applyStreamFilter()
                 }
+                updateQuickPlayLabels()
+                renderTamilMvBelowSection()
             }
         }
 
@@ -1629,9 +1824,11 @@ class MoviesActivity : AppCompatActivity() {
                 detail.scrollSeriesEpRanges.visibility = View.GONE
                 detail.tvSeriesQualityStatus.text = "All Raw Sources"
                 updateQuickPlayLabels()
+                renderTamilMvBelowSection()
                 return
             }
 
+            renderTamilMvBelowSection()
             if (res == null) return
 
             val defaultTag = if (res.selectedQuality.equals("1080p", ignoreCase = true)) {
@@ -1745,10 +1942,15 @@ class MoviesActivity : AppCompatActivity() {
 
         fetchSeriesEpisodes = { quality, forceRefresh ->
             detailEpisodesJob?.cancel()
+            episodesFetchFinished = false
             detail.layoutSeriesControls.visibility = View.VISIBLE
             detail.scrollStreamFilters.visibility = View.GONE
             detail.tvStreamsLoadingMsg.text =
-                "Loading $quality episodes (1TamilMV -> NetMirror -> Moviesda / isaiDub fallback)..."
+                if (currentPriorityCategory() == TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES) {
+                    "Loading $quality episodes (NetMirror -> isaiDub -> 1TamilMV below)..."
+                } else {
+                    "Loading $quality episodes (NetMirror -> Moviesda -> 1TamilMV below)..."
+                }
             detail.layoutStreamsLoading.visibility = View.VISIBLE
             detail.layoutStreamsEmpty.visibility = View.GONE
             detail.rvMovieStreams.visibility = View.GONE
@@ -1777,9 +1979,12 @@ class MoviesActivity : AppCompatActivity() {
                 }
                 if (!isDetailPageOpen || detailSessionToken != session) return@launch
                 seriesResult = res
+                episodesFetchFinished = true
                 detail.layoutStreamsLoading.visibility = View.GONE
                 if (!showRawSourcesMode) {
                     renderSeriesEpisodesUi()
+                } else {
+                    updateQuickPlayLabels()
                 }
             }
         }
@@ -1837,22 +2042,46 @@ class MoviesActivity : AppCompatActivity() {
         val quickPlayHandler = View.OnClickListener {
             stopTrailerPlayback()
             if (isSeries && !showRawSourcesMode) {
-                val activeSeason = selectedSeriesSeason ?: seriesResult?.seasons?.firstOrNull()
-                val ep = seriesResult?.episodes?.firstOrNull {
-                    activeSeason == null || it.season == activeSeason
-                } ?: seriesResult?.episodes?.firstOrNull()
-                if (ep != null) {
-                    playSeriesEpisode(ep)
-                } else {
-                    quickPlayHeroMovie(currentMovie)
+                val target = TorrentTrackersConfig.selectStrict1080pSeriesTarget(
+                    episodes = getActiveSeasonEpisodes(),
+                    streams = allStreams,
+                    preferTamil = true,
+                    category = currentPriorityCategory()
+                )
+                when (target) {
+                    is TorrentTrackersConfig.Strict1080pSeriesTarget.Episode -> {
+                        playSeriesEpisode(target.ep, lock1080p = true)
+                    }
+                    is TorrentTrackersConfig.Strict1080pSeriesTarget.Stream -> {
+                        launchMoviePlayer(currentMovie, target.stream, allStreams, lock1080p = true)
+                    }
+                    null -> {
+                        if (streamsFetchFinished && episodesFetchFinished) {
+                            Toast.makeText(
+                                this@MoviesActivity,
+                                "1080p video is not available for ${currentMovie.name}. Play Video is locked to 1080p only.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        } else {
+                            quickPlayHeroMovie(currentMovie)
+                        }
+                    }
                 }
             } else {
                 val best = TorrentTrackersConfig.selectSmartDefaultStream(
                     streams = allStreams,
-                    preferTamil = true
+                    preferTamil = true,
+                    category = currentPriorityCategory(),
+                    lock1080p = true
                 )
                 if (best != null) {
-                    launchMoviePlayer(currentMovie, best, allStreams)
+                    launchMoviePlayer(currentMovie, best, allStreams, lock1080p = true)
+                } else if (streamsFetchFinished) {
+                    Toast.makeText(
+                        this@MoviesActivity,
+                        "1080p video is not available for ${currentMovie.name}. Play Video is locked to 1080p only.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else {
                     quickPlayHeroMovie(currentMovie)
                 }
@@ -1947,8 +2176,17 @@ class MoviesActivity : AppCompatActivity() {
         detail.btnRetryStreams.setOnClickListener {
             if (isSeries && !showRawSourcesMode) {
                 fetchSeriesEpisodes?.invoke(requestedSeriesQuality, true)
+                fetchStreams(forceRefresh = true)
             } else {
                 activeFilter = "all"
+                fetchStreams(forceRefresh = true)
+            }
+        }
+        detail.btnRefreshStreams.setOnClickListener {
+            if (isSeries && !showRawSourcesMode) {
+                fetchSeriesEpisodes?.invoke(requestedSeriesQuality, true)
+                fetchStreams(forceRefresh = true)
+            } else {
                 fetchStreams(forceRefresh = true)
             }
         }
@@ -1956,6 +2194,7 @@ class MoviesActivity : AppCompatActivity() {
         bindMovieHeader(initialMovie)
         updateFilterChipsUi()
         updateQuickPlayLabels()
+        renderTamilMvBelowSection()
 
         // Enrich metadata from Cinemeta while loading trailers & multi-source streams in parallel
         detailMetaJob = lifecycleScope.launch {
@@ -1963,11 +2202,13 @@ class MoviesActivity : AppCompatActivity() {
             if (isDetailPageOpen && detailSessionToken == session) {
                 currentMovie = enriched
                 bindMovieHeader(enriched)
+                updateQuickPlayLabels()
             }
         }
         fetchAndPlayTrailers(initialMovie)
         if (isSeries) {
             fetchSeriesEpisodes?.invoke("1080p", false)
+            fetchStreams()
         } else {
             fetchStreams()
         }
@@ -1976,13 +2217,23 @@ class MoviesActivity : AppCompatActivity() {
     private fun launchMoviePlayer(
         movie: MovieCatalogItem,
         stream: MovieStreamOption,
-        backupPool: List<MovieStreamOption> = emptyList()
+        backupPool: List<MovieStreamOption> = emptyList(),
+        lock1080p: Boolean = false
     ) {
         if (isFinishing || isDestroyed || isLaunchingPlayer) return
+        if (lock1080p && !TorrentTrackersConfig.is1080pQuality(stream.qualityLabel)) {
+            Toast.makeText(
+                this,
+                "1080p video is not available. Play Video is locked to 1080p only.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         stopTrailerPlayback()
         val orderedCandidates = buildList {
             val seen = HashSet<String>()
             fun push(opt: MovieStreamOption) {
+                if (lock1080p && !TorrentTrackersConfig.is1080pQuality(opt.qualityLabel)) return
                 val cand = opt.toPlaybackCandidate()
                 if (!cand.isPlayable) return
                 val dedupKey = cand.directUrl
@@ -1999,7 +2250,11 @@ class MoviesActivity : AppCompatActivity() {
             }
         }
         if (orderedCandidates.isEmpty()) {
-            Toast.makeText(this, "This stream source has no playable link or magnet.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                if (lock1080p) "No playable 1080p source found." else "This stream source has no playable link or magnet.",
+                Toast.LENGTH_SHORT
+            ).show()
             return
         }
         isLaunchingPlayer = true

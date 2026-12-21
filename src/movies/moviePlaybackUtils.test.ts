@@ -4,16 +4,24 @@ import type { MovieCatalogItem, MovieCategorySection, MovieStreamOption, SeriesE
 import {
   buildOrderedMovieFallbackCandidates,
   cleanDisplayEpisodeTitle,
+  cleanQualityBadge,
   computeSeasonCoverageSummary,
   computeSequentialPieceRanges,
   formatMovieSourceShortLabel,
   formatTransferSpeed,
   getEpisodeSourceShortBadge,
+  getStreamPrioritySourceLabel,
+  getStreamPriorityTier,
   hasMetPrebufferTarget,
+  is1080pQuality,
+  is1TamilMvStream,
+  isIsaiDubStream,
+  isMoviesdaStream,
   isNetMirrorStream,
   normalizeAndSortSeriesEpisodes,
   resolveNextMovieCandidateIndex,
   selectSmartDefaultMovieStream,
+  selectStrict1080pSeriesPlayTarget,
 } from './moviePlaybackUtils.ts';
 import { mergeTamilMvSectionsIncremental } from './moviesStorage.ts';
 import {
@@ -542,6 +550,7 @@ test('normalizeAndSortSeriesEpisodes picks 1TamilMV/isaiDub 1080p over NetMirror
     stream: makeStream({
       id: `st_${id}`,
       sourceAddon,
+      providerName: sourceAddon,
       qualityLabel,
       pendingResolveUrl,
       infoHash,
@@ -569,4 +578,366 @@ test('normalizeAndSortSeriesEpisodes picks 1TamilMV/isaiDub 1080p over NetMirror
   });
   assert.equal(withNm1080.episodes[0].id, 'nm_1080');
 });
+
+test('category priority picks NetMirror -> 1TamilMV for Movie, NetMirror -> isaiDub for Dubbed Series, and NetMirror -> Moviesda for Tamil Series', () => {
+  const netMirror = makeStream({
+    id: 'nm_1080',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=1080p',
+  });
+  const isaiDub = makeStream({
+    id: 'idb_720',
+    sourceAddon: 'isaiDub Direct',
+    providerName: 'isaiDub',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://isaidubmovies.com/download/42',
+  });
+  const moviesda = makeStream({
+    id: 'mda_720',
+    sourceAddon: 'Moviesda Direct',
+    providerName: 'Moviesda',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://moviesda37.com/download/88',
+  });
+  const tmvDirect = makeStream({
+    id: 'tmv_direct',
+    sourceAddon: '1TamilMV · Direct',
+    providerName: '1TamilMV',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz123456/view',
+    isGoogleDrive: true,
+  });
+  const tmvTorrent = makeStream({
+    id: 'tmv_torrent',
+    sourceAddon: '1TamilMV',
+    providerName: '1TamilMV Live',
+    qualityLabel: '1080p',
+    infoHash: 'cccccccccccccccccccccccccccccccccccccccc',
+    seeders: 45,
+  });
+
+  assert.equal(is1TamilMvStream(tmvDirect), true);
+  assert.equal(isIsaiDubStream(isaiDub), true);
+  assert.equal(isMoviesdaStream(moviesda), true);
+  assert.equal(getStreamPrioritySourceLabel(netMirror), 'NetMirror');
+  assert.equal(getStreamPrioritySourceLabel(isaiDub), 'isaiDub');
+  assert.equal(getStreamPrioritySourceLabel(moviesda), 'Moviesda');
+  assert.equal(getStreamPrioritySourceLabel(tmvTorrent), '1TamilMV');
+
+  // 1. Movie: NetMirror #1, 1TamilMV #2
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvTorrent, moviesda, isaiDub, tmvDirect, netMirror], { category: 'movie' })?.id,
+    'nm_1080'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvTorrent, moviesda, isaiDub, tmvDirect], { category: 'movie' })?.id,
+    'tmv_direct'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([moviesda, isaiDub, tmvTorrent], { category: 'movie' })?.id,
+    'tmv_torrent'
+  );
+
+  // 2. Dubbed Series: NetMirror #1, isaiDub #2, 1TamilMV #3
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvDirect, isaiDub, moviesda, netMirror], { category: 'dubbed_series' })?.id,
+    'nm_1080'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvDirect, moviesda, isaiDub], { category: 'dubbed_series' })?.id,
+    'idb_720'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([moviesda, tmvTorrent, tmvDirect], { category: 'dubbed_series' })?.id,
+    'tmv_direct'
+  );
+
+  // 3. Tamil Series: NetMirror #1, Moviesda #2, 1TamilMV #3
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvDirect, isaiDub, moviesda, netMirror], { category: 'tamil_series' })?.id,
+    'nm_1080'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([tmvDirect, isaiDub, moviesda], { category: 'tamil_series' })?.id,
+    'mda_720'
+  );
+  assert.equal(
+    selectSmartDefaultMovieStream([isaiDub, tmvTorrent, tmvDirect], { category: 'tamil_series' })?.id,
+    'tmv_direct'
+  );
+
+  // List ordering tiers (higher tier sorts earlier in list)
+  const movieSorted = [tmvTorrent, moviesda, isaiDub, tmvDirect, netMirror].sort(
+    (a, b) => getStreamPriorityTier(b, 'movie') - getStreamPriorityTier(a, 'movie')
+  );
+  assert.deepEqual(
+    movieSorted.map((s) => s.id),
+    ['nm_1080', 'tmv_direct', 'tmv_torrent', 'mda_720', 'idb_720']
+  );
+});
+
+test('normalizeAndSortSeriesEpisodes enforces NetMirror -> isaiDub -> 1TamilMV for dubbed series and NetMirror -> Moviesda -> 1TamilMV for tamil series', () => {
+  const mkEp = (
+    id: string,
+    sourceAddon: string,
+    qualityLabel: string,
+    pendingResolveUrl?: string,
+    infoHash?: string
+  ): SeriesEpisodeOption => ({
+    id,
+    season: 1,
+    episode: 1,
+    label: 'Episode 1',
+    qualityLabel,
+    audioLabel: 'Tamil',
+    audioLanguages: ['Tamil'],
+    infoHash: infoHash ?? '',
+    filename: `Show.S01E01.${qualityLabel}.mp4`,
+    stream: makeStream({
+      id: `st_${id}`,
+      sourceAddon,
+      providerName: sourceAddon,
+      qualityLabel,
+      pendingResolveUrl,
+      infoHash,
+    }),
+  });
+
+  const nm720 = mkEp('nm_720', 'NetMirror Direct', '720p', 'https://netmirror.movie/api/download-info?q=720p');
+  const idb720 = mkEp('idb_720', 'isaiDub Direct', '720p', 'https://isaidubmovies.com/download/12');
+  const mda720 = mkEp('mda_720', 'Moviesda Direct', '720p', 'https://moviesda37.com/download/12');
+  const tmv1080 = mkEp('tmv_1080', '1TamilMV Series', '1080p', undefined, 'dddddddddddddddddddddddddddddddddddddddd');
+
+  // Dubbed Series: NetMirror beats all, isaiDub beats 1TamilMV & Moviesda, 1TamilMV beats Moviesda
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([tmv1080, mda720, idb720, nm720], { seriesCategory: 'dubbed' }).episodes[0].id,
+    'nm_720'
+  );
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([tmv1080, mda720, idb720], { seriesCategory: 'dubbed' }).episodes[0].id,
+    'idb_720'
+  );
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([mda720, tmv1080], { seriesCategory: 'dubbed' }).episodes[0].id,
+    'tmv_1080'
+  );
+
+  // Tamil Series: NetMirror beats all, Moviesda beats 1TamilMV & isaiDub, 1TamilMV beats isaiDub
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([tmv1080, idb720, mda720, nm720], { seriesCategory: 'tamil' }).episodes[0].id,
+    'nm_720'
+  );
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([tmv1080, idb720, mda720], { seriesCategory: 'tamil' }).episodes[0].id,
+    'mda_720'
+  );
+  assert.equal(
+    normalizeAndSortSeriesEpisodes([idb720, tmv1080], { seriesCategory: 'tamil' }).episodes[0].id,
+    'tmv_1080'
+  );
+});
+
+test('is1080pQuality and cleanQualityBadge recognize 1080p labels including torrent fallbacks and reject other resolutions', () => {
+  assert.equal(is1080pQuality('1080p'), true);
+  assert.equal(is1080pQuality('1080P'), true);
+  assert.equal(is1080pQuality('1080p [Torrent Link Fallback]'), true);
+  assert.equal(cleanQualityBadge('1080p [Torrent Link Fallback]'), '1080p');
+  assert.equal(is1080pQuality('720p'), false);
+  assert.equal(is1080pQuality('360p'), false);
+  assert.equal(is1080pQuality('4K'), false);
+  assert.equal(is1080pQuality('2160p'), false);
+});
+
+test('selectSmartDefaultMovieStream with lock1080p strictly plays 1080p only across Movie, Dubbed Series, and Tamil Series', () => {
+  const nm360 = makeStream({
+    id: 'nm_360',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror',
+    qualityLabel: '360p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=360p',
+  });
+  const nm720 = makeStream({
+    id: 'nm_720',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=720p',
+  });
+  const nm1080 = makeStream({
+    id: 'nm_1080',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=1080p',
+  });
+  const idb1080 = makeStream({
+    id: 'idb_1080',
+    sourceAddon: 'isaiDub Direct',
+    providerName: 'isaiDub',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://isaidubmovies.com/download/1080',
+  });
+  const mda720 = makeStream({
+    id: 'mda_720',
+    sourceAddon: 'Moviesda Direct',
+    providerName: 'Moviesda',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://moviesda37.com/download/720',
+  });
+  const tmv1080Fallback = makeStream({
+    id: 'tmv_1080_tor',
+    sourceAddon: '1TamilMV Live',
+    providerName: '1TamilMV',
+    qualityLabel: '1080p [Torrent Link Fallback]',
+    infoHash: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    seeders: 40,
+  });
+  const uhd4k = makeStream({
+    id: 'nm_4k',
+    sourceAddon: 'NetMirror Direct',
+    providerName: 'NetMirror',
+    qualityLabel: '4K',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=4K',
+  });
+
+  // Movie: NetMirror 360p/720p skipped -> 1TamilMV 1080p selected
+  assert.equal(
+    selectSmartDefaultMovieStream([nm360, nm720, uhd4k, tmv1080Fallback], {
+      category: 'movie',
+      lock1080p: true,
+    })?.id,
+    'tmv_1080_tor'
+  );
+  // Movie: NetMirror 1080p wins when available
+  assert.equal(
+    selectSmartDefaultMovieStream([nm360, tmv1080Fallback, nm1080], {
+      category: 'movie',
+      lock1080p: true,
+    })?.id,
+    'nm_1080'
+  );
+  // Dubbed Series: NetMirror 720p skipped -> isaiDub 1080p beats 1TamilMV 1080p
+  assert.equal(
+    selectSmartDefaultMovieStream([nm720, tmv1080Fallback, idb1080], {
+      category: 'dubbed_series',
+      lock1080p: true,
+    })?.id,
+    'idb_1080'
+  );
+  // Tamil Series: NetMirror 720p & Moviesda 720p skipped -> 1TamilMV 1080p selected
+  assert.equal(
+    selectSmartDefaultMovieStream([nm720, mda720, tmv1080Fallback], {
+      category: 'tamil_series',
+      lock1080p: true,
+    })?.id,
+    'tmv_1080_tor'
+  );
+  // Zero 1080p streams -> returns null (Play Video locked)
+  assert.equal(
+    selectSmartDefaultMovieStream([nm360, nm720, mda720, uhd4k], {
+      category: 'movie',
+      lock1080p: true,
+    }),
+    null
+  );
+});
+
+test('buildOrderedMovieFallbackCandidates with lock1080p excludes non-1080p failover mirrors', () => {
+  const nm1080 = makeStream({
+    id: 'nm_1080',
+    sourceAddon: 'NetMirror Direct',
+    qualityLabel: '1080p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=1080p',
+  });
+  const nm720 = makeStream({
+    id: 'nm_720',
+    sourceAddon: 'NetMirror Direct',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=720p',
+  });
+  const tmv1080 = makeStream({
+    id: 'tmv_1080',
+    sourceAddon: '1TamilMV Live',
+    qualityLabel: '1080p [Torrent Link Fallback]',
+    infoHash: 'ffffffffffffffffffffffffffffffffffffffff',
+    seeders: 30,
+  });
+  const uhd4k = makeStream({
+    id: 'nm_4k',
+    qualityLabel: '4K',
+    directUrl: 'https://cdn.example.com/4k.mp4',
+  });
+
+  const strictCandidates = buildOrderedMovieFallbackCandidates(
+    nm1080,
+    [nm720, uhd4k, tmv1080],
+    6,
+    { lock1080p: true }
+  );
+  assert.deepEqual(
+    strictCandidates.map((s) => s.id),
+    ['nm_1080', 'tmv_1080']
+  );
+});
+
+test('selectStrict1080pSeriesPlayTarget plays 1080p Ep 1, falls back to 1080p stream pack when Ep 1 is 720p, and returns null if no 1080p exists', () => {
+  const mkEp = (id: string, qualityLabel: string, episode = 1): SeriesEpisodeOption => ({
+    id,
+    season: 1,
+    episode,
+    label: `Episode ${episode}`,
+    qualityLabel,
+    audioLabel: 'Tamil',
+    audioLanguages: ['Tamil'],
+    infoHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    filename: `Show.S01E0${episode}.${qualityLabel}.mp4`,
+    stream: makeStream({
+      id: `st_${id}`,
+      sourceAddon: 'Moviesda Direct',
+      qualityLabel,
+      pendingResolveUrl: 'https://moviesda37.com/dl/1',
+    }),
+  });
+
+  const ep1080 = mkEp('ep_1080', '1080p', 1);
+  const ep720 = mkEp('ep_720', '720p', 1);
+  const tmvEpPack1080 = makeStream({
+    id: 'tmv_pack_1080',
+    sourceAddon: '1TamilMV Live',
+    providerName: '1TamilMV',
+    displayTitle: 'Police Police (2025) EP (01-04) 1080p WEB-DL Tamil',
+    title: 'Police Police (2025) EP (01-04) 1080p',
+    qualityLabel: '1080p [Torrent Link Fallback]',
+    infoHash: '1212121212121212121212121212121212121212',
+    seeders: 50,
+  });
+  const nm720Stream = makeStream({
+    id: 'nm_720',
+    sourceAddon: 'NetMirror Direct',
+    qualityLabel: '720p',
+    pendingResolveUrl: 'https://netmirror.movie/api/download-info?q=720p',
+  });
+
+  const resEp = selectStrict1080pSeriesPlayTarget([ep1080], [tmvEpPack1080], {
+    category: 'tamil_series',
+  });
+  assert.equal(resEp?.kind, 'episode');
+
+  const resPack = selectStrict1080pSeriesPlayTarget([ep720], [nm720Stream, tmvEpPack1080], {
+    category: 'tamil_series',
+  });
+  assert.equal(resPack?.kind, 'stream');
+  if (resPack?.kind === 'stream') {
+    assert.equal(resPack.stream.id, 'tmv_pack_1080');
+  }
+
+  const resNone = selectStrict1080pSeriesPlayTarget([ep720], [nm720Stream], {
+    category: 'tamil_series',
+  });
+  assert.equal(resNone, null);
+});
+
+
 

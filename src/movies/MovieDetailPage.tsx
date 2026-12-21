@@ -10,6 +10,7 @@ import {
   ExternalLink,
   Film,
   Loader2,
+  Lock,
   Play,
   RefreshCw,
   RotateCcw,
@@ -26,9 +27,13 @@ import type {
 } from './moviesTypes';
 import {
   cleanDisplayEpisodeTitle,
+  cleanQualityBadge,
   computeSeasonCoverageSummary,
   getEpisodeSourceShortBadge,
-  isNetMirrorStream,
+  getStreamPrioritySourceLabel,
+  is1TamilMvStream,
+  selectStrict1080pSeriesPlayTarget,
+  type ContentPriorityCategory,
 } from './moviePlaybackUtils';
 
 export type DetailStreamFilter =
@@ -64,6 +69,8 @@ interface MovieDetailPageProps {
   streamFilter: DetailStreamFilter;
   showNonTamilStreams: boolean;
   smartDefaultStream: MovieStreamOption | null;
+  priorityCategory?: ContentPriorityCategory;
+  preferTamil?: boolean;
   seriesEpisodesData: SeriesEpisodesResponse | null;
   visibleSeriesEpisodes: SeriesEpisodeOption[];
   seriesEpisodesLoading: boolean;
@@ -79,12 +86,12 @@ interface MovieDetailPageProps {
   onSelectStreamFilter: (filter: DetailStreamFilter) => void;
   onToggleNonTamilStreams: (includeAll: boolean) => void;
   onRefreshStreams: () => void;
-  onPlayStream: (stream: MovieStreamOption) => void;
+  onPlayStream: (stream: MovieStreamOption, opts?: { lock1080p?: boolean }) => void;
   onDownloadDirectStream: (stream: MovieStreamOption) => void;
   onSelectSeriesSeason: (seasonNum: number) => void;
   onFetchSeriesEpisodes: (quality: string, forceRefresh?: boolean) => void;
   onToggleRawSourcesForSeries: (showRaw: boolean) => void;
-  onPlaySeriesEpisode: (ep: SeriesEpisodeOption) => void;
+  onPlaySeriesEpisode: (ep: SeriesEpisodeOption, opts?: { lock1080p?: boolean }) => void;
   onDownloadSeriesEpisode?: (ep: SeriesEpisodeOption) => void;
   onQuickPlayMovie?: () => void;
 }
@@ -105,6 +112,8 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   streamFilter,
   showNonTamilStreams,
   smartDefaultStream,
+  priorityCategory = 'movie',
+  preferTamil = true,
   seriesEpisodesData,
   visibleSeriesEpisodes,
   seriesEpisodesLoading,
@@ -335,8 +344,33 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
     return visibleSeriesEpisodes.slice(start, start + EPISODES_PER_RANGE);
   }, [visibleSeriesEpisodes, safeChunkIdx]);
 
-  const isSmartDefaultNetMirror = Boolean(smartDefaultStream && isNetMirrorStream(smartDefaultStream));
-  const firstEpisodeSource = firstEpisode ? getEpisodeSourceShortBadge(firstEpisode) : '';
+  const smartDefaultSource = smartDefaultStream
+    ? getStreamPrioritySourceLabel(smartDefaultStream)
+    : '';
+  const strictSeriesPlayTarget = useMemo(
+    () =>
+      isSeriesSheet
+        ? selectStrict1080pSeriesPlayTarget(visibleSeriesEpisodes, streams, {
+            preferTamil,
+            category: priorityCategory,
+          })
+        : null,
+    [isSeriesSheet, visibleSeriesEpisodes, streams, preferTamil, priorityCategory]
+  );
+  const strictSeriesTargetSource =
+    strictSeriesPlayTarget?.kind === 'episode'
+      ? getEpisodeSourceShortBadge(strictSeriesPlayTarget.episode)
+      : strictSeriesPlayTarget?.kind === 'stream'
+      ? getStreamPrioritySourceLabel(strictSeriesPlayTarget.stream)
+      : '';
+  const isMoviePlayChecking = !isSeriesSheet && streamsLoading && !smartDefaultStream;
+  const isMoviePlayLockedEmpty = !isSeriesSheet && !streamsLoading && !smartDefaultStream;
+  const isSeriesPlayChecking =
+    isSeriesSheet && (seriesEpisodesLoading || streamsLoading) && !strictSeriesPlayTarget;
+  const isSeriesPlayLockedEmpty =
+    isSeriesSheet && !seriesEpisodesLoading && !streamsLoading && !strictSeriesPlayTarget;
+
+  const tamilMvBelowStreams = useMemo(() => streams.filter(is1TamilMvStream), [streams]);
   const seasonCoverage = useMemo(
     () => computeSeasonCoverageSummary(visibleSeriesEpisodes),
     [visibleSeriesEpisodes]
@@ -371,36 +405,61 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (smartDefaultStream) onPlayStream(smartDefaultStream);
-                else if (onQuickPlayMovie) onQuickPlayMovie();
-                else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                if (smartDefaultStream) onPlayStream(smartDefaultStream, { lock1080p: true });
+                else if (isMoviePlayChecking && onQuickPlayMovie) onQuickPlayMovie();
               }}
-              disabled={Boolean(preparingStreamLabel)}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+              disabled={Boolean(preparingStreamLabel) || isMoviePlayLockedEmpty}
+              className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-xs font-extrabold text-white shadow-lg transition-transform ${
+                isMoviePlayLockedEmpty
+                  ? 'cursor-not-allowed border border-amber-400/35 bg-slate-800/90 text-amber-200 shadow-black/40'
+                  : 'cursor-pointer bg-rose-600 shadow-rose-950/50 hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60'
+              }`}
             >
-              <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              {isMoviePlayLockedEmpty ? (
+                <Lock className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              )}
               <span>
                 {smartDefaultStream
-                  ? `Play Movie (${smartDefaultStream.qualityLabel}${isSmartDefaultNetMirror ? ' · NetMirror' : ''})`
-                  : 'Play Movie (1080p)'}
+                  ? `Play Video (${cleanQualityBadge(smartDefaultStream.qualityLabel)}${smartDefaultSource ? ` · ${smartDefaultSource}` : ''})`
+                  : isMoviePlayLockedEmpty
+                  ? '1080p Locked · Unavailable'
+                  : 'Play Video (1080p)'}
               </span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => {
-                if (firstEpisode) onPlaySeriesEpisode(firstEpisode);
-                else if (onQuickPlayMovie) onQuickPlayMovie();
-                else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                if (strictSeriesPlayTarget?.kind === 'episode') {
+                  onPlaySeriesEpisode(strictSeriesPlayTarget.episode, { lock1080p: true });
+                } else if (strictSeriesPlayTarget?.kind === 'stream') {
+                  onPlayStream(strictSeriesPlayTarget.stream, { lock1080p: true });
+                } else if (isSeriesPlayChecking && onQuickPlayMovie) {
+                  onQuickPlayMovie();
+                }
               }}
-              disabled={Boolean(preparingStreamLabel)}
-              className="inline-flex h-10 items-center gap-2 rounded-full bg-rose-600 px-5 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+              disabled={Boolean(preparingStreamLabel) || isSeriesPlayLockedEmpty}
+              className={`inline-flex h-10 items-center gap-2 rounded-full px-5 text-xs font-extrabold text-white shadow-lg transition-transform ${
+                isSeriesPlayLockedEmpty
+                  ? 'cursor-not-allowed border border-amber-400/35 bg-slate-800/90 text-amber-200 shadow-black/40'
+                  : 'cursor-pointer bg-rose-600 shadow-rose-950/50 hover:scale-[1.02] hover:bg-rose-500 disabled:opacity-60'
+              }`}
             >
-              <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              {isSeriesPlayLockedEmpty ? (
+                <Lock className="h-3.5 w-3.5 text-amber-300" aria-hidden="true" />
+              ) : (
+                <Play className="h-3.5 w-3.5 fill-white" aria-hidden="true" />
+              )}
               <span>
-                {firstEpisode
-                  ? `Play ${firstEpisode.label}${firstEpisodeSource === 'NetMirror' ? ' · NetMirror' : ''}`
-                  : 'Play Episode 1 (1080p)'}
+                {strictSeriesPlayTarget?.kind === 'episode'
+                  ? `Play Video · Ep ${strictSeriesPlayTarget.episode.episode} · 1080p${strictSeriesTargetSource ? ` (${strictSeriesTargetSource})` : ''}`
+                  : strictSeriesPlayTarget?.kind === 'stream'
+                  ? `Play Video · 1080p${strictSeriesTargetSource ? ` (${strictSeriesTargetSource})` : ''}`
+                  : isSeriesPlayLockedEmpty
+                  ? '1080p Locked · Unavailable'
+                  : 'Play Video · Ep 1 (1080p)'}
               </span>
             </button>
           )}
@@ -742,29 +801,36 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
             </p>
           </div>
 
-          {/* Primary Instant Play & Quick Actions */}
+          {/* Primary Instant Play & Quick Actions (Locked to 1080p Only) */}
           <div className="space-y-3 border-t border-white/[0.08] pt-4">
             {!isSeriesSheet ? (
               <div className="flex flex-col gap-2.5 sm:flex-row">
                 <button
                   type="button"
                   onClick={() => {
-                    if (smartDefaultStream) onPlayStream(smartDefaultStream);
-                    else if (onQuickPlayMovie) onQuickPlayMovie();
-                    else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    if (smartDefaultStream) onPlayStream(smartDefaultStream, { lock1080p: true });
+                    else if (isMoviePlayChecking && onQuickPlayMovie) onQuickPlayMovie();
                   }}
-                  disabled={Boolean(preparingStreamLabel)}
-                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-5 text-sm font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] hover:from-rose-500 hover:to-rose-400 disabled:opacity-60 cursor-pointer"
+                  disabled={Boolean(preparingStreamLabel) || isMoviePlayLockedEmpty}
+                  className={`inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold text-white shadow-lg transition-transform ${
+                    isMoviePlayLockedEmpty
+                      ? 'cursor-not-allowed border border-amber-400/35 bg-slate-800/90 text-amber-200 shadow-black/40'
+                      : 'cursor-pointer bg-gradient-to-r from-rose-600 to-rose-500 shadow-rose-950/50 hover:scale-[1.01] hover:from-rose-500 hover:to-rose-400 disabled:opacity-60'
+                  }`}
                 >
-                  {streamsLoading && !smartDefaultStream ? (
+                  {isMoviePlayChecking ? (
                     <Loader2 className="h-4 w-4 animate-spin text-white" aria-hidden="true" />
+                  ) : isMoviePlayLockedEmpty ? (
+                    <Lock className="h-4 w-4 text-amber-300" aria-hidden="true" />
                   ) : (
                     <Play className="h-4 w-4 fill-white" aria-hidden="true" />
                   )}
                   <span>
                     {smartDefaultStream
-                      ? `Play Movie · ${smartDefaultStream.qualityLabel}${isSmartDefaultNetMirror ? ' (NetMirror)' : ''}`
-                      : 'Play Movie · 1080p'}
+                      ? `Play Video · ${cleanQualityBadge(smartDefaultStream.qualityLabel)}${smartDefaultSource ? ` (${smartDefaultSource})` : ''}`
+                      : isMoviePlayLockedEmpty
+                      ? '1080p Locked · Unavailable'
+                      : 'Play Video · 1080p'}
                   </span>
                 </button>
 
@@ -787,22 +853,36 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (firstEpisode) onPlaySeriesEpisode(firstEpisode);
-                    else if (onQuickPlayMovie) onQuickPlayMovie();
-                    else sourcesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                    if (strictSeriesPlayTarget?.kind === 'episode') {
+                      onPlaySeriesEpisode(strictSeriesPlayTarget.episode, { lock1080p: true });
+                    } else if (strictSeriesPlayTarget?.kind === 'stream') {
+                      onPlayStream(strictSeriesPlayTarget.stream, { lock1080p: true });
+                    } else if (isSeriesPlayChecking && onQuickPlayMovie) {
+                      onQuickPlayMovie();
+                    }
                   }}
-                  disabled={Boolean(preparingStreamLabel)}
-                  className="inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl bg-gradient-to-r from-rose-600 to-rose-500 px-4 text-xs font-extrabold text-white shadow-lg shadow-rose-950/50 transition-transform hover:scale-[1.01] disabled:opacity-60 sm:text-sm cursor-pointer"
+                  disabled={Boolean(preparingStreamLabel) || isSeriesPlayLockedEmpty}
+                  className={`inline-flex h-12 flex-1 items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs font-extrabold text-white shadow-lg transition-transform sm:text-sm ${
+                    isSeriesPlayLockedEmpty
+                      ? 'cursor-not-allowed border border-amber-400/35 bg-slate-800/90 text-amber-200 shadow-black/40'
+                      : 'cursor-pointer bg-gradient-to-r from-rose-600 to-rose-500 shadow-rose-950/50 hover:scale-[1.01] disabled:opacity-60'
+                  }`}
                 >
-                  {seriesEpisodesLoading && !firstEpisode ? (
+                  {isSeriesPlayChecking ? (
                     <Loader2 className="h-4 w-4 shrink-0 animate-spin text-white" aria-hidden="true" />
+                  ) : isSeriesPlayLockedEmpty ? (
+                    <Lock className="h-4 w-4 shrink-0 text-amber-300" aria-hidden="true" />
                   ) : (
                     <Play className="h-4 w-4 shrink-0 fill-white" aria-hidden="true" />
                   )}
                   <span className="truncate">
-                    {firstEpisode
-                      ? `Play Ep ${firstEpisode.episode} · ${firstEpisode.qualityLabel}${firstEpisodeSource === 'NetMirror' ? ' (NetMirror)' : ''}`
-                      : 'Play Ep 1 · 1080p'}
+                    {strictSeriesPlayTarget?.kind === 'episode'
+                      ? `Play Video · Ep ${strictSeriesPlayTarget.episode.episode} · 1080p${strictSeriesTargetSource ? ` (${strictSeriesTargetSource})` : ''}`
+                      : strictSeriesPlayTarget?.kind === 'stream'
+                      ? `Play Video · 1080p${strictSeriesTargetSource ? ` (${strictSeriesTargetSource})` : ''}`
+                      : isSeriesPlayLockedEmpty
+                      ? '1080p Locked · Unavailable'
+                      : 'Play Video · Ep 1 · 1080p'}
                   </span>
                 </button>
 
@@ -822,15 +902,29 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
               </div>
             )}
 
-            {smartDefaultStream && !isSeriesSheet && (
+            {smartDefaultStream && !isSeriesSheet ? (
               <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
                 <span className="truncate">
-                  Default Play: {smartDefaultStream.audioLabel} ·{' '}
+                  1080p Locked: {smartDefaultStream.audioLabel} ·{' '}
                   {smartDefaultStream.sizeLabel || smartDefaultStream.providerName}
                 </span>
               </p>
-            )}
+            ) : isMoviePlayLockedEmpty || isSeriesPlayLockedEmpty ? (
+              <p className="flex items-center gap-1.5 text-[11px] text-amber-300/90">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+                <span>
+                  Play Video is locked to 1080p only (no 1080p source found; pick a stream/episode below if needed).
+                </span>
+              </p>
+            ) : isSeriesSheet && strictSeriesPlayTarget ? (
+              <p className="flex items-center gap-1.5 text-[11px] text-slate-400">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                <span className="truncate">
+                  1080p Locked · Plays only 1080p ({strictSeriesTargetSource || '1080p'})
+                </span>
+              </p>
+            ) : null}
           </div>
         </div>
       </div>
@@ -1364,6 +1458,140 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           </>
         )}
       </div>
+
+      {/* 1TamilMV Direct & Torrent Links Below (Always shown below Series episodes too) */}
+      {isSeriesSheet && (
+        <div
+          data-testid="series-tamilmv-links-below"
+          className="overflow-hidden rounded-2xl border border-white/[0.08] bg-[#080B12]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-5 py-3.5">
+            <div>
+              <h3 className="font-display text-sm font-bold text-white sm:text-base">
+                1TamilMV Links{' '}
+                {!streamsLoading && `(${tamilMvBelowStreams.length})`}
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                1TamilMV direct &amp; season pack links shown below primary episodes
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRefreshStreams}
+              aria-label="Refresh 1TamilMV links"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-3 text-[11px] font-semibold text-slate-300 hover:text-white cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${streamsLoading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
+
+          <div className="p-5">
+            {streamsLoading && tamilMvBelowStreams.length === 0 ? (
+              <div className="flex items-center gap-2.5 py-4 text-xs text-slate-300">
+                <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
+                <span>Loading 1TamilMV links...</span>
+              </div>
+            ) : tamilMvBelowStreams.length === 0 ? (
+              <p className="py-3 text-xs text-slate-400">
+                No 1TamilMV pack links matched this series right now. Tap Direct / Sources above or Refresh.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+                {tamilMvBelowStreams.map((stream) => {
+                  const qColor =
+                    stream.qualityLabel === '4K' || stream.qualityLabel === '1440p'
+                      ? 'text-amber-300'
+                      : stream.qualityLabel === '1080p' || stream.qualityLabel === 'HD'
+                      ? 'text-emerald-300'
+                      : stream.qualityLabel === '720p'
+                      ? 'text-cyan-300'
+                      : 'text-slate-300';
+                  const isDirectDownloadable =
+                    !stream.infoHash &&
+                    (Boolean(stream.directUrl) || Boolean(stream.pendingResolveUrl));
+                  const isDownloadingThis = downloadingStreamId === stream.id;
+
+                  return (
+                    <div
+                      key={`tmv_below_${stream.id}`}
+                      className="flex w-full items-center gap-2 rounded-2xl border border-white/[0.08] bg-[#050608] px-3.5 py-3 transition-colors hover:border-rose-400/50 hover:bg-white/[0.05]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPlayStream(stream)}
+                        className="flex min-w-0 flex-1 items-center gap-3 text-left cursor-pointer"
+                      >
+                        <div
+                          className={`flex h-11 w-14 shrink-0 items-center justify-center rounded-xl bg-[#10131C] font-mono text-xs font-extrabold ${qColor}`}
+                        >
+                          {stream.qualityLabel}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <p className="line-clamp-1 text-xs font-bold text-white">
+                            {stream.displayTitle}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] tabular-nums">
+                            <span className="font-semibold text-emerald-300">
+                              {stream.audioLanguages.join(' + ') || stream.audioLabel}
+                            </span>
+                            {stream.sizeLabel && (
+                              <span className="text-slate-400">· {stream.sizeLabel}</span>
+                            )}
+                            <span
+                              className={
+                                stream.directUrl
+                                  ? 'font-semibold text-emerald-300'
+                                  : stream.pendingResolveUrl
+                                  ? 'font-semibold text-cyan-300'
+                                  : 'text-slate-400'
+                              }
+                            >
+                              ·{' '}
+                              {stream.directUrl
+                                ? stream.isGoogleDrive
+                                  ? 'GDrive Direct'
+                                  : 'Direct Ready'
+                                : stream.pendingResolveUrl
+                                ? stream.isGoogleDrive
+                                  ? 'GDrive (Auto-Unwrap)'
+                                  : 'Direct (Auto-Unwrap)'
+                                : `${stream.seeders} peers`}
+                            </span>
+                            <span className="text-rose-300">· 1TamilMV</span>
+                          </div>
+                        </div>
+
+                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-rose-600/20 text-rose-400">
+                          <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+                        </div>
+                      </button>
+
+                      {isDirectDownloadable && (
+                        <button
+                          type="button"
+                          onClick={() => onDownloadDirectStream(stream)}
+                          disabled={Boolean(downloadingStreamId)}
+                          aria-label={`Download ${stream.displayTitle}`}
+                          title="Download 1TamilMV file"
+                          className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-emerald-400/35 bg-emerald-500/15 text-emerald-300 transition-colors hover:bg-emerald-500/30 hover:text-white disabled:opacity-50 cursor-pointer"
+                        >
+                          {isDownloadingThis ? (
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Download className="h-4 w-4" aria-hidden="true" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

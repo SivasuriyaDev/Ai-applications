@@ -16,8 +16,8 @@ object MoviesDiskCache {
     private const val CACHE_DIR = "mx_movies_cache"
     private const val HOME_FILE = "home_catalog_v3.json"
     private const val SEARCH_FILE = "search_cache_v2.json"
-    private const val STREAMS_FILE = "streams_cache_v2.json"
-    private const val SERIES_FILE = "series_cache_v2.json"
+    private const val STREAMS_FILE = "streams_cache_v3.json"
+    private const val SERIES_FILE = "series_cache_v3.json"
 
     private const val HOME_RETENTION_MS = 72L * 60L * 60L * 1000L // 72h instant fallback
     private const val HOME_STALE_MS = 90L * 1000L // 90s background incremental sync

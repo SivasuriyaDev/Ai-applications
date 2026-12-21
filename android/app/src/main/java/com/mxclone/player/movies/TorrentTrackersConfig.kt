@@ -71,7 +71,24 @@ object TorrentTrackersConfig {
         """\b(web[\s._-]?dl|webrip|hdrip|dd\+?5\.1|aac|x264|avc)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val FULL_HD_1080P_REGEX = Regex("""\b1080p\b""", RegexOption.IGNORE_CASE)
+    private val EP1_PACK_REGEX = Regex(
+        """(?:s0*\d+\s*[-._ ]?\s*e0*1\b|(?:ep|episode)\s*\(?\s*0*1\b)""",
+        RegexOption.IGNORE_CASE
+    )
     private val SIZE_REGEX = Regex("""([\d.]+)\s*(GB|GIB|MB|MIB)""", RegexOption.IGNORE_CASE)
+
+    fun is1080pQuality(qualityLabel: String?): Boolean {
+        return !qualityLabel.isNullOrBlank() && FULL_HD_1080P_REGEX.containsMatchIn(qualityLabel)
+    }
+
+    fun cleanQualityBadge(qualityLabel: String?): String {
+        val cleaned = qualityLabel.orEmpty()
+            .replace(Regex("""\s*\[Torrent Link Fallback\]\s*""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (is1080pQuality(cleaned)) return "1080p"
+        return cleaned.ifBlank { "1080p" }
+    }
 
     private fun isAllowedTrackerScheme(tracker: String): Boolean {
         val lower = tracker.lowercase(Locale.US)
@@ -166,6 +183,12 @@ object TorrentTrackersConfig {
         return if (m.groupValues[2].startsWith("M", ignoreCase = true)) n / 1024.0 else n
     }
 
+    enum class ContentPriorityCategory {
+        MOVIE,
+        DUBBED_SERIES,
+        TAMIL_SERIES
+    }
+
     /** Returns true when a stream originates from NetMirror Direct MP4 CDN. */
     fun isNetMirrorStream(stream: MovieStreamOption): Boolean {
         val src = "${stream.sourceAddon} ${stream.providerName}".lowercase(Locale.US)
@@ -176,10 +199,84 @@ object TorrentTrackersConfig {
             urls.contains("hakunaymatata.com")
     }
 
+    fun is1TamilMvStream(stream: MovieStreamOption): Boolean {
+        val combined = "${stream.sourceAddon} ${stream.providerName} ${stream.pendingResolveUrl.orEmpty()}".lowercase(Locale.US)
+        return combined.contains("1tamilmv")
+    }
+
+    fun isIsaiDubStream(stream: MovieStreamOption): Boolean {
+        val src = "${stream.sourceAddon} ${stream.providerName}".lowercase(Locale.US)
+        if (src.contains("isaidub")) return true
+        val u = stream.pendingResolveUrl.orEmpty().lowercase(Locale.US)
+        return u.contains("isaidub") || u.contains("isaiidub") || u.contains("dubpage") || u.contains("dubmv") || u.contains("uptodub")
+    }
+
+    fun isMoviesdaStream(stream: MovieStreamOption): Boolean {
+        val src = "${stream.sourceAddon} ${stream.providerName}".lowercase(Locale.US)
+        if (src.contains("moviesda")) return true
+        val u = stream.pendingResolveUrl.orEmpty().lowercase(Locale.US)
+        return u.contains("moviesda") || u.contains("moviespage") || u.contains("downloadpage")
+    }
+
+    fun prioritySourceLabel(stream: MovieStreamOption): String {
+        return when {
+            isNetMirrorStream(stream) -> "NetMirror"
+            isIsaiDubStream(stream) -> "isaiDub"
+            isMoviesdaStream(stream) -> "Moviesda"
+            is1TamilMvStream(stream) -> "1TamilMV"
+            else -> stream.providerName.ifBlank { stream.sourceAddon }
+        }
+    }
+
     /**
-     * Scores streams to prioritize NetMirror Direct 1080p first, then NetMirror 720p/other,
-     * then other direct sources, then stream-friendly 1080p (<= 3GB, x265/HEVC or compressed WEB-DL/HDRip)
-     * over huge 8GB+ raw REMUX files, while keeping 720p as the clean automatic fallback.
+     * Source tier order:
+     * - MOVIE: 1. NetMirror (5) -> 2. 1TamilMV Direct (4) -> 3. 1TamilMV Torrent (3) -> 4. isaiDub/Moviesda Direct (2) -> 5. Other Direct (1) -> 6. Torrents (0)
+     * - DUBBED_SERIES: 1. NetMirror (6) -> 2. isaiDub Direct (5) -> 3. 1TamilMV Direct (4) -> 4. 1TamilMV Torrent (3) -> 5. isaiDub/Moviesda/Other -> Torrents
+     * - TAMIL_SERIES: 1. NetMirror (6) -> 2. Moviesda Direct (5) -> 3. 1TamilMV Direct (4) -> 4. 1TamilMV Torrent (3) -> 5. Moviesda/isaiDub/Other -> Torrents
+     */
+    fun streamPriorityTier(
+        stream: MovieStreamOption,
+        category: ContentPriorityCategory = ContentPriorityCategory.MOVIE
+    ): Int {
+        val hasDirect = !stream.directUrl.isNullOrBlank() || !stream.pendingResolveUrl.isNullOrBlank()
+        val isNm = isNetMirrorStream(stream)
+        val isTmv = is1TamilMvStream(stream)
+        val isIdb = isIsaiDubStream(stream)
+        val isMda = isMoviesdaStream(stream)
+
+        return when (category) {
+            ContentPriorityCategory.DUBBED_SERIES -> when {
+                isNm -> 6
+                isIdb && hasDirect -> 5
+                isTmv && hasDirect -> 4
+                isTmv -> 3
+                isIdb -> 2
+                hasDirect -> 1
+                else -> 0
+            }
+            ContentPriorityCategory.TAMIL_SERIES -> when {
+                isNm -> 6
+                isMda && hasDirect -> 5
+                isTmv && hasDirect -> 4
+                isTmv -> 3
+                isMda -> 2
+                hasDirect -> 1
+                else -> 0
+            }
+            ContentPriorityCategory.MOVIE -> when {
+                isNm -> 5
+                isTmv && hasDirect -> 4
+                isTmv -> 3
+                (isIdb || isMda) && hasDirect -> 2
+                hasDirect -> 1
+                else -> 0
+            }
+        }
+    }
+
+    /**
+     * Scores streams with category-aware source priority while keeping stream-friendly 1080p
+     * (<= 3GB, x265/HEVC or compressed WEB-DL/HDRip) ahead of bloated 8GB+ REMUX files.
      */
     fun computeSmartStreamScore(
         qualityLabel: String,
@@ -187,18 +284,32 @@ object TorrentTrackersConfig {
         seeders: Int,
         isDirect: Boolean,
         titleText: String,
-        isNetMirror: Boolean = false
+        isNetMirror: Boolean = false,
+        category: ContentPriorityCategory = ContentPriorityCategory.MOVIE,
+        is1TamilMv: Boolean = false,
+        isIsaiDub: Boolean = false,
+        isMoviesda: Boolean = false
     ): Int {
         val q = qualityLabel.uppercase(Locale.US)
-        val directQualityBonus = when (q) {
-            "1080P" -> 520
-            "720P" -> 320
-            "4K", "2160P", "1440P" -> 240
-            "HD", "WEB-DL" -> 210
+        val is1080p = is1080pQuality(qualityLabel)
+        val directQualityBonus = when {
+            is1080p -> 520
+            q == "720P" -> 320
+            q == "4K" || q == "2160P" || q == "1440P" -> 240
+            q == "HD" || q == "WEB-DL" -> 210
             else -> 120
         }
         if (isDirect && isNetMirror) {
-            return 8000 + directQualityBonus
+            return 9500 + directQualityBonus
+        }
+        if (isDirect && category == ContentPriorityCategory.DUBBED_SERIES && isIsaiDub) {
+            return 8200 + directQualityBonus
+        }
+        if (isDirect && category == ContentPriorityCategory.TAMIL_SERIES && isMoviesda) {
+            return 8200 + directQualityBonus
+        }
+        if (isDirect && category == ContentPriorityCategory.MOVIE && is1TamilMv) {
+            return 7600 + directQualityBonus
         }
         if (isDirect) {
             return 5000 + directQualityBonus
@@ -209,8 +320,8 @@ object TorrentTrackersConfig {
         val isEfficientHevc = EFFICIENT_CODEC_REGEX.containsMatchIn(titleText)
         val isStreamRip = STREAM_RIP_REGEX.containsMatchIn(titleText)
 
-        var score = when (q) {
-            "1080P" -> {
+        var score = when {
+            is1080p -> {
                 var s = 520
                 if (sizeGb <= 3.0 && !isRemux) {
                     s += 280
@@ -223,18 +334,19 @@ object TorrentTrackersConfig {
                 }
                 s
             }
-            "720P" -> {
+            q == "720P" -> {
                 var s = 360
                 if (sizeGb <= 2.2 && !isRemux) s += 160
                 else if (sizeGb <= 3.5 && !isRemux) s += 80
                 if (isEfficientHevc) s += 40
                 s
             }
-            "HD", "WEB-DL" -> 300 + if (sizeGb <= 3.0 && !isRemux) 120 else 0
-            "4K", "2160P", "1440P" -> 170 - if (sizeGb >= 8.0 || isRemux) 320 else 0
+            q == "HD" || q == "WEB-DL" -> 300 + if (sizeGb <= 3.0 && !isRemux) 120 else 0
+            q == "4K" || q == "2160P" || q == "1440P" -> 170 - if (sizeGb >= 8.0 || isRemux) 320 else 0
             else -> 190
         }
 
+        if (is1TamilMv) score += 480
         if (isRemux) score -= 260
         if (sizeGb >= 8.0) score -= minOf(260, ((sizeGb - 7.0) * 28.0).toInt())
 
@@ -244,21 +356,29 @@ object TorrentTrackersConfig {
     }
 
     /**
-     * Smart default quality selector:
-     * 1. NetMirror Direct 1080p (default Play button target), then NetMirror 720p / other NetMirror.
-     * 2. Fallback: best stream-friendly 1080p (<=3GB / x265 / direct over 8GB+ remux).
-     * 3. Automatic fallback to best 720p when no 1080p stream is present.
-     * 4. Highest-scoring stream otherwise.
+     * Smart default stream selector for Play Video:
+     * - MOVIE: 1. NetMirror (1080p -> 720p) -> 2. 1TamilMV -> 3. remaining.
+     * - DUBBED_SERIES: 1. NetMirror -> 2. isaiDub -> 3. 1TamilMV -> remaining.
+     * - TAMIL_SERIES: 1. NetMirror -> 2. Moviesda -> 3. 1TamilMV -> remaining.
+     * When [lock1080p] is true, strictly only 1080p streams are eligible (returns null if none exist).
      */
     fun selectSmartDefaultStream(
         streams: List<MovieStreamOption>,
-        preferTamil: Boolean = true
+        preferTamil: Boolean = true,
+        category: ContentPriorityCategory = ContentPriorityCategory.MOVIE,
+        lock1080p: Boolean = false
     ): MovieStreamOption? {
         if (streams.isEmpty()) return null
         val tamilMatches = if (preferTamil) streams.filter { it.isTamilOrDual } else emptyList()
         val basePool = if (tamilMatches.isNotEmpty()) tamilMatches else streams
         val healthyPool = basePool.filter { !it.isTorrent || it.seeders > 0 }
-        val workingPool = if (healthyPool.isNotEmpty()) healthyPool else basePool
+        val rawWorkingPool = if (healthyPool.isNotEmpty()) healthyPool else basePool
+        val workingPool = if (lock1080p) {
+            rawWorkingPool.filter { is1080pQuality(it.qualityLabel) }
+        } else {
+            rawWorkingPool
+        }
+        if (workingPool.isEmpty()) return null
 
         fun pickBest(pool: List<MovieStreamOption>): MovieStreamOption? =
             pool.maxByOrNull { st ->
@@ -268,29 +388,114 @@ object TorrentTrackersConfig {
                     seeders = st.seeders,
                     isDirect = !st.isTorrent,
                     titleText = "${st.displayTitle} ${st.title} ${st.filename.orEmpty()}",
-                    isNetMirror = isNetMirrorStream(st)
+                    isNetMirror = isNetMirrorStream(st),
+                    category = category,
+                    is1TamilMv = is1TamilMvStream(st),
+                    isIsaiDub = isIsaiDubStream(st),
+                    isMoviesda = isMoviesdaStream(st)
                 )
             }
 
-        // Tier 0 (Default Play): NetMirror 1080p first, then NetMirror 720p / other NetMirror
+        fun pickPreferring1080Then720(pool: List<MovieStreamOption>): MovieStreamOption? {
+            if (pool.isEmpty()) return null
+            val p1080 = pool.filter { is1080pQuality(it.qualityLabel) }
+            if (p1080.isNotEmpty()) return pickBest(p1080)
+            if (lock1080p) return null
+            val p720 = pool.filter { it.qualityLabel.equals("720p", ignoreCase = true) }
+            if (p720.isNotEmpty()) return pickBest(p720)
+            return pickBest(pool)
+        }
+
+        // #1 across all categories: NetMirror Direct
         val netMirrorPool = workingPool.filter {
             isNetMirrorStream(it) && (!it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank())
         }
         if (netMirrorPool.isNotEmpty()) {
-            val nm1080 = netMirrorPool.filter { it.qualityLabel.equals("1080p", ignoreCase = true) }
-            if (nm1080.isNotEmpty()) return pickBest(nm1080)
-            val nm720 = netMirrorPool.filter { it.qualityLabel.equals("720p", ignoreCase = true) }
-            if (nm720.isNotEmpty()) return pickBest(nm720)
-            return pickBest(netMirrorPool)
+            pickPreferring1080Then720(netMirrorPool)?.let { return it }
         }
 
-        val fullHd = workingPool.filter { it.qualityLabel.equals("1080p", ignoreCase = true) }
+        // #2 category-specific source
+        when (category) {
+            ContentPriorityCategory.DUBBED_SERIES -> {
+                val idbPool = workingPool.filter {
+                    isIsaiDubStream(it) && (!it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank())
+                }
+                if (idbPool.isNotEmpty()) pickPreferring1080Then720(idbPool)?.let { return it }
+            }
+            ContentPriorityCategory.TAMIL_SERIES -> {
+                val mdaPool = workingPool.filter {
+                    isMoviesdaStream(it) && (!it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank())
+                }
+                if (mdaPool.isNotEmpty()) pickPreferring1080Then720(mdaPool)?.let { return it }
+            }
+            ContentPriorityCategory.MOVIE -> Unit
+        }
+
+        // #2 for Movies / #3 for Series: 1TamilMV
+        val tmvPool = workingPool.filter { is1TamilMvStream(it) }
+        if (tmvPool.isNotEmpty()) {
+            val tmvDirect = tmvPool.filter { !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank() }
+            if (tmvDirect.isNotEmpty()) pickPreferring1080Then720(tmvDirect)?.let { return it }
+            pickPreferring1080Then720(tmvPool)?.let { return it }
+        }
+
+        val fullHd = workingPool.filter { is1080pQuality(it.qualityLabel) }
         if (fullHd.isNotEmpty()) return pickBest(fullHd)
+        if (lock1080p) return null
 
         val hd720 = workingPool.filter { it.qualityLabel.equals("720p", ignoreCase = true) }
         if (hd720.isNotEmpty()) return pickBest(hd720)
 
         return pickBest(workingPool)
+    }
+
+    sealed class Strict1080pSeriesTarget {
+        data class Episode(val ep: SeriesEpisodeOption) : Strict1080pSeriesTarget()
+        data class Stream(val stream: MovieStreamOption) : Strict1080pSeriesTarget()
+    }
+
+    /**
+     * Resolves a strict 1080p target for Series Play Video:
+     * 1) Active season's first episode when it is 1080p.
+     * 2) Otherwise a 1080p stream from [streams] (preferring Ep 1 / season packs in priority order).
+     * 3) Null if no 1080p option is available.
+     */
+    fun selectStrict1080pSeriesTarget(
+        episodes: List<SeriesEpisodeOption>,
+        streams: List<MovieStreamOption>,
+        preferTamil: Boolean = true,
+        category: ContentPriorityCategory = ContentPriorityCategory.TAMIL_SERIES
+    ): Strict1080pSeriesTarget? {
+        val firstEp = episodes.firstOrNull()
+        if (firstEp != null && is1080pQuality(firstEp.qualityLabel)) {
+            return Strict1080pSeriesTarget.Episode(firstEp)
+        }
+
+        val strict1080Streams = streams.filter { is1080pQuality(it.qualityLabel) }
+        if (strict1080Streams.isNotEmpty()) {
+            val targetSeason = firstEp?.season ?: 1
+            val ep1PackMatches = strict1080Streams.filter { st ->
+                val txt = "${st.displayTitle} ${st.title} ${st.filename.orEmpty()}"
+                val hasEp1 = EP1_PACK_REGEX.containsMatchIn(txt)
+                val matchesSeason = if (targetSeason == 1) {
+                    !Regex("""\bS0*[2-9]\d*\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt)
+                } else {
+                    Regex("""\bS0*$targetSeason\b""", RegexOption.IGNORE_CASE).containsMatchIn(txt)
+                }
+                hasEp1 && matchesSeason
+            }
+            val poolToPick = if (ep1PackMatches.isNotEmpty()) ep1PackMatches else strict1080Streams
+            val picked = selectSmartDefaultStream(
+                streams = poolToPick,
+                preferTamil = preferTamil,
+                category = category,
+                lock1080p = true
+            )
+            if (picked != null) {
+                return Strict1080pSeriesTarget.Stream(picked)
+            }
+        }
+        return null
     }
 
     /** Formats bytes/sec into clean KB/s or MB/s text for the buffering overlay. */

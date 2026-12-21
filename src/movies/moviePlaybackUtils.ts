@@ -12,6 +12,18 @@ export function parseStreamSizeGb(sizeLabel?: string): number {
   return /M/i.test(m[2]) ? n / 1024 : n;
 }
 
+export type ContentPriorityCategory = 'movie' | 'dubbed_series' | 'tamil_series';
+
+export function is1080pQuality(qualityLabel?: string): boolean {
+  return /\b1080p\b/i.test(qualityLabel || '');
+}
+
+export function cleanQualityBadge(qualityLabel?: string): string {
+  const cleaned = (qualityLabel || '').replace(/\s*\[Torrent Link Fallback\]\s*/gi, '').trim();
+  if (is1080pQuality(cleaned)) return '1080p';
+  return cleaned || '1080p';
+}
+
 export function isNetMirrorStream(
   stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>
 ): boolean {
@@ -21,13 +33,96 @@ export function isNetMirrorStream(
   return urls.includes('netmirror.movie') || urls.includes('aoneroom.com') || urls.includes('hakunaymatata.com');
 }
 
+export function is1TamilMvStream(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl'>
+): boolean {
+  const src = `${stream.sourceAddon || ''} ${stream.providerName || ''} ${stream.pendingResolveUrl || ''}`.toLowerCase();
+  return src.includes('1tamilmv');
+}
+
+export function isIsaiDubStream(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl'>
+): boolean {
+  const src = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
+  if (src.includes('isaidub')) return true;
+  const u = (stream.pendingResolveUrl || '').toLowerCase();
+  return u.includes('isaidub') || u.includes('isaiidub') || u.includes('dubpage') || u.includes('dubmv') || u.includes('uptodub');
+}
+
+export function isMoviesdaStream(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl'>
+): boolean {
+  const src = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
+  if (src.includes('moviesda')) return true;
+  const u = (stream.pendingResolveUrl || '').toLowerCase();
+  return u.includes('moviesda') || u.includes('moviespage') || u.includes('downloadpage');
+}
+
+export function getStreamPrioritySourceLabel(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>
+): string {
+  if (isNetMirrorStream(stream)) return 'NetMirror';
+  if (isIsaiDubStream(stream)) return 'isaiDub';
+  if (isMoviesdaStream(stream)) return 'Moviesda';
+  if (is1TamilMvStream(stream)) return '1TamilMV';
+  return stream.providerName || stream.sourceAddon || '';
+}
+
 /**
- * Scores a stream for smart default playback:
- * - Default Play button prioritizes NetMirror Direct 1080p (fast MP4 CDN + Tamil default & multi-audio),
- *   then NetMirror 720p/other, then 1TamilMV Direct/GDrive, then Moviesda/isaiDub, then fast healthy torrents.
- * - Keeps stream-friendly <= 3GB x265/HEVC/WEB-DL ahead of bloated 8GB+ REMUX files.
+ * Returns source ranking tier based on content category:
+ * - Movie: 1. NetMirror -> 2. 1TamilMV Direct -> 3. 1TamilMV Torrent -> 4. isaiDub/Moviesda Direct -> 5. Other Direct -> 6. Other Torrents
+ * - Dubbed Series: 1. NetMirror -> 2. isaiDub Direct -> 3. 1TamilMV Direct -> 4. 1TamilMV Torrent -> 5. Moviesda/Other Direct -> 6. Other Torrents
+ * - Tamil Series: 1. NetMirror -> 2. Moviesda Direct -> 3. 1TamilMV Direct -> 4. 1TamilMV Torrent -> 5. isaiDub/Other Direct -> 6. Other Torrents
  */
-export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
+export function getStreamPriorityTier(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>,
+  category: ContentPriorityCategory = 'movie'
+): number {
+  const hasDirect = Boolean(stream.directUrl || stream.pendingResolveUrl);
+  const isNm = isNetMirrorStream(stream);
+  const isTmv = is1TamilMvStream(stream);
+  const isIdb = isIsaiDubStream(stream);
+  const isMda = isMoviesdaStream(stream);
+
+  if (category === 'dubbed_series') {
+    if (isNm) return 6;
+    if (isIdb && hasDirect) return 5;
+    if (isTmv && hasDirect) return 4;
+    if (isTmv) return 3;
+    if (isIdb) return 2;
+    if (hasDirect) return 1;
+    return 0;
+  }
+
+  if (category === 'tamil_series') {
+    if (isNm) return 6;
+    if (isMda && hasDirect) return 5;
+    if (isTmv && hasDirect) return 4;
+    if (isTmv) return 3;
+    if (isMda) return 2;
+    if (hasDirect) return 1;
+    return 0;
+  }
+
+  // Movie: 1st NetMirror, 2nd 1TamilMV (direct first, then 1TamilMV torrents), then fallbacks
+  if (isNm) return 5;
+  if (isTmv && hasDirect) return 4;
+  if (isTmv) return 3;
+  if ((isIdb || isMda) && hasDirect) return 2;
+  if (hasDirect) return 1;
+  return 0;
+}
+
+/**
+ * Scores a stream for smart default playback with category-aware source prioritization:
+ * - Movie: NetMirror -> 1TamilMV -> other direct -> fast healthy torrents
+ * - Dubbed Series: NetMirror -> isaiDub -> 1TamilMV -> other
+ * - Tamil Series: NetMirror -> Moviesda -> 1TamilMV -> other
+ */
+export function scoreStreamForSmartDefault(
+  stream: MovieStreamOption,
+  category: ContentPriorityCategory = 'movie'
+): number {
   const titleText = `${stream.displayTitle || ''} ${stream.title || ''} ${stream.filename || ''}`;
   const quality = (stream.qualityLabel || '').toUpperCase();
   const sizeGb = parseStreamSizeGb(stream.sizeLabel);
@@ -39,27 +134,40 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
   if (stream.isTamilOrDual) score += 600;
   if (stream.isPureTamil) score += 400;
 
-  const qualityTierBonus =
-    quality === '1080P'
-      ? 520
-      : quality === '720P'
-      ? 320
-      : quality === '4K' || quality === '2160P' || quality === '1440P'
-      ? 240
-      : quality === 'HD' || quality === 'WEB-DL'
-      ? 210
-      : 120;
+  const qualityTierBonus = is1080pQuality(quality)
+    ? 520
+    : quality === '720P'
+    ? 320
+    : quality === '4K' || quality === '2160P' || quality === '1440P'
+    ? 240
+    : quality === 'HD' || quality === 'WEB-DL'
+    ? 210
+    : 120;
 
-  if (isNetMirrorStream(stream) && (stream.directUrl || stream.pendingResolveUrl)) {
-    return 8000 + score + qualityTierBonus;
+  const isNm = isNetMirrorStream(stream);
+  const isTmv = is1TamilMvStream(stream);
+  const isIdb = isIsaiDubStream(stream);
+  const isMda = isMoviesdaStream(stream);
+
+  if (isNm && (stream.directUrl || stream.pendingResolveUrl)) {
+    return 9500 + score + qualityTierBonus;
+  }
+
+  if (category === 'dubbed_series' && isIdb && (stream.directUrl || stream.pendingResolveUrl)) {
+    return 8200 + score + qualityTierBonus;
+  }
+  if (category === 'tamil_series' && isMda && (stream.directUrl || stream.pendingResolveUrl)) {
+    return 8200 + score + qualityTierBonus;
+  }
+  if (category === 'movie' && isTmv && (stream.directUrl || stream.pendingResolveUrl)) {
+    return 7600 + score + qualityTierBonus + (stream.isGoogleDrive ? 180 : 0);
   }
 
   if (stream.directUrl && stream.directUrl.trim().length > 0) {
     return 6000 + score + qualityTierBonus;
   }
   if (stream.pendingResolveUrl && stream.pendingResolveUrl.trim().length > 0) {
-    const srcLower = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
-    const tmvBonus = srcLower.includes('1tamilmv') ? 320 : 0;
+    const tmvBonus = isTmv ? 320 : 0;
     return (
       (stream.isGoogleDrive ? 2000 : 1500) +
       tmvBonus +
@@ -68,8 +176,12 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
     );
   }
 
+  if (isTmv) {
+    score += 480;
+  }
+
   // Resolution tier: 1080p is the default target, 720p is the primary fallback
-  if (quality === '1080P') {
+  if (is1080pQuality(quality)) {
     score += 520;
     if (sizeGb <= 3.0 && !isRemux) {
       score += 280; // Stream-friendly 1080p under 3GB
@@ -107,51 +219,96 @@ export function scoreStreamForSmartDefault(stream: MovieStreamOption): number {
 }
 
 /**
- * Selects the best default movie stream for the primary Play button:
- * 1. NetMirror Direct 1080p (default Play target, instant CDN MP4 + Tamil/Multi-Audio).
- * 2. NetMirror Direct 720p / highest NetMirror quality if 1080p is missing on NetMirror.
- * 3. Fallback when NetMirror has no match: stream-friendly 1080p (<= 3GB / Direct / GDrive) -> 720p -> best remaining.
+ * Selects the best default movie/series stream for the primary Play Video button:
+ * - Movie: 1. NetMirror (1080p -> 720p -> best) -> 2. 1TamilMV -> 3. remaining 1080p -> 720p -> best.
+ * - Dubbed Series: 1. NetMirror -> 2. isaiDub -> 3. 1TamilMV -> remaining.
+ * - Tamil Series: 1. NetMirror -> 2. Moviesda -> 3. 1TamilMV -> remaining.
  */
 export function selectSmartDefaultMovieStream(
   streams: readonly MovieStreamOption[],
-  opts: { preferTamil?: boolean } = {}
+  opts: { preferTamil?: boolean; category?: ContentPriorityCategory; lock1080p?: boolean } = {}
 ): MovieStreamOption | null {
   if (!streams || streams.length === 0) return null;
   const preferTamil = opts.preferTamil ?? true;
+  const category = opts.category ?? 'movie';
+  const lock1080p = opts.lock1080p ?? false;
 
   const tamilMatches = preferTamil ? streams.filter((s) => s.isTamilOrDual) : [];
   const basePool = tamilMatches.length > 0 ? tamilMatches : [...streams];
   const healthyPool = basePool.filter(
     (s) => Boolean(s.directUrl || s.pendingResolveUrl) || s.seeders > 0
   );
-  const workingPool = healthyPool.length > 0 ? healthyPool : basePool;
+  const rawWorkingPool = healthyPool.length > 0 ? healthyPool : basePool;
+
+  // When locked to 1080p (Play Video button), strictly exclude all non-1080p streams (no 360p/480p/720p/4K fallback).
+  const workingPool = lock1080p
+    ? rawWorkingPool.filter((s) => is1080pQuality(s.qualityLabel))
+    : rawWorkingPool;
+  if (workingPool.length === 0) return null;
 
   const pickHighest = (list: MovieStreamOption[]): MovieStreamOption | null => {
     if (list.length === 0) return null;
     return [...list].sort(
-      (a, b) => scoreStreamForSmartDefault(b) - scoreStreamForSmartDefault(a)
+      (a, b) => scoreStreamForSmartDefault(b, category) - scoreStreamForSmartDefault(a, category)
     )[0];
   };
 
-  // Tier 0 (Default Play): NetMirror 1080p first, then NetMirror 720p / other NetMirror
+  const pickPreferring1080Then720 = (pool: MovieStreamOption[]): MovieStreamOption | null => {
+    if (pool.length === 0) return null;
+    const p1080 = pool.filter((s) => is1080pQuality(s.qualityLabel));
+    if (p1080.length > 0) return pickHighest(p1080);
+    if (lock1080p) return null;
+    const p720 = pool.filter((s) => (s.qualityLabel || '').toUpperCase() === '720P');
+    if (p720.length > 0) return pickHighest(p720);
+    return pickHighest(pool);
+  };
+
+  // #1 across all categories: NetMirror Direct
   const netMirrorPool = workingPool.filter(
     (s) => isNetMirrorStream(s) && Boolean(s.directUrl || s.pendingResolveUrl)
   );
   if (netMirrorPool.length > 0) {
-    const nm1080 = netMirrorPool.filter((s) => (s.qualityLabel || '').toUpperCase() === '1080P');
-    if (nm1080.length > 0) return pickHighest(nm1080);
-    const nm720 = netMirrorPool.filter((s) => (s.qualityLabel || '').toUpperCase() === '720P');
-    if (nm720.length > 0) return pickHighest(nm720);
-    return pickHighest(netMirrorPool);
+    const pickedNm = pickPreferring1080Then720(netMirrorPool);
+    if (pickedNm) return pickedNm;
+  }
+
+  // #2 category-specific priority
+  if (category === 'dubbed_series') {
+    const idbPool = workingPool.filter(
+      (s) => isIsaiDubStream(s) && Boolean(s.directUrl || s.pendingResolveUrl)
+    );
+    if (idbPool.length > 0) {
+      const pickedIdb = pickPreferring1080Then720(idbPool);
+      if (pickedIdb) return pickedIdb;
+    }
+  } else if (category === 'tamil_series') {
+    const mdaPool = workingPool.filter(
+      (s) => isMoviesdaStream(s) && Boolean(s.directUrl || s.pendingResolveUrl)
+    );
+    if (mdaPool.length > 0) {
+      const pickedMda = pickPreferring1080Then720(mdaPool);
+      if (pickedMda) return pickedMda;
+    }
+  }
+
+  // #2 for Movies / #3 for Series: 1TamilMV (direct first, then stream-friendly 1080p/720p)
+  const tmvPool = workingPool.filter((s) => is1TamilMvStream(s));
+  if (tmvPool.length > 0) {
+    const tmvDirect = tmvPool.filter((s) => Boolean(s.directUrl || s.pendingResolveUrl));
+    if (tmvDirect.length > 0) {
+      const pickedTmvDirect = pickPreferring1080Then720(tmvDirect);
+      if (pickedTmvDirect) return pickedTmvDirect;
+    }
+    const pickedTmv = pickPreferring1080Then720(tmvPool);
+    if (pickedTmv) return pickedTmv;
   }
 
   // Tier 1: Default to 1080p (prioritizing stream-friendly <=3GB / x265 over 8GB+ remux)
-  const fullHdStreams = workingPool.filter(
-    (s) => (s.qualityLabel || '').toUpperCase() === '1080P'
-  );
+  const fullHdStreams = workingPool.filter((s) => is1080pQuality(s.qualityLabel));
   if (fullHdStreams.length > 0) {
     return pickHighest(fullHdStreams);
   }
+  if (lock1080p) return null;
 
   // Tier 2: Automatic fallback to 720p
   const hd720Streams = workingPool.filter(
@@ -163,6 +320,56 @@ export function selectSmartDefaultMovieStream(
 
   // Tier 3: Best remaining stream
   return pickHighest(workingPool);
+}
+
+export type Strict1080pSeriesTarget =
+  | { kind: 'episode'; episode: SeriesEpisodeOption }
+  | { kind: 'stream'; stream: MovieStreamOption }
+  | null;
+
+/**
+ * Resolves the strict 1080p playback target for the Series Play Video button:
+ * 1) Active season's first episode if it is 1080p (respecting NetMirror -> isaiDub/Moviesda -> 1TamilMV).
+ * 2) Otherwise a 1080p stream from `streams` (preferring Ep 1 packs / matching category order).
+ * 3) Returns null when no 1080p option is available anywhere so Play Video stays locked to 1080p.
+ */
+export function selectStrict1080pSeriesPlayTarget(
+  episodes: readonly SeriesEpisodeOption[],
+  streams: readonly MovieStreamOption[],
+  opts: { preferTamil?: boolean; category?: ContentPriorityCategory } = {}
+): Strict1080pSeriesTarget {
+  const category = opts.category ?? 'tamil_series';
+  const preferTamil = opts.preferTamil ?? true;
+  const firstEp = episodes[0];
+
+  if (firstEp && is1080pQuality(firstEp.qualityLabel)) {
+    return { kind: 'episode', episode: firstEp };
+  }
+
+  const strict1080Streams = streams.filter((s) => is1080pQuality(s.qualityLabel));
+  if (strict1080Streams.length > 0) {
+    const targetSeason = firstEp?.season ?? 1;
+    const ep1PackMatches = strict1080Streams.filter((s) => {
+      const txt = `${s.displayTitle || ''} ${s.title || ''} ${s.filename || ''}`;
+      const hasEp1 = /(?:s0*\d+\s*[-._ ]?\s*e0*1\b|(?:ep|episode)\s*\(?\s*0*1\b)/i.test(txt);
+      const matchesSeason =
+        targetSeason === 1
+          ? !/\bS0*[2-9]\d*\b/i.test(txt)
+          : new RegExp(`\\bS0*${targetSeason}\\b`, 'i').test(txt);
+      return hasEp1 && matchesSeason;
+    });
+    const poolToPick = ep1PackMatches.length > 0 ? ep1PackMatches : strict1080Streams;
+    const picked = selectSmartDefaultMovieStream(poolToPick, {
+      preferTamil,
+      category,
+      lock1080p: true,
+    });
+    if (picked) {
+      return { kind: 'stream', stream: picked };
+    }
+  }
+
+  return null;
 }
 
 export interface SequentialPieceRanges {
@@ -260,9 +467,11 @@ export function hasMetPrebufferTarget(
 export function buildOrderedMovieFallbackCandidates(
   primary: MovieStreamOption,
   pool: MovieStreamOption[],
-  maxTotal = 6
+  maxTotal = 6,
+  opts: { lock1080p?: boolean } = {}
 ): MovieStreamOption[] {
   const limit = Math.max(1, maxTotal);
+  const lock1080p = opts.lock1080p ?? false;
   const seen = new Set<string>();
   const ordered: MovieStreamOption[] = [];
 
@@ -280,6 +489,7 @@ export function buildOrderedMovieFallbackCandidates(
   };
 
   const pushIfUnique = (st: MovieStreamOption) => {
+    if (lock1080p && !is1080pQuality(st.qualityLabel)) return;
     const key = dedupKey(st);
     if (!key || seen.has(key)) return;
     seen.add(key);
@@ -289,7 +499,7 @@ export function buildOrderedMovieFallbackCandidates(
   pushIfUnique(primary);
 
   const rankedBackups = [...pool]
-    .filter((s) => s.id !== primary.id)
+    .filter((s) => s.id !== primary.id && (!lock1080p || is1080pQuality(s.qualityLabel)))
     .sort((a, b) => {
       const aTier = a.directUrl ? 2 : a.pendingResolveUrl ? 1 : 0;
       const bTier = b.directUrl ? 2 : b.pendingResolveUrl ? 1 : 0;
@@ -427,7 +637,11 @@ export function getEpisodeSourceShortBadge(ep: Pick<SeriesEpisodeOption, 'stream
   return 'Direct';
 }
 
-function scoreEpisodeLinkPriority(ep: SeriesEpisodeOption, requestedQuality = '1080p'): number {
+function scoreEpisodeLinkPriority(
+  ep: SeriesEpisodeOption,
+  requestedQuality = '1080p',
+  seriesCategory?: 'dubbed' | 'tamil'
+): number {
   let score = 0;
   const src = `${ep.stream?.sourceAddon || ''} ${ep.stream?.providerName || ''}`.toLowerCase();
   const hasDirectLink = Boolean(ep.stream?.directUrl || ep.stream?.pendingResolveUrl);
@@ -441,8 +655,31 @@ function scoreEpisodeLinkPriority(ep: SeriesEpisodeOption, requestedQuality = '1
 
   if (isPlaceholder) return -1000;
 
-  // Keep NetMirror 1080p strictly #1, then 1080p from any real source (1TamilMV / isaiDub / Moviesda),
-  // before falling back to lower-resolution NetMirror or torrent episodes.
+  const qualitySubScore =
+    (matchesReq ? 500 : is1080p ? 420 : epQ === '4k' || epQ === '1440p' ? 320 : is720p ? 260 : 160) +
+    ((ep.stream?.audioLanguages?.length ?? 0) > 1 ? 40 : 0);
+
+  if (seriesCategory === 'dubbed') {
+    // Dubbed Series: 1st NetMirror -> 2nd isaiDub -> 3rd 1TamilMV -> 4th Moviesda/other
+    if (src.includes('netmirror') && hasDirectLink) return 8000 + qualitySubScore;
+    if (src.includes('isaidub') && hasDirectLink) return 6000 + qualitySubScore;
+    if (src.includes('1tamilmv')) return (hasDirectLink ? 4500 : 4000) + qualitySubScore;
+    if (hasDirectLink) return 2500 + qualitySubScore;
+    if (hasTorrent) return 1500 + qualitySubScore;
+    return qualitySubScore;
+  }
+
+  if (seriesCategory === 'tamil') {
+    // Tamil Series: 1st NetMirror -> 2nd Moviesda -> 3rd 1TamilMV -> 4th isaiDub/other
+    if (src.includes('netmirror') && hasDirectLink) return 8000 + qualitySubScore;
+    if (src.includes('moviesda') && hasDirectLink) return 6000 + qualitySubScore;
+    if (src.includes('1tamilmv')) return (hasDirectLink ? 4500 : 4000) + qualitySubScore;
+    if (hasDirectLink) return 2500 + qualitySubScore;
+    if (hasTorrent) return 1500 + qualitySubScore;
+    return qualitySubScore;
+  }
+
+  // Legacy default when seriesCategory is omitted
   if (src.includes('netmirror') && hasDirectLink && matchesReq) score += 7200;
   else if (src.includes('netmirror') && hasDirectLink && is1080p) score += 7000;
   else if (matchesReq) score += 5600;
@@ -515,9 +752,10 @@ export function computeSeasonCoverageSummary(
  */
 export function normalizeAndSortSeriesEpisodes(
   episodes: readonly SeriesEpisodeOption[],
-  options?: { seriesTitle?: string; requestedQuality?: string }
+  options?: { seriesTitle?: string; requestedQuality?: string; seriesCategory?: 'dubbed' | 'tamil' }
 ): { seasons: number[]; episodes: SeriesEpisodeOption[] } {
   const reqQ = options?.requestedQuality || '1080p';
+  const seriesCategory = options?.seriesCategory;
   const byKey = new Map<string, SeriesEpisodeOption>();
 
   for (const rawEp of episodes) {
@@ -542,8 +780,8 @@ export function normalizeAndSortSeriesEpisodes(
     if (!existing) {
       byKey.set(key, normalized);
     } else {
-      const existingScore = scoreEpisodeLinkPriority(existing, reqQ);
-      const nextScore = scoreEpisodeLinkPriority(normalized, reqQ);
+      const existingScore = scoreEpisodeLinkPriority(existing, reqQ, seriesCategory);
+      const nextScore = scoreEpisodeLinkPriority(normalized, reqQ, seriesCategory);
       if (nextScore > existingScore) {
         byKey.set(key, {
           ...normalized,

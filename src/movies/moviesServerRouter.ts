@@ -40,8 +40,10 @@ import {
 import {
   cleanDisplayEpisodeTitle,
   computeSequentialPieceRanges,
+  getStreamPriorityTier,
   normalizeAndSortSeriesEpisodes,
   parseStreamSizeGb,
+  type ContentPriorityCategory,
 } from './moviePlaybackUtils.ts';
 import {
   loadScraperConfig,
@@ -3422,7 +3424,7 @@ export function registerMoviesRoutes(app: Express): void {
     const forceRefresh = String(req.query.refresh || '') === '1';
     const streamsRecordKey = `${rawId}::${tamilOnly ? 'ta' : 'all'}::${
       hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : mediaType
-    }::hybrid_v8`;
+    }::hybrid_v9`;
 
     if (!forceRefresh) {
       const memStreams = streamsMemoryCache.get(streamsRecordKey);
@@ -3748,10 +3750,12 @@ export function registerMoviesRoutes(app: Express): void {
         : Promise.resolve(null);
 
     const mdaEpEarlyPromise: Promise<MovieStreamOption[]> =
-      hasEpisodeSpec &&
+      isSeriesRequest &&
+      !rawId.startsWith('idb:') &&
+      !isaiDubUrl &&
       (rawId.startsWith('mda:') ||
         Boolean(moviesdaUrl) ||
-        !/\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese)\b/i.test(catalogSourceHint))
+        !/\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|dubbed|isaidub)\b/i.test(catalogSourceHint))
         ? withSoftTimeout(
             fetchMoviesdaSeriesEpisodes({
               seriesId: rawId,
@@ -3761,8 +3765,16 @@ export function registerMoviesRoutes(app: Express): void {
               skipCache: forceRefresh,
             })
               .then((resEp) => {
-                const match = resEp?.episodes.find((e) => e.season === seasonNum && e.episode === episodeNum);
-                return match?.stream ? [match.stream] : [];
+                if (!resEp?.episodes?.length) return [];
+                if (hasEpisodeSpec) {
+                  const match = resEp.episodes.find((e) => e.season === seasonNum && e.episode === episodeNum);
+                  return match?.stream ? [match.stream] : [];
+                }
+                return resEp.episodes
+                  .filter((e) => e.season === (resEp.seasons?.[0] ?? 1))
+                  .slice(0, 3)
+                  .map((e) => e.stream)
+                  .filter(Boolean);
               })
               .catch(() => [] as MovieStreamOption[]),
             4500,
@@ -3913,22 +3925,28 @@ export function registerMoviesRoutes(app: Express): void {
     );
     const activePool = healthyOnly.length >= 2 ? healthyOnly : dedupedList;
 
-    const getSourcePriorityTier = (s: MovieStreamOption): number => {
-      if (!s.directUrl && !s.pendingResolveUrl) return 0; // Torrents below all Direct MP4/GDrive sources
-      const src = s.sourceAddon.toLowerCase();
-      if (src.includes('1tamilmv')) return 4; // #1: 1TamilMV Direct
-      if (src.includes('netmirror')) return 3; // #2: NetMirror Direct (right after 1TamilMV)
-      if (src.includes('moviesda') || src.includes('isaidub')) return 2; // #3: isaiDub & Moviesda Fallback
-      return 1;
-    };
+    const streamPriorityCategory: ContentPriorityCategory = !isSeriesRequest
+      ? 'movie'
+      : !rawId.startsWith('mda:') &&
+        !moviesdaUrl &&
+        (rawId.startsWith('idb:') ||
+          Boolean(isaiDubUrl) ||
+          earlyIsaiDubEligible ||
+          needLateIsaiDub ||
+          /\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b/i.test(
+            `${catalogSourceHint} ${titleHint}`
+          ) ||
+          (Boolean(cinemetaLanguage) && !/\btamil\b/i.test(cinemetaLanguage)))
+      ? 'dubbed_series'
+      : 'tamil_series';
 
     const sorted = activePool.sort((a, b) => {
+      const aPriority = getStreamPriorityTier(a, streamPriorityCategory);
+      const bPriority = getStreamPriorityTier(b, streamPriorityCategory);
+      if (aPriority !== bPriority) return bPriority - aPriority;
       const aHasDirect = Boolean(a.directUrl || a.pendingResolveUrl);
       const bHasDirect = Boolean(b.directUrl || b.pendingResolveUrl);
       if (aHasDirect !== bHasDirect) return aHasDirect ? -1 : 1;
-      const aPriority = getSourcePriorityTier(a);
-      const bPriority = getSourcePriorityTier(b);
-      if (aPriority !== bPriority) return bPriority - aPriority;
       const aTier = a.directUrl ? 2 : a.pendingResolveUrl ? 1 : 0;
       const bTier = b.directUrl ? 2 : b.pendingResolveUrl ? 1 : 0;
       if (aTier !== bTier) return bTier - aTier;
@@ -3996,7 +4014,7 @@ export function registerMoviesRoutes(app: Express): void {
     const catalogSourceHint = String(req.query.catalogSource || '').trim();
     const forceRefresh = String(req.query.refresh || '') === '1';
     const preferredQuality = '1080p';
-    const seriesRecordKey = `${rawId}::${requestedQuality.toLowerCase()}::nm_ep_v4`;
+    const seriesRecordKey = `${rawId}::${requestedQuality.toLowerCase()}::nm_ep_v5`;
 
     if (!forceRefresh) {
       const savedSeries = readJsonRecordEntry<SeriesEpisodesResponse>(
@@ -4096,9 +4114,10 @@ export function registerMoviesRoutes(app: Express): void {
         !moviesdaUrl &&
         (rawId.startsWith('idb:') ||
           Boolean(isaiDubUrl) ||
-          /\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub|multi[\s._-]*audio)\b/i.test(
-            `${catalogSourceHint} ${resolvedSeriesTitle} ${tmvCatalogDescHint}`
+          /\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b/i.test(
+            `${catalogSourceHint} ${resolvedSeriesTitle}`
           ) ||
+          /\b(dubbed|isaidub|hollywood|marvel)\b/i.test(tmvCatalogDescHint) ||
           (Boolean(metaLang) && !/\btamil\b/i.test(metaLang)));
 
       // Build Cinemeta episode guide lookup for clean Episode Titles & Thumbnails only
@@ -4769,7 +4788,7 @@ export function registerMoviesRoutes(app: Express): void {
       const isExplicitMda = rawId.startsWith('mda:') || Boolean(moviesdaUrl);
       const isExplicitIdb = rawId.startsWith('idb:') || Boolean(isaiDubUrl);
       const runIdbPrimary = isExplicitIdb || isExplicitDubbedSeries;
-      const runMdaPrimary = isExplicitMda;
+      const runMdaPrimary = isExplicitMda || !isExplicitDubbedSeries;
 
       const [nmRes, tmvRes, mdaRes, idbRes] = await Promise.all([
         tryNetMirrorSeries(),
@@ -4808,6 +4827,7 @@ export function registerMoviesRoutes(app: Express): void {
         const normalized = normalizeAndSortSeriesEpisodes(combinedRawEpisodes, {
           seriesTitle: resolvedSeriesTitle,
           requestedQuality: targetQ,
+          seriesCategory: isExplicitDubbedSeries ? 'dubbed' : 'tamil',
         });
 
         const qualityOrder = ['1080p', '720p', '4K', '1440p', 'HD', '576p', '480p'];

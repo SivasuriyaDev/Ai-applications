@@ -2133,7 +2133,7 @@ object StremioMoviesRepository {
                     country = ""
                 )
 
-        val needMdaEpLookup = hasEpisodeSpec &&
+        val needMdaEpLookup = isSeriesRequest &&
             !movieId.startsWith("idb:") &&
             !IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) &&
             (movieId.startsWith("mda:") ||
@@ -2201,9 +2201,19 @@ object StremioMoviesRepository {
                                 year = releaseYearHint,
                                 skipCache = forceRefresh
                             )
-                            val matchingEp = mdaRes?.episodes?.firstOrNull { it.season == season && it.episode == episode }
-                            if (matchingEp != null && !matchingEp.pendingResolveUrl.isNullOrBlank()) listOf(matchingEp.toStreamOption())
-                            else emptyList()
+                            if (mdaRes == null || mdaRes.episodes.isEmpty()) {
+                                emptyList()
+                            } else if (hasEpisodeSpec) {
+                                val matchingEp = mdaRes.episodes.firstOrNull { it.season == season && it.episode == episode }
+                                if (matchingEp != null && !matchingEp.pendingResolveUrl.isNullOrBlank()) listOf(matchingEp.toStreamOption())
+                                else emptyList()
+                            } else {
+                                val firstSeason = mdaRes.seasons.firstOrNull() ?: 1
+                                mdaRes.episodes
+                                    .filter { it.season == firstSeason && !it.pendingResolveUrl.isNullOrBlank() }
+                                    .take(3)
+                                    .map { it.toStreamOption() }
+                            }
                         } catch (_: Exception) {
                             emptyList()
                         }
@@ -2330,21 +2340,24 @@ object StremioMoviesRepository {
         val healthyPool = allDeduped.filter { !it.isTorrent || it.seeders > 0 }
         val activePool = if (healthyPool.size >= 2) healthyPool else allDeduped
 
-        // Priority tier order: 1TamilMV Direct (4) > NetMirror Direct (3) > Moviesda/isaiDub Fallback (2) > Other Direct (1) > Torrents (0)
-        fun sourcePriorityTier(opt: MovieStreamOption): Int {
-            val isDirect = !opt.directUrl.isNullOrBlank() || !opt.pendingResolveUrl.isNullOrBlank()
-            if (!isDirect) return 0
-            val src = "${opt.sourceAddon} ${opt.providerName}".lowercase(Locale.US)
-            return when {
-                src.contains("1tamilmv") -> 4
-                src.contains("netmirror") -> 3
-                src.contains("moviesda") || src.contains("isaidub") -> 2
-                else -> 1
-            }
+        val streamPriorityCategory = when {
+            !isSeriesRequest -> TorrentTrackersConfig.ContentPriorityCategory.MOVIE
+            !movieId.startsWith("mda:") &&
+                !MoviesdaDirectResolver.isMoviesdaRelatedUrl(topicUrl) &&
+                (movieId.startsWith("idb:") ||
+                    IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) ||
+                    earlyIsaiDubEligible ||
+                    needLateIsaiDub ||
+                    Regex("""\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b""", RegexOption.IGNORE_CASE)
+                        .containsMatchIn("${catalogSourceHint.orEmpty()} $effectiveTitleHint") ||
+                    (cinemetaLanguage.isNotEmpty() && !cinemetaLanguage.contains("tamil", ignoreCase = true))) ->
+                TorrentTrackersConfig.ContentPriorityCategory.DUBBED_SERIES
+            else -> TorrentTrackersConfig.ContentPriorityCategory.TAMIL_SERIES
         }
 
         val sortedRaw = activePool.sortedWith(
-            compareByDescending<MovieStreamOption> { sourcePriorityTier(it) }
+            compareByDescending<MovieStreamOption> { TorrentTrackersConfig.streamPriorityTier(it, streamPriorityCategory) }
+                .thenByDescending { !it.directUrl.isNullOrBlank() || !it.pendingResolveUrl.isNullOrBlank() }
                 .thenByDescending { it.isTamilOrDual }
                 .thenByDescending { it.fastPlayScore }
                 .thenByDescending { it.qualityRank }
@@ -3723,7 +3736,7 @@ object StremioMoviesRepository {
         imdbIdHint: String? = null
     ): SeriesEpisodesResult = withContext(Dispatchers.IO) {
         val normRequested = normalizeQualityChoice(requestedQuality)
-        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested|nm_ep_v4"
+        val cacheKey = "${seriesId.lowercase(Locale.US)}|$normRequested|nm_ep_v5"
         if (!forceRefresh) {
             seriesEpisodesCache[cacheKey]?.let { (cachedRes, ts) ->
                 if (System.currentTimeMillis() - ts < 15 * 60_000L) return@withContext cachedRes
@@ -3783,9 +3796,13 @@ object StremioMoviesRepository {
             (seriesId.startsWith("idb:") ||
                 IsaiDubDirectResolver.isIsaiDubRelatedUrl(topicUrl) ||
                 Regex(
-                    """\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub|multi[\s._-]*audio)\b""",
+                    """\b(hollywood|marvel|english|korean|hindi|telugu|malayalam|japanese|chinese|spanish|dubbed|isaidub)\b""",
                     RegexOption.IGNORE_CASE
-                ).containsMatchIn("${catalogSourceHint.orEmpty()} $resolvedSeriesTitle $tmvCatalogDescHint") ||
+                ).containsMatchIn("${catalogSourceHint.orEmpty()} $resolvedSeriesTitle") ||
+                Regex(
+                    """\b(dubbed|isaidub|hollywood|marvel)\b""",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(tmvCatalogDescHint) ||
                 (metaLang.isNotEmpty() && !metaLang.contains("tamil", ignoreCase = true)))
 
         val cinemetaEpisodes = ArrayList<SeriesEpisodeOption>()
@@ -3836,24 +3853,36 @@ object StremioMoviesRepository {
             if (ep.resolveOnPlay && !hasDirect && !hasTorrent) return -1000
             val matchesReq = ep.qualityLabel.equals(normRequested, ignoreCase = true)
             val is1080p = ep.qualityLabel.equals("1080p", ignoreCase = true)
-            var score = when {
-                src.contains("netmirror") && hasDirect && matchesReq -> 7200
-                src.contains("netmirror") && hasDirect && is1080p -> 7000
-                matchesReq -> 5600
-                is1080p -> 5400
-                src.contains("netmirror") && hasDirect -> 4600
-                hasDirect -> 3800
-                hasTorrent -> 2600
-                else -> 0
+            val is720p = ep.qualityLabel.equals("720p", ignoreCase = true)
+            val qualitySubScore = when {
+                matchesReq -> 500
+                is1080p -> 420
+                ep.qualityLabel.equals("4K", ignoreCase = true) || ep.qualityLabel.equals("1440p", ignoreCase = true) -> 320
+                is720p -> 260
+                else -> 160
+            } + if (ep.audioTrackOptions.size > 1 || ep.audioLabel.contains("+")) 40 else 0
+
+            return if (isExplicitDubbedSeries) {
+                // Dubbed Series: 1st NetMirror -> 2nd isaiDub -> 3rd 1TamilMV -> 4th Moviesda/other
+                when {
+                    src.contains("netmirror") && hasDirect -> 8000 + qualitySubScore
+                    src.contains("isaidub") && hasDirect -> 6000 + qualitySubScore
+                    src.contains("1tamilmv") -> (if (hasDirect) 4500 else 4000) + qualitySubScore
+                    hasDirect -> 2500 + qualitySubScore
+                    hasTorrent -> 1500 + qualitySubScore
+                    else -> qualitySubScore
+                }
+            } else {
+                // Tamil Series: 1st NetMirror -> 2nd Moviesda -> 3rd 1TamilMV -> 4th isaiDub/other
+                when {
+                    src.contains("netmirror") && hasDirect -> 8000 + qualitySubScore
+                    src.contains("moviesda") && hasDirect -> 6000 + qualitySubScore
+                    src.contains("1tamilmv") -> (if (hasDirect) 4500 else 4000) + qualitySubScore
+                    hasDirect -> 2500 + qualitySubScore
+                    hasTorrent -> 1500 + qualitySubScore
+                    else -> qualitySubScore
+                }
             }
-            if (hasDirect) score += 300
-            if (ep.qualityLabel.equals("720p", ignoreCase = true)) score += 220
-            else if (ep.qualityLabel.equals("4K", ignoreCase = true) || ep.qualityLabel.equals("1440p", ignoreCase = true)) score += 260
-            if (src.contains("1tamilmv")) score += 240
-            else if (src.contains("isaidub")) score += 180
-            else if (src.contains("moviesda")) score += 160
-            if (ep.audioTrackOptions.size > 1 || ep.audioLabel.contains("+")) score += 90
-            return score
         }
 
         fun mergeMultipleSeriesResults(payloads: List<SeriesEpisodesResult>): SeriesEpisodesResult? {
@@ -4302,9 +4331,9 @@ object StremioMoviesRepository {
         return null
         }
 
-        // Fetch NetMirror + 1TamilMV + isaiDub/Moviesda concurrently so gaps and 1080p episodes merge cleanly
+        // Fetch NetMirror + category secondary (isaiDub for Dubbed Series, Moviesda for Tamil Series) + 1TamilMV concurrently
         val runIdbPrimary = isExplicitIdb || isExplicitDubbedSeries
-        val runMdaPrimary = isExplicitMda
+        val runMdaPrimary = isExplicitMda || !isExplicitDubbedSeries
         val initialPayloads = coroutineScope {
             val nmDef = async { tryNetMirrorSeries() }
             val tmvDef = async { try1TamilMvSeries() }

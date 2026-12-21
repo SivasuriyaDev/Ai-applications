@@ -537,10 +537,10 @@ object MoviesNetworkClient {
                     .header("Accept", "application/dns-json")
                     .get()
                     .build()
-                bootstrapClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) continue
+                val resolved = bootstrapClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
                     val body = resp.body?.string().orEmpty()
-                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: return@use null
                     val out = ArrayList<InetAddress>()
                     for (i in 0 until answers.length()) {
                         val item = answers.optJSONObject(i) ?: continue
@@ -553,8 +553,9 @@ object MoviesNetworkClient {
                         }
                         out.add(addr)
                     }
-                    if (out.isNotEmpty()) return out
+                    out.takeIf { it.isNotEmpty() }
                 }
+                if (!resolved.isNullOrEmpty()) return resolved
             } catch (uhe: UnknownHostException) {
                 if (uhe.message?.startsWith("Blocked") == true) throw uhe
             } catch (_: Throwable) {

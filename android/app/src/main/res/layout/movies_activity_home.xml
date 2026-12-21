@@ -812,7 +812,7 @@
                                 android:focusable="true"
                                 android:gravity="center"
                                 android:paddingHorizontal="18dp"
-                                android:text="▶  Play Tamil HD"
+                                android:text="▶  Fast Play 1080p"
                                 android:textColor="#FFFFFF"
                                 android:textSize="12.5sp"
                                 android:textStyle="bold" />
