@@ -315,12 +315,13 @@ class NativePlayerActivity : AppCompatActivity() {
         centerRow.addView(makeIconBtn(R.drawable.ic_replay_10, "Rewind 10s", dp(52)) {
             seekByMs(-10_000L)
         })
-        playPauseBtn = makeIconBtn(R.drawable.ic_pause, "Play/Pause", dp(64)).apply {
+        playPauseBtn = makeIconBtn(R.drawable.ic_pause, "Play/Pause", dp(64)) {
+            togglePlayPause()
+        }.apply {
             val lp = layoutParams as LinearLayout.LayoutParams
             lp.marginStart = dp(24)
             lp.marginEnd = dp(24)
         }
-        playPauseBtn.setOnClickListener { togglePlayPause() }
         centerRow.addView(playPauseBtn)
         centerRow.addView(makeIconBtn(R.drawable.ic_forward_10, "Forward 10s", dp(52)) {
             seekByMs(10_000L)
