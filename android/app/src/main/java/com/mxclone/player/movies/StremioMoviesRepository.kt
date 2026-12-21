@@ -268,6 +268,11 @@ object StremioMoviesRepository {
     @Volatile
     private var lastWorkingTmvMirror: String? = null
 
+    @Volatile
+    private var lastTmvDiagnostic: String? = null
+
+    fun getLastTmvDiagnostic(): String? = lastTmvDiagnostic
+
     private fun orderedTamilMvMirrors(preferredMirror: String? = null): List<String> {
         val out = ArrayList<String>(TAMILMV_MIRRORS.size + 2)
         if (!preferredMirror.isNullOrBlank()) out.add(preferredMirror.trimEnd('/'))
@@ -366,6 +371,7 @@ object StremioMoviesRepository {
         forceRefresh: Boolean = false,
         onPartialResult: ((MoviesHomeResult) -> Unit)? = null
     ): MoviesHomeResult = withContext(Dispatchers.IO) {
+        MoviesNetworkClient.init(context)
         val existingHome = cachedHomeResult
         if (!forceRefresh && existingHome != null && existingHome.first > System.currentTimeMillis()) {
             return@withContext existingHome.second
@@ -1037,7 +1043,46 @@ object StremioMoviesRepository {
     }
 
     private suspend fun fetchTamilMvHomeStructuredEntries(): Pair<String?, List<TamilMvParsedEntry>> {
-        for (base in orderedTamilMvMirrors()) {
+        var lastReason: String? = null
+        val mirrors = orderedTamilMvMirrors()
+
+        fun parseHomeHtml(html: String): List<TamilMvParsedEntry> {
+            val out = ArrayList<TamilMvParsedEntry>()
+            val seen = HashSet<String>()
+            for (m in HOME_ROW_REGEX.findAll(html)) {
+                val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
+                val topicUrl = m.groupValues[2].substringBefore('#')
+                val topicId = m.groupValues[3]
+                val slug = m.groupValues[4]
+                val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
+
+                if (topicId == "183" || !seen.add(topicId)) continue
+                val combined = "$heading $specText ${slug.replace('-', ' ')}"
+                if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
+                if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
+
+                val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
+                if (isSeries || cleanName.length < 2) continue
+
+                val langs = extractAudioLanguages(combined).toMutableList()
+                if (!langs.contains("Tamil")) langs.add(0, "Tamil")
+
+                out.add(
+                    TamilMvParsedEntry(
+                        topicId = topicId,
+                        topicUrl = topicUrl,
+                        rawTitle = heading,
+                        cleanName = cleanName,
+                        year = year,
+                        audioLanguages = langs,
+                        qualityBadge = extractQualityBadge(combined) ?: "HD"
+                    )
+                )
+            }
+            return if (out.isNotEmpty()) out else parseTopicsFromHtml(html, allowSeries = false, requireTamil = true)
+        }
+
+        for (base in mirrors) {
             try {
                 val html = MoviesNetworkClient.getString(
                     "$base/",
@@ -1045,50 +1090,37 @@ object StremioMoviesRepository {
                     timeoutMs = 11_000L,
                     maxRetries = 2
                 )
-                if (!html.contains("/forums/topic/")) continue
+                if (!html.contains("/forums/topic/")) {
+                    lastReason = "Challenge/empty HTML on $base"
+                    continue
+                }
                 markWorkingTmvMirror(base)
-
-                val out = ArrayList<TamilMvParsedEntry>()
-                val seen = HashSet<String>()
-                for (m in HOME_ROW_REGEX.findAll(html)) {
-                    val heading = decodeHtmlEntities(m.groupValues[1].replace(Regex("<[^>]+>"), " "))
-                    val topicUrl = m.groupValues[2].substringBefore('#')
-                    val topicId = m.groupValues[3]
-                    val slug = m.groupValues[4]
-                    val specText = decodeHtmlEntities(m.groupValues[5].replace(Regex("<[^>]+>"), " "))
-
-                    if (topicId == "183" || !seen.add(topicId)) continue
-                    val combined = "$heading $specText ${slug.replace('-', ' ')}"
-                    if (NON_MOVIE_ENTRY_REGEX.containsMatchIn(combined)) continue
-                    if (!TAMIL_ONLY_REGEX.containsMatchIn(combined)) continue
-
-                    val (cleanName, year, isSeries) = cleanTamilMvTitle(heading)
-                    if (isSeries || cleanName.length < 2) continue
-
-                    val langs = extractAudioLanguages(combined).toMutableList()
-                    if (!langs.contains("Tamil")) langs.add(0, "Tamil")
-
-                    out.add(
-                        TamilMvParsedEntry(
-                            topicId = topicId,
-                            topicUrl = topicUrl,
-                            rawTitle = heading,
-                            cleanName = cleanName,
-                            year = year,
-                            audioLanguages = langs,
-                            qualityBadge = extractQualityBadge(combined) ?: "HD"
-                        )
-                    )
+                val parsed = parseHomeHtml(html)
+                if (parsed.isNotEmpty()) {
+                    lastTmvDiagnostic = null
+                    return base to parsed
                 }
-                val parsed = if (out.isNotEmpty()) {
-                    out
-                } else {
-                    parseTopicsFromHtml(html, allowSeries = false, requireTamil = true)
-                }
-                if (parsed.isNotEmpty()) return base to parsed
-            } catch (_: Exception) {
+                lastReason = "0 Tamil titles parsed on $base"
+            } catch (e: Exception) {
+                lastReason = MoviesNetworkClient.getLastHostError(base)
+                    ?: "${e.javaClass.simpleName}: ${e.message.orEmpty().take(48)}"
             }
         }
+
+        // Chromium WebView fallback (solves Cloudflare JS/TLS challenge or Private DNS setups)
+        for (base in mirrors.take(2)) {
+            val wvHtml = MoviesNetworkClient.fetchHtmlViaWebView("$base/", requiredMarker = "/forums/topic/", timeoutMs = 9_500L)
+            if (!wvHtml.isNullOrBlank() && wvHtml.contains("/forums/topic/")) {
+                markWorkingTmvMirror(base)
+                val parsed = parseHomeHtml(wvHtml)
+                if (parsed.isNotEmpty()) {
+                    lastTmvDiagnostic = null
+                    return base to parsed
+                }
+            }
+        }
+
+        lastTmvDiagnostic = lastReason ?: "All 1TamilMV mirrors unreachable"
         return null to emptyList()
     }
 

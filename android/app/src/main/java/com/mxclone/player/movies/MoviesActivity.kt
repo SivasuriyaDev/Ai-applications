@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
@@ -23,6 +24,7 @@ import android.webkit.WebViewClient
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
@@ -119,6 +121,7 @@ class MoviesActivity : AppCompatActivity() {
             isAppearanceLightNavigationBars = false
         }
 
+        MoviesNetworkClient.init(this)
         val imageLoader = MoviesNetworkClient.imageLoader(this)
         categoryAdapter = MoviesCategoryAdapter(
             imageLoader = imageLoader,
@@ -167,7 +170,13 @@ class MoviesActivity : AppCompatActivity() {
                 else -> finish()
             }
         }
-        binding.btnMoviesRetry.setOnClickListener { loadMoviesHome(forceRefresh = true) }
+        binding.btnMoviesRetry.setOnClickListener {
+            MoviesNetworkClient.resetBypassCaches()
+            loadMoviesHome(forceRefresh = true)
+        }
+        binding.tvMoviesSourceBadge.setOnClickListener {
+            showConnectionDiagnosticDialog()
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -197,7 +206,12 @@ class MoviesActivity : AppCompatActivity() {
         }
         if (remoteSections.isNotEmpty()) {
             renderCombinedSections()
-            if (System.currentTimeMillis() - lastSyncedAtMs > 120_000L) {
+            val missingTmv = remoteSections.none { it.id.startsWith("tmv_") }
+            val vpnOn = MoviesNetworkClient.isVpnTransportActive()
+            if (missingTmv && (vpnOn || System.currentTimeMillis() - lastSyncedAtMs > 12_000L)) {
+                MoviesNetworkClient.resetBypassCaches()
+                loadMoviesHome(forceRefresh = true)
+            } else if (System.currentTimeMillis() - lastSyncedAtMs > 120_000L) {
                 syncTamilMvUpdates(silent = true)
             }
         }
@@ -722,9 +736,64 @@ class MoviesActivity : AppCompatActivity() {
         binding.tvMoviesSourceBadge.text = when {
             hasTmv && uniqueCount > 0 -> "1TamilMV · $uniqueCount · $timeLabel"
             hasTmv -> "1TamilMV · $timeLabel"
-            usedFallbackOnly -> "Cinemeta · DoH"
-            else -> "Tamil OTT · $uniqueCount"
+            usedFallbackOnly -> "Fallback · Tap to Fix"
+            else -> "No 1TamilMV · Tap to Fix"
         }
+    }
+
+    private fun openCloudflareWarpOrDnsSettings() {
+        val warpPkg = "com.cloudflare.onedotonedotonedotone"
+        val launchIntent = packageManager.getLaunchIntentForPackage(warpPkg)
+        if (launchIntent != null) {
+            runCatching { startActivity(launchIntent) }
+            return
+        }
+        val openedSettings = runCatching {
+            startActivity(Intent(Settings.ACTION_WIRELESS_SETTINGS))
+            true
+        }.getOrDefault(false)
+        if (!openedSettings) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=$warpPkg")))
+            }
+        } else {
+            Toast.makeText(
+                this,
+                "Set Private DNS to 1dot1dot1dot1.cloudflare-dns.com or install 1.1.1.1 WARP",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun showConnectionDiagnosticDialog() {
+        val hasTmv = remoteSections.any { it.id.startsWith("tmv_") }
+        val vpnOn = MoviesNetworkClient.isVpnTransportActive()
+        val diag = StremioMoviesRepository.getLastTmvDiagnostic()
+            ?: MoviesNetworkClient.getLastHostError("www.1tamilmv.de")
+        val msg = buildString {
+            append(if (hasTmv) "1TamilMV is connected." else "1TamilMV could not load on this network.")
+            append("\nVPN (1.1.1.1 / WARP): ")
+            append(if (vpnOn) "Active" else "Not detected")
+            if (!diag.isNullOrBlank()) {
+                append("\nDetails: ")
+                append(diag)
+            }
+            if (!hasTmv && !vpnOn) {
+                append("\n\nTip: Tap Retry first. If your mobile ISP hard-blocks 1TamilMV TLS/DNS, turn on Cloudflare 1.1.1.1 WARP VPN and return to this screen.")
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("1TamilMV Connection Status")
+            .setMessage(msg)
+            .setPositiveButton("Retry 1TamilMV") { _, _ ->
+                MoviesNetworkClient.resetBypassCaches()
+                loadMoviesHome(forceRefresh = true)
+            }
+            .setNeutralButton("Open 1.1.1.1 / DNS") { _, _ ->
+                openCloudflareWarpOrDnsSettings()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun getFilteredRemoteSections(): List<MovieCategorySection> {

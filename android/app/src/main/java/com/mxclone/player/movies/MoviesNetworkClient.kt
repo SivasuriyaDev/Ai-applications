@@ -1,19 +1,32 @@
 package com.mxclone.player.movies
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -28,6 +41,7 @@ import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.dnsoverhttps.DnsOverHttps
+import org.json.JSONObject
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException
@@ -119,9 +133,52 @@ object MoviesNetworkClient {
     private val hostSemaphores = ConcurrentHashMap<String, Semaphore>()
     private val hostLastRequestAt = ConcurrentHashMap<String, Long>()
     private val hostCooldownUntil = ConcurrentHashMap<String, Long>()
+    private val hostLastError = ConcurrentHashMap<String, String>()
     private val sniSplitPreferredHosts = ConcurrentHashMap.newKeySet<String>()
     private val inFlightGetStrings = ConcurrentHashMap<String, Deferred<String>>()
     private val networkScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var webViewPreferredUserAgent: String? = null
+
+    fun init(context: Context) {
+        if (appContext == null) {
+            appContext = context.applicationContext
+        }
+    }
+
+    fun isVpnTransportActive(): Boolean {
+        val ctx = appContext ?: return false
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val net = cm.activeNetwork ?: return false
+                val caps = cm.getNetworkCapabilities(net) ?: return false
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    fun getLastHostError(hostOrUrl: String): String? {
+        val parsed = hostOrUrl.toHttpUrlOrNull()?.host?.lowercase(Locale.US)
+            ?: hostOrUrl.trim().lowercase(Locale.US)
+        return hostLastError[parsed]
+    }
+
+    fun resetBypassCaches() {
+        dnsCache.clear()
+        hostCooldownUntil.clear()
+        hostLastError.clear()
+        sniSplitPreferredHosts.clear()
+        for (slot in dohProviders) {
+            slot.cooldownUntilMs = 0L
+        }
+    }
 
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
 
@@ -200,43 +257,51 @@ object MoviesNetworkClient {
         url: String,
         referer: String? = null,
         kind: String = "html",
-        profile: BrowserProfile? = null
+        profile: BrowserProfile? = null,
+        minimalHeaders: Boolean = false
     ): Map<String, String> {
         val parsed = url.toHttpUrlOrNull()
         val activeProfile = profile ?: pickProfile(parsed?.host)
         val out = LinkedHashMap<String, String>(10)
-        out["User-Agent"] = activeProfile.userAgent
+        val effectiveUa = if (minimalHeaders && !webViewPreferredUserAgent.isNullOrBlank()) {
+            webViewPreferredUserAgent!!
+        } else {
+            activeProfile.userAgent
+        }
+        out["User-Agent"] = effectiveUa
         out["Accept"] = when (kind) {
             "json" -> activeProfile.acceptJson
             "binary" -> "application/x-bittorrent, application/octet-stream, */*;q=0.8"
             else -> activeProfile.acceptHtml
         }
         out["Accept-Language"] = activeProfile.acceptLanguage
-        out["Cache-Control"] = "no-cache"
 
-        if (!activeProfile.secChUa.isNullOrBlank()) {
-            out["Sec-Ch-Ua"] = activeProfile.secChUa
-            out["Sec-Ch-Ua-Mobile"] = activeProfile.secChUaMobile ?: "?0"
-            out["Sec-Ch-Ua-Platform"] = activeProfile.secChUaPlatform ?: "\"Android\""
-        }
+        if (!minimalHeaders) {
+            out["Cache-Control"] = "no-cache"
+            if (!activeProfile.secChUa.isNullOrBlank()) {
+                out["Sec-Ch-Ua"] = activeProfile.secChUa
+                out["Sec-Ch-Ua-Mobile"] = activeProfile.secChUaMobile ?: "?0"
+                out["Sec-Ch-Ua-Platform"] = activeProfile.secChUaPlatform ?: "\"Android\""
+            }
 
-        val refUrl = referer?.toHttpUrlOrNull()
-        val secFetchSite = when {
-            refUrl == null || parsed == null -> "none"
-            refUrl.scheme == parsed.scheme && refUrl.host.equals(parsed.host, ignoreCase = true) -> "same-origin"
-            else -> "cross-site"
-        }
+            val refUrl = referer?.toHttpUrlOrNull()
+            val secFetchSite = when {
+                refUrl == null || parsed == null -> "none"
+                refUrl.scheme == parsed.scheme && refUrl.host.equals(parsed.host, ignoreCase = true) -> "same-origin"
+                else -> "cross-site"
+            }
 
-        if (kind == "html") {
-            out["Sec-Fetch-Dest"] = "document"
-            out["Sec-Fetch-Mode"] = "navigate"
-            out["Sec-Fetch-Site"] = secFetchSite
-            out["Sec-Fetch-User"] = "?1"
-            out["Upgrade-Insecure-Requests"] = "1"
-        } else {
-            out["Sec-Fetch-Dest"] = "empty"
-            out["Sec-Fetch-Mode"] = "cors"
-            out["Sec-Fetch-Site"] = secFetchSite
+            if (kind == "html") {
+                out["Sec-Fetch-Dest"] = "document"
+                out["Sec-Fetch-Mode"] = "navigate"
+                out["Sec-Fetch-Site"] = secFetchSite
+                out["Sec-Fetch-User"] = "?1"
+                out["Upgrade-Insecure-Requests"] = "1"
+            } else {
+                out["Sec-Fetch-Dest"] = "empty"
+                out["Sec-Fetch-Mode"] = "cors"
+                out["Sec-Fetch-Site"] = secFetchSite
+            }
         }
 
         if (!referer.isNullOrBlank()) {
@@ -342,10 +407,10 @@ object MoviesNetworkClient {
 
     private val bootstrapClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
-            .connectTimeout(4000, TimeUnit.MILLISECONDS)
-            .readTimeout(4500, TimeUnit.MILLISECONDS)
-            .writeTimeout(4500, TimeUnit.MILLISECONDS)
-            .callTimeout(6000, TimeUnit.MILLISECONDS)
+            .connectTimeout(1800, TimeUnit.MILLISECONDS)
+            .readTimeout(2200, TimeUnit.MILLISECONDS)
+            .writeTimeout(2000, TimeUnit.MILLISECONDS)
+            .callTimeout(2800, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .build()
     }
@@ -452,11 +517,50 @@ object MoviesNetworkClient {
 
     private val dohProviders: List<DohProviderSlot> by lazy {
         listOfNotNull(
-            buildDohProvider("cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
             buildDohProvider("google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
+            buildDohProvider("cloudflare-ip", "https://1.1.1.1/dns-query", "1.1.1.1", "1.0.0.1"),
+            buildDohProvider("cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
             buildDohProvider("quad9", "https://dns.quad9.net/dns-query", "9.9.9.9", "149.112.112.112"),
             buildDohProvider("adguard", "https://dns.adguard-dns.com/dns-query", "94.140.14.14", "94.140.15.15")
         )
+    }
+
+    private fun tryJsonDohLookup(hostname: String): List<InetAddress>? {
+        val endpoints = listOf(
+            "https://8.8.8.8/resolve?name=$hostname&type=A",
+            "https://1.1.1.1/dns-query?name=$hostname&type=A"
+        )
+        for (url in endpoints) {
+            try {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/dns-json")
+                    .get()
+                    .build()
+                bootstrapClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) continue
+                    val body = resp.body?.string().orEmpty()
+                    val answers = JSONObject(body).optJSONArray("Answer") ?: continue
+                    val out = ArrayList<InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val item = answers.optJSONObject(i) ?: continue
+                        if (item.optInt("type", -1) != 1) continue
+                        val data = item.optString("data", "").trim()
+                        if (!LITERAL_IPV4_REGEX.matches(data)) continue
+                        val addr = InetAddress.getByName(data)
+                        if (isPrivateOrReservedInetAddress(addr)) {
+                            throw UnknownHostException("Blocked private address returned in JSON DoH for $hostname")
+                        }
+                        out.add(addr)
+                    }
+                    if (out.isNotEmpty()) return out
+                }
+            } catch (uhe: UnknownHostException) {
+                if (uhe.message?.startsWith("Blocked") == true) throw uhe
+            } catch (_: Throwable) {
+            }
+        }
+        return null
     }
 
     private fun preferIpv4First(addrs: List<InetAddress>): List<InetAddress> {
@@ -515,12 +619,11 @@ object MoviesNetworkClient {
                             }
                         } catch (uhe: UnknownHostException) {
                             if (uhe.message?.startsWith("Blocked") == true) throw uhe
-                            // Host might not exist on this resolver; try next DoH provider before cooling down
                         } catch (_: Throwable) {
                             slot.cooldownUntilMs = System.currentTimeMillis() + DOH_PROVIDER_COOLDOWN_MS
                         }
                     }
-                    return null
+                    return tryJsonDohLookup(normalized)
                 }
 
                 fun trySystemDns(): List<InetAddress> {
@@ -532,26 +635,28 @@ object MoviesNetworkClient {
                 }
 
                 val isIspBlocked = isKnownIspBlockedHost(normalized)
-                val resolved = if (isIspBlocked) {
-                    // Known ISP-blocked mirrors: try Multi-DoH first; only fall back to system DNS if all DoH providers failed
+                val vpnActive = isVpnTransportActive()
+                val resolved = if (isIspBlocked && !vpnActive) {
+                    // Without an active VPN (like 1.1.1.1 WARP), bypass ISP DNS via Multi-DoH first
                     tryDohChain() ?: try {
                         trySystemDns()
                     } catch (uhe: UnknownHostException) {
-                        // Do not negative-cache ISP-blocked hosts so Wi-Fi/4G transitions recover immediately
                         throw uhe
                     }
                 } else {
-                    // Normal APIs & poster CDNs: instant system DNS first, Multi-DoH if system DNS fails
+                    // Active VPN or normal CDN: try system/VPN DNS first, Multi-DoH if system DNS fails
                     try {
                         trySystemDns()
                     } catch (uhe: UnknownHostException) {
                         if (uhe.message?.startsWith("Blocked") == true) throw uhe
                         tryDohChain() ?: run {
-                            dnsCache[normalized] = CachedDnsEntry(
-                                addresses = emptyList(),
-                                expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
-                                isError = true
-                            )
+                            if (!isIspBlocked) {
+                                dnsCache[normalized] = CachedDnsEntry(
+                                    addresses = emptyList(),
+                                    expiresAtMs = System.currentTimeMillis() + DNS_NEGATIVE_TTL_MS,
+                                    isError = true
+                                )
+                            }
                             throw uhe
                         }
                     }
@@ -567,13 +672,74 @@ object MoviesNetworkClient {
     }
 
     /**
-     * Custom SocketFactory that splits only the very first outbound TLS ClientHello record
-     * into small TCP segments with TCP_NODELAY enabled. Preserves 100% standard TLS certificate
+     * Locates ASCII domain runs inside a TLS ClientHello payload (e.g. SNI "www.1tamilmv.de")
+     * and returns TCP segment cut indices every 2 bytes across the hostname plus record/mid cuts.
+     * Ensures no single TCP segment carries the intact hostname for stateless ISP DPI boxes.
+     */
+    private fun computeClientHelloSplitIndices(b: ByteArray, off: Int, len: Int): List<Int> {
+        val end = off + len
+        val cuts = ArrayList<Int>(24)
+        if (len > 2) cuts.add(off + 2)
+        if (len > 5) cuts.add(off + 5)
+
+        var i = off + 5
+        var foundDomain = false
+        while (i < end) {
+            val ch = b[i].toInt() and 0xff
+            val isDomChar = (ch in 'a'.code..'z'.code) ||
+                (ch in '0'.code..'9'.code) ||
+                ch == '.'.code ||
+                ch == '-'.code
+            if (!isDomChar) {
+                i++
+                continue
+            }
+            var j = i
+            var hasDot = false
+            while (j < end) {
+                val c = b[j].toInt() and 0xff
+                val ok = (c in 'a'.code..'z'.code) ||
+                    (c in '0'.code..'9'.code) ||
+                    c == '.'.code ||
+                    c == '-'.code
+                if (!ok) break
+                if (c == '.'.code) hasDot = true
+                j++
+            }
+            val runLen = j - i
+            if (hasDot && runLen >= 7 && runLen <= 96) {
+                foundDomain = true
+                var p = i + 2
+                while (p < j) {
+                    cuts.add(p)
+                    p += 2
+                }
+                if (j < end) cuts.add(j)
+            }
+            i = j
+        }
+
+        if (!foundDomain) {
+            var p = off + 24
+            while (p < end && cuts.size < 20) {
+                cuts.add(p)
+                p += 24
+            }
+        }
+        return cuts.distinct().sorted()
+    }
+
+    /**
+     * Custom SocketFactory that slices only the initial outbound TLS ClientHello (especially around the SNI hostname)
+     * into tiny TCP segments with TCP_NODELAY enabled. Preserves 100% standard TLS certificate
      * verification while bypassing stateless SNI DPI middleboxes on Indian mobile ISPs.
      */
     private class SniFragmentingSocket(private val delegate: Socket) : Socket() {
         @Volatile
         private var handshakeSplitDone = false
+
+        @Volatile
+        private var handshakeBytesRemaining = 700
 
         override fun connect(endpoint: SocketAddress) = delegate.connect(endpoint)
         override fun connect(endpoint: SocketAddress, timeout: Int) = delegate.connect(endpoint, timeout)
@@ -594,29 +760,38 @@ object MoviesNetworkClient {
                 }
 
                 override fun write(b: ByteArray, off: Int, len: Int) {
-                    if (!handshakeSplitDone && len > 24 && b[off] == 0x16.toByte()) {
+                    if (len <= 0) return
+                    if (b[off] == 0x17.toByte()) {
                         handshakeSplitDone = true
+                        handshakeBytesRemaining = 0
+                        out.write(b, off, len)
+                        return
+                    }
+                    val isClientHelloHeader = len > 24 && b[off] == 0x16.toByte()
+                    if (!handshakeSplitDone && (isClientHelloHeader || handshakeBytesRemaining > 0)) {
+                        if (isClientHelloHeader) {
+                            handshakeSplitDone = true
+                        }
                         runCatching { delegate.tcpNoDelay = true }
-                        // Send 5-byte TLS record header first, then fragment ClientHello body across small TCP segments
-                        val headerLen = minOf(5, len)
-                        out.write(b, off, headerLen)
-                        out.flush()
-                        var pos = off + headerLen
                         val end = off + len
-                        var chunkIdx = 0
-                        while (pos < end) {
-                            val step = minOf(12, end - pos)
-                            if (chunkIdx < 4) {
+                        var pos = off
+                        val splitPoints = computeClientHelloSplitIndices(b, off, len)
+                        for (cut in splitPoints) {
+                            if (cut > pos && cut <= end) {
+                                out.write(b, pos, cut - pos)
+                                out.flush()
+                                pos = cut
                                 try {
-                                    Thread.sleep(1L)
+                                    Thread.sleep(2L)
                                 } catch (_: InterruptedException) {
                                 }
                             }
-                            out.write(b, pos, step)
-                            out.flush()
-                            pos += step
-                            chunkIdx++
                         }
+                        if (pos < end) {
+                            out.write(b, pos, end - pos)
+                            out.flush()
+                        }
+                        handshakeBytesRemaining = (handshakeBytesRemaining - len).coerceAtLeast(0)
                         return
                     }
                     out.write(b, off, len)
@@ -691,9 +866,9 @@ object MoviesNetworkClient {
     private val sniFragmentOkHttpClient: OkHttpClient by lazy {
         okHttpClient.newBuilder()
             .socketFactory(sniFragmentSocketFactory)
-            .protocols(listOf(Protocol.HTTP_1_1))
-            .connectTimeout(8500, TimeUnit.MILLISECONDS)
-            .readTimeout(14000, TimeUnit.MILLISECONDS)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .connectTimeout(7500, TimeUnit.MILLISECONDS)
+            .readTimeout(13000, TimeUnit.MILLISECONDS)
             .build()
     }
 
@@ -724,6 +899,7 @@ object MoviesNetworkClient {
     private var coilLoader: ImageLoader? = null
 
     fun imageLoader(context: Context): ImageLoader {
+        init(context)
         val existing = coilLoader
         if (existing != null) return existing
         return synchronized(this) {
@@ -785,7 +961,7 @@ object MoviesNetworkClient {
                 base.newBuilder()
                     .connectTimeout(minOf(timeoutMs, 6500L), TimeUnit.MILLISECONDS)
                     .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-                    .callTimeout(timeoutMs + 1500L, TimeUnit.MILLISECONDS)
+                    .callTimeout(timeoutMs + 9000L, TimeUnit.MILLISECONDS)
                     .build()
             } else {
                 base
@@ -796,7 +972,8 @@ object MoviesNetworkClient {
         val deferred = inFlightGetStrings[coalesceKey]?.takeIf { it.isActive } ?: networkScope.async {
             val explicitReferer = (headers["Referer"] ?: headers["referer"])?.let { sanitizeHeaderValue(it) }
             var lastErr: Throwable? = null
-            var useSniSplit = isIspBlocked && sniSplitPreferredHosts.contains(hostKey)
+            // Without an active VPN, start ISP-blocked hosts directly on SNI-fragmenting socket to avoid 7-11s blackhole wait
+            var useSniSplit = isIspBlocked && (!isVpnTransportActive() || sniSplitPreferredHosts.contains(hostKey))
             for (attempt in 0..retries) {
                 try {
                     val result = withHostPacing(cleanUrl, kind) { profile ->
@@ -805,7 +982,8 @@ object MoviesNetworkClient {
                             url = cleanUrl,
                             referer = explicitReferer,
                             kind = kind,
-                            profile = activeProfile
+                            profile = activeProfile,
+                            minimalHeaders = isIspBlocked && attempt > 0
                         )
                         fun buildReq(): Request {
                             val reqBuilder = Request.Builder().url(cleanUrl).get()
@@ -842,35 +1020,38 @@ object MoviesNetworkClient {
                         try {
                             executeWithClient(clientForAttempt(useSniSplit))
                         } catch (ioe: IOException) {
-                            if (isIspBlocked && !useSniSplit && ioe !is IllegalArgumentException) {
-                                // ISP SNI DPI fallback: retry immediately with ClientHello TCP segmentation
-                                val res = executeWithClient(clientForAttempt(true))
-                                useSniSplit = true
-                                sniSplitPreferredHosts.add(hostKey)
+                            if (isIspBlocked && ioe !is IllegalArgumentException) {
+                                val altSniSplit = !useSniSplit
+                                val res = executeWithClient(clientForAttempt(altSniSplit))
+                                useSniSplit = altSniSplit
+                                if (altSniSplit) sniSplitPreferredHosts.add(hostKey)
                                 res
                             } else {
                                 throw ioe
                             }
                         }
                     }
+                    hostLastError.remove(hostKey)
                     return@async result
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (e: RateLimitBackoffException) {
                     lastErr = e
+                    hostLastError[hostKey] = "HTTP ${e.code} (Rate limit/CF)"
                     if (attempt < retries) delay(minOf(1000L, e.waitMs)) else throw IllegalStateException("HTTP ${e.code} for $cleanUrl", e)
                 } catch (e: IllegalStateException) {
                     lastErr = e
                     val msg = e.message.orEmpty()
+                    hostLastError[hostKey] = msg.substringBefore(" for ").take(64)
                     val nonRetryableHttp = msg.startsWith("HTTP 400 ") ||
                         msg.startsWith("HTTP 401 ") ||
-                        msg.startsWith("HTTP 403 ") ||
                         msg.startsWith("HTTP 404 ") ||
                         msg.startsWith("HTTP 410 ")
                     if (nonRetryableHttp || attempt >= retries) throw e
                     delay(150L + Random.nextLong(30L, 100L))
                 } catch (e: Throwable) {
                     lastErr = e
+                    hostLastError[hostKey] = "${e.javaClass.simpleName}: ${e.message.orEmpty().take(50)}"
                     val isHardHostFailure = e is IllegalArgumentException
                     if (isHardHostFailure || attempt >= retries) throw e
                     delay(180L + Random.nextLong(40L, 120L))
@@ -884,6 +1065,121 @@ object MoviesNetworkClient {
         } finally {
             if (deferred.isCompleted || deferred.isCancelled) {
                 inFlightGetStrings.remove(coalesceKey, deferred)
+            }
+        }
+    }
+
+    private fun ingestWebViewCookies(url: String, cookieHeader: String?) {
+        val parsed = url.toHttpUrlOrNull() ?: return
+        val raw = cookieHeader?.trim().orEmpty()
+        if (raw.isEmpty()) return
+        val cookies = ArrayList<Cookie>()
+        for (part in raw.split(';')) {
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 0) continue
+            val name = trimmed.substring(0, eqIdx).trim()
+            val value = trimmed.substring(eqIdx + 1).trim()
+            if (name.isEmpty() || value.isEmpty()) continue
+            runCatching {
+                Cookie.Builder()
+                    .domain(parsed.host)
+                    .path("/")
+                    .name(name)
+                    .value(value)
+                    .secure()
+                    .expiresAt(System.currentTimeMillis() + 30L * 60_000L)
+                    .build()
+            }.getOrNull()?.let { cookies.add(it) }
+        }
+        if (cookies.isNotEmpty()) {
+            sharedCookieJar.saveFromResponse(parsed, cookies)
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    suspend fun fetchHtmlViaWebView(
+        url: String,
+        requiredMarker: String = "/forums/topic/",
+        timeoutMs: Long = 9500L
+    ): String? {
+        val ctx = appContext ?: return null
+        val parsed = url.toHttpUrlOrNull() ?: return null
+        if (parsed.scheme != "https" || isBlockedHostName(parsed.host)) return null
+
+        return withContext(Dispatchers.Main) {
+            val result = CompletableDeferred<String?>()
+            var webView: WebView? = null
+            try {
+                val wv = WebView(ctx)
+                webView = wv
+                wv.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    allowFileAccess = false
+                    allowContentAccess = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    webViewPreferredUserAgent = userAgentString
+                }
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+
+                fun checkDomAndComplete() {
+                    if (result.isCompleted) return
+                    wv.evaluateJavascript("(function(){return document.documentElement ? document.documentElement.outerHTML : '';})()") { raw ->
+                        if (result.isCompleted) return@evaluateJavascript
+                        val decoded = runCatching {
+                            if (raw != null && raw != "null") JSONObject("{\"h\":$raw}").optString("h", "") else ""
+                        }.getOrDefault("")
+                        if (decoded.contains(requiredMarker)) {
+                            runCatching {
+                                ingestWebViewCookies(url, CookieManager.getInstance().getCookie(url))
+                            }
+                            result.complete(decoded)
+                        }
+                    }
+                }
+
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+                        checkDomAndComplete()
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true && !result.isCompleted) {
+                            hostLastError[parsed.host.lowercase(Locale.US)] =
+                                "WebView ${error?.description ?: error?.errorCode}"
+                            result.complete(null)
+                        }
+                    }
+                }
+                wv.loadUrl(url)
+
+                val poller = launch {
+                    for (waitStep in longArrayOf(1400L, 1600L, 2000L, 2200L)) {
+                        delay(waitStep)
+                        if (result.isCompleted) break
+                        checkDomAndComplete()
+                    }
+                }
+                val html = withTimeoutOrNull(timeoutMs) { result.await() }
+                poller.cancel()
+                html
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching {
+                    webView?.apply {
+                        stopLoading()
+                        loadUrl("about:blank")
+                        destroy()
+                    }
+                }
             }
         }
     }
