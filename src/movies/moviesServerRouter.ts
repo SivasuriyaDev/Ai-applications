@@ -671,7 +671,7 @@ function parseTopicsFromHtml(
   const entries: TamilMvParsedEntry[] = [];
   const seenTopicIds = new Set<string>();
   const topicRegex =
-    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([a-z0-9-]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    /<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'/?#]+)\/?[^"']*)["'][^>]*>([\s\S]*?)<\/a>/gi;
 
   let match: RegExpExecArray | null;
   while ((match = topicRegex.exec(html)) !== null) {
@@ -792,33 +792,72 @@ async function fetchTamilMvHomeStructuredEntries(): Promise<{
   entries: TamilMvParsedEntry[];
   mirrorUsed: string | null;
 }> {
+  const cleanInlineText = (raw: string): string =>
+    decodeHtmlEntities(raw).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+
   for (const base of TAMILMV_MIRRORS) {
     try {
       const html = await fetchTextWithTimeout(`${base}/`, 8500);
       if (!html.includes('/forums/topic/')) continue;
 
+      const $ = cheerio.load(html);
       const entries: TamilMvParsedEntry[] = [];
       const seenTopicIds = new Set<string>();
-      const rowRegex =
-        /<strong[^>]*>([\s\S]{3,180}?)<\/strong>\s*(?:<strong>\s*)?<a[^>]+href=["'](https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'\/]+)\/?)[^"']*["'][^>]*>([\s\S]*?)<\/a>/gi;
 
-      let match: RegExpExecArray | null;
-      while ((match = rowRegex.exec(html)) !== null) {
-        const headingText = decodeHtmlEntities(match[1].replace(/<[^>]+>/g, ' '));
-        const topicUrl = match[2].split('#')[0];
-        const topicId = match[3];
-        const slug = match[4];
-        const specText = decodeHtmlEntities(match[5].replace(/<[^>]+>/g, ' '));
+      $('a[href*="/forums/topic/"]').each((_, el) => {
+        const $el = $(el);
+        const href = ($el.attr('href') || '').trim();
+        const topicMatch = /^(https?:\/\/[^"']*\/forums\/topic\/(\d+)-([^"'/?#]+)\/?)/i.exec(href);
+        if (!topicMatch) return;
 
-        if (topicId === '183' || seenTopicIds.has(topicId)) continue;
+        const topicUrl = topicMatch[1].split('#')[0];
+        const topicId = topicMatch[2];
+        const slug = topicMatch[3];
+        if (topicId === '183' || seenTopicIds.has(topicId)) return;
 
-        const combinedText = `${headingText} ${specText} ${slug.replace(/-/g, ' ')}`;
-        if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) continue;
+        const inFeaturedBanner =
+          $el.closest('.banger-container, [data-controller="core.front.core.lightboxedImages"], .ipsType_richText')
+            .length > 0;
+        if (!inFeaturedBanner) return;
+
+        const anchorText = cleanInlineText($el.text());
+        if (anchorText.length < 10 || /^(go to|page|last|view|reply|started by)/i.test(anchorText)) {
+          return;
+        }
+
+        const isSpecOnly = /^\s*[\[(]/.test(anchorText);
+        let headingText = anchorText;
+        const specText = anchorText;
+
+        if (isSpecOnly) {
+          const strong = $el.closest('strong');
+          let lead = '';
+          if (strong.length > 0) {
+            const sc = strong.clone();
+            sc.find('a').remove();
+            lead = cleanInlineText(sc.text()).replace(/^[\s\-–]+|[\s\-–]+$/g, '').trim();
+          }
+          const prevLead =
+            strong.length > 0 ? cleanInlineText(strong.prev('strong').text()) : '';
+          const leadLooksLikeTitle =
+            lead.length >= 8 && /\b(19|20)\d{2}\b/.test(lead);
+          headingText = leadLooksLikeTitle ? lead : prevLead || lead || anchorText;
+        }
+
+        let decodedSlug = slug;
+        try {
+          decodedSlug = decodeURIComponent(slug);
+        } catch {
+          // Keep raw slug if malformed percent-encoding
+        }
+
+        const combinedText = `${headingText} ${specText} ${decodedSlug.replace(/[-_]+/g, ' ')}`;
+        if (NON_MOVIE_ENTRY_REGEX.test(combinedText)) return;
         // Strict Tamil Audio filter
-        if (!TAMIL_ONLY_REGEX.test(combinedText)) continue;
+        if (!TAMIL_ONLY_REGEX.test(combinedText)) return;
 
         const { title: cleanName, year, isSeries } = cleanTamilMvTitle(headingText);
-        if (isSeries || cleanName.length < 2) continue;
+        if (isSeries || cleanName.length < 2) return;
 
         const audioLanguages = extractAudioLanguages(combinedText);
         if (!audioLanguages.includes('Tamil')) audioLanguages.unshift('Tamil');
@@ -834,7 +873,7 @@ async function fetchTamilMvHomeStructuredEntries(): Promise<{
           audioLanguages,
           qualityBadge: extractQualityBadge(combinedText) || 'HD',
         });
-      }
+      });
 
       if (entries.length > 0) {
         return { entries, mirrorUsed: base };
@@ -2108,11 +2147,16 @@ function dedupeEntries(lists: TamilMvParsedEntry[][]): TamilMvParsedEntry[] {
 let inFlightTamilMvBundle: Promise<TamilMvLiveBundle> | null = null;
 
 async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLiveBundle> {
-  if (!forceRefresh) {
-    const saved = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
-    if (saved && Array.isArray(saved.sections) && saved.sections.length > 0) {
-      return saved;
-    }
+  const saved = readJsonFile<TamilMvLiveBundle>(TAMILMV_HOME_JSON_FILE);
+  const hasSavedSections = Boolean(saved && Array.isArray(saved.sections) && saved.sections.length > 0);
+  if (
+    !forceRefresh &&
+    hasSavedSections &&
+    saved &&
+    Number.isFinite(saved.expiresAt) &&
+    Date.now() < saved.expiresAt
+  ) {
+    return saved;
   }
   if (!forceRefresh && inFlightTamilMvBundle) {
     return inFlightTamilMvBundle;
@@ -2199,7 +2243,7 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
     rawDubbedSeries,
     rawSeries,
   ] = await Promise.all([
-    enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 90, 22, 'movie'),
+    enrichTamilMvEntriesToMovies(rawTamilEntries, '1TamilMV · Tamil', 110, 24, 'movie'),
     enrichTamilMvEntriesToMovies(rawHollywoodEntries, '1TamilMV · Hollywood', 80, 20, 'movie'),
     enrichTamilMvEntriesToMovies(rawDubbedEntries, '1TamilMV · Dubbed', 80, 18, 'movie'),
     enrichTamilMvEntriesToMovies(webHdRes.entries, '1TamilMV · WEB-HD', 80, 16, 'movie'),
@@ -2303,8 +2347,11 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
   const syncedAt = Date.now();
   const signature = [
     ...tamilMovies.slice(0, 10),
-    ...hollywoodMovies.slice(0, 10),
-    ...dubbedMovies.slice(0, 10),
+    ...hollywoodMovies.slice(0, 8),
+    ...dubbedMovies.slice(0, 8),
+    ...preDvdMovies.slice(0, 6),
+    ...dubbedSeriesItems.slice(0, 4),
+    ...seriesItems.slice(0, 4),
   ]
     .map((m) => m.id)
     .join(',');
@@ -2321,6 +2368,10 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
   };
     if (built.length > 0) {
       writeJsonFile(TAMILMV_HOME_JSON_FILE, bundle);
+      return bundle;
+    }
+    if (hasSavedSections && saved) {
+      return saved;
     }
     return bundle;
   })();

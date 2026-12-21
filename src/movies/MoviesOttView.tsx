@@ -468,14 +468,18 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setSections(loadedSections);
         setTamilMvMirror(data.tamilmvActiveMirror || null);
         if (data.tamilmvSignature) lastSignatureRef.current = data.tamilmvSignature;
-        setLastSyncedAt(data.tamilmvSyncedAt || Date.now());
-        lastSyncAttemptRef.current = Date.now();
+        const syncedAt = data.tamilmvSyncedAt || 0;
+        const isTmvStale = !syncedAt || Date.now() - syncedAt >= MOVIES_HOME_INCREMENTAL_SYNC_MS;
+        setLastSyncedAt(syncedAt || Date.now());
         recordKnownTmvIds(loadedSections);
         if (forceRefresh) {
+          lastSyncAttemptRef.current = Date.now();
           setAutoUpdateBanner('Movies catalog refreshed with latest releases');
-        }
-        if (!loadedSections.some((sec) => sec.id.startsWith('tmv_'))) {
+        } else if (!loadedSections.some((sec) => sec.id.startsWith('tmv_')) || isTmvStale) {
+          lastSyncAttemptRef.current = 0;
           void checkTamilMvIncrementalUpdate(true, true);
+        } else {
+          lastSyncAttemptRef.current = Date.now();
         }
       } catch (err) {
         setErrorMsg(
