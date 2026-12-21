@@ -36,13 +36,35 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object NetClient {
 
-    private val CHROME_PROFILES = listOf(
-        "Mozilla/5.0 (Linux; Android 14; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    private data class BrowserProfile(
+        val userAgent: String,
+        val secChUa: String?,
+        val secChUaMobile: String,
+        val secChUaPlatform: String
     )
 
-    fun chromeUserAgent(seed: String = ""): String {
+    private val CHROME_PROFILES = listOf(
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
+            secChUa = "\"Not(A:Brand\";v=\"99\", \"Google Chrome\";v=\"133\", \"Chromium\";v=\"133\"",
+            secChUaMobile = "?0",
+            secChUaPlatform = "\"Windows\""
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (Linux; Android 14; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.6943.89 Mobile Safari/537.36",
+            secChUa = "\"Not(A:Brand\";v=\"99\", \"Google Chrome\";v=\"133\", \"Chromium\";v=\"133\"",
+            secChUaMobile = "?1",
+            secChUaPlatform = "\"Android\""
+        ),
+        BrowserProfile(
+            userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?0",
+            secChUaPlatform = "\"Linux\""
+        )
+    )
+
+    private fun pickBrowserProfile(seed: String = ""): BrowserProfile {
         val normalizedSeed = if (seed.startsWith("http", ignoreCase = true)) {
             runCatching { URI(seed).host?.lowercase(Locale.US)?.removePrefix("www.") }.getOrNull() ?: seed
         } else {
@@ -51,6 +73,8 @@ object NetClient {
         val idx = (normalizedSeed.hashCode() and Int.MAX_VALUE) % CHROME_PROFILES.size
         return CHROME_PROFILES[idx]
     }
+
+    fun chromeUserAgent(seed: String = ""): String = pickBrowserProfile(seed).userAgent
 
     @Volatile
     private var initialized = false
@@ -121,11 +145,13 @@ object NetClient {
                                 val f = ecs.poll(rem, TimeUnit.MILLISECONDS) ?: return@repeat
                                 val res = runCatching { f.get() }.getOrNull().orEmpty()
                                 if (res.isNotEmpty()) {
-                                    dnsCache[key] = res to System.currentTimeMillis()
+                                    // Prefer IPv4 first so mobile networks with partial IPv6 routes don't stall on TLS handshakes
+                                    val ordered = res.sortedBy { if (it is Inet4Address) 0 else 1 }
+                                    dnsCache[key] = ordered to System.currentTimeMillis()
                                     for (s in submitted) {
                                         if (s !== f) s.cancel(true)
                                     }
-                                    return res
+                                    return ordered
                                 }
                             }
                         } catch (_: Throwable) {
@@ -133,6 +159,7 @@ object NetClient {
                     }
 
                     val fallback = Dns.SYSTEM.lookup(hostname)
+                        .sortedBy { if (it is Inet4Address) 0 else 1 }
                     if (fallback.isNotEmpty()) {
                         dnsCache[key] = fallback to System.currentTimeMillis()
                     }
@@ -142,23 +169,37 @@ object NetClient {
 
             val cookieJar = object : CookieJar {
                 override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                    val key = url.host.lowercase(Locale.US)
-                    val list = cookieStore.getOrPut(key) { ArrayList() }
-                    synchronized(list) {
-                        for (c in cookies) {
-                            list.removeAll { it.name == c.name }
-                            list.add(c)
+                    for (c in cookies) {
+                        val domainKey = c.domain.lowercase(Locale.US).removePrefix(".").ifBlank {
+                            url.host.lowercase(Locale.US)
+                        }
+                        val list = cookieStore.getOrPut(domainKey) { ArrayList() }
+                        synchronized(list) {
+                            list.removeAll { it.name == c.name && it.path == c.path }
+                            if (c.expiresAt >= System.currentTimeMillis()) {
+                                list.add(c)
+                            }
                         }
                     }
                 }
 
                 override fun loadForRequest(url: HttpUrl): List<Cookie> {
-                    val key = url.host.lowercase(Locale.US)
-                    val list = cookieStore[key] ?: return emptyList()
                     val now = System.currentTimeMillis()
-                    return synchronized(list) {
-                        list.filter { it.expiresAt >= now }
+                    val matched = ArrayList<Cookie>()
+                    for (list in cookieStore.values) {
+                        synchronized(list) {
+                            val it = list.iterator()
+                            while (it.hasNext()) {
+                                val c = it.next()
+                                if (c.expiresAt < now) {
+                                    it.remove()
+                                } else if (c.matches(url)) {
+                                    matched.add(c)
+                                }
+                            }
+                        }
                     }
+                    return matched
                 }
             }
 
@@ -273,19 +314,28 @@ object NetClient {
         if (bare != host) cfSolvedHosts[bare] = Triple(cookieStr, ua, now)
     }
 
-    fun fetchText(
+    data class FetchTextResult(val body: String, val finalUrl: String)
+
+    fun fetchTextWithMeta(
         url: String,
         referer: String? = null,
         extraHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Long = 12_000L,
         allowWebViewCfBypass: Boolean = true,
         context: Context? = null
-    ): String {
+    ): FetchTextResult {
         if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val cfSession = lookupCfSession(host)
-        val ua = extraHeaders["User-Agent"] ?: cfSession?.second ?: chromeUserAgent(url)
+        val profile = pickBrowserProfile(url)
+        val ua = extraHeaders["User-Agent"] ?: cfSession?.second ?: profile.userAgent
         val isJson = extraHeaders["Accept"]?.contains("json", true) == true
+        val secFetchSite = if (!referer.isNullOrBlank()) {
+            val refHost = runCatching { URI(referer).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+            if (refHost == host) "same-origin" else "cross-site"
+        } else {
+            "none"
+        }
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", ua)
@@ -295,10 +345,17 @@ object NetClient {
                 else "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
             )
             .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
+            .header("Cache-Control", "no-cache")
             .header("Sec-Fetch-Dest", if (isJson) "empty" else "document")
             .header("Sec-Fetch-Mode", if (isJson) "cors" else "navigate")
-            .header("Sec-Fetch-Site", if (!referer.isNullOrBlank()) "same-origin" else "none")
+            .header("Sec-Fetch-Site", secFetchSite)
+        if (!extraHeaders.containsKey("User-Agent") && cfSession == null && profile.secChUa != null) {
+            reqBuilder.header("Sec-Ch-Ua", profile.secChUa)
+            reqBuilder.header("Sec-Ch-Ua-Mobile", profile.secChUaMobile)
+            reqBuilder.header("Sec-Ch-Ua-Platform", profile.secChUaPlatform)
+        }
         if (!isJson) {
+            reqBuilder.header("Sec-Fetch-User", "?1")
             reqBuilder.header("Upgrade-Insecure-Requests", "1")
         }
 
@@ -317,24 +374,41 @@ object NetClient {
             .build()
 
         client.newCall(reqBuilder.build()).execute().use { resp ->
+            val finalUrl = resp.request.url.toString()
             val bodyStr = resp.body?.string().orEmpty()
             if (resp.isSuccessful && !looksLikeCloudflareChallenge(bodyStr)) {
-                return bodyStr
+                return FetchTextResult(bodyStr, finalUrl)
             }
             if ((resp.code == 403 || resp.code == 503 || looksLikeCloudflareChallenge(bodyStr)) &&
                 allowWebViewCfBypass && context != null
             ) {
-                val solved = solveCloudflareWithWebView(context, url, ua)
-                if (!solved.isNullOrBlank()) {
-                    return solved
+                val solved = solveCloudflareWithWebView(context, finalUrl, ua)
+                if (solved != null && solved.first.isNotBlank()) {
+                    return FetchTextResult(solved.first, solved.second)
                 }
             }
             if (!resp.isSuccessful) {
                 throw IOException("HTTP ${resp.code} for $url")
             }
-            return bodyStr
+            return FetchTextResult(bodyStr, finalUrl)
         }
     }
+
+    fun fetchText(
+        url: String,
+        referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 12_000L,
+        allowWebViewCfBypass: Boolean = true,
+        context: Context? = null
+    ): String = fetchTextWithMeta(
+        url = url,
+        referer = referer,
+        extraHeaders = extraHeaders,
+        timeoutMs = timeoutMs,
+        allowWebViewCfBypass = allowWebViewCfBypass,
+        context = context
+    ).body
 
     fun fetchJson(
         url: String,
@@ -432,7 +506,7 @@ object NetClient {
             lower.contains("checking your browser before accessing")
     }
 
-    private fun solveCloudflareWithWebView(context: Context, url: String, ua: String): String? {
+    private fun solveCloudflareWithWebView(context: Context, url: String, ua: String): Pair<String, String>? {
         if (Looper.myLooper() == Looper.getMainLooper()) return null
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val bareHost = host.removePrefix("www.")
@@ -451,14 +525,15 @@ object NetClient {
                     apiClient.newBuilder().callTimeout(8_000L, TimeUnit.MILLISECONDS).build()
                         .newCall(req).execute().use { resp ->
                             val s = resp.body?.string().orEmpty()
-                            if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500) s else null
+                            val fUrl = resp.request.url.toString()
+                            if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500) s to fUrl else null
                         }
                 }.getOrNull()
-                if (!directRetry.isNullOrBlank()) return directRetry
+                if (directRetry != null) return directRetry
             }
 
             val latch = CountDownLatch(1)
-            var resultHtml: String? = null
+            var resultPair: Pair<String, String>? = null
             val mainHandler = Handler(Looper.getMainLooper())
             mainHandler.post {
                 var wv: WebView? = null
@@ -480,6 +555,7 @@ object NetClient {
                             if (finished.get()) return
                             val currentWv = wv ?: return
                             attempts++
+                            val currentLoadedUrl = currentWv.url?.takeIf { it.startsWith("http", true) } ?: url
                             currentWv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
                                 if (finished.get()) return@evaluateJavascript
                                 val unescaped = decodeJsString(raw)
@@ -488,11 +564,16 @@ object NetClient {
                                     (unescaped.contains("<a ", ignoreCase = true) || unescaped.contains("href=", ignoreCase = true))
                                 if (looksReady) {
                                     finished.set(true)
-                                    resultHtml = unescaped
+                                    resultPair = unescaped to currentLoadedUrl
                                     val cm = CookieManager.getInstance()
-                                    val ck = cm.getCookie(url) ?: cm.getCookie("https://$host")
-                                    if (!ck.isNullOrBlank() && host.isNotEmpty()) {
-                                        saveCfSession(host, ck, ua)
+                                    val finalHost = runCatching { URI(currentLoadedUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                                    val ck = cm.getCookie(currentLoadedUrl)
+                                        ?: cm.getCookie(url)
+                                        ?: (if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null)
+                                        ?: (if (host.isNotEmpty()) cm.getCookie("https://$host") else null)
+                                    if (!ck.isNullOrBlank()) {
+                                        if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, ua)
+                                        if (host.isNotEmpty()) saveCfSession(host, ck, ua)
                                     }
                                     runCatching { cm.flush() }
                                     runCatching { currentWv.destroy() }
@@ -531,7 +612,7 @@ object NetClient {
                 }
             }
             latch.await(15, TimeUnit.SECONDS)
-            return resultHtml
+            return resultPair
         }
     }
 

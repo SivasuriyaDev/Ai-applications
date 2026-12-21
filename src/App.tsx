@@ -136,6 +136,7 @@ import {
   requestAndroidStoragePermission,
   scanAndroidDeviceMedia,
 } from './utils/androidBridge';
+import { popTabHistory, pushTabHistory } from './utils/appBackNavigation';
 
 const DEMO_MEDIA_IDS = new Set(DEMO_MEDIA.map((item) => item.id));
 
@@ -199,7 +200,7 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   autoScanStorage: true,
   resumePlayback: true,
   preferredAudioLanguage: 'Tamil',
-  movieNativePlayerDefault: true,
+  movieNativePlayerDefault: false,
 };
 
 const INITIAL_PLAYLISTS: MediaPlaylist[] = [
@@ -225,7 +226,14 @@ export default function App() {
   const [settings, setSettings] = useState<PlayerSettings>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || 'null');
-      return saved ? { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' } : DEFAULT_SETTINGS;
+      if (!saved) return DEFAULT_SETTINGS;
+      const merged: PlayerSettings = { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' };
+      // One-time migration: ensure the feature-rich in-app local video player is the default for all videos
+      if (localStorage.getItem('mx_studio_inapp_player_default_v2') !== '1') {
+        merged.movieNativePlayerDefault = false;
+        localStorage.setItem('mx_studio_inapp_player_default_v2', '1');
+      }
+      return merged;
     } catch {
       return DEFAULT_SETTINGS;
     }
@@ -345,6 +353,10 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('folders');
+  const tabHistoryRef = useRef<ActiveTab[]>(['folders']);
+  const moviesBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const liveTvBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const dockBackHandlerRef = useRef<(() => boolean) | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedMusicFolder, setSelectedMusicFolder] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -886,6 +898,7 @@ export default function App() {
   };
 
   const handleSelectTab = (tab: ActiveTab) => {
+    tabHistoryRef.current = pushTabHistory(tabHistoryRef.current, tab);
     setActiveTab(tab);
     setSelectedFolder(null);
     setSelectedMusicFolder(null);
@@ -1096,6 +1109,7 @@ export default function App() {
     }
 
     if (switchToFolders) {
+      tabHistoryRef.current = ['folders'];
       setActiveTab('folders');
       setSelectedFolder(null);
     }
@@ -1154,6 +1168,7 @@ export default function App() {
         });
 
         if (switchToFolders) {
+          tabHistoryRef.current = ['folders'];
           setActiveTab('folders');
           setSelectedFolder(null);
         }
@@ -1821,7 +1836,7 @@ export default function App() {
       setQueueIds([mediaItem.id]);
       setPlayHistoryIds([]);
 
-      if (isAndroidWebView() && settings.movieNativePlayerDefault !== false) {
+      if (isAndroidWebView() && settings.movieNativePlayerDefault === true) {
         const launched = openInNativeAndroidPlayer(mediaItem, {
           audioTrackIndex: initialIdx,
         });
@@ -2275,30 +2290,175 @@ export default function App() {
     setPlayerMinimized(false);
   };
 
+  const handleAppBackRef = useRef<() => 'handled' | 'none'>(() => 'none');
+  handleAppBackRef.current = () => {
+    if (showAudioStudio) {
+      setShowAudioStudio(false);
+      return 'handled';
+    }
+    if (showStreamDialog) {
+      setShowStreamDialog(false);
+      setStreamError(null);
+      return 'handled';
+    }
+    if (showChangePinModal) {
+      setShowChangePinModal(false);
+      return 'handled';
+    }
+    if (showVaultLibraryPicker) {
+      setShowVaultLibraryPicker(false);
+      return 'handled';
+    }
+    if (showBatchMoveModal) {
+      setShowBatchMoveModal(false);
+      return 'handled';
+    }
+    if (editingFolderName) {
+      setEditingFolderName(null);
+      setConfirmFolderDelete(false);
+      return 'handled';
+    }
+    if (editingItem) {
+      setEditingItem(null);
+      return 'handled';
+    }
+    if (mediaInfoItemId) {
+      setMediaInfoItemId(null);
+      return 'handled';
+    }
+    if (activePlayerId && !playerMinimized) {
+      setPlayerMinimized(true);
+      return 'handled';
+    }
+    if (openFolderMenuKey) {
+      setOpenFolderMenuKey(null);
+      return 'handled';
+    }
+    if (dockBackHandlerRef.current?.()) {
+      return 'handled';
+    }
+    if (selectionMode) {
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+      return 'handled';
+    }
+    if (activeTab === 'movies' && moviesBackHandlerRef.current?.()) {
+      return 'handled';
+    }
+    if (activeTab === 'livetv' && liveTvBackHandlerRef.current?.()) {
+      return 'handled';
+    }
+    if (activeTab === 'folders' && selectedFolder !== null) {
+      setSelectedFolder(null);
+      return 'handled';
+    }
+    if (activeTab === 'music' && selectedMusicFolder !== null) {
+      setSelectedMusicFolder(null);
+      return 'handled';
+    }
+    if (searchQuery.trim().length > 0) {
+      setSearchQuery('');
+      return 'handled';
+    }
+    if ((activeTab === 'folders' || activeTab === 'music') && libraryFilter !== 'all') {
+      setLibraryFilter('all');
+      return 'handled';
+    }
+    if (activeTab !== 'folders') {
+      const { nextTab, nextHistory } = popTabHistory(tabHistoryRef.current, activeTab);
+      tabHistoryRef.current = nextHistory;
+      setActiveTab(nextTab);
+      setSelectedFolder(null);
+      setSelectedMusicFolder(null);
+      setSelectionMode(false);
+      setSelectedIds(new Set());
+      window.scrollTo({ top: 0, behavior: 'auto' });
+      return 'handled';
+    }
+    return 'none';
+  };
+
+  const registerMoviesBackHandler = useCallback((handler: (() => boolean) | null) => {
+    moviesBackHandlerRef.current = handler;
+  }, []);
+
+  const registerLiveTvBackHandler = useCallback((handler: (() => boolean) | null) => {
+    liveTvBackHandlerRef.current = handler;
+  }, []);
+
+  const registerDockBackHandler = useCallback((handler: (() => boolean) | null) => {
+    dockBackHandlerRef.current = handler;
+  }, []);
+
+  const hasBrowserBackGuardState =
+    activeTab !== 'folders' ||
+    selectedFolder !== null ||
+    selectedMusicFolder !== null ||
+    showAudioStudio ||
+    showStreamDialog ||
+    showChangePinModal ||
+    showVaultLibraryPicker ||
+    showBatchMoveModal ||
+    editingFolderName !== null ||
+    editingItem !== null ||
+    mediaInfoItemId !== null ||
+    selectionMode ||
+    openFolderMenuKey !== null ||
+    searchQuery.trim().length > 0 ||
+    libraryFilter !== 'all' ||
+    (activePlayerId !== null && !playerMinimized);
+
+  const hasBrowserBackGuardRef = useRef(hasBrowserBackGuardState);
+  hasBrowserBackGuardRef.current = hasBrowserBackGuardState;
+
   useEffect(() => {
     window.__mxOnNativePlayerProgress = (id, resumeSec, durationSec) => {
       handlePlayerProgressUpdate(id, resumeSec, durationSec);
     };
-    window.__mxHandleAndroidBack = () => {
-      if (showAudioStudio) {
-        setShowAudioStudio(false);
-        return 'handled';
-      }
-      if (showStreamDialog) {
-        setShowStreamDialog(false);
-        return 'handled';
-      }
-      if (activePlayerId && !playerMinimized) {
-        setPlayerMinimized(true);
-        return 'handled';
-      }
-      return 'none';
-    };
+    window.__mxHandleAndroidBack = () => handleAppBackRef.current();
     return () => {
       delete window.__mxOnNativePlayerProgress;
       delete window.__mxHandleAndroidBack;
     };
-  }, [handlePlayerProgressUpdate, showAudioStudio, showStreamDialog, activePlayerId, playerMinimized]);
+  }, [handlePlayerProgressUpdate]);
+
+  // Web browser / PWA Back gesture support without touching Android WebView's OnBackPressedDispatcher
+  useEffect(() => {
+    if (isAndroidWebView() || typeof window === 'undefined') return;
+    if (hasBrowserBackGuardState) {
+      const currentState = window.history.state as { mxBackGuard?: boolean } | null;
+      if (!currentState?.mxBackGuard) {
+        try {
+          window.history.pushState({ mxBackGuard: true }, '', window.location.href);
+        } catch {
+          // Ignore restricted history environments
+        }
+      }
+    }
+  }, [hasBrowserBackGuardState]);
+
+  useEffect(() => {
+    if (isAndroidWebView() || typeof window === 'undefined') return;
+    const onPopState = () => {
+      const result = handleAppBackRef.current();
+      if (result === 'handled') {
+        window.setTimeout(() => {
+          if (hasBrowserBackGuardRef.current) {
+            const st = window.history.state as { mxBackGuard?: boolean } | null;
+            if (!st?.mxBackGuard) {
+              try {
+                window.history.pushState({ mxBackGuard: true }, '', window.location.href);
+              } catch {
+                // Ignore
+              }
+            }
+          }
+        }, 0);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const queryLower = searchQuery.trim().toLowerCase();
 
@@ -3685,6 +3845,7 @@ export default function App() {
             activeChannelId={activePlayerItem?.isLiveStream ? activePlayerItem.id : null}
             onPlayChannel={handlePlayLiveChannel}
             onToggleFavoriteChannel={handleToggleFavoriteLiveChannel}
+            registerBackHandler={registerLiveTvBackHandler}
           />
         )}
 
@@ -3694,6 +3855,7 @@ export default function App() {
             globalSearchQuery={searchQuery}
             activeMovieId={activePlayerId}
             onPlayMovie={handlePlayMovieOtt}
+            registerBackHandler={registerMoviesBackHandler}
           />
         )}
 
@@ -3867,6 +4029,7 @@ export default function App() {
         notice={scanNotice}
         onDismissNotice={() => setScanNotice(null)}
         onOpenAudioStudio={() => setShowAudioStudio(true)}
+        registerBackHandler={registerDockBackHandler}
       />
 
       {/* Separate Dedicated Floating Quick-Resume Play Button: Video Page -> Resume Video, Songs Page -> Resume Song */}

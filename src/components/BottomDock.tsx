@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckSquare,
@@ -76,6 +76,7 @@ interface BottomDockProps {
   notice?: string | null;
   onDismissNotice?: () => void;
   onOpenAudioStudio?: () => void;
+  registerBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 const TAB_ACCENTS: Record<
@@ -157,10 +158,27 @@ export function BottomDock({
   notice,
   onDismissNotice,
   onOpenAudioStudio,
+  registerBackHandler,
 }: BottomDockProps) {
   const [drawerOpen, setDrawerOpen] = useState<'none' | 'tools' | 'add'>('none');
   const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
+
+  useEffect(() => {
+    if (!registerBackHandler) return;
+    registerBackHandler(() => {
+      if (drawerOpenRef.current !== 'none') {
+        setDrawerOpen('none');
+        return true;
+      }
+      return false;
+    });
+    return () => {
+      registerBackHandler(null);
+    };
+  }, [registerBackHandler]);
 
   const navItems: {
     id: ActiveTab;

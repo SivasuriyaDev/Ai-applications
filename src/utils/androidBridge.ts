@@ -11,6 +11,8 @@ export interface AndroidNativeBridgeInterface {
   hasStoragePermission?: () => boolean;
   requestStoragePermission?: () => boolean;
   openAppStorageSettings?: () => boolean;
+  setScreenOrientation?: (mode: string) => boolean;
+  setFullscreenUi?: (enabled: boolean) => boolean;
 }
 
 declare global {
@@ -228,6 +230,28 @@ export function openAndroidAppStorageSettings(): boolean {
   if (!bridge || typeof bridge.openAppStorageSettings !== 'function') return false;
   try {
     return Boolean(bridge.openAppStorageSettings());
+  } catch {
+    return false;
+  }
+}
+
+export type AndroidScreenOrientationMode = 'sensor' | 'landscape' | 'portrait' | 'unspecified';
+
+export function setAndroidScreenOrientation(mode: AndroidScreenOrientationMode): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.setScreenOrientation !== 'function') return false;
+  try {
+    return Boolean(bridge.setScreenOrientation(mode));
+  } catch {
+    return false;
+  }
+}
+
+export function setAndroidFullscreenUi(enabled: boolean): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.setFullscreenUi !== 'function') return false;
+  try {
+    return Boolean(bridge.setFullscreenUi(enabled));
   } catch {
     return false;
   }

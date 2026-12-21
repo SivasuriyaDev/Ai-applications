@@ -266,30 +266,30 @@ export function SettingsView({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <span className="block text-xs font-medium text-slate-300">
-                    Movies Default Video Player (Android)
+                    Default Video Player (All Videos &amp; Movies)
                   </span>
                   <span className="block text-[11px] text-slate-500">
-                    Launch hardware/FFmpeg local video player by default for Movies &amp; Series
+                    Play all videos in the full-featured Local Video Player (DSP, EQ, Atmos, Gestures, A-B Loop, Subtitles)
                   </span>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={settings.movieNativePlayerDefault !== false}
+                  aria-checked={settings.movieNativePlayerDefault !== true}
                   onClick={() =>
                     onUpdateSettings({
-                      movieNativePlayerDefault: !(settings.movieNativePlayerDefault !== false),
+                      movieNativePlayerDefault: !settings.movieNativePlayerDefault,
                     })
                   }
                   className={`h-9 shrink-0 rounded-xl px-3 text-xs font-bold transition-colors cursor-pointer ${
-                    settings.movieNativePlayerDefault !== false
-                      ? 'bg-amber-400 text-slate-950'
+                    settings.movieNativePlayerDefault !== true
+                      ? 'bg-emerald-400 text-slate-950'
                       : 'border border-white/10 bg-white/[0.04] text-slate-300'
                   }`}
                 >
-                  {settings.movieNativePlayerDefault !== false
-                    ? 'Local Player (Default)'
-                    : 'Built-in Web Player'}
+                  {settings.movieNativePlayerDefault !== true
+                    ? 'Local Video Player (Default)'
+                    : 'External ExoPlayer'}
                 </button>
               </div>
             </div>

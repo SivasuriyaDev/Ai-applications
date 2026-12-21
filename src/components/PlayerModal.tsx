@@ -55,6 +55,8 @@ import { hexToBase64Url } from '../utils/liveTv';
 import {
   isAndroidWebView,
   openInNativeAndroidPlayer,
+  setAndroidFullscreenUi,
+  setAndroidScreenOrientation,
   shouldOffloadToNativePlayer,
 } from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
@@ -371,6 +373,7 @@ export function PlayerModal({
   const nativeOffloadedIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAndroidWebView()) return;
+    if (settings.movieNativePlayerDefault !== true) return;
     if (!shouldOffloadToNativePlayer(item)) return;
     const key = `${item.id}|${item.sourceUrl || ''}`;
     if (nativeOffloadedIdRef.current === key) return;
@@ -378,7 +381,7 @@ export function PlayerModal({
     if (openInNativeAndroidPlayer(item, { audioTrackIndex: activeAudioTrackIndex })) {
       onCloseRef.current(item.resumeSec, item.durationSec);
     }
-  }, [item, activeAudioTrackIndex]);
+  }, [item, activeAudioTrackIndex, settings.movieNativePlayerDefault]);
 
   // Probe extensionless / unknown-container Live TV URLs so HLS/DASH/TS streams route to the right engine immediately
   useEffect(() => {
@@ -574,6 +577,7 @@ export function PlayerModal({
   const [aspectMode, setAspectMode] = useState<AspectMode>('fit');
   const [videoZoom, setVideoZoom] = useState<number>(1.0);
   const [rotationDeg, setRotationDeg] = useState<0 | 90 | 180 | 270>(0);
+  const [androidOrientationMode, setAndroidOrientationMode] = useState<'sensor' | 'landscape' | 'portrait'>('sensor');
   const [brightness, setBrightness] = useState(1.0);
   const [pictureSettings, setPictureSettings] = useState<VideoPictureSettings>(
     DEFAULT_VIDEO_PICTURE_SETTINGS
@@ -2046,6 +2050,7 @@ export function PlayerModal({
       if (
         isFormatOrCodecError &&
         isAndroidWebView() &&
+        settings.movieNativePlayerDefault === true &&
         openInNativeAndroidPlayer(item, {
           preferSwDecoder: true,
           audioTrackIndex: activeAudioTrackIndex,
@@ -2922,6 +2927,34 @@ export function PlayerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [minimized, settings.seekStepSec]);
 
+  useEffect(() => {
+    setAndroidOrientationMode('sensor');
+    setRotationDeg(0);
+  }, [item.id]);
+
+  useEffect(() => {
+    if (!isAndroidWebView()) return;
+    if (minimized || item.kind !== 'video') {
+      setAndroidScreenOrientation('unspecified');
+      setAndroidFullscreenUi(false);
+      return;
+    }
+    setAndroidScreenOrientation(androidOrientationMode);
+    const onFullscreenChange = () => {
+      const isFs = Boolean(document.fullscreenElement);
+      setAndroidFullscreenUi(isFs);
+      if (!isFs) {
+        setAndroidScreenOrientation(androidOrientationMode);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+      setAndroidScreenOrientation('unspecified');
+      setAndroidFullscreenUi(false);
+    };
+  }, [minimized, item.kind, androidOrientationMode]);
+
   const togglePlay = () => {
     ensureAudioGraph();
     if (audioCtxRef.current?.state === 'suspended') {
@@ -3210,8 +3243,26 @@ export function PlayerModal({
     if (!stageRef.current) return;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
+      if (isAndroidWebView()) {
+        setAndroidFullscreenUi(false);
+        setAndroidScreenOrientation(androidOrientationMode);
+      }
     } else {
-      stageRef.current.requestFullscreen?.().catch(() => {});
+      if (isAndroidWebView()) {
+        setAndroidFullscreenUi(true);
+      }
+      const req = stageRef.current.requestFullscreen?.();
+      if (req && typeof req.catch === 'function') {
+        req.catch(() => {
+          if (isAndroidWebView()) {
+            setAndroidOrientationMode('landscape');
+            setAndroidScreenOrientation('landscape');
+          }
+        });
+      } else if (isAndroidWebView()) {
+        setAndroidOrientationMode('landscape');
+        setAndroidScreenOrientation('landscape');
+      }
     }
   };
 
@@ -3560,6 +3611,24 @@ export function PlayerModal({
                           aria-hidden="true"
                         />
                         {isSwitchingMovieSource ? 'Switching...' : 'Switch Source'}
+                      </button>
+                    )}
+                    {isAndroidWebView() && item.kind === 'video' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (
+                            openInNativeAndroidPlayer(item, {
+                              preferSwDecoder: true,
+                              audioTrackIndex: activeAudioTrackIndex,
+                            })
+                          ) {
+                            onCloseRef.current(currentTimeRef.current, durationRef.current);
+                          }
+                        }}
+                        className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25 cursor-pointer"
+                      >
+                        Open in ExoPlayer
                       </button>
                     )}
                     <button
@@ -6034,9 +6103,20 @@ export function PlayerModal({
                   <button
                     type="button"
                     onClick={() => {
-                      const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
-                      setRotationDeg(nextDeg);
-                      showTempHud('Rotate', `${nextDeg}°`);
+                      if (isAndroidWebView()) {
+                        const currentlyLandscape = window.innerWidth > window.innerHeight;
+                        const nextMode: 'landscape' | 'portrait' = currentlyLandscape
+                          ? 'portrait'
+                          : 'landscape';
+                        setRotationDeg(0);
+                        setAndroidOrientationMode(nextMode);
+                        setAndroidScreenOrientation(nextMode);
+                        showTempHud('Rotate', nextMode === 'landscape' ? 'Landscape' : 'Portrait');
+                      } else {
+                        const nextDeg = ((rotationDeg + 90) % 360) as 0 | 90 | 180 | 270;
+                        setRotationDeg(nextDeg);
+                        showTempHud('Rotate', `${nextDeg}°`);
+                      }
                     }}
                     aria-label="Rotate screen"
                     className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-white/10 px-2.5 text-xs font-medium text-white hover:bg-white/20 cursor-pointer"

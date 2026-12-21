@@ -42,6 +42,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.mxstudio.app.backend.LocalMediaService
 import com.mxstudio.app.backend.SafePathUtils
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -62,6 +63,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nativePlayerLauncher: ActivityResultLauncher<Intent>
     private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
     private var storagePermissionPromptedOnLaunch: Boolean = false
+    private var desiredWebOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -309,7 +311,9 @@ class MainActivity : AppCompatActivity() {
                     if (cleaned == "handled" || cleaned == "true") {
                         return@evaluateJavascript
                     }
-                    if (webView.canGoBack()) {
+                    val currentUrl = webView.url ?: ""
+                    val isAtSpaRoot = currentUrl.startsWith(serverBaseUrl)
+                    if (!isAtSpaRoot && webView.canGoBack()) {
                         webView.goBack()
                     } else {
                         isEnabled = false
@@ -435,7 +439,7 @@ class MainActivity : AppCompatActivity() {
         } else {
             webView.visibility = View.VISIBLE
         }
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        requestedOrientation = desiredWebOrientation
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.show(WindowInsetsCompat.Type.systemBars())
     }
@@ -779,6 +783,38 @@ class MainActivity : AppCompatActivity() {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     startActivity(intent)
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun setScreenOrientation(mode: String?): Boolean {
+            val target = when (mode?.trim()?.lowercase(Locale.US)) {
+                "sensor", "auto" -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+                "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            desiredWebOrientation = target
+            mainHandler.post {
+                if (fullscreenContainer == null) {
+                    requestedOrientation = target
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun setFullscreenUi(enabled: Boolean): Boolean {
+            mainHandler.post {
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                if (enabled) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
             return true

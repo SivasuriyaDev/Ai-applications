@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -37,6 +37,7 @@ import {
   qualityRank,
   type LiveTvChannel,
 } from '../utils/liveTv';
+import { resolveLiveTvBackStep } from '../utils/appBackNavigation';
 
 const STORAGE_LIVETV_PLAYLIST_URL_KEY = 'mx_studio_livetv_playlist_url_v1';
 const LEGACY_LIVETV_CACHE_KEY = 'mx_livetv_channels_cache_v1';
@@ -61,6 +62,7 @@ interface LiveTvViewProps {
   activeChannelId?: string | null;
   onToggleFavoriteChannel: (channelId: string) => void;
   onPlayChannel: (channel: LiveTvChannel, channelList: LiveTvChannel[]) => void;
+  registerBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 const CHANNEL_CARD_GRADIENTS = [
@@ -245,6 +247,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   activeChannelId,
   onToggleFavoriteChannel,
   onPlayChannel,
+  registerBackHandler,
 }) => {
   const [playlistUrl, setPlaylistUrl] = useState<string>(() => {
     try {
@@ -287,6 +290,49 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
   const [expandedSort, setExpandedSort] = useState<ExpandedSort>('default');
   const [categoryInternalFilter, setCategoryInternalFilter] = useState('');
   const [gridDisplayLimit, setGridDisplayLimit] = useState<number>(120);
+
+  const handleBackStep = useCallback(() => {
+    const action = resolveLiveTvBackStep({
+      localSearch,
+      expandedSectionId,
+      selectedCategory,
+      languageScope,
+      qualityFilter,
+      viewMode,
+    });
+    switch (action) {
+      case 'clear_search':
+        setLocalSearch('');
+        return true;
+      case 'close_expanded_section':
+        setExpandedSectionId(null);
+        setCategoryInternalFilter('');
+        setExpandedSort('default');
+        return true;
+      case 'reset_filters':
+        setSelectedCategory('All');
+        setLanguageScope('all');
+        setQualityFilter('all');
+        return true;
+      case 'reset_view_mode':
+        setViewMode('rows');
+        return true;
+      default:
+        return false;
+    }
+  }, [localSearch, expandedSectionId, selectedCategory, languageScope, qualityFilter, viewMode]);
+
+  const handleBackStepRef = useRef(handleBackStep);
+  handleBackStepRef.current = handleBackStep;
+
+  useEffect(() => {
+    if (!registerBackHandler) return;
+    const dispatcher = () => handleBackStepRef.current();
+    registerBackHandler(dispatcher);
+    return () => {
+      registerBackHandler(null);
+    };
+  }, [registerBackHandler]);
 
   useEffect(() => {
     try {

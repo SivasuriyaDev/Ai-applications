@@ -47,6 +47,7 @@ import {
   selectStrict1080pSeriesPlayTarget,
   type ContentPriorityCategory,
 } from './moviePlaybackUtils';
+import { resolveMoviesBackStep } from '../utils/appBackNavigation';
 
 interface MoviesOttViewProps {
   globalSearchQuery: string;
@@ -56,6 +57,7 @@ interface MoviesOttViewProps {
     movieMeta: MovieCatalogItem,
     torrentSession?: MovieTorrentPlaybackSession
   ) => void;
+  registerBackHandler?: (handler: (() => boolean) | null) => void;
 }
 
 type StreamFilter = DetailStreamFilter;
@@ -255,6 +257,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
   activeMovieId,
   onPlayMovie,
+  registerBackHandler,
 }) => {
   const [sections, setSections] = useState<MovieCategorySection[]>([]);
   const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(null);
@@ -321,6 +324,63 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const searchTimerRef = useRef<number | null>(null);
   const effectiveSearch = (localSearch || globalSearchQuery).trim();
 
+  const handleBackStep = useCallback(() => {
+    const action = resolveMoviesBackStep({
+      hasSelectedMovie: selectedMovie !== null,
+      isSeries: selectedMovie ? isWebSeriesItem(selectedMovie) : false,
+      showRawSourcesForSeries,
+      localSearch,
+      expandedSectionId,
+      categoryFilter,
+      viewMode,
+    });
+    switch (action) {
+      case 'close_raw_sources':
+        setShowRawSourcesForSeries(false);
+        return true;
+      case 'close_movie_detail':
+        selectedDetailMovieIdRef.current = null;
+        setSelectedMovie(null);
+        setPreferredDetailTrailerId(undefined);
+        return true;
+      case 'clear_search':
+        setLocalSearch('');
+        return true;
+      case 'close_expanded_section':
+        setExpandedSectionId(null);
+        setCategoryInternalFilter('');
+        setExpandedSort('default');
+        return true;
+      case 'reset_category_filter':
+        setCategoryFilter('all');
+        return true;
+      case 'reset_view_mode':
+        setViewMode('rows');
+        return true;
+      default:
+        return false;
+    }
+  }, [
+    selectedMovie,
+    showRawSourcesForSeries,
+    localSearch,
+    expandedSectionId,
+    categoryFilter,
+    viewMode,
+  ]);
+
+  const handleBackStepRef = useRef(handleBackStep);
+  handleBackStepRef.current = handleBackStep;
+
+  useEffect(() => {
+    if (!registerBackHandler) return;
+    const dispatcher = () => handleBackStepRef.current();
+    registerBackHandler(dispatcher);
+    return () => {
+      registerBackHandler(null);
+    };
+  }, [registerBackHandler]);
+
   useEffect(() => {
     purgeLegacyMovieCaches();
   }, []);
@@ -340,10 +400,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     knownTmvIdsRef.current = ids;
   }, []);
 
+  const loadingRef = useRef(loading);
+  loadingRef.current = loading;
+
   // Incremental 1TamilMV new-change sync (merges new items into JSON-backed catalog)
   const checkTamilMvIncrementalUpdate = useCallback(
-    async (force = false) => {
-      if (loading) return;
+    async (force = false, ignoreLoading = false) => {
+      if (loadingRef.current && !ignoreLoading) return;
       const now = Date.now();
       if (!force && now - lastSyncAttemptRef.current < MOVIES_HOME_INCREMENTAL_SYNC_MS) return;
       lastSyncAttemptRef.current = now;
@@ -388,7 +451,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         // Silent background incremental check failure
       }
     },
-    [loading, recordKnownTmvIds]
+    [recordKnownTmvIds]
   );
 
   const loadHome = useCallback(
@@ -411,6 +474,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         if (forceRefresh) {
           setAutoUpdateBanner('Movies catalog refreshed with latest releases');
         }
+        if (!loadedSections.some((sec) => sec.id.startsWith('tmv_'))) {
+          void checkTamilMvIncrementalUpdate(true, true);
+        }
       } catch (err) {
         setErrorMsg(
           err instanceof Error ? err.message : 'Unable to load movie catalogs. Check internet.'
@@ -419,7 +485,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setLoading(false);
       }
     },
-    [recordKnownTmvIds]
+    [checkTamilMvIncrementalUpdate, recordKnownTmvIds]
   );
 
   useEffect(() => {

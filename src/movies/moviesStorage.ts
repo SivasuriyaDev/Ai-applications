@@ -194,12 +194,22 @@ export function mergeTamilMvSectionsIncremental(
     else otherTmv.push(sec);
   }
 
-  // Keep original relative position of genre/marvel sections before trailing tmv sections
+  // Keep original relative position of NetMirror/fallback/marvel/genre sections before trailing tmv sections
   const headNonTmv = nonTmv.filter(
-    (s) => s.id.startsWith('marvel_') || s.id.startsWith('genre_')
+    (s) =>
+      s.id === 'netmirror_tamil' ||
+      s.id === 'moviesda_tamil_series' ||
+      s.id === 'isaidub_dubbed_series' ||
+      s.id.startsWith('marvel_') ||
+      s.id.startsWith('genre_')
   );
   const tailNonTmv = nonTmv.filter(
-    (s) => !s.id.startsWith('marvel_') && !s.id.startsWith('genre_')
+    (s) =>
+      s.id !== 'netmirror_tamil' &&
+      s.id !== 'moviesda_tamil_series' &&
+      s.id !== 'isaidub_dubbed_series' &&
+      !s.id.startsWith('marvel_') &&
+      !s.id.startsWith('genre_')
   );
 
   return {
