@@ -17,13 +17,12 @@ jobs:
 
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
       - name: Build Web Bundle into Android Assets
         run: |
-          npm ci
+          npm install --no-audit --no-fund
           npm run build
           rm -rf android/app/src/main/assets/web
           mkdir -p android/app/src/main/assets/web
