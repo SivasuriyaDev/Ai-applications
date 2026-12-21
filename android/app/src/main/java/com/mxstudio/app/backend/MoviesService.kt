@@ -93,27 +93,31 @@ class MoviesService(private val context: Context) {
         val sections = ArrayList<JSONObject>()
         val sourceNames = ArrayList<String>()
 
-        val tmvTask = Callable { fetchTamilMvHomeBundle() }
-        val nmTask = Callable { fetchNetMirrorHomeCards() }
-        val mdaTask = Callable { fetchMoviesdaSeriesCatalog() }
-        val idbTask = Callable { fetchIsaiDubLatest() }
-        val mfTask = Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_hdrip.json", "MediaFusion", false) }
-        val mfDubTask = Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_dubbed.json", "MediaFusion", false) }
-        val mfSeriesTask = Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/series/tamil_series.json", "MediaFusion", true) }
+        val deadlineMs = System.currentTimeMillis() + 12_000L
+        val tmvFuture = pool.submit(Callable<JSONObject> { fetchTamilMvHomeBundle() })
+        val listTasks = listOf<Callable<List<JSONObject>>>(
+            Callable { fetchNetMirrorHomeCards() },
+            Callable { fetchMoviesdaSeriesCatalog() },
+            Callable { fetchIsaiDubLatest() },
+            Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_hdrip.json", "MediaFusion", false) },
+            Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_dubbed.json", "MediaFusion", false) },
+            Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/series/tamil_series.json", "MediaFusion", true) }
+        )
 
         val futures = pool.invokeAll(
-            listOf(tmvTask, nmTask, mdaTask, idbTask, mfTask, mfDubTask, mfSeriesTask),
+            listTasks,
             12_000L,
             TimeUnit.MILLISECONDS
         )
 
-        val tmvBundle = runCatching { futures[0].get() }.getOrNull()
-        val nmCards = runCatching { futures[1].get() }.getOrNull().orEmpty()
-        val mdaItems = runCatching { futures[2].get() }.getOrNull().orEmpty()
-        val idbItems = runCatching { futures[3].get() }.getOrNull().orEmpty()
-        val mfTamil = runCatching { futures[4].get() }.getOrNull().orEmpty()
-        val mfDub = runCatching { futures[5].get() }.getOrNull().orEmpty()
-        val mfSeries = runCatching { futures[6].get() }.getOrNull().orEmpty()
+        val remainingMs = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1_500L)
+        val tmvBundle: JSONObject? = runCatching { tmvFuture.get(remainingMs, TimeUnit.MILLISECONDS) }.getOrNull()
+        val nmCards: List<JSONObject> = runCatching { futures[0].get() }.getOrNull().orEmpty()
+        val mdaItems: List<JSONObject> = runCatching { futures[1].get() }.getOrNull().orEmpty()
+        val idbItems: List<JSONObject> = runCatching { futures[2].get() }.getOrNull().orEmpty()
+        val mfTamil: List<JSONObject> = runCatching { futures[3].get() }.getOrNull().orEmpty()
+        val mfDub: List<JSONObject> = runCatching { futures[4].get() }.getOrNull().orEmpty()
+        val mfSeries: List<JSONObject> = runCatching { futures[5].get() }.getOrNull().orEmpty()
 
         var tmvSig = ""
         var tmvSyncedAt = System.currentTimeMillis()
@@ -1205,6 +1209,7 @@ class MoviesService(private val context: Context) {
         var current = rawUrl
         var prevRef = referer
         for (hop in 0 until 5) {
+            var shouldStop = false
             try {
                 NetClient.openCall(current, referer = prevRef, timeoutMs = 10_000L).use { resp ->
                     val finalUrl = resp.request.url.toString()
@@ -1251,12 +1256,13 @@ class MoviesService(private val context: Context) {
                         current = nextLink
                         hops.put(current)
                     } else {
-                        break
+                        shouldStop = true
                     }
                 }
             } catch (_: Throwable) {
-                break
+                shouldStop = true
             }
+            if (shouldStop) break
         }
 
         return JSONObject().apply {
