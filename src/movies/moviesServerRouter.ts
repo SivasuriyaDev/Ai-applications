@@ -122,8 +122,6 @@ const TAMILMV_MIRRORS = [
   'https://www.1tamilmv.pizza',
   'https://www.1tamilmv.fi',
   'https://www.1tamilmv.io',
-  'https://www.1tamilmv.win',
-  'https://www.1tamilmv.pink',
 ];
 const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
 

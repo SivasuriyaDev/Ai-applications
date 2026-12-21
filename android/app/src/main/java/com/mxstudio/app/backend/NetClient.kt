@@ -124,7 +124,7 @@ object NetClient {
                         return listOf(InetAddress.getByName("127.0.0.1"))
                     }
                     dnsCache[key]?.let { (cached, ts) ->
-                        if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 10 * 60_000L) {
+                        if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 30 * 60_000L) {
                             return cached
                         }
                     }
@@ -135,9 +135,10 @@ object NetClient {
                         val submitted = providers.map { provider ->
                             ecs.submit(Callable {
                                 runCatching { provider.lookup(hostname) }.getOrNull().orEmpty()
+                                    .filter { isPublicInetAddress(it) }
                             })
                         }
-                        val deadline = System.currentTimeMillis() + 1_800L
+                        val deadline = System.currentTimeMillis() + 3_500L
                         try {
                             repeat(submitted.size) {
                                 val rem = deadline - System.currentTimeMillis()
@@ -158,12 +159,9 @@ object NetClient {
                         }
                     }
 
-                    val fallback = Dns.SYSTEM.lookup(hostname)
+                    // Do NOT cache Dns.SYSTEM fallback so a transient slow DoH query never poisons ISP-blocked domains
+                    return Dns.SYSTEM.lookup(hostname)
                         .sortedBy { if (it is Inet4Address) 0 else 1 }
-                    if (fallback.isNotEmpty()) {
-                        dnsCache[key] = fallback to System.currentTimeMillis()
-                    }
-                    return fallback
                 }
             }
 
@@ -322,7 +320,8 @@ object NetClient {
         extraHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Long = 12_000L,
         allowWebViewCfBypass: Boolean = true,
-        context: Context? = null
+        context: Context? = null,
+        requiredMarker: String? = null
     ): FetchTextResult {
         if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
@@ -376,13 +375,15 @@ object NetClient {
         client.newCall(reqBuilder.build()).execute().use { resp ->
             val finalUrl = resp.request.url.toString()
             val bodyStr = resp.body?.string().orEmpty()
-            if (resp.isSuccessful && !looksLikeCloudflareChallenge(bodyStr)) {
+            val isCf = looksLikeCloudflareChallenge(bodyStr)
+            val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
+            if (resp.isSuccessful && !isCf && markerOk) {
                 return FetchTextResult(bodyStr, finalUrl)
             }
-            if ((resp.code == 403 || resp.code == 503 || looksLikeCloudflareChallenge(bodyStr)) &&
+            if ((resp.code == 403 || resp.code == 503 || isCf || (!requiredMarker.isNullOrBlank() && !markerOk)) &&
                 allowWebViewCfBypass && context != null
             ) {
-                val solved = solveCloudflareWithWebView(context, finalUrl, ua)
+                val solved = solveCloudflareWithWebView(context, finalUrl, requiredMarker)
                 if (solved != null && solved.first.isNotBlank()) {
                     return FetchTextResult(solved.first, solved.second)
                 }
@@ -497,16 +498,31 @@ object NetClient {
     }
 
     private fun looksLikeCloudflareChallenge(html: String): Boolean {
-        if (html.length > 220_000) return false
+        if (html.length > 260_000) return false
         val lower = html.lowercase(Locale.US)
         return lower.contains("just a moment...") ||
             lower.contains("cf-browser-verification") ||
             lower.contains("_cf_chl_opt") ||
+            lower.contains("__cf_chl_") ||
             lower.contains("challenge-platform/h/") ||
+            lower.contains("challenges.cloudflare.com") ||
+            lower.contains("cf-turnstile") ||
+            lower.contains("verify you are human") ||
+            lower.contains("enable javascript and cookies") ||
             lower.contains("checking your browser before accessing")
     }
 
-    private fun solveCloudflareWithWebView(context: Context, url: String, ua: String): Pair<String, String>? {
+    private fun sanitizeWebViewUa(raw: String?): String {
+        val base = raw.orEmpty().trim()
+        if (base.isEmpty()) return CHROME_PROFILES[1].userAgent
+        return base.replace("; wv", "").replace(Regex("""\s{2,}"""), " ").trim()
+    }
+
+    private fun solveCloudflareWithWebView(
+        context: Context,
+        url: String,
+        requiredMarker: String? = null
+    ): Pair<String, String>? {
         if (Looper.myLooper() == Looper.getMainLooper()) return null
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val bareHost = host.removePrefix("www.")
@@ -526,7 +542,8 @@ object NetClient {
                         .newCall(req).execute().use { resp ->
                             val s = resp.body?.string().orEmpty()
                             val fUrl = resp.request.url.toString()
-                            if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500) s to fUrl else null
+                            val markerOk = requiredMarker.isNullOrBlank() || s.contains(requiredMarker, ignoreCase = true)
+                            if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500 && markerOk) s to fUrl else null
                         }
                 }.getOrNull()
                 if (directRetry != null) return directRetry
@@ -541,10 +558,12 @@ object NetClient {
                     wv = WebView(context.applicationContext).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
-                        settings.userAgentString = ua
+                        // Use real Android WebView UA (without '; wv') so Sec-CH-UA-Platform matches Cloudflare Turnstile
+                        settings.userAgentString = sanitizeWebViewUa(settings.userAgentString)
                         settings.cacheMode = WebSettings.LOAD_NO_CACHE
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     }
+                    val activeWvUa = wv.settings.userAgentString ?: CHROME_PROFILES[1].userAgent
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
                     var attempts = 0
@@ -559,8 +578,11 @@ object NetClient {
                             currentWv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
                                 if (finished.get()) return@evaluateJavascript
                                 val unescaped = decodeJsString(raw)
+                                val markerOk = requiredMarker.isNullOrBlank() ||
+                                    unescaped.contains(requiredMarker, ignoreCase = true)
                                 val looksReady = unescaped.length > 1200 &&
                                     !looksLikeCloudflareChallenge(unescaped) &&
+                                    markerOk &&
                                     (unescaped.contains("<a ", ignoreCase = true) || unescaped.contains("href=", ignoreCase = true))
                                 if (looksReady) {
                                     finished.set(true)
@@ -572,8 +594,8 @@ object NetClient {
                                         ?: (if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null)
                                         ?: (if (host.isNotEmpty()) cm.getCookie("https://$host") else null)
                                     if (!ck.isNullOrBlank()) {
-                                        if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, ua)
-                                        if (host.isNotEmpty()) saveCfSession(host, ck, ua)
+                                        if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, activeWvUa)
+                                        if (host.isNotEmpty()) saveCfSession(host, ck, activeWvUa)
                                     }
                                     runCatching { cm.flush() }
                                     runCatching { currentWv.destroy() }
