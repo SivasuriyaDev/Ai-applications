@@ -87,11 +87,11 @@ test('electron main window blocks off-origin top-level navigation', () => {
   assert.match(electronMain, /parsed\.origin === allowedOrigin/);
 });
 
-test('Android MediaScanner enforces filename sanitization and canonical parent check', () => {
-  const scannerKt = fs.readFileSync(
-    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'mxclone', 'player', 'data', 'MediaScanner.kt'),
+test('Android SafePathUtils enforces filename sanitization and canonical parent check', () => {
+  const safePathKt = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'mxstudio', 'app', 'backend', 'SafePathUtils.kt'),
     'utf8'
   );
-  assert.match(scannerKt, /sanitizedInput\.contains\("\.\."\)/);
-  assert.match(scannerKt, /targetFile\.canonicalFile\.parentFile == parentDir\.canonicalFile/);
+  assert.match(safePathKt, /sanitizedInput\.contains\("\.\."\)/);
+  assert.match(safePathKt, /targetFile\.canonicalFile\.parentFile == parentDir\.canonicalFile/);
 });

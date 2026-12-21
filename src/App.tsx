@@ -2112,6 +2112,31 @@ export default function App() {
     setPlayerMinimized(false);
   };
 
+  useEffect(() => {
+    window.__mxOnNativePlayerProgress = (id, resumeSec, durationSec) => {
+      handlePlayerProgressUpdate(id, resumeSec, durationSec);
+    };
+    window.__mxHandleAndroidBack = () => {
+      if (showAudioStudio) {
+        setShowAudioStudio(false);
+        return 'handled';
+      }
+      if (showStreamDialog) {
+        setShowStreamDialog(false);
+        return 'handled';
+      }
+      if (activePlayerId && !playerMinimized) {
+        setPlayerMinimized(true);
+        return 'handled';
+      }
+      return 'none';
+    };
+    return () => {
+      delete window.__mxOnNativePlayerProgress;
+      delete window.__mxHandleAndroidBack;
+    };
+  }, [handlePlayerProgressUpdate, showAudioStudio, showStreamDialog, activePlayerId, playerMinimized]);
+
   const queryLower = searchQuery.trim().toLowerCase();
 
   const activePlaylist = useMemo(

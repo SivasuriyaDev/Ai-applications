@@ -15,5 +15,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "MXClonePlayer"
+rootProject.name = "MXStudio"
 include(":app")

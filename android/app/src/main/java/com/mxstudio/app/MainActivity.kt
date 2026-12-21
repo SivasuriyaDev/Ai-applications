@@ -1,0 +1,443 @@
+package com.mxstudio.app
+
+import android.annotation.SuppressLint
+import android.app.DownloadManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.mxstudio.app.backend.SafePathUtils
+import org.json.JSONObject
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var webView: WebView
+    private var fullscreenContainer: FrameLayout? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+
+    private var server: LocalWebBridgeServer? = null
+    private var serverBaseUrl: String = ""
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+
+    private lateinit var fileChooserLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var nativePlayerLauncher: ActivityResultLauncher<Intent>
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        WebView.setWebContentsDebuggingEnabled(false)
+
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        window.statusBarColor = Color.parseColor("#050608")
+        window.navigationBarColor = Color.parseColor("#050608")
+
+        rootContainer = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#050608"))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        setContentView(rootContainer)
+
+        registerLaunchers()
+        startBridgeServer()
+        setupWebView()
+        setupBackHandler()
+
+        if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState)
+        } else {
+            webView.loadUrl("$serverBaseUrl/")
+        }
+
+        handleExternalMediaIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternalMediaIntent(intent)
+    }
+
+    private fun registerLaunchers() {
+        fileChooserLauncher = registerForActivityResult(
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
+            val callback = pendingFileCallback
+            pendingFileCallback = null
+            if (callback != null) {
+                callback.onReceiveValue(if (uris.isNotEmpty()) uris.toTypedArray() else null)
+            }
+        }
+
+        nativePlayerLauncher = registerForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            val data = result.data ?: return@registerForActivityResult
+            val id = data.getStringExtra(NativePlayerActivity.EXTRA_RESULT_ID) ?: return@registerForActivityResult
+            val resumeSec = data.getDoubleExtra(NativePlayerActivity.EXTRA_RESULT_RESUME_SEC, 0.0)
+            val durationSec = data.getDoubleExtra(NativePlayerActivity.EXTRA_RESULT_DURATION_SEC, 0.0)
+            val safeId = JSONObject.quote(id)
+            mainHandler.post {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.__mxOnNativePlayerProgress && window.__mxOnNativePlayerProgress($safeId, $resumeSec, $durationSec);",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun startBridgeServer() {
+        val srv = LocalWebBridgeServer(applicationContext)
+        val port = srv.start()
+        server = srv
+        serverBaseUrl = "http://127.0.0.1:$port"
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun setupWebView() {
+        webView = WebView(this).apply {
+            setBackgroundColor(Color.parseColor("#050608"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+
+        val s = webView.settings
+        s.javaScriptEnabled = true
+        s.domStorageEnabled = true
+        s.databaseEnabled = true
+        s.mediaPlaybackRequiresUserGesture = false
+        s.allowFileAccess = true
+        s.allowContentAccess = true
+        s.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        s.useWideViewPort = true
+        s.loadWithOverviewMode = true
+        s.setSupportZoom(false)
+        s.builtInZoomControls = false
+        s.displayZoomControls = false
+        s.setSupportMultipleWindows(false)
+        s.cacheMode = WebSettings.LOAD_DEFAULT
+
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
+
+        webView.addJavascriptInterface(AndroidNativeBridge(), "AndroidNativeBridge")
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val url = request?.url?.toString() ?: return false
+                if (url.startsWith(serverBaseUrl)) {
+                    return false
+                }
+                if (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:")) {
+                    return false
+                }
+                openExternalUri(url)
+                return true
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                filePathCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: FileChooserParams?
+            ): Boolean {
+                pendingFileCallback?.onReceiveValue(null)
+                pendingFileCallback = filePathCallback
+                val acceptTypes = fileChooserParams?.acceptTypes
+                    ?.mapNotNull { it?.trim() }
+                    ?.filter { it.isNotEmpty() }
+                    ?.ifEmpty { listOf("*/*") }
+                    ?: listOf("*/*")
+                return try {
+                    fileChooserLauncher.launch(acceptTypes.toTypedArray())
+                    true
+                } catch (_: Throwable) {
+                    pendingFileCallback = null
+                    false
+                }
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                if (fullscreenContainer != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+                customViewCallback = callback
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                val container = FrameLayout(this@MainActivity).apply {
+                    setBackgroundColor(Color.BLACK)
+                    addView(
+                        view,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+                fullscreenContainer = container
+                rootContainer.addView(container)
+                webView.visibility = View.GONE
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+
+            override fun onHideCustomView() {
+                fullscreenContainer?.let { rootContainer.removeView(it) }
+                fullscreenContainer = null
+                customViewCallback?.onCustomViewHidden()
+                customViewCallback = null
+                webView.visibility = View.VISIBLE
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val controller = WindowInsetsControllerCompat(window, window.decorView)
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+
+        webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            val fallbackName = SafePathUtils.inferFilenameFromDispositionOrUrl(
+                contentDisposition = contentDisposition,
+                url = url,
+                mimeType = mimeType
+            )
+            enqueueSystemDownload(url, fallbackName, null, userAgent)
+        }
+
+        rootContainer.addView(webView)
+    }
+
+    private fun setupBackHandler() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (fullscreenContainer != null) {
+                    webView.webChromeClient?.onHideCustomView()
+                    return
+                }
+                webView.evaluateJavascript(
+                    "(function(){try{return window.__mxHandleAndroidBack ? String(window.__mxHandleAndroidBack()) : 'none';}catch(e){return 'none';}})();"
+                ) { res ->
+                    val cleaned = res?.trim()?.trim('"') ?: "none"
+                    if (cleaned == "handled" || cleaned == "true") {
+                        return@evaluateJavascript
+                    }
+                    if (webView.canGoBack()) {
+                        webView.goBack()
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        })
+    }
+
+    private fun handleExternalMediaIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        val scheme = data.scheme?.lowercase() ?: return
+        if (scheme != "content" && scheme != "file") return
+        val title = data.lastPathSegment?.substringAfterLast('/') ?: "Local Media"
+        val playerIntent = Intent(this, NativePlayerActivity::class.java).apply {
+            putExtra(NativePlayerActivity.EXTRA_ID, "intent:${data}")
+            putExtra(NativePlayerActivity.EXTRA_URL, data.toString())
+            putExtra(NativePlayerActivity.EXTRA_TITLE, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        nativePlayerLauncher.launch(playerIntent)
+    }
+
+    private fun openExternalUri(rawUrl: String) {
+        val trimmed = rawUrl.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) &&
+            !trimmed.startsWith("https://", ignoreCase = true) &&
+            !trimmed.startsWith("magnet:", ignoreCase = true)
+        ) {
+            return
+        }
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "No app found to open link", Toast.LENGTH_SHORT).show()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun enqueueSystemDownload(
+        rawUrl: String,
+        filename: String?,
+        referer: String?,
+        userAgent: String?
+    ) {
+        val resolvedUrl = if (rawUrl.startsWith("/")) "$serverBaseUrl$rawUrl" else rawUrl
+        if (!resolvedUrl.startsWith("http://", ignoreCase = true) &&
+            !resolvedUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            return
+        }
+        val safeFilename = SafePathUtils.sanitizeDownloadFilename(filename, "mx_studio_media.mp4")
+        mainHandler.post {
+            try {
+                val dm = getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                    ?: return@post
+                val request = DownloadManager.Request(Uri.parse(resolvedUrl)).apply {
+                    setTitle(safeFilename)
+                    setDescription("Downloading via MX Studio")
+                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeFilename)
+                    if (!referer.isNullOrBlank()) addRequestHeader("Referer", referer)
+                    if (!userAgent.isNullOrBlank()) addRequestHeader("User-Agent", userAgent)
+                }
+                dm.enqueue(request)
+                Toast.makeText(this, "Downloading to Downloads/$safeFilename", Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {
+                openExternalUri(resolvedUrl)
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::webView.isInitialized) {
+            webView.saveState(outState)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::webView.isInitialized) webView.onResume()
+    }
+
+    override fun onPause() {
+        if (::webView.isInitialized) webView.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        pendingFileCallback?.onReceiveValue(null)
+        pendingFileCallback = null
+        if (::webView.isInitialized) {
+            rootContainer.removeView(webView)
+            webView.destroy()
+        }
+        server?.stop()
+        server = null
+        super.onDestroy()
+    }
+
+    inner class AndroidNativeBridge {
+
+        @JavascriptInterface
+        fun isNativeAndroid(): Boolean = true
+
+        @JavascriptInterface
+        fun getBaseUrl(): String = serverBaseUrl
+
+        @JavascriptInterface
+        fun getVersionName(): String {
+            return try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    packageManager.getPackageInfo(
+                        packageName,
+                        android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                    ).versionName ?: "2.0.0"
+                } else {
+                    @Suppress("DEPRECATION")
+                    packageManager.getPackageInfo(packageName, 0).versionName ?: "2.0.0"
+                }
+            } catch (_: Throwable) {
+                "2.0.0"
+            }
+        }
+
+        @JavascriptInterface
+        fun openNativePlayer(payloadJson: String): Boolean {
+            return try {
+                val obj = JSONObject(payloadJson)
+                val rawUrl = obj.optString("url", "").trim()
+                if (rawUrl.isEmpty()) return false
+                val finalUrl = if (rawUrl.startsWith("/")) "$serverBaseUrl$rawUrl" else rawUrl
+                val intent = Intent(this@MainActivity, NativePlayerActivity::class.java).apply {
+                    putExtra(NativePlayerActivity.EXTRA_ID, obj.optString("id", ""))
+                    putExtra(NativePlayerActivity.EXTRA_URL, finalUrl)
+                    putExtra(NativePlayerActivity.EXTRA_TITLE, obj.optString("title", "MX Studio"))
+                    putExtra(NativePlayerActivity.EXTRA_SUBTITLE, obj.optString("subtitle", ""))
+                    putExtra(NativePlayerActivity.EXTRA_REFERER, obj.optString("referer", ""))
+                    putExtra(NativePlayerActivity.EXTRA_USER_AGENT, obj.optString("userAgent", ""))
+                    putExtra(NativePlayerActivity.EXTRA_COOKIE, obj.optString("cookie", ""))
+                    putExtra(NativePlayerActivity.EXTRA_ORIGIN, obj.optString("origin", ""))
+                    putExtra(NativePlayerActivity.EXTRA_CLEARKEY_KID, obj.optString("clearKeyKid", ""))
+                    putExtra(NativePlayerActivity.EXTRA_CLEARKEY_KEY, obj.optString("clearKeyKey", ""))
+                    putExtra(NativePlayerActivity.EXTRA_RESUME_SEC, obj.optDouble("resumeSec", 0.0))
+                    putExtra(NativePlayerActivity.EXTRA_DURATION_SEC, obj.optDouble("durationSec", 0.0))
+                    putExtra(NativePlayerActivity.EXTRA_IS_LIVE, obj.optBoolean("isLiveStream", false))
+                    putExtra(NativePlayerActivity.EXTRA_PREFER_SW, obj.optBoolean("preferSwDecoder", false))
+                    putExtra(NativePlayerActivity.EXTRA_AUDIO_TRACK_INDEX, obj.optInt("audioTrackIndex", -1))
+                    putExtra(NativePlayerActivity.EXTRA_SUBTITLES_JSON, obj.optString("subtitlesJson", "[]"))
+                }
+                mainHandler.post {
+                    nativePlayerLauncher.launch(intent)
+                }
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun downloadMedia(url: String, filename: String?, referer: String?, userAgent: String?) {
+            enqueueSystemDownload(url, filename, referer, userAgent)
+        }
+
+        @JavascriptInterface
+        fun openExternalUrl(url: String) {
+            mainHandler.post {
+                openExternalUri(url)
+            }
+        }
+    }
+}

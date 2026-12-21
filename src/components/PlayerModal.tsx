@@ -52,6 +52,11 @@ import { MusicNowPlayingStage } from './MusicNowPlayingStage';
 import { UpNextQueuePanel } from './UpNextQueuePanel';
 import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import { hexToBase64Url } from '../utils/liveTv';
+import {
+  isAndroidWebView,
+  openInNativeAndroidPlayer,
+  shouldOffloadToNativePlayer,
+} from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import type { TranslationStrings } from '../i18n/translations';
 import type {
@@ -362,6 +367,18 @@ export function PlayerModal({
     adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
     adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
   }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin]);
+
+  const nativeOffloadedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!isAndroidWebView()) return;
+    if (!shouldOffloadToNativePlayer(item)) return;
+    const key = `${item.id}|${item.sourceUrl || ''}`;
+    if (nativeOffloadedIdRef.current === key) return;
+    nativeOffloadedIdRef.current = key;
+    if (openInNativeAndroidPlayer(item, { audioTrackIndex: activeAudioTrackIndex })) {
+      onCloseRef.current(item.resumeSec, item.durationSec);
+    }
+  }, [item, activeAudioTrackIndex]);
 
   // Probe extensionless / unknown-container Live TV URLs so HLS/DASH/TS streams route to the right engine immediately
   useEffect(() => {
@@ -2025,6 +2042,18 @@ export function PlayerModal({
         errCode === 4 ||
         errCode === 3 ||
         (videoEl.readyState >= 2 && videoEl.videoWidth === 0);
+
+      if (
+        isFormatOrCodecError &&
+        isAndroidWebView() &&
+        openInNativeAndroidPlayer(item, {
+          preferSwDecoder: true,
+          audioTrackIndex: activeAudioTrackIndex,
+        })
+      ) {
+        onCloseRef.current(currentTimeRef.current, durationRef.current);
+        return;
+      }
 
       // Auto-fallback to SW (FFmpeg Compatibility Engine) if a codec or container issue occurred
       if (isFormatOrCodecError && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {

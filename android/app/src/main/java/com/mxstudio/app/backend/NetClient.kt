@@ -1,0 +1,429 @@
+package com.mxstudio.app.backend
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.CookieManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import okhttp3.Cache
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.dnsoverhttps.DnsOverHttps
+import java.io.File
+import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
+import java.net.URI
+import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+object NetClient {
+
+    private val CHROME_PROFILES = listOf(
+        "Mozilla/5.0 (Linux; Android 14; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    )
+
+    fun chromeUserAgent(seed: String = ""): String {
+        val idx = (seed.hashCode() and Int.MAX_VALUE) % CHROME_PROFILES.size
+        return CHROME_PROFILES[idx]
+    }
+
+    @Volatile
+    private var initialized = false
+
+    private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
+    private val cfSolvedHosts = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val dnsPool = Executors.newCachedThreadPool()
+
+    lateinit var apiClient: OkHttpClient
+        private set
+    lateinit var playerClient: OkHttpClient
+        private set
+
+    fun init(context: Context) {
+        if (initialized) return
+        synchronized(this) {
+            if (initialized) return
+            val appCtx = context.applicationContext
+            val bootstrapClient = OkHttpClient.Builder()
+                .connectTimeout(6, TimeUnit.SECONDS)
+                .readTimeout(6, TimeUnit.SECONDS)
+                .build()
+
+            val cfDoh = buildDoh(
+                bootstrapClient,
+                "https://cloudflare-dns.com/dns-query",
+                listOf("1.1.1.1", "1.0.0.1")
+            )
+            val quad9Doh = buildDoh(
+                bootstrapClient,
+                "https://dns.quad9.net/dns-query",
+                listOf("9.9.9.9", "149.112.112.112")
+            )
+            val googleDoh = buildDoh(
+                bootstrapClient,
+                "https://dns.google/dns-query",
+                listOf("8.8.8.8", "8.8.4.4")
+            )
+
+            val multiDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    if (hostname.equals("localhost", true) || hostname == "127.0.0.1") {
+                        return listOf(InetAddress.getByName("127.0.0.1"))
+                    }
+                    val tasks = listOfNotNull(cfDoh, quad9Doh, googleDoh).map { provider ->
+                        Callable {
+                            runCatching { provider.lookup(hostname) }.getOrNull().orEmpty()
+                        }
+                    }
+                    if (tasks.isNotEmpty()) {
+                        val collected = ArrayList<InetAddress>()
+                        runCatching {
+                            val futures = dnsPool.invokeAll(tasks, 2500L, TimeUnit.MILLISECONDS)
+                            for (f in futures) {
+                                if (f.isDone && !f.isCancelled) {
+                                    val res = runCatching { f.get() }.getOrNull().orEmpty()
+                                    for (addr in res) {
+                                        if (!collected.contains(addr)) collected.add(addr)
+                                    }
+                                }
+                            }
+                        }
+                        if (collected.isNotEmpty()) {
+                            return collected
+                        }
+                    }
+                    return Dns.SYSTEM.lookup(hostname)
+                }
+            }
+
+            val cookieJar = object : CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+                    val key = url.host.lowercase(Locale.US)
+                    val list = cookieStore.getOrPut(key) { ArrayList() }
+                    synchronized(list) {
+                        for (c in cookies) {
+                            list.removeAll { it.name == c.name }
+                            list.add(c)
+                        }
+                    }
+                }
+
+                override fun loadForRequest(url: HttpUrl): List<Cookie> {
+                    val key = url.host.lowercase(Locale.US)
+                    val list = cookieStore[key] ?: return emptyList()
+                    val now = System.currentTimeMillis()
+                    return synchronized(list) {
+                        list.filter { it.expiresAt >= now }
+                    }
+                }
+            }
+
+            val cacheDir = File(appCtx.cacheDir, "mx_http_cache")
+            apiClient = OkHttpClient.Builder()
+                .dns(multiDns)
+                .cookieJar(cookieJar)
+                .cache(Cache(cacheDir, 16L * 1024L * 1024L))
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(18, TimeUnit.SECONDS)
+                .writeTimeout(15, TimeUnit.SECONDS)
+                .build()
+
+            playerClient = OkHttpClient.Builder()
+                .dns(multiDns)
+                .cookieJar(cookieJar)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .build()
+
+            initialized = true
+        }
+    }
+
+    private fun buildDoh(client: OkHttpClient, url: String, ips: List<String>): Dns? {
+        return try {
+            val httpUrl = url.toHttpUrlOrNull() ?: return null
+            val addrs = ips.map { InetAddress.getByName(it) }
+            DnsOverHttps.Builder()
+                .client(client)
+                .url(httpUrl)
+                .bootstrapDnsHosts(addrs)
+                .build()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun isSafePublicHttpUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        return try {
+            val uri = URI(rawUrl.trim())
+            val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+            if (scheme != "http" && scheme != "https") return false
+            val host = uri.host?.lowercase(Locale.US) ?: return false
+            if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+                return false
+            }
+            if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("169.254.") || host.startsWith("192.168.")) {
+                return false
+            }
+            if (host.startsWith("172.")) {
+                val second = host.split('.').getOrNull(1)?.toIntOrNull()
+                if (second != null && second in 16..31) return false
+            }
+            if (host == "::1" || host == "[::1]" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd")) {
+                return false
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun isPublicInetAddress(addr: InetAddress): Boolean {
+        if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress ||
+            addr.isSiteLocalAddress || addr.isMulticastAddress
+        ) {
+            return false
+        }
+        if (addr is Inet4Address) {
+            val b = addr.address
+            val first = b[0].toInt() and 0xFF
+            val second = b[1].toInt() and 0xFF
+            if (first == 0 || first == 10 || first == 127) return false
+            if (first == 100 && second in 64..127) return false
+            if (first == 169 && second == 254) return false
+            if (first == 172 && second in 16..31) return false
+            if (first == 192 && second == 168) return false
+        } else if (addr is Inet6Address) {
+            val b = addr.address
+            val first = b[0].toInt() and 0xFF
+            if ((first and 0xFE) == 0xFC) return false
+        }
+        return true
+    }
+
+    fun fetchText(
+        url: String,
+        referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 12_000L,
+        allowWebViewCfBypass: Boolean = true,
+        context: Context? = null
+    ): String {
+        if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
+        val ua = extraHeaders["User-Agent"] ?: chromeUserAgent(url)
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", ua)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "en-US,en;q=0.9")
+
+        if (!referer.isNullOrBlank()) {
+            reqBuilder.header("Referer", referer)
+        }
+        val host = runCatching { URI(url).host.lowercase(Locale.US) }.getOrDefault("")
+        cfSolvedHosts[host]?.let { (cookieStr, ts) ->
+            if (System.currentTimeMillis() - ts < 20 * 60_000L && !extraHeaders.containsKey("Cookie")) {
+                reqBuilder.header("Cookie", cookieStr)
+            }
+        }
+        for ((k, v) in extraHeaders) {
+            reqBuilder.header(k, v)
+        }
+
+        val client = apiClient.newBuilder()
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
+        client.newCall(reqBuilder.build()).execute().use { resp ->
+            val bodyStr = resp.body?.string().orEmpty()
+            if (resp.isSuccessful && !looksLikeCloudflareChallenge(bodyStr)) {
+                return bodyStr
+            }
+            if ((resp.code == 403 || resp.code == 503 || looksLikeCloudflareChallenge(bodyStr)) &&
+                allowWebViewCfBypass && context != null
+            ) {
+                val solved = solveCloudflareWithWebView(context, url, ua)
+                if (!solved.isNullOrBlank()) {
+                    return solved
+                }
+            }
+            if (!resp.isSuccessful) {
+                throw IOException("HTTP ${resp.code} for $url")
+            }
+            return bodyStr
+        }
+    }
+
+    fun fetchJson(
+        url: String,
+        referer: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+        timeoutMs: Long = 10_000L
+    ): String {
+        val merged = HashMap<String, String>(extraHeaders)
+        merged.putIfAbsent("Accept", "application/json, text/plain, */*")
+        return fetchText(
+            url = url,
+            referer = referer,
+            extraHeaders = merged,
+            timeoutMs = timeoutMs,
+            allowWebViewCfBypass = false
+        )
+    }
+
+    fun fetchBytes(
+        url: String,
+        referer: String? = null,
+        timeoutMs: Long = 10_000L,
+        maxBytes: Int = 2 * 1024 * 1024
+    ): ByteArray? {
+        if (!isSafePublicHttpUrl(url)) return null
+        val client = apiClient.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", chromeUserAgent(url))
+            .apply {
+                if (!referer.isNullOrBlank()) header("Referer", referer)
+            }
+            .build()
+        return runCatching {
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.size > maxBytes) bytes.copyOf(maxBytes) else bytes
+            }
+        }.getOrNull()
+    }
+
+    fun openCall(
+        url: String,
+        referer: String? = null,
+        userAgent: String? = null,
+        cookie: String? = null,
+        origin: String? = null,
+        rangeHeader: String? = null,
+        timeoutMs: Long = 20_000L
+    ): Response {
+        if (!isSafePublicHttpUrl(url)) throw IOException("Blocked non-public URL")
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: chromeUserAgent(url))
+        if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
+        if (!origin.isNullOrBlank()) reqBuilder.header("Origin", origin)
+        if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
+        if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
+
+        val client = playerClient.newBuilder()
+            .connectTimeout(timeoutMs.coerceAtMost(15_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
+        return client.newCall(reqBuilder.build()).execute()
+    }
+
+    private fun looksLikeCloudflareChallenge(html: String): Boolean {
+        if (html.length > 180_000) return false
+        val lower = html.lowercase(Locale.US)
+        return lower.contains("just a moment...") ||
+            lower.contains("cf-browser-verification") ||
+            lower.contains("_cf_chl_opt") ||
+            lower.contains("challenge-platform/h/")
+    }
+
+    private fun solveCloudflareWithWebView(context: Context, url: String, ua: String): String? {
+        if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val latch = CountDownLatch(1)
+        var resultHtml: String? = null
+        val mainHandler = Handler(Looper.getMainLooper())
+        mainHandler.post {
+            var wv: WebView? = null
+            try {
+                wv = WebView(context.applicationContext).apply {
+                    settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = true
+                    settings.userAgentString = ua
+                    settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                }
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+                var attempts = 0
+                val checkRunnable = object : Runnable {
+                    override fun run() {
+                        val currentWv = wv ?: return
+                        attempts++
+                        currentWv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
+                            val unescaped = decodeJsString(raw)
+                            if (unescaped.length > 800 && !looksLikeCloudflareChallenge(unescaped)) {
+                                resultHtml = unescaped
+                                val host = runCatching { URI(url).host.lowercase(Locale.US) }.getOrDefault("")
+                                val ck = CookieManager.getInstance().getCookie(url)
+                                if (!ck.isNullOrBlank() && host.isNotEmpty()) {
+                                    cfSolvedHosts[host] = ck to System.currentTimeMillis()
+                                }
+                                runCatching { currentWv.destroy() }
+                                latch.countDown()
+                            } else if (attempts >= 12) {
+                                runCatching { currentWv.destroy() }
+                                latch.countDown()
+                            } else {
+                                mainHandler.postDelayed(this, 850L)
+                            }
+                        }
+                    }
+                }
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                        mainHandler.postDelayed(checkRunnable, 900L)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                        error: WebResourceError?
+                    ) {
+                        if (request?.isForMainFrame == true) {
+                            mainHandler.postDelayed(checkRunnable, 1200L)
+                        }
+                    }
+                }
+                wv.loadUrl(url)
+            } catch (_: Throwable) {
+                runCatching { wv?.destroy() }
+                latch.countDown()
+            }
+        }
+        latch.await(13, TimeUnit.SECONDS)
+        return resultHtml
+    }
+
+    private fun decodeJsString(raw: String?): String {
+        if (raw == null || raw == "null") return ""
+        return try {
+            org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+        } catch (_: Throwable) {
+            raw.trim('"')
+        }
+    }
+}

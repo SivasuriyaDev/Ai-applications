@@ -13,12 +13,28 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build MX Clone Android APK
+    name: Build MX Studio Android APK
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Build Web Bundle into Android Assets
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r dist/. android/app/src/main/assets/web/
+          rm -rf android/app/src/main/assets/web/assets/aistudio
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -26,7 +42,7 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configure Android SDK 35, NDK 27 & CMake 3.22.1
+      - name: Configure Android SDK 35
         shell: bash
         run: |
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
@@ -49,9 +65,7 @@ jobs:
           set +e
           yes | "$SDK_MGR" --sdk_root="$SDK_ROOT" --install \
             "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;27.0.12077973" \
-            "cmake;3.22.1"
+            "build-tools;35.0.0"
           SDK_RC=${PIPESTATUS[1]}
           set -e
           if [ "$SDK_RC" -ne 0 ]; then
@@ -118,7 +132,7 @@ jobs:
           if [ "$GRADLE_RC" -ne 0 ]; then
             echo ""
             echo "================ EXACT BUILD ERROR SUMMARY ================"
-            grep -nE "(^e: |FAILURE:|What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:|CMake Error|Unresolved reference|Type mismatch)" /tmp/gradle-build.log | tail -n 100 || true
+            grep -nE "(^e: |FAILURE:|What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:|Unresolved reference|Type mismatch)" /tmp/gradle-build.log | tail -n 100 || true
             echo "================ LAST 80 LOG LINES ========================"
             tail -n 80 /tmp/gradle-build.log || true
             echo "==========================================================="

@@ -1,0 +1,187 @@
+import type { MediaItem } from '../types/media';
+
+export interface AndroidNativeBridgeInterface {
+  isNativeAndroid?: () => boolean;
+  getBaseUrl?: () => string;
+  getVersionName?: () => string;
+  openNativePlayer?: (payloadJson: string) => boolean;
+  downloadMedia?: (url: string, filename?: string, referer?: string, userAgent?: string) => void;
+  openExternalUrl?: (url: string) => void;
+}
+
+declare global {
+  interface Window {
+    AndroidNativeBridge?: AndroidNativeBridgeInterface;
+    __mxOnNativePlayerProgress?: (id: string, resumeSec: number, durationSec: number) => void;
+    __mxHandleAndroidBack?: () => string;
+  }
+}
+
+export function getAndroidBridge(
+  win: Pick<Window, 'AndroidNativeBridge'> | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined
+): AndroidNativeBridgeInterface | null {
+  const bridge = win?.AndroidNativeBridge;
+  if (!bridge) return null;
+  try {
+    if (typeof bridge.isNativeAndroid === 'function' && !bridge.isNativeAndroid()) {
+      return null;
+    }
+    return bridge;
+  } catch {
+    return null;
+  }
+}
+
+export function isAndroidWebView(
+  win: Pick<Window, 'AndroidNativeBridge'> | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined
+): boolean {
+  return getAndroidBridge(win) !== null;
+}
+
+export function resolveNativePlayableUrl(url: string, baseUrl?: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/')) {
+    const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+    return cleanBase ? `${cleanBase}${trimmed}` : trimmed;
+  }
+  return trimmed;
+}
+
+export function shouldOffloadToNativePlayer(
+  item: Pick<
+    MediaItem,
+    'kind' | 'sourceUrl' | 'filename' | 'codec' | 'isLiveStream' | 'streamClearKey' | 'audioTracks'
+  >
+): boolean {
+  if (item.kind !== 'video') return false;
+  const src = (item.sourceUrl || '').toLowerCase();
+  const fn = (item.filename || '').toLowerCase();
+  const codec = (item.codec || '').toLowerCase();
+
+  if (!src || src.startsWith('blob:')) return false;
+
+  if (item.streamClearKey?.kid && item.streamClearKey?.key) {
+    return true;
+  }
+  if (
+    src.includes('/api/movies/torrent-stream/') ||
+    src.includes('/api/movies/torrent-remux/') ||
+    src.includes('remux=1') ||
+    src.includes('/api/live-remux') ||
+    src.includes('/api/video-remux')
+  ) {
+    return true;
+  }
+  if (/\.(mkv|avi|ts|m2ts|flv|mov|wmv)(\?|$)/i.test(src) || /\.(mkv|avi|ts|m2ts|flv|wmv)$/i.test(fn)) {
+    return true;
+  }
+  if (
+    /\b(hevc|x265|h\.?265|10[\s-]?bit|ac-?3|e-?ac-?3|eac3|dts|truehd|atmos)\b/i.test(
+      `${fn} ${codec} ${item.audioTracks?.join(' ') || ''}`
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function stripQueryFlags(rawUrl: string, flagsToDrop: Set<string>): string {
+  const qIdx = rawUrl.indexOf('?');
+  if (qIdx < 0) return rawUrl;
+  const base = rawUrl.slice(0, qIdx);
+  const query = rawUrl.slice(qIdx + 1);
+  const kept = query
+    .split('&')
+    .filter((pair) => {
+      if (!pair) return false;
+      const key = pair.split('=')[0].trim();
+      return !flagsToDrop.has(key);
+    });
+  return kept.length > 0 ? `${base}?${kept.join('&')}` : base;
+}
+
+export function normalizeNativeLaunchUrl(url: string, baseUrl?: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  // Route Android Media3 directly to torrent-stream instead of ffmpeg torrent-remux
+  if (trimmed.includes('/api/movies/torrent-remux/')) {
+    const swapped = stripQueryFlags(
+      trimmed.replace('/api/movies/torrent-remux/', '/api/movies/torrent-stream/'),
+      new Set(['forceTranscode'])
+    );
+    return resolveNativePlayableUrl(swapped, baseUrl);
+  }
+  if (trimmed.includes('/api/movies/direct-stream/')) {
+    const stripped = stripQueryFlags(trimmed, new Set(['remux', 'forceTranscode']));
+    return resolveNativePlayableUrl(stripped, baseUrl);
+  }
+  return resolveNativePlayableUrl(trimmed, baseUrl);
+}
+
+export function openInNativeAndroidPlayer(
+  item: MediaItem,
+  options: {
+    overrideUrl?: string;
+    preferSwDecoder?: boolean;
+    audioTrackIndex?: number;
+  } = {}
+): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.openNativePlayer !== 'function') return false;
+
+  const baseUrl = typeof bridge.getBaseUrl === 'function' ? bridge.getBaseUrl() : '';
+  const rawTarget = options.overrideUrl || item.sourceUrl || '';
+  const url = normalizeNativeLaunchUrl(rawTarget, baseUrl);
+  if (!url) return false;
+
+  const subtitles: Array<{ url: string; label: string; lang: string }> = [];
+
+  const payload = {
+    id: item.id,
+    url,
+    title: item.title,
+    subtitle: item.artist || item.album || item.resolution || '',
+    referer: item.streamReferer || '',
+    userAgent: item.streamUserAgent || '',
+    cookie: item.streamCookie || '',
+    origin: item.streamOrigin || '',
+    clearKeyKid: item.streamClearKey?.kid || '',
+    clearKeyKey: item.streamClearKey?.key || '',
+    resumeSec: item.forceResumeSec ?? item.resumeSec ?? 0,
+    durationSec: item.durationSec || 0,
+    isLiveStream: Boolean(item.isLiveStream),
+    preferSwDecoder: Boolean(options.preferSwDecoder),
+    audioTrackIndex: typeof options.audioTrackIndex === 'number' ? options.audioTrackIndex : -1,
+    subtitlesJson: JSON.stringify(subtitles),
+  };
+
+  try {
+    return Boolean(bridge.openNativePlayer(JSON.stringify(payload)));
+  } catch {
+    return false;
+  }
+}
+
+export function triggerAndroidDownload(
+  url: string,
+  filename?: string,
+  referer?: string,
+  userAgent?: string
+): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.downloadMedia !== 'function') return false;
+  const baseUrl = typeof bridge.getBaseUrl === 'function' ? bridge.getBaseUrl() : '';
+  const resolved = resolveNativePlayableUrl(url, baseUrl);
+  if (!resolved) return false;
+  try {
+    bridge.downloadMedia(resolved, filename, referer, userAgent);
+    return true;
+  } catch {
+    return false;
+  }
+}

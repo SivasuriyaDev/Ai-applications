@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Copy, FileCode2, GitBranch, Smartphone, Terminal } from 'lucide-react';
 
-const WORKFLOW_SNIPPET = `name: Build MX Clone Android APK
+const WORKFLOW_SNIPPET = `name: Build Android APK
 
 on:
   push:
@@ -12,11 +12,23 @@ on:
 
 jobs:
   build-apk:
-    name: Build Universal ARM Debug & Signed Release APKs
+    name: Build MX Studio Android APK
     runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+      - name: Build Web Bundle into Android Assets
+        run: |
+          npm ci
+          npm run build
+          rm -rf android/app/src/main/assets/web
+          mkdir -p android/app/src/main/assets/web
+          cp -r dist/. android/app/src/main/assets/web/
+          rm -rf android/app/src/main/assets/web/assets/aistudio
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -29,9 +41,8 @@ jobs:
         run: gradle assembleDebug assembleRelease --no-daemon`;
 
 const GRADLE_SNIPPET = `android {
-    namespace = "com.mxclone.player"
+    namespace = "com.mxstudio.app"
     compileSdk = 35
-    ndkVersion = "27.0.12077973"
     defaultConfig {
         applicationId = "com.mxstudio.player"
         minSdk = 23
@@ -39,37 +50,29 @@ const GRADLE_SNIPPET = `android {
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
-        externalNativeBuild {
-            cmake {
-                arguments("-DANDROID_STL=c++_shared")
-                cppFlags("-std=c++17")
-            }
-        }
-    }
-    buildFeatures {
-        prefab = true
-        viewBinding = true
     }
 }
 
 dependencies {
-    implementation("androidx.media3:media3-exoplayer:1.5.0")
-    implementation("com.google.oboe:oboe:1.9.3")
+    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("io.github.anilbeesetti:nextlib-media3ext:1.8.0-0.9.0")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
+    implementation("com.github.TorrentStream:TorrentStream-Android:3.0.0")
 }`;
 
 const ANDROID_FILES = [
   '.github/workflows/build-apk.yml',
   'android/app/build.gradle.kts',
-  'android/app/src/main/cpp/CMakeLists.txt',
-  'android/app/src/main/cpp/dsp/DspPipeline.cpp',
-  'android/app/src/main/cpp/oboe/OboeAudioEngine.cpp',
-  'android/app/src/main/cpp/jni/JniDspBridge.cpp',
-  'android/app/src/main/java/com/mxclone/player/audio/NativeDspEngine.kt',
-  'android/app/src/main/java/com/mxclone/player/audio/AtmosSpatialAudioProcessor.kt',
-  'android/app/src/main/java/com/mxclone/player/ui/AudioStudioActivity.kt',
-  'android/app/src/main/java/com/mxclone/player/ui/PlayerActivity.kt',
-  'android/app/src/main/java/com/mxclone/player/service/PlaybackService.kt',
-  'docs/DSP_ARCHITECTURE.md',
+  'android/app/src/main/AndroidManifest.xml',
+  'android/app/src/main/java/com/mxstudio/app/MainActivity.kt',
+  'android/app/src/main/java/com/mxstudio/app/LocalWebBridgeServer.kt',
+  'android/app/src/main/java/com/mxstudio/app/NativePlayerActivity.kt',
+  'android/app/src/main/java/com/mxstudio/app/backend/MoviesService.kt',
+  'android/app/src/main/java/com/mxstudio/app/backend/TorrentService.kt',
+  'android/app/src/main/java/com/mxstudio/app/backend/LiveTvService.kt',
+  'android/app/src/main/java/com/mxstudio/app/backend/NetClient.kt',
+  'src/utils/androidBridge.ts',
 ];
 
 export function ApkBuildPanel() {
@@ -109,10 +112,10 @@ export function ApkBuildPanel() {
         <div className="flex flex-col gap-4 border-b border-white/[0.07] p-5 sm:p-6 lg:flex-row lg:items-center lg:justify-between">
           <div>
             <h2 className="font-display text-lg font-bold text-white">
-              Native Android APK &amp; CI Build Pipeline
+              Web-to-Android APK &amp; CI Build Pipeline
             </h2>
             <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-300 sm:text-sm">
-              Complete Kotlin + Jetpack Media3 1.5.0 native project in{' '}
+              Self-contained WebView shell + loopback HTTP/1.1 API server + Jetpack Media3 1.8.0 (NextLib FFmpeg) in{' '}
               <span className="font-mono text-amber-300">android/</span> paired with automated
               Universal ARM builds in{' '}
               <span className="font-mono text-amber-300">.github/workflows/build-apk.yml</span>.
@@ -130,20 +133,20 @@ export function ApkBuildPanel() {
           <div className="p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-amber-300">
               <GitBranch className="h-4 w-4" aria-hidden="true" />
-              01. Push to GitHub
+              01. Sync Web Bundle
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Push updates to <span className="font-mono text-white">main</span> or trigger{' '}
-              <span className="font-mono text-white">Build MX Clone Android APK</span> from Actions.
+              CI runs <span className="font-mono text-white">npm run build</span> and packages the latest React UI directly into{' '}
+              <span className="font-mono text-white">assets/web/</span>.
             </p>
           </div>
           <div className="p-5">
             <div className="flex items-center gap-2 text-xs font-semibold text-cyan-300">
               <Terminal className="h-4 w-4" aria-hidden="true" />
-              02. Gradle &amp; Media3 Build
+              02. Local Bridge &amp; Media3
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Provisions JDK 17, Android SDK 35, and Gradle 8.10.2 to compile universal ARM64/ARMv7 debug and signed release APKs.
+              Embedded Kotlin backend handles 1TamilMV, NetMirror, Moviesda, isaiDub, DoH 1.1.1.1, and libtorrent streaming directly on-device.
             </p>
           </div>
           <div className="p-5">
@@ -152,7 +155,7 @@ export function ApkBuildPanel() {
               03. Install Release APK
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
-              Grab signed APKs from workflow artifacts with Dolby Atmos Spatial DSP, Scene Bookmarks, Favorites, and Color Profiles.
+              Download signed ARM64/ARMv7 APKs with hardware &amp; FFmpeg SW decoding for MKV, HEVC, AC-3, ClearKey DASH, and torrents.
             </p>
           </div>
         </div>
@@ -164,7 +167,7 @@ export function ApkBuildPanel() {
             Included Android &amp; CI Source Files
           </h3>
           <p className="mt-1 text-xs leading-relaxed text-slate-300">
-            Native Media3 ExoPlayer with 2.0x Hold Speed Boost, Scene Bookmarks, Color Profiles, Favorites, Equalizer, 200% Boost, Kids Lock, PiP, and PIN Vault.
+            WebView UI coupled with Media3 1.8.0 + NextLib FFmpeg player, Cloudflare 1.1.1.1 DoH resolvers, and TorrentStream P2P engine.
           </p>
           <ul className="mt-4 divide-y divide-white/[0.07]">
             {ANDROID_FILES.map((filePath) => (
