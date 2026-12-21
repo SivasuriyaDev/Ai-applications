@@ -128,6 +128,16 @@ import {
   saveNewVaultPin,
   verifyVaultPinHash,
 } from './utils/vaultSecurity';
+import {
+  hasAndroidStoragePermission,
+  isAndroidWebView,
+  openAndroidAppStorageSettings,
+  openInNativeAndroidPlayer,
+  requestAndroidStoragePermission,
+  scanAndroidDeviceMedia,
+} from './utils/androidBridge';
+
+const DEMO_MEDIA_IDS = new Set(DEMO_MEDIA.map((item) => item.id));
 
 const STORAGE_PROGRESS_KEY = 'mx_studio_progress_v1';
 const STORAGE_VAULT_IDS_KEY = 'mx_studio_vault_ids_v1';
@@ -189,6 +199,7 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   autoScanStorage: true,
   resumePlayback: true,
   preferredAudioLanguage: 'Tamil',
+  movieNativePlayerDefault: true,
 };
 
 const INITIAL_PLAYLISTS: MediaPlaylist[] = [
@@ -244,10 +255,18 @@ export default function App() {
 
   const [mediaList, setMediaList] = useState<MediaItem[]>(() => {
     try {
+      const runningOnAndroid = isAndroidWebView();
       const savedLibrary = loadSavedMediaLibrary();
       const alreadySeeded = localStorage.getItem(STORAGE_SEEDED_KEY) === '1';
-      const baseList =
-        savedLibrary.length > 0 ? savedLibrary : alreadySeeded ? [] : DEMO_MEDIA;
+      const rawBase =
+        savedLibrary.length > 0
+          ? savedLibrary
+          : alreadySeeded || runningOnAndroid
+            ? []
+            : DEMO_MEDIA;
+      const baseList = runningOnAndroid
+        ? rawBase.filter((item) => !DEMO_MEDIA_IDS.has(item.id))
+        : rawBase;
       if (!alreadySeeded) {
         localStorage.setItem(STORAGE_SEEDED_KEY, '1');
       }
@@ -315,9 +334,13 @@ export default function App() {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) return parsed;
       }
-      return ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
+      return isAndroidWebView()
+        ? []
+        : ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
     } catch {
-      return ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
+      return isAndroidWebView()
+        ? []
+        : ['studio-alpine-observatory', 'studio-tokyo-rain', 'studio-dune-eclipse'];
     }
   });
 
@@ -377,8 +400,13 @@ export default function App() {
 
   // Persistent storage folder handle & auto-scan state
   const [savedDirHandle, setSavedDirHandle] = useState<PermissionDirectoryHandle | null>(null);
-  const [connectedFolderName, setConnectedFolderName] = useState<string | null>(null);
+  const [connectedFolderName, setConnectedFolderName] = useState<string | null>(() =>
+    isAndroidWebView() && hasAndroidStoragePermission() ? 'Device Storage' : null
+  );
   const [detectedFileCount, setDetectedFileCount] = useState(0);
+  const [androidStorageGranted, setAndroidStorageGranted] = useState<boolean>(() =>
+    !isAndroidWebView() || hasAndroidStoragePermission()
+  );
   const [isScanning, setIsScanning] = useState(false);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
 
@@ -458,6 +486,9 @@ export default function App() {
   });
   const [liveTvSessionItems, setLiveTvSessionItems] = useState<MediaItem[]>([]);
   const activeMovieMetaRef = useRef<MovieCatalogItem | null>(null);
+  const lastNativeMovieMetaRef = useRef<{ meta: MovieCatalogItem; startOffsetSec: number } | null>(
+    null
+  );
   const activeMovieStreamContextRef = useRef<{
     infoHash?: string;
     fileIdx?: number;
@@ -1081,7 +1112,107 @@ export default function App() {
     );
   };
 
+  const androidSyncedOnceRef = useRef(false);
+
+  const syncAndroidDeviceMedia = useCallback(
+    async (showNoticeOnComplete = false, switchToFolders = false) => {
+      if (!isAndroidWebView()) return false;
+      setIsScanning(true);
+      try {
+        const res = await scanAndroidDeviceMedia();
+        setAndroidStorageGranted(res.hasPermission);
+        if (!res.ok || !res.hasPermission) {
+          return false;
+        }
+        androidSyncedOnceRef.current = true;
+        setConnectedFolderName('Device Storage');
+        setDetectedFileCount(res.items.length);
+
+        setMediaList((prev) => {
+          const prevById = new Map(prev.map((m) => [m.id, m]));
+          const preservedManual = prev.filter(
+            (m) =>
+              !DEMO_MEDIA_IDS.has(m.id) &&
+              !m.id.startsWith('android_vid_') &&
+              !m.id.startsWith('android_aud_')
+          );
+          const mergedScanned = res.items.map((scanned) => {
+            const existing = prevById.get(scanned.id);
+            if (!existing) return scanned;
+            return {
+              ...scanned,
+              title: existing.title || scanned.title,
+              folder: existing.folder || scanned.folder,
+              resumeSec: existing.resumeSec ?? scanned.resumeSec,
+              isPrivate: existing.isPrivate,
+              isFavorite: existing.isFavorite,
+              bookmarks: existing.bookmarks,
+              lastPlayedAt: existing.lastPlayedAt,
+            };
+          });
+          return [...mergedScanned, ...preservedManual];
+        });
+
+        if (switchToFolders) {
+          setActiveTab('folders');
+          setSelectedFolder(null);
+        }
+        if (showNoticeOnComplete) {
+          const folderCount = new Set(res.items.map((i) => i.folder)).size;
+          showTimedNotice(
+            res.items.length > 0
+              ? `Found ${res.items.length} device media files across ${Math.max(1, folderCount)} folders.`
+              : 'Device scanned — no local video or audio files found on storage.',
+            4500
+          );
+        }
+        return true;
+      } finally {
+        setIsScanning(false);
+      }
+    },
+    [showTimedNotice]
+  );
+
+  useEffect(() => {
+    if (!isAndroidWebView()) return;
+    window.__mxOnStoragePermissionResult = (granted: boolean) => {
+      setAndroidStorageGranted(granted);
+      if (granted) {
+        void syncAndroidDeviceMedia(true, false);
+      } else {
+        showTimedNotice('Allow storage permission to view local device videos and music.', 4500);
+      }
+    };
+    if (hasAndroidStoragePermission()) {
+      setAndroidStorageGranted(true);
+      void syncAndroidDeviceMedia(false, false);
+    }
+    return () => {
+      delete window.__mxOnStoragePermissionResult;
+    };
+  }, [syncAndroidDeviceMedia, showTimedNotice]);
+
+  useEffect(() => {
+    if (!isAndroidWebView()) return;
+    if ((activeTab === 'folders' || activeTab === 'music') && !androidSyncedOnceRef.current) {
+      if (hasAndroidStoragePermission()) {
+        void syncAndroidDeviceMedia(false, false);
+      }
+    }
+  }, [activeTab, syncAndroidDeviceMedia]);
+
   const handleScanStorageFolder = async () => {
+    if (isAndroidWebView()) {
+      if (hasAndroidStoragePermission()) {
+        await syncAndroidDeviceMedia(true, activeTab !== 'music');
+      } else {
+        showTimedNotice('Please allow storage permission to scan device folders & music.', 3500);
+        requestAndroidStoragePermission();
+      }
+      return;
+    }
+
     const picker = (
       window as unknown as {
         showDirectoryPicker?: (opts?: { mode?: 'read' }) => Promise<PermissionDirectoryHandle>;
@@ -1107,6 +1238,10 @@ export default function App() {
   };
 
   const handleRescanSavedStorage = async () => {
+    if (isAndroidWebView()) {
+      await handleScanStorageFolder();
+      return;
+    }
     if (!savedDirHandle) {
       await handleScanStorageFolder();
       return;
@@ -1131,6 +1266,10 @@ export default function App() {
   };
 
   const handleDisconnectStorage = async () => {
+    if (isAndroidWebView()) {
+      openAndroidAppStorageSettings();
+      return;
+    }
     await clearSavedDirectoryHandle();
     setSavedDirHandle(null);
     setConnectedFolderName(null);
@@ -1660,6 +1799,7 @@ export default function App() {
       torrentSession?: MovieTorrentPlaybackSession
     ) => {
       activeMovieMetaRef.current = movieMeta;
+      lastNativeMovieMetaRef.current = { meta: movieMeta, startOffsetSec: 0 };
       const initialIdx = torrentSession?.defaultAudioIdx ?? 0;
       const candidates = torrentSession?.candidateStreams ?? [];
       const initialCandIdx = torrentSession?.activeCandidateIndex ?? 0;
@@ -1680,11 +1820,24 @@ export default function App() {
       setActiveMovieAudioIdx(initialIdx);
       setQueueIds([mediaItem.id]);
       setPlayHistoryIds([]);
+
+      if (isAndroidWebView() && settings.movieNativePlayerDefault !== false) {
+        const launched = openInNativeAndroidPlayer(mediaItem, {
+          audioTrackIndex: initialIdx,
+        });
+        if (launched) {
+          setActivePlayerId(null);
+          setActivePlayerFallback(null);
+          setPlayerMinimized(false);
+          return;
+        }
+      }
+
       setActivePlayerId(mediaItem.id);
       setActivePlayerFallback(mediaItem);
       setPlayerMinimized(false);
     },
-    []
+    [settings.movieNativePlayerDefault]
   );
 
   const handleSwitchMovieSource = useCallback(async (autoFailover = false): Promise<boolean> => {
@@ -2021,9 +2174,19 @@ export default function App() {
     (itemId: string, currentSec: number, realDurationSec?: number) => {
       if (itemId.startsWith('livetv-')) return;
       if (itemId.startsWith('movie:')) {
-        const meta = activeMovieMetaRef.current;
-        if (meta && `movie:${meta.id}` === itemId) {
-          const offsetSec = activeMovieStreamContextRef.current.startOffsetSec || 0;
+        const activeMeta = activeMovieMetaRef.current;
+        const nativeMeta = lastNativeMovieMetaRef.current;
+        const meta =
+          activeMeta && `movie:${activeMeta.id}` === itemId
+            ? activeMeta
+            : nativeMeta && `movie:${nativeMeta.meta.id}` === itemId
+              ? nativeMeta.meta
+              : null;
+        if (meta) {
+          const offsetSec =
+            activeMeta && `movie:${activeMeta.id}` === itemId
+              ? activeMovieStreamContextRef.current.startOffsetSec || 0
+              : nativeMeta?.startOffsetSec || 0;
           saveMoviePlaybackProgress(
             meta,
             offsetSec + currentSec,
@@ -2504,7 +2667,7 @@ export default function App() {
           language={settings.language}
           isVaultUnlocked={isVaultUnlocked}
           vaultItemCount={vaultItems.length}
-          hasSavedStorage={Boolean(savedDirHandle)}
+          hasSavedStorage={Boolean(savedDirHandle) || isAndroidWebView()}
           connectedFolderName={connectedFolderName}
           isScanning={isScanning}
           canSelectInCurrentView={canSelectInCurrentView}
@@ -2800,12 +2963,16 @@ export default function App() {
                   <h2 className="mt-4 font-display text-lg font-bold text-white">
                     {searchQuery || libraryFilter !== 'all'
                       ? 'No matching folders'
-                      : 'No device folders scanned yet'}
+                      : isAndroidWebView() && !androidStorageGranted
+                        ? 'Allow Storage Permission'
+                        : 'No device folders scanned yet'}
                   </h2>
                   <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
                     {searchQuery || libraryFilter !== 'all'
                       ? 'Clear your active search or collection filter, or add files to this view.'
-                      : 'Use the Add button in the bottom dock to scan your storage folders, open local video/audio files, or play a network stream.'}
+                      : isAndroidWebView() && !androidStorageGranted
+                        ? 'Grant Photos & Videos + Music & Audio access so MX Studio can automatically load all videos and folders from your phone.'
+                        : 'Scan your device storage to automatically detect local video folders, or open video files directly.'}
                   </p>
                   <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                     {libraryFilter !== 'all' ? (
@@ -2824,16 +2991,30 @@ export default function App() {
                           className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-amber-400 cursor-pointer"
                         >
                           <FolderSearch className="h-4 w-4" aria-hidden="true" />
-                          {strings.connectStorageBtn}
+                          {isAndroidWebView()
+                            ? androidStorageGranted
+                              ? 'Scan Device Storage'
+                              : 'Allow Storage Access'
+                            : strings.connectStorageBtn}
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => fileInputRef.current?.click()}
-                          className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
-                        >
-                          <Upload className="h-4 w-4 text-amber-300" aria-hidden="true" />
-                          {strings.openFileBtn}
-                        </button>
+                        {isAndroidWebView() && !androidStorageGranted ? (
+                          <button
+                            type="button"
+                            onClick={() => openAndroidAppStorageSettings()}
+                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
+                          >
+                            Open App Settings
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
+                          >
+                            <Upload className="h-4 w-4 text-amber-300" aria-hidden="true" />
+                            {strings.openFileBtn}
+                          </button>
+                        )}
                       </>
                     )}
                   </div>
@@ -2875,6 +3056,9 @@ export default function App() {
                               <img
                                 src={folder.previewThumbnailUrl}
                                 alt=""
+                                onError={(e) => {
+                                  (e.currentTarget as HTMLImageElement).style.display = 'none';
+                                }}
                                 className="h-full w-full object-cover opacity-90 transition-transform duration-200 group-hover:scale-105"
                               />
                             ) : (
@@ -3142,6 +3326,8 @@ export default function App() {
                         ? 'Active filter hides music tracks'
                         : hiddenMusicCount > 0
                         ? `${hiddenMusicCount} audio ${hiddenMusicCount === 1 ? 'file is' : 'files are'} hidden`
+                        : isAndroidWebView() && !androidStorageGranted
+                        ? 'Allow Music & Audio Access'
                         : 'No local audio tracks scanned yet'}
                     </h2>
                     <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-slate-300">
@@ -3149,6 +3335,8 @@ export default function App() {
                         ? 'Your current library filter or playlist does not include any audio tracks.'
                         : hiddenMusicCount > 0 && !showHiddenMusic
                         ? 'Short voice notes, ringtones, or tracks you hid are filtered out. Switch to Viewing Hidden to restore any track.'
+                        : isAndroidWebView() && !androidStorageGranted
+                        ? 'Grant Music & Audio permission so MX Studio can load songs, folders, and album artwork directly from your phone.'
                         : ALL_AUDIO_FORMATS_LABEL.join(' · ')}
                     </p>
                     <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
@@ -3186,16 +3374,30 @@ export default function App() {
                             className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-semibold text-slate-950 shadow-md transition-colors hover:bg-emerald-400 cursor-pointer"
                           >
                             <FolderSearch className="h-4 w-4" aria-hidden="true" />
-                            {strings.connectStorageBtn}
+                            {isAndroidWebView()
+                              ? androidStorageGranted
+                                ? 'Scan Device Music'
+                                : 'Allow Audio Access'
+                              : strings.connectStorageBtn}
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => fileInputRef.current?.click()}
-                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
-                          >
-                            <Upload className="h-4 w-4 text-emerald-300" aria-hidden="true" />
-                            {strings.openFileBtn}
-                          </button>
+                          {isAndroidWebView() && !androidStorageGranted ? (
+                            <button
+                              type="button"
+                              onClick={() => openAndroidAppStorageSettings()}
+                              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
+                            >
+                              Open App Settings
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-white/15 bg-white/[0.06] px-4 text-xs font-medium text-white transition-colors hover:bg-white/[0.12] cursor-pointer"
+                            >
+                              <Upload className="h-4 w-4 text-emerald-300" aria-hidden="true" />
+                              {strings.openFileBtn}
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -3246,6 +3448,17 @@ export default function App() {
                                 alt=""
                                 loading="lazy"
                                 decoding="async"
+                                onError={(e) => {
+                                  const img = e.currentTarget as HTMLImageElement;
+                                  const fallback = buildGeneratedTrackArtworkDataUrl(
+                                    folder.name,
+                                    undefined,
+                                    folder.name
+                                  );
+                                  if (img.src !== fallback) {
+                                    img.src = fallback;
+                                  }
+                                }}
                                 className="h-full w-full object-cover opacity-90 transition-transform duration-200 group-hover:scale-105"
                               />
                               <div className="absolute inset-0 bg-gradient-to-t from-black/55 to-transparent" />
@@ -3584,7 +3797,7 @@ export default function App() {
             strings={strings}
             connectedFolderName={connectedFolderName}
             detectedFileCount={detectedFileCount}
-            hasSavedStorageHandle={Boolean(savedDirHandle)}
+            hasSavedStorageHandle={Boolean(savedDirHandle) || isAndroidWebView()}
             activeDspProfileName={dspState.profileId}
             onOpenAudioStudio={() => setShowAudioStudio(true)}
             onUpdateSettings={updateSettings}
@@ -3610,7 +3823,7 @@ export default function App() {
         canSelectInCurrentView={canSelectInCurrentView}
         isVaultUnlocked={isVaultUnlocked}
         vaultItemCount={vaultItems.length}
-        hasSavedStorage={Boolean(savedDirHandle)}
+        hasSavedStorage={Boolean(savedDirHandle) || isAndroidWebView()}
         isScanning={isScanning}
         libraryFilter={libraryFilter}
         playlists={playlists}

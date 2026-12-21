@@ -57,6 +57,7 @@ export interface PlayerSettings {
   autoScanStorage: boolean;
   resumePlayback: boolean;
   preferredAudioLanguage: string;
+  movieNativePlayerDefault?: boolean;
 }
 
 export interface SubtitleCue {

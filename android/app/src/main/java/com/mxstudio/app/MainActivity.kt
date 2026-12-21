@@ -35,9 +35,11 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import android.provider.Settings
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.mxstudio.app.backend.LocalMediaService
 import com.mxstudio.app.backend.SafePathUtils
 import org.json.JSONObject
 
@@ -58,6 +60,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var nativePlayerLauncher: ActivityResultLauncher<Intent>
+    private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
+    private var storagePermissionPromptedOnLaunch: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,6 +127,27 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
             }
+        }
+
+        storagePermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestMultiplePermissions()
+        ) { _ ->
+            val granted = LocalMediaService.hasStoragePermission(this)
+            mainHandler.post {
+                if (::webView.isInitialized) {
+                    webView.evaluateJavascript(
+                        "window.__mxOnStoragePermissionResult && window.__mxOnStoragePermissionResult($granted);",
+                        null
+                    )
+                }
+            }
+        }
+    }
+
+    private fun requestStoragePermissionsNative() {
+        val perms = LocalMediaService.requiredPermissions()
+        if (perms.isNotEmpty()) {
+            storagePermissionLauncher.launch(perms)
         }
     }
 
@@ -200,6 +225,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 openExternalUri(url)
                 return true
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                if (!storagePermissionPromptedOnLaunch) {
+                    storagePermissionPromptedOnLaunch = true
+                    if (!LocalMediaService.hasStoragePermission(this@MainActivity)) {
+                        mainHandler.postDelayed({
+                            if (!isFinishing && !isDestroyed && !LocalMediaService.hasStoragePermission(this@MainActivity)) {
+                                requestStoragePermissionsNative()
+                            }
+                        }, 650L)
+                    }
+                }
             }
         }
 
@@ -705,6 +744,42 @@ class MainActivity : AppCompatActivity() {
             if (!cleaned.matches(Regex("^[A-Za-z0-9_-]{11}$"))) return false
             mainHandler.post {
                 showTrailerOverlay(cleaned, title.orEmpty())
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun hasStoragePermission(): Boolean {
+            return LocalMediaService.hasStoragePermission(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun requestStoragePermission(): Boolean {
+            mainHandler.post {
+                if (LocalMediaService.hasStoragePermission(this@MainActivity)) {
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.__mxOnStoragePermissionResult && window.__mxOnStoragePermissionResult(true);",
+                            null
+                        )
+                    }
+                } else {
+                    requestStoragePermissionsNative()
+                }
+            }
+            return true
+        }
+
+        @JavascriptInterface
+        fun openAppStorageSettings(): Boolean {
+            mainHandler.post {
+                runCatching {
+                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = Uri.fromParts("package", packageName, null)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    startActivity(intent)
+                }
             }
             return true
         }

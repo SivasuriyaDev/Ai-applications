@@ -261,6 +261,38 @@ export function SettingsView({
                 </button>
               </div>
             </div>
+
+            <div className="border-t border-white/[0.07] pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className="block text-xs font-medium text-slate-300">
+                    Movies Default Video Player (Android)
+                  </span>
+                  <span className="block text-[11px] text-slate-500">
+                    Launch hardware/FFmpeg local video player by default for Movies &amp; Series
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={settings.movieNativePlayerDefault !== false}
+                  onClick={() =>
+                    onUpdateSettings({
+                      movieNativePlayerDefault: !(settings.movieNativePlayerDefault !== false),
+                    })
+                  }
+                  className={`h-9 shrink-0 rounded-xl px-3 text-xs font-bold transition-colors cursor-pointer ${
+                    settings.movieNativePlayerDefault !== false
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'border border-white/10 bg-white/[0.04] text-slate-300'
+                  }`}
+                >
+                  {settings.movieNativePlayerDefault !== false
+                    ? 'Local Player (Default)'
+                    : 'Built-in Web Player'}
+                </button>
+              </div>
+            </div>
           </section>
 
           {/* All Audio Formats & Preferred Track Language */}

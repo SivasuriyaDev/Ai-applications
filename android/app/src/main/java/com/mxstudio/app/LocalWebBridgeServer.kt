@@ -3,6 +3,7 @@ package com.mxstudio.app
 import android.content.Context
 import com.mxstudio.app.backend.ExtractorService
 import com.mxstudio.app.backend.LiveTvService
+import com.mxstudio.app.backend.LocalMediaService
 import com.mxstudio.app.backend.MoviesService
 import com.mxstudio.app.backend.NetClient
 import com.mxstudio.app.backend.SafePathUtils
@@ -201,6 +202,7 @@ class LocalWebBridgeServer(private val context: Context) {
     private lateinit var torrentService: TorrentService
     private lateinit var liveTvService: LiveTvService
     private lateinit var extractorService: ExtractorService
+    private lateinit var localMediaService: LocalMediaService
 
     @Volatile
     var port: Int = 0
@@ -214,6 +216,7 @@ class LocalWebBridgeServer(private val context: Context) {
         moviesService = MoviesService(appContext)
         liveTvService = LiveTvService(appContext)
         extractorService = ExtractorService(appContext, moviesService)
+        localMediaService = LocalMediaService(appContext)
 
         val localhost = InetAddress.getByName("127.0.0.1")
         var bound: ServerSocket? = null
@@ -414,6 +417,24 @@ class LocalWebBridgeServer(private val context: Context) {
                 path.startsWith("/api/movies/torrent-remux/") -> {
                     val hash = path.removePrefix("/api/movies/torrent-remux/")
                     torrentService.handleStream(hash, req, res)
+                }
+                path == "/api/local-media/status" -> localMediaService.handleStatus(res)
+                path == "/api/local-media/scan" -> localMediaService.handleScan(res)
+                path.startsWith("/api/local-media/stream/video/") -> {
+                    val id = path.removePrefix("/api/local-media/stream/video/")
+                    localMediaService.handleStream("video", id, req, res)
+                }
+                path.startsWith("/api/local-media/stream/audio/") -> {
+                    val id = path.removePrefix("/api/local-media/stream/audio/")
+                    localMediaService.handleStream("audio", id, req, res)
+                }
+                path.startsWith("/api/local-media/thumb/video/") -> {
+                    val id = path.removePrefix("/api/local-media/thumb/video/")
+                    localMediaService.handleThumb("video", id, res)
+                }
+                path.startsWith("/api/local-media/thumb/audio/") -> {
+                    val id = path.removePrefix("/api/local-media/thumb/audio/")
+                    localMediaService.handleThumb("audio", id, res)
                 }
                 else -> res.sendJson(404, """{"error":"API route not found"}""")
             }

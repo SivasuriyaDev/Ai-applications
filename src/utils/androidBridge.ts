@@ -8,12 +8,16 @@ export interface AndroidNativeBridgeInterface {
   downloadMedia?: (url: string, filename?: string, referer?: string, userAgent?: string) => void;
   openExternalUrl?: (url: string) => void;
   openTrailerPlayer?: (ytId: string, title?: string) => boolean;
+  hasStoragePermission?: () => boolean;
+  requestStoragePermission?: () => boolean;
+  openAppStorageSettings?: () => boolean;
 }
 
 declare global {
   interface Window {
     AndroidNativeBridge?: AndroidNativeBridgeInterface;
     __mxOnNativePlayerProgress?: (id: string, resumeSec: number, durationSec: number) => void;
+    __mxOnStoragePermissionResult?: (granted: boolean) => void;
     __mxHandleAndroidBack?: () => string;
   }
 }
@@ -196,5 +200,68 @@ export function openAndroidTrailerPlayer(ytId: string, title?: string): boolean 
     return Boolean(bridge.openTrailerPlayer(cleaned, title || ''));
   } catch {
     return false;
+  }
+}
+
+export function hasAndroidStoragePermission(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.hasStoragePermission !== 'function') return false;
+  try {
+    return Boolean(bridge.hasStoragePermission());
+  } catch {
+    return false;
+  }
+}
+
+export function requestAndroidStoragePermission(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.requestStoragePermission !== 'function') return false;
+  try {
+    return Boolean(bridge.requestStoragePermission());
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidAppStorageSettings(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.openAppStorageSettings !== 'function') return false;
+  try {
+    return Boolean(bridge.openAppStorageSettings());
+  } catch {
+    return false;
+  }
+}
+
+export interface AndroidMediaScanResponse {
+  ok: boolean;
+  hasPermission: boolean;
+  hasVideoPermission?: boolean;
+  hasAudioPermission?: boolean;
+  items: MediaItem[];
+}
+
+export async function scanAndroidDeviceMedia(): Promise<AndroidMediaScanResponse> {
+  try {
+    const res = await fetch('/api/local-media/scan', { cache: 'no-store' });
+    if (!res.ok) {
+      return { ok: false, hasPermission: false, items: [] };
+    }
+    const data = (await res.json()) as {
+      ok?: boolean;
+      hasPermission?: boolean;
+      hasVideoPermission?: boolean;
+      hasAudioPermission?: boolean;
+      items?: MediaItem[];
+    };
+    return {
+      ok: Boolean(data.ok),
+      hasPermission: Boolean(data.hasPermission),
+      hasVideoPermission: Boolean(data.hasVideoPermission),
+      hasAudioPermission: Boolean(data.hasAudioPermission),
+      items: Array.isArray(data.items) ? data.items : [],
+    };
+  } catch {
+    return { ok: false, hasPermission: false, items: [] };
   }
 }
