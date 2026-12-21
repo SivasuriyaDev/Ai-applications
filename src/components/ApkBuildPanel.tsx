@@ -21,6 +21,9 @@ jobs:
         with:
           node-version: '22'
       - name: Build Web Bundle into Android Assets
+        env:
+          YOUTUBE_DL_SKIP_DOWNLOAD: 'true'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           npm install --no-audit --no-fund
           npm run build

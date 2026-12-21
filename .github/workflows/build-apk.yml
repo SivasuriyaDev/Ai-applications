@@ -27,6 +27,9 @@ jobs:
 
       - name: Build Web Bundle into Android Assets
         shell: bash
+        env:
+          YOUTUBE_DL_SKIP_DOWNLOAD: 'true'
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           if [ -f package-lock.json ]; then
             npm ci --no-audit --no-fund
