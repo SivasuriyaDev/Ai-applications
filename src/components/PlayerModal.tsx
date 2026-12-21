@@ -15,6 +15,7 @@ import {
   FlipHorizontal2,
   Headphones,
   Heart,
+  Languages,
   ListMusic,
   Lock,
   LockOpen,
@@ -193,7 +194,7 @@ interface RippleSpark {
   color: string;
 }
 
-type DrawerTab = 'none' | 'subtitles' | 'audio' | 'bookmarks' | 'queue' | 'picture';
+type DrawerTab = 'none' | 'subtitles' | 'audio' | 'languages' | 'bookmarks' | 'queue' | 'picture';
 type EqTenBand = [number, number, number, number, number, number, number, number, number, number];
 type SubtitleColor = 'white' | 'yellow' | 'cyan';
 
@@ -4018,10 +4019,34 @@ export function PlayerModal({
                   </button>
                 )}
 
+              {item.kind === 'video' && (
+                <button
+                  type="button"
+                  data-testid="player-top-language-btn"
+                  onClick={() => setActiveDrawer((prev) => (prev === 'languages' ? 'none' : 'languages'))}
+                  aria-label="Audio language tracks"
+                  aria-pressed={activeDrawer === 'languages'}
+                  title={selectedAudioTrack?.label ?? 'Audio Language'}
+                  className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                    activeDrawer === 'languages'
+                      ? 'border-cyan-400 bg-cyan-400 text-slate-950 shadow-sm'
+                      : 'border-white/[0.12] bg-white/[0.08] text-white hover:bg-white/20'
+                  }`}
+                >
+                  <Languages className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span className="hidden sm:inline">
+                    {builtInTracks.length > 1 && selectedAudioTrack?.language
+                      ? selectedAudioTrack.language
+                      : 'Language'}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
-                aria-label="Audio tracks and SoundAlive Equalizer"
+                aria-label="Audio DSP and SoundAlive Equalizer"
+                aria-pressed={activeDrawer === 'audio'}
                 className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                   activeDrawer === 'audio'
                     ? 'border-emerald-500 bg-emerald-500 text-slate-950 shadow-sm'
@@ -4029,7 +4054,7 @@ export function PlayerModal({
                 }`}
               >
                 <Sliders className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Audio &amp; EQ</span>
+                <span className="hidden sm:inline">DSP &amp; EQ</span>
               </button>
 
               {onMinimizeChange && (
@@ -4357,52 +4382,29 @@ export function PlayerModal({
               </div>
             )}
 
-            {activeDrawer === 'audio' && (
+            {activeDrawer === 'languages' && (
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="font-display text-sm font-semibold text-white">
-                      {strings.audioTracksHeading}
+                      Audio Language
                     </h2>
-                    <p className="font-mono text-[10px] text-emerald-300/90">
-                      SoundAlive Mastering DSP · {soundAlive.smartLimiter ? 'Smart Limiter ON' : 'Limiter Off'}
+                    <p className="font-mono text-[10px] text-cyan-300/90">
+                      {allAudioTracks.length} track{allAudioTracks.length === 1 ? '' : 's'} available
                     </p>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs text-amber-300 tabular-nums">
-                      {volumePercent}%
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveDrawer('none')}
-                      aria-label="Close audio panel"
-                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-                    >
-                      <X className="h-4 w-4" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
-
-                {onOpenAudioStudio && (
                   <button
                     type="button"
-                    onClick={onOpenAudioStudio}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 text-xs font-bold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 cursor-pointer"
+                    onClick={() => setActiveDrawer('none')}
+                    aria-label="Close audio language panel"
+                    className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
                   >
-                    <Sliders className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    Open Full Audio DSP Studio (14 Profiles · FFT · Hearing L/R · A/B)
+                    <X className="h-4 w-4" aria-hidden="true" />
                   </button>
-                )}
+                </div>
 
-                {/* Multi-Language Audio Track Switcher + External Dubbed File Loader */}
+                {/* Standalone Multi-Language Audio Track Switcher + External Dubbed File Loader */}
                 <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-200">Audio Language Tracks</span>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {allAudioTracks.length} available
-                    </span>
-                  </div>
-
                   <div className="flex flex-wrap gap-1.5">
                     {allAudioTracks.map((track) => (
                       <button
@@ -4470,6 +4472,45 @@ export function PlayerModal({
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {activeDrawer === 'audio' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="font-display text-sm font-semibold text-white">
+                      Audio DSP &amp; EQ
+                    </h2>
+                    <p className="font-mono text-[10px] text-emerald-300/90">
+                      SoundAlive Mastering DSP · {soundAlive.smartLimiter ? 'Smart Limiter ON' : 'Limiter Off'}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono text-xs text-amber-300 tabular-nums">
+                      {volumePercent}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveDrawer('none')}
+                      aria-label="Close DSP panel"
+                      className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {onOpenAudioStudio && (
+                  <button
+                    type="button"
+                    onClick={onOpenAudioStudio}
+                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-3 text-xs font-bold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 cursor-pointer"
+                  >
+                    <Sliders className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    Open Full Audio DSP Studio (14 Profiles · FFT · Hearing L/R · A/B)
+                  </button>
+                )}
 
                 {/* Volume & 200% Boost Slider + Smart Limiter */}
                 <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
@@ -5554,21 +5595,21 @@ export function PlayerModal({
                     <button
                       type="button"
                       data-testid="player-audio-track-btn"
-                      onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
-                      aria-label="Select audio track"
-                      aria-pressed={activeDrawer === 'audio'}
-                      title={selectedAudioTrack?.label ?? 'Audio Track'}
+                      onClick={() => setActiveDrawer((prev) => (prev === 'languages' ? 'none' : 'languages'))}
+                      aria-label="Select audio language track"
+                      aria-pressed={activeDrawer === 'languages'}
+                      title={selectedAudioTrack?.label ?? 'Audio Language'}
                       className={`inline-flex h-8 items-center gap-1 rounded-xl px-2 text-[11px] font-semibold transition-colors cursor-pointer sm:h-9 sm:px-2.5 sm:text-xs ${
-                        activeDrawer === 'audio'
-                          ? 'bg-emerald-500 text-slate-950'
+                        activeDrawer === 'languages'
+                          ? 'bg-cyan-400 text-slate-950'
                           : 'bg-white/12 text-white hover:bg-white/22'
                       }`}
                     >
-                      <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span className="hidden sm:inline">
-                        {builtInTracks.length > 1 && selectedAudioTrack
+                        {builtInTracks.length > 1 && selectedAudioTrack?.language
                           ? `Audio · ${selectedAudioTrack.language}`
-                          : 'Audio'}
+                          : 'Language'}
                       </span>
                     </button>
 
@@ -5806,21 +5847,21 @@ export function PlayerModal({
                       <button
                         type="button"
                         data-testid="player-audio-track-btn"
-                        onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
-                        aria-label="Select audio track"
-                        aria-pressed={activeDrawer === 'audio'}
-                        title={selectedAudioTrack?.label ?? 'Audio Track'}
+                        onClick={() => setActiveDrawer((prev) => (prev === 'languages' ? 'none' : 'languages'))}
+                        aria-label="Select audio language track"
+                        aria-pressed={activeDrawer === 'languages'}
+                        title={selectedAudioTrack?.label ?? 'Audio Language'}
                         className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                          activeDrawer === 'audio'
-                            ? 'bg-emerald-500 text-slate-950'
+                          activeDrawer === 'languages'
+                            ? 'bg-cyan-400 text-slate-950'
                             : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
                         }`}
                       >
-                        <AudioLines className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>
-                          {builtInTracks.length > 1 && selectedAudioTrack
+                          {builtInTracks.length > 1 && selectedAudioTrack?.language
                             ? `Audio · ${selectedAudioTrack.language}`
-                            : 'Audio'}
+                            : 'Language'}
                         </span>
                       </button>
 
