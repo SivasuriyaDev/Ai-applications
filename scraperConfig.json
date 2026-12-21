@@ -3,11 +3,11 @@
   "timeoutMs": 15000,
   "maxRetries": 3,
   "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-  "defaultReferer": "https://www.tamilmv.net",
+  "defaultReferer": "https://www.1tamilmv.de",
   "sources": [
     {
       "name": "TamilMV Movies",
-      "url": "https://www.tamilmv.net/",
+      "url": "https://www.1tamilmv.de/",
       "itemSelector": "article, .ipsDataItem, .cTopicList, .row, .item, li",
       "titleSelector": "h3.ipsType_reset a, .ipsDataItem_title a, a[href*='topic'], h2, h3",
       "linkSelector": "a",
