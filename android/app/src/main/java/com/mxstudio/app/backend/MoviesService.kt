@@ -3290,8 +3290,8 @@ class MoviesService(private val context: Context) {
                         if (lowerHref.contains("home") || lowerHref.contains("disclaimer") || lowerHref.contains("dmca") ||
                             lowerHref.contains("recent-updates") || lowerHref.contains("collections") ||
                             lowerHref.contains("/tamil-dubbed-movies") || lowerHref.contains("/tamil-web-series-download") ||
-                            lowerLbl.contains("home") || lowerLbl.contains("dmca") || lowerLbl.contains("telegram") ||
-                            lowerLbl.contains("trailer")
+                            candLbl.contains("home") || candLbl.contains("dmca") || candLbl.contains("telegram") ||
+                            candLbl.contains("trailer")
                         ) {
                             continue
                         }
