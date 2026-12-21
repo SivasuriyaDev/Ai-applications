@@ -35,6 +35,7 @@ import {
   selectStrict1080pSeriesPlayTarget,
   type ContentPriorityCategory,
 } from './moviePlaybackUtils';
+import { isAndroidWebView, openAndroidTrailerPlayer } from '../utils/androidBridge';
 
 export type DetailStreamFilter =
   | 'all'
@@ -288,9 +289,11 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   const backdrop = movie.backgroundUrl || movie.posterUrl;
   const embedHost = useNoCookie ? 'https://www.youtube-nocookie.com' : 'https://www.youtube.com';
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+  const isLocalOrigin = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(currentOrigin);
+  const inAndroidApp = isAndroidWebView();
   const embedSrc = activeTrailer
     ? `${embedHost}/embed/${activeTrailer.ytId}?autoplay=${autoplayTrailer ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&enablejsapi=1${
-        currentOrigin ? `&origin=${encodeURIComponent(currentOrigin)}` : ''
+        currentOrigin && !isLocalOrigin ? `&origin=${encodeURIComponent(currentOrigin)}` : ''
       }`
     : '';
   const youtubeSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
@@ -554,6 +557,21 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {inAndroidApp && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAndroidTrailerPlayer(
+                              activeTrailer.ytId,
+                              activeTrailer.title || `${movie.name} Trailer`
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
+                        >
+                          <Play className="h-3.5 w-3.5 fill-white" />
+                          <span>Play Trailer HD</span>
+                        </button>
+                      )}
                       {trailers.length > 1 && (
                         <button
                           type="button"
@@ -627,6 +645,21 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
+                  {inAndroidApp && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openAndroidTrailerPlayer(
+                          activeTrailer.ytId,
+                          activeTrailer.title || `${movie.name} Trailer`
+                        )
+                      }
+                      className="flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500 cursor-pointer"
+                    >
+                      <Play className="h-3 w-3 fill-white" />
+                      <span>Play HD</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
@@ -13,6 +14,9 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -24,6 +28,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.ActivityResultLauncher
@@ -41,6 +47,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private var fullscreenContainer: FrameLayout? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var trailerOverlay: FrameLayout? = null
+    private var trailerWebView: WebView? = null
 
     private var server: LocalWebBridgeServer? = null
     private var serverBaseUrl: String = ""
@@ -151,6 +159,7 @@ class MainActivity : AppCompatActivity() {
         s.displayZoomControls = false
         s.setSupportMultipleWindows(false)
         s.cacheMode = WebSettings.LOAD_DEFAULT
+        s.userAgentString = sanitizeWebViewUserAgent(s.userAgentString)
 
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
@@ -163,10 +172,30 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest?
             ): Boolean {
                 val url = request?.url?.toString() ?: return false
+                // Never hijack subframe/iframe navigations (critical for YouTube trailer embeds)
+                if (request.isForMainFrame == false) {
+                    return if (
+                        url.startsWith("http://", ignoreCase = true) ||
+                        url.startsWith("https://", ignoreCase = true) ||
+                        url.startsWith("about:", ignoreCase = true) ||
+                        url.startsWith("data:", ignoreCase = true) ||
+                        url.startsWith("blob:", ignoreCase = true)
+                    ) {
+                        false
+                    } else {
+                        true
+                    }
+                }
                 if (url.startsWith(serverBaseUrl)) {
                     return false
                 }
-                if (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:")) {
+                if (
+                    url.startsWith("http://127.0.0.1:") ||
+                    url.startsWith("http://localhost:") ||
+                    url.startsWith("about:", ignoreCase = true) ||
+                    url.startsWith("data:", ignoreCase = true) ||
+                    url.startsWith("blob:", ignoreCase = true)
+                ) {
                     return false
                 }
                 openExternalUri(url)
@@ -175,6 +204,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun getDefaultVideoPoster(): Bitmap {
+                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                    eraseColor(Color.BLACK)
+                }
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>?,
@@ -197,44 +232,11 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                if (view == null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                if (fullscreenContainer != null) {
-                    callback?.onCustomViewHidden()
-                    return
-                }
-                customViewCallback = callback
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                val container = FrameLayout(this@MainActivity).apply {
-                    setBackgroundColor(Color.BLACK)
-                    addView(
-                        view,
-                        FrameLayout.LayoutParams(
-                            FrameLayout.LayoutParams.MATCH_PARENT,
-                            FrameLayout.LayoutParams.MATCH_PARENT
-                        )
-                    )
-                }
-                fullscreenContainer = container
-                rootContainer.addView(container)
-                webView.visibility = View.GONE
-                val controller = WindowInsetsControllerCompat(window, window.decorView)
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                showFullscreenCustomView(view, callback)
             }
 
             override fun onHideCustomView() {
-                fullscreenContainer?.let { rootContainer.removeView(it) }
-                fullscreenContainer = null
-                customViewCallback?.onCustomViewHidden()
-                customViewCallback = null
-                webView.visibility = View.VISIBLE
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                val controller = WindowInsetsControllerCompat(window, window.decorView)
-                controller.show(WindowInsetsCompat.Type.systemBars())
+                hideFullscreenCustomView()
             }
         }
 
@@ -254,7 +256,11 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (fullscreenContainer != null) {
-                    webView.webChromeClient?.onHideCustomView()
+                    hideFullscreenCustomView()
+                    return
+                }
+                if (trailerOverlay != null) {
+                    closeTrailerOverlay()
                     return
                 }
                 webView.evaluateJavascript(
@@ -340,6 +346,256 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun sanitizeWebViewUserAgent(rawUa: String?): String {
+        val base = rawUa.orEmpty().trim()
+        if (base.isEmpty()) return base
+        return base
+            .replace("; wv", "")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
+    }
+
+    private fun showFullscreenCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
+        if (view == null) {
+            callback?.onCustomViewHidden()
+            return
+        }
+        if (fullscreenContainer != null) {
+            callback?.onCustomViewHidden()
+            return
+        }
+        customViewCallback = callback
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        val container = FrameLayout(this@MainActivity).apply {
+            setBackgroundColor(Color.BLACK)
+            addView(
+                view,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        fullscreenContainer = container
+        rootContainer.addView(container)
+        webView.visibility = View.GONE
+        trailerOverlay?.visibility = View.GONE
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    }
+
+    private fun hideFullscreenCustomView() {
+        fullscreenContainer?.let { rootContainer.removeView(it) }
+        fullscreenContainer = null
+        customViewCallback?.onCustomViewHidden()
+        customViewCallback = null
+        if (trailerOverlay != null) {
+            trailerOverlay?.visibility = View.VISIBLE
+        } else {
+            webView.visibility = View.VISIBLE
+        }
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun showTrailerOverlay(ytId: String, title: String) {
+        closeTrailerOverlay()
+        val dp = { v: Int ->
+            TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                v.toFloat(),
+                resources.displayMetrics
+            ).toInt()
+        }
+
+        val overlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#E6050608"))
+            isClickable = true
+            isFocusable = true
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#0B0E16"))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val titleView = TextView(this).apply {
+            text = title.ifBlank { "Official Trailer" }
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(8)
+            }
+        }
+
+        val openYtBtn = TextView(this).apply {
+            text = "YouTube"
+            setTextColor(Color.parseColor("#FDA4AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setBackgroundColor(Color.parseColor("#2A1219"))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                openExternalUri("https://www.youtube.com/watch?v=$ytId")
+            }
+        }
+
+        val closeBtn = TextView(this).apply {
+            text = "Close"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setBackgroundColor(Color.parseColor("#E11D48"))
+            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setOnClickListener {
+                closeTrailerOverlay()
+            }
+        }
+
+        topBar.addView(titleView)
+        topBar.addView(openYtBtn)
+        topBar.addView(closeBtn)
+
+        val playerWebView = WebView(this).apply {
+            setBackgroundColor(Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.userAgentString = sanitizeWebViewUserAgent(settings.userAgentString)
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val u = request?.url?.toString() ?: return false
+                    if (request.isForMainFrame == false) return false
+                    if (
+                        u.startsWith("https://www.youtube.com/embed/", ignoreCase = true) ||
+                        u.startsWith("https://www.youtube-nocookie.com/embed/", ignoreCase = true) ||
+                        u.startsWith("https://www.mxstudio.app", ignoreCase = true)
+                    ) {
+                        return false
+                    }
+                    openExternalUri(u)
+                    return true
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun getDefaultVideoPoster(): Bitmap {
+                    return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888).apply {
+                        eraseColor(Color.BLACK)
+                    }
+                }
+
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    showFullscreenCustomView(view, callback)
+                }
+
+                override fun onHideCustomView() {
+                    hideFullscreenCustomView()
+                }
+            }
+        }
+
+        val embedHtml = """
+            <!doctype html>
+            <html>
+            <head>
+              <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+              <style>
+                html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
+                iframe { border:0; width:100%; height:100%; display:block; }
+              </style>
+            </head>
+            <body>
+              <iframe
+                src="https://www.youtube-nocookie.com/embed/$ytId?autoplay=1&rel=0&modestbranding=1&playsinline=1&fs=1"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+                allowfullscreen>
+              </iframe>
+            </body>
+            </html>
+        """.trimIndent()
+
+        // Using an HTTPS base URL ensures YouTube receives a valid Referer (prevents Error 153 on 127.0.0.1)
+        playerWebView.loadDataWithBaseURL(
+            "https://www.mxstudio.app/",
+            embedHtml,
+            "text/html",
+            "UTF-8",
+            null
+        )
+
+        column.addView(topBar)
+        column.addView(playerWebView)
+        overlay.addView(column)
+
+        trailerOverlay = overlay
+        trailerWebView = playerWebView
+        rootContainer.addView(overlay)
+    }
+
+    private fun closeTrailerOverlay() {
+        val wv = trailerWebView
+        trailerWebView = null
+        if (wv != null) {
+            runCatching {
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.destroy()
+            }
+        }
+        val ov = trailerOverlay
+        trailerOverlay = null
+        if (ov != null) {
+            rootContainer.removeView(ov)
+        }
+        if (fullscreenContainer == null && ::webView.isInitialized) {
+            webView.visibility = View.VISIBLE
+        }
+    }
+
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (::webView.isInitialized) {
@@ -350,9 +606,11 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) webView.onResume()
+        trailerWebView?.onResume()
     }
 
     override fun onPause() {
+        trailerWebView?.onPause()
         if (::webView.isInitialized) webView.onPause()
         super.onPause()
     }
@@ -360,6 +618,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
+        closeTrailerOverlay()
         if (::webView.isInitialized) {
             rootContainer.removeView(webView)
             webView.destroy()
@@ -438,6 +697,16 @@ class MainActivity : AppCompatActivity() {
             mainHandler.post {
                 openExternalUri(url)
             }
+        }
+
+        @JavascriptInterface
+        fun openTrailerPlayer(ytId: String, title: String?): Boolean {
+            val cleaned = ytId.trim()
+            if (!cleaned.matches(Regex("^[A-Za-z0-9_-]{11}$"))) return false
+            mainHandler.post {
+                showTrailerOverlay(cleaned, title.orEmpty())
+            }
+            return true
         }
     }
 }

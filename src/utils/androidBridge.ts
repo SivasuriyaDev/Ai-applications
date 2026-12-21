@@ -7,6 +7,7 @@ export interface AndroidNativeBridgeInterface {
   openNativePlayer?: (payloadJson: string) => boolean;
   downloadMedia?: (url: string, filename?: string, referer?: string, userAgent?: string) => void;
   openExternalUrl?: (url: string) => void;
+  openTrailerPlayer?: (ytId: string, title?: string) => boolean;
 }
 
 declare global {
@@ -181,6 +182,18 @@ export function triggerAndroidDownload(
   try {
     bridge.downloadMedia(resolved, filename, referer, userAgent);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+export function openAndroidTrailerPlayer(ytId: string, title?: string): boolean {
+  const cleaned = ytId.trim();
+  if (!/^[A-Za-z0-9_-]{11}$/.test(cleaned)) return false;
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.openTrailerPlayer !== 'function') return false;
+  try {
+    return Boolean(bridge.openTrailerPlayer(cleaned, title || ''));
   } catch {
     return false;
   }

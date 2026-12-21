@@ -29,6 +29,7 @@ import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -50,6 +51,7 @@ object NetClient {
 
     private val cookieStore = ConcurrentHashMap<String, MutableList<Cookie>>()
     private val cfSolvedHosts = ConcurrentHashMap<String, Pair<String, Long>>()
+    private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     private val dnsPool = Executors.newCachedThreadPool()
 
     lateinit var apiClient: OkHttpClient
@@ -63,8 +65,8 @@ object NetClient {
             if (initialized) return
             val appCtx = context.applicationContext
             val bootstrapClient = OkHttpClient.Builder()
-                .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(6, TimeUnit.SECONDS)
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
                 .build()
 
             val cfDoh = buildDoh(
@@ -83,34 +85,51 @@ object NetClient {
                 listOf("8.8.8.8", "8.8.4.4")
             )
 
+            // Race DoH providers + cache results for 10 min so movie loading is fast and ISP-block resistant
             val multiDns = object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
-                    if (hostname.equals("localhost", true) || hostname == "127.0.0.1") {
+                    val key = hostname.lowercase(Locale.US)
+                    if (key == "localhost" || key == "127.0.0.1") {
                         return listOf(InetAddress.getByName("127.0.0.1"))
                     }
-                    val tasks = listOfNotNull(cfDoh, quad9Doh, googleDoh).map { provider ->
-                        Callable {
-                            runCatching { provider.lookup(hostname) }.getOrNull().orEmpty()
+                    dnsCache[key]?.let { (cached, ts) ->
+                        if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 10 * 60_000L) {
+                            return cached
                         }
                     }
-                    if (tasks.isNotEmpty()) {
-                        val collected = ArrayList<InetAddress>()
-                        runCatching {
-                            val futures = dnsPool.invokeAll(tasks, 2500L, TimeUnit.MILLISECONDS)
-                            for (f in futures) {
-                                if (f.isDone && !f.isCancelled) {
-                                    val res = runCatching { f.get() }.getOrNull().orEmpty()
-                                    for (addr in res) {
-                                        if (!collected.contains(addr)) collected.add(addr)
+
+                    val providers = listOfNotNull(cfDoh, googleDoh, quad9Doh)
+                    if (providers.isNotEmpty()) {
+                        val ecs = ExecutorCompletionService<List<InetAddress>>(dnsPool)
+                        val submitted = providers.map { provider ->
+                            ecs.submit(Callable {
+                                runCatching { provider.lookup(hostname) }.getOrNull().orEmpty()
+                            })
+                        }
+                        val deadline = System.currentTimeMillis() + 1_800L
+                        try {
+                            repeat(submitted.size) {
+                                val rem = deadline - System.currentTimeMillis()
+                                if (rem <= 0L) return@repeat
+                                val f = ecs.poll(rem, TimeUnit.MILLISECONDS) ?: return@repeat
+                                val res = runCatching { f.get() }.getOrNull().orEmpty()
+                                if (res.isNotEmpty()) {
+                                    dnsCache[key] = res to System.currentTimeMillis()
+                                    for (s in submitted) {
+                                        if (s !== f) s.cancel(true)
                                     }
+                                    return res
                                 }
                             }
-                        }
-                        if (collected.isNotEmpty()) {
-                            return collected
+                        } catch (_: Throwable) {
                         }
                     }
-                    return Dns.SYSTEM.lookup(hostname)
+
+                    val fallback = Dns.SYSTEM.lookup(hostname)
+                    if (fallback.isNotEmpty()) {
+                        dnsCache[key] = fallback to System.currentTimeMillis()
+                    }
+                    return fallback
                 }
             }
 
@@ -224,6 +243,27 @@ object NetClient {
         return true
     }
 
+    private fun lookupCfCookie(host: String): String? {
+        if (host.isBlank()) return null
+        val now = System.currentTimeMillis()
+        cfSolvedHosts[host]?.let { (cookieStr, ts) ->
+            if (now - ts < 20 * 60_000L && cookieStr.isNotBlank()) return cookieStr
+        }
+        val bare = host.removePrefix("www.")
+        cfSolvedHosts[bare]?.let { (cookieStr, ts) ->
+            if (now - ts < 20 * 60_000L && cookieStr.isNotBlank()) return cookieStr
+        }
+        return null
+    }
+
+    private fun saveCfCookie(host: String, cookieStr: String) {
+        if (host.isBlank() || cookieStr.isBlank()) return
+        val now = System.currentTimeMillis()
+        cfSolvedHosts[host] = cookieStr to now
+        val bare = host.removePrefix("www.")
+        if (bare != host) cfSolvedHosts[bare] = cookieStr to now
+    }
+
     fun fetchText(
         url: String,
         referer: String? = null,
@@ -234,20 +274,29 @@ object NetClient {
     ): String {
         if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
         val ua = extraHeaders["User-Agent"] ?: chromeUserAgent(url)
+        val isJson = extraHeaders["Accept"]?.contains("json", true) == true
         val reqBuilder = Request.Builder()
             .url(url)
             .header("User-Agent", ua)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "en-US,en;q=0.9")
+            .header(
+                "Accept",
+                if (isJson) "application/json, text/plain, */*"
+                else "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+            )
+            .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
+            .header("Sec-Fetch-Dest", if (isJson) "empty" else "document")
+            .header("Sec-Fetch-Mode", if (isJson) "cors" else "navigate")
+            .header("Sec-Fetch-Site", if (!referer.isNullOrBlank()) "same-origin" else "none")
+        if (!isJson) {
+            reqBuilder.header("Upgrade-Insecure-Requests", "1")
+        }
 
         if (!referer.isNullOrBlank()) {
             reqBuilder.header("Referer", referer)
         }
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-        cfSolvedHosts[host]?.let { (cookieStr, ts) ->
-            if (System.currentTimeMillis() - ts < 20 * 60_000L && !extraHeaders.containsKey("Cookie")) {
-                reqBuilder.header("Cookie", cookieStr)
-            }
+        if (!extraHeaders.containsKey("Cookie")) {
+            lookupCfCookie(host)?.let { reqBuilder.header("Cookie", it) }
         }
         for ((k, v) in extraHeaders) {
             reqBuilder.header(k, v)
@@ -330,28 +379,49 @@ object NetClient {
         timeoutMs: Long = 20_000L
     ): Response {
         if (!isSafePublicHttpUrl(url)) throw IOException("Blocked non-public URL")
+        val resolvedUa = userAgent?.takeIf { it.isNotBlank() } ?: chromeUserAgent(url)
         val reqBuilder = Request.Builder()
             .url(url)
-            .header("User-Agent", userAgent?.takeIf { it.isNotBlank() } ?: chromeUserAgent(url))
+            .header("User-Agent", resolvedUa)
+            .header("Accept", "*/*")
+            .header("Accept-Language", "en-US,en;q=0.9")
         if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
         if (!origin.isNullOrBlank()) reqBuilder.header("Origin", origin)
-        if (!cookie.isNullOrBlank()) reqBuilder.header("Cookie", cookie)
+        if (!cookie.isNullOrBlank()) {
+            reqBuilder.header("Cookie", cookie)
+        } else {
+            val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+            lookupCfCookie(host)?.let { reqBuilder.header("Cookie", it) }
+        }
         if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
 
         val client = playerClient.newBuilder()
             .connectTimeout(timeoutMs.coerceAtMost(15_000L), TimeUnit.MILLISECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
-        return client.newCall(reqBuilder.build()).execute()
+        val first = client.newCall(reqBuilder.build()).execute()
+        if ((first.code == 401 || first.code == 403) && (!referer.isNullOrBlank() || !origin.isNullOrBlank())) {
+            runCatching { first.close() }
+            val retryBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", resolvedUa)
+                .header("Accept", "*/*")
+                .header("Accept-Language", "en-US,en;q=0.9")
+            if (!cookie.isNullOrBlank()) retryBuilder.header("Cookie", cookie)
+            if (!rangeHeader.isNullOrBlank()) retryBuilder.header("Range", rangeHeader)
+            return client.newCall(retryBuilder.build()).execute()
+        }
+        return first
     }
 
     private fun looksLikeCloudflareChallenge(html: String): Boolean {
-        if (html.length > 180_000) return false
+        if (html.length > 220_000) return false
         val lower = html.lowercase(Locale.US)
         return lower.contains("just a moment...") ||
             lower.contains("cf-browser-verification") ||
             lower.contains("_cf_chl_opt") ||
-            lower.contains("challenge-platform/h/")
+            lower.contains("challenge-platform/h/") ||
+            lower.contains("checking your browser before accessing")
     }
 
     private fun solveCloudflareWithWebView(context: Context, url: String, ua: String): String? {
@@ -367,6 +437,7 @@ object NetClient {
                     settings.domStorageEnabled = true
                     settings.userAgentString = ua
                     settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                    settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                 }
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
@@ -377,27 +448,30 @@ object NetClient {
                         attempts++
                         currentWv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
                             val unescaped = decodeJsString(raw)
-                            if (unescaped.length > 800 && !looksLikeCloudflareChallenge(unescaped)) {
+                            val looksReady = unescaped.length > 1200 &&
+                                !looksLikeCloudflareChallenge(unescaped) &&
+                                (unescaped.contains("<a ", ignoreCase = true) || unescaped.contains("href=", ignoreCase = true))
+                            if (looksReady) {
                                 resultHtml = unescaped
                                 val host = runCatching { URI(url).host.lowercase(Locale.US) }.getOrDefault("")
                                 val ck = CookieManager.getInstance().getCookie(url)
                                 if (!ck.isNullOrBlank() && host.isNotEmpty()) {
-                                    cfSolvedHosts[host] = ck to System.currentTimeMillis()
+                                    saveCfCookie(host, ck)
                                 }
                                 runCatching { currentWv.destroy() }
                                 latch.countDown()
-                            } else if (attempts >= 12) {
+                            } else if (attempts >= 16) {
                                 runCatching { currentWv.destroy() }
                                 latch.countDown()
                             } else {
-                                mainHandler.postDelayed(this, 850L)
+                                mainHandler.postDelayed(this, 800L)
                             }
                         }
                     }
                 }
                 wv.webViewClient = object : WebViewClient() {
                     override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                        mainHandler.postDelayed(checkRunnable, 900L)
+                        mainHandler.postDelayed(checkRunnable, 850L)
                     }
 
                     override fun onReceivedError(
@@ -416,7 +490,7 @@ object NetClient {
                 latch.countDown()
             }
         }
-        latch.await(13, TimeUnit.SECONDS)
+        latch.await(15, TimeUnit.SECONDS)
         return resultHtml
     }
 

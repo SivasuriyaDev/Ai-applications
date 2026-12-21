@@ -257,15 +257,23 @@ class LocalWebBridgeServer(private val context: Context) {
             runCatching { sock.soTimeout = 30_000 }
             val input = BufferedInputStream(sock.getInputStream(), 16 * 1024)
             val output = BufferedOutputStream(sock.getOutputStream(), 64 * 1024)
+            var parsedReq: HttpRequest? = null
+            var responder: HttpResponder? = null
             try {
                 val req = parseHttpRequest(input) ?: return
-                val responder = HttpResponder(output, req.method == "HEAD")
+                parsedReq = req
+                val res = HttpResponder(output, req.method == "HEAD")
+                responder = res
                 if (req.method == "OPTIONS") {
-                    responder.sendBytes(204, "text/plain", ByteArray(0))
+                    res.sendBytes(204, "text/plain", ByteArray(0))
                     return
                 }
-                dispatchRequest(req, responder)
-            } catch (_: Throwable) {
+                dispatchRequest(req, res)
+            } catch (e: Throwable) {
+                if (parsedReq?.path?.startsWith("/api/") == true && responder != null) {
+                    val msg = JSONObject.quote(e.message ?: "Internal bridge error")
+                    runCatching { responder.sendJson(500, """{"ok":false,"error":$msg}""") }
+                }
             }
         }
     }

@@ -106,7 +106,7 @@ class TorrentService(private val context: Context) {
 
         val session = getOrStartSession(rawHash, fileIdx, trackers, attachmentUrl, referer, movies)
         session.lastTouchedAt = System.currentTimeMillis()
-        session.preparedLatch.await(7, TimeUnit.SECONDS)
+        session.preparedLatch.await(12, TimeUnit.SECONDS)
 
         val chosen = if (session.chosenFileIdx >= 0) session.chosenFileIdx else fileIdx.coerceAtLeast(0)
         val streamUrl = "/api/movies/torrent-stream/$rawHash?fileIdx=$chosen"
@@ -498,19 +498,25 @@ class TorrentService(private val context: Context) {
     }
 
     private fun extractTrackers(rawQuery: String): List<String> {
-        val out = ArrayList<String>()
-        if (rawQuery.isBlank()) return out
+        val out = LinkedHashSet<String>()
+        if (rawQuery.isBlank()) return emptyList()
         for (pair in rawQuery.split('&')) {
             val eq = pair.indexOf('=')
             val k = if (eq >= 0) pair.substring(0, eq) else pair
-            if (k == "tr" && eq >= 0) {
-                val v = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault("")
-                if (v.startsWith("udp://") || v.startsWith("wss://") || v.startsWith("https://") || v.startsWith("http://")) {
+            if (eq < 0) continue
+            val decoded = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }.getOrDefault("")
+            if (decoded.isBlank()) continue
+            val candidates = if (k == "trackers") decoded.split(',') else if (k == "tr") listOf(decoded) else emptyList()
+            for (raw in candidates) {
+                val v = raw.trim()
+                if (v.startsWith("udp://") || v.startsWith("wss://") || v.startsWith("ws://") ||
+                    v.startsWith("https://") || v.startsWith("http://")
+                ) {
                     out.add(v)
                 }
             }
         }
-        return out
+        return out.toList()
     }
 
     private fun buildMagnet(infoHash: String, extraTrackers: List<String>): String {
