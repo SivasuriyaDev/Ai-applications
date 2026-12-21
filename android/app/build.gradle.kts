@@ -162,4 +162,7 @@ dependencies {
     implementation("io.coil-kt:coil:2.7.0")
     implementation("com.facebook.shimmer:shimmer:0.5.0")
     implementation("com.github.TorrentStream:TorrentStream-Android:3.0.0")
+
+    // Built-in per-app Cloudflare 1.1.1.1 WARP VPN tunnel core (WireGuard + reserved client_id support, minSdk 23+)
+    implementation("net.clever-vpn:libbox-android:2.1.6")
 }

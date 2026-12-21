@@ -33,10 +33,17 @@ object StremioMoviesRepository {
     const val TORRENTIO_BASE_URL = "https://torrentio.strem.fun"
     const val COMET_BASE_URL = "https://comet.elfhosted.com"
 
+    private const val PRIMARY_TAMILMV_MIRROR = "https://www.1tamilmv.de"
+
     private val TAMILMV_MIRRORS = listOf(
-        "https://www.1tamilmv.de",
+        PRIMARY_TAMILMV_MIRROR,
+        "https://www.1tamilmv.pizza",
         "https://www.1tamilmv.fi",
-        "https://www.1tamilmv.io"
+        "https://www.1tamilmv.io",
+        "https://www.1tamilmv.win",
+        "https://www.1tamilmv.pink",
+        "https://www.1tamilmv.life",
+        "https://www.1tamilmv.cloud"
     )
 
     private val DEFAULT_TAMIL_CATALOGS = listOf(
@@ -271,14 +278,49 @@ object StremioMoviesRepository {
     @Volatile
     private var lastTmvDiagnostic: String? = null
 
+    private val discoveredTmvMirrors = ConcurrentHashMap.newKeySet<String>()
+
     fun getLastTmvDiagnostic(): String? = lastTmvDiagnostic
 
+    fun resetTamilMvMirrorState() {
+        lastWorkingTmvMirror = null
+        lastTmvDiagnostic = null
+        discoveredTmvMirrors.clear()
+        cachedTmvBundle = null
+        topicHtmlCache.clear()
+    }
+
+    private fun normalizeTamilMvOrigin(rawUrl: String): String? {
+        val parsed = rawUrl.trim().toHttpUrlOrNull() ?: return null
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return null
+        var host = parsed.host.lowercase(Locale.US)
+        if (!Regex("""^(?:www\.)?1tamilmv\.[a-z]{2,10}$""").matches(host)) return null
+        if (host.startsWith("1tamilmv.")) host = "www.$host"
+        return "https://$host"
+    }
+
+    private fun discoverTamilMvMirrorsFromHtml(html: String) {
+        val rx = Regex("""https?://(?:www\.)?1tamilmv\.[a-z]{2,10}""", RegexOption.IGNORE_CASE)
+        for (m in rx.findAll(html)) {
+            val origin = normalizeTamilMvOrigin(m.value) ?: continue
+            if (!origin.equals(PRIMARY_TAMILMV_MIRROR, ignoreCase = true)) {
+                discoveredTmvMirrors.add(origin)
+            }
+        }
+    }
+
     private fun orderedTamilMvMirrors(preferredMirror: String? = null): List<String> {
-        val out = ArrayList<String>(TAMILMV_MIRRORS.size + 2)
-        if (!preferredMirror.isNullOrBlank()) out.add(preferredMirror.trimEnd('/'))
+        val out = ArrayList<String>(TAMILMV_MIRRORS.size + 4)
+        val normalizedPreferred = preferredMirror?.let { normalizeTamilMvOrigin(it) ?: it.trimEnd('/') }
+        if (!normalizedPreferred.isNullOrBlank()) out.add(normalizedPreferred)
+        if (!out.contains(PRIMARY_TAMILMV_MIRROR)) out.add(PRIMARY_TAMILMV_MIRROR)
         val remembered = lastWorkingTmvMirror
         if (!remembered.isNullOrBlank() && !out.contains(remembered)) out.add(remembered)
         for (m in TAMILMV_MIRRORS) {
+            val clean = m.trimEnd('/')
+            if (!out.contains(clean)) out.add(clean)
+        }
+        for (m in discoveredTmvMirrors) {
             val clean = m.trimEnd('/')
             if (!out.contains(clean)) out.add(clean)
         }
@@ -286,10 +328,10 @@ object StremioMoviesRepository {
     }
 
     private fun markWorkingTmvMirror(mirrorOrUrl: String?) {
-        val parsed = mirrorOrUrl?.toHttpUrlOrNull() ?: return
-        val origin = "${parsed.scheme}://${parsed.host}"
-        if (TAMILMV_MIRRORS.any { origin.equals(it.trimEnd('/'), ignoreCase = true) }) {
-            lastWorkingTmvMirror = origin
+        val origin = mirrorOrUrl?.let { normalizeTamilMvOrigin(it) } ?: return
+        lastWorkingTmvMirror = origin
+        if (!TAMILMV_MIRRORS.any { origin.equals(it.trimEnd('/'), ignoreCase = true) }) {
+            discoveredTmvMirrors.add(origin)
         }
     }
 
@@ -1082,35 +1124,57 @@ object StremioMoviesRepository {
             return if (out.isNotEmpty()) out else parseTopicsFromHtml(html, allowSeries = false, requireTamil = true)
         }
 
-        for (base in mirrors) {
-            try {
+        suspend fun tryFetchHomeFromMirror(base: String, timeoutMs: Long, retries: Int): Pair<String?, List<TamilMvParsedEntry>>? {
+            return try {
                 val html = MoviesNetworkClient.getString(
                     "$base/",
                     HTML_HEADERS,
-                    timeoutMs = 11_000L,
-                    maxRetries = 2
+                    timeoutMs = timeoutMs,
+                    maxRetries = retries
                 )
                 if (!html.contains("/forums/topic/")) {
                     lastReason = "Challenge/empty HTML on $base"
-                    continue
+                    return null
                 }
+                discoverTamilMvMirrorsFromHtml(html)
                 markWorkingTmvMirror(base)
                 val parsed = parseHomeHtml(html)
                 if (parsed.isNotEmpty()) {
                     lastTmvDiagnostic = null
-                    return base to parsed
+                    base to parsed
+                } else {
+                    lastReason = "0 Tamil titles parsed on $base"
+                    null
                 }
-                lastReason = "0 Tamil titles parsed on $base"
             } catch (e: Exception) {
                 lastReason = MoviesNetworkClient.getLastHostError(base)
                     ?: "${e.javaClass.simpleName}: ${e.message.orEmpty().take(48)}"
+                null
             }
         }
 
-        // Chromium WebView fallback (solves Cloudflare JS/TLS challenge or Private DNS setups)
-        for (base in mirrors.take(2)) {
+        // 1) Try primary https://www.1tamilmv.de first
+        val primaryMirror = mirrors.firstOrNull() ?: PRIMARY_TAMILMV_MIRROR
+        tryFetchHomeFromMirror(primaryMirror, timeoutMs = 8_500L, retries = 1)?.let { return it }
+
+        // 2) Race secondary active mirrors concurrently so one dead domain never stalls 30-60s
+        val backupMirrors = mirrors.drop(1).take(4)
+        if (backupMirrors.isNotEmpty()) {
+            val raced = coroutineScope {
+                backupMirrors.map { base ->
+                    async { tryFetchHomeFromMirror(base, timeoutMs = 7_500L, retries = 0) }
+                }.awaitAll()
+            }
+            raced.firstOrNull { it != null }?.let { return it }
+        }
+
+        // 3) Chromium WebView fallback (solves Cloudflare JS/TLS challenge or Private DNS setups)
+        val wvTargets = listOf(PRIMARY_TAMILMV_MIRROR, "https://www.1tamilmv.pizza", "https://www.1tamilmv.win")
+            .distinct()
+        for (base in wvTargets.take(2)) {
             val wvHtml = MoviesNetworkClient.fetchHtmlViaWebView("$base/", requiredMarker = "/forums/topic/", timeoutMs = 9_500L)
             if (!wvHtml.isNullOrBlank() && wvHtml.contains("/forums/topic/")) {
+                discoverTamilMvMirrorsFromHtml(wvHtml)
                 markWorkingTmvMirror(base)
                 val parsed = parseHomeHtml(wvHtml)
                 if (parsed.isNotEmpty()) {
@@ -1136,8 +1200,13 @@ object StremioMoviesRepository {
         }
 
         val orderedMirrors = orderedTamilMvMirrors(preferredMirror)
+        val forumMirrors = if (!preferredMirror.isNullOrBlank()) {
+            orderedMirrors.take(2)
+        } else {
+            orderedMirrors.take(2)
+        }
 
-        for (base in orderedMirrors) {
+        for (base in forumMirrors) {
             try {
                 val htmls = pagePaths.map { path ->
                     async<String> {
@@ -1145,7 +1214,7 @@ object StremioMoviesRepository {
                             MoviesNetworkClient.getString(
                                 "$base$path",
                                 HTML_HEADERS + ("Referer" to "$base/"),
-                                timeoutMs = 10_000L,
+                                timeoutMs = 9_000L,
                                 maxRetries = 1
                             )
                         } catch (_: Exception) {
@@ -1160,6 +1229,7 @@ object StremioMoviesRepository {
                 for (html in htmls) {
                     if (!html.contains("/forums/topic/")) continue
                     anyValidForumHtml = true
+                    discoverTamilMvMirrorsFromHtml(html)
                     for (item in parseTopicsFromHtml(html, allowSeries = allowSeries, requireTamil = true)) {
                         if (seen.add(item.topicId)) {
                             merged.add(item)
@@ -2935,13 +3005,31 @@ object StremioMoviesRepository {
                 html = winner.second
                 topicHtmlCache[topicId] = winner.second to System.currentTimeMillis()
             } else {
-                for (url in candidates.drop(2)) {
+                for (url in candidates.drop(2).take(2)) {
                     val res = fetchCandidate(url) ?: continue
                     markWorkingTmvMirror(res.first)
                     resolvedTopicUrl = res.first
                     html = res.second
                     topicHtmlCache[topicId] = res.second to System.currentTimeMillis()
                     break
+                }
+            }
+            if (html == null) {
+                val primaryTopicUrl = candidates.firstOrNull()
+                if (!primaryTopicUrl.isNullOrBlank()) {
+                    val wvHtml = MoviesNetworkClient.fetchHtmlViaWebView(
+                        url = primaryTopicUrl,
+                        requiredMarker = "magnet:?xt=",
+                        timeoutMs = 7_500L
+                    )
+                    if (!wvHtml.isNullOrBlank() &&
+                        (wvHtml.contains("magnet:?xt=") || hasPostContentRx.containsMatchIn(wvHtml))
+                    ) {
+                        markWorkingTmvMirror(primaryTopicUrl)
+                        resolvedTopicUrl = primaryTopicUrl
+                        html = wvHtml
+                        topicHtmlCache[topicId] = wvHtml to System.currentTimeMillis()
+                    }
                 }
             }
         }

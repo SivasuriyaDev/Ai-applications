@@ -119,7 +119,10 @@ const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const COMET_BASE = 'https://comet.elfhosted.com';
 const TAMILMV_MIRRORS = [
   'https://www.1tamilmv.de',
+  'https://www.1tamilmv.pizza',
   'https://www.1tamilmv.fi',
+  'https://www.1tamilmv.io',
+  'https://www.1tamilmv.win',
   'https://www.1tamilmv.pink',
 ];
 const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));

@@ -210,6 +210,7 @@ class MoviesActivity : AppCompatActivity() {
             val vpnOn = MoviesNetworkClient.isVpnTransportActive()
             if (missingTmv && (vpnOn || System.currentTimeMillis() - lastSyncedAtMs > 12_000L)) {
                 MoviesNetworkClient.resetBypassCaches()
+                StremioMoviesRepository.resetTamilMvMirrorState()
                 loadMoviesHome(forceRefresh = true)
             } else if (System.currentTimeMillis() - lastSyncedAtMs > 120_000L) {
                 syncTamilMvUpdates(silent = true)
@@ -345,6 +346,8 @@ class MoviesActivity : AppCompatActivity() {
         }
 
         binding.btnMoviesRefresh.setOnClickListener {
+            MoviesNetworkClient.resetBypassCaches()
+            StremioMoviesRepository.resetTamilMvMirrorState()
             loadMoviesHome(forceRefresh = true)
         }
 
@@ -787,6 +790,7 @@ class MoviesActivity : AppCompatActivity() {
             .setMessage(msg)
             .setPositiveButton("Retry 1TamilMV") { _, _ ->
                 MoviesNetworkClient.resetBypassCaches()
+                StremioMoviesRepository.resetTamilMvMirrorState()
                 loadMoviesHome(forceRefresh = true)
             }
             .setNeutralButton("Open 1.1.1.1 / DNS") { _, _ ->

@@ -9,6 +9,11 @@
 -keep class org.libtorrent4j.** { *; }
 -dontwarn org.libtorrent4j.**
 -keep class com.mxclone.player.movies.** { *; }
+-keep class com.mxclone.player.vpn.** { *; }
+-keep class io.nekohasekai.libbox.** { *; }
+-dontwarn io.nekohasekai.libbox.**
+-keep class go.** { *; }
+-dontwarn go.**
 -keepclassmembers class * {
     native <methods>;
 }

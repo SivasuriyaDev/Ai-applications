@@ -50,6 +50,8 @@ object AppPreferences {
     private const val KEY_LIVE_TV_QUALITY_FILTER = "live_tv_quality_filter"
     private const val KEY_LIVE_TV_VIEW_MODE = "live_tv_view_mode"
     private const val KEY_LIVE_TV_LAST_SYNCED = "live_tv_last_synced_at"
+    private const val KEY_CLOUDFLARE_VPN_ENABLED = "builtin_cloudflare_vpn_enabled"
+    private const val KEY_CLOUDFLARE_WARP_PROFILE_JSON = "builtin_cloudflare_warp_profile_json"
 
     private val UNWANTED_AUDIO_REGEX = Regex(
         "(ringtone|notification|alarm|call[\\s_-]*rec|voice[\\s_-]*note|ptt[-_]|audioclip)",
@@ -699,6 +701,20 @@ object AppPreferences {
 
     fun setLiveTvLastSyncedAt(context: Context, timestampMs: Long) {
         prefs(context).edit().putLong(KEY_LIVE_TV_LAST_SYNCED, timestampMs).apply()
+    }
+
+    fun isCloudflareVpnEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_CLOUDFLARE_VPN_ENABLED, true)
+
+    fun setCloudflareVpnEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CLOUDFLARE_VPN_ENABLED, enabled).apply()
+    }
+
+    fun getCloudflareWarpProfileJson(context: Context): String? =
+        prefs(context).getString(KEY_CLOUDFLARE_WARP_PROFILE_JSON, null)
+
+    fun setCloudflareWarpProfileJson(context: Context, json: String?) {
+        prefs(context).edit().putString(KEY_CLOUDFLARE_WARP_PROFILE_JSON, json).apply()
     }
 
     private fun prefs(context: Context) =

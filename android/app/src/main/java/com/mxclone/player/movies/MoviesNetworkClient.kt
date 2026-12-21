@@ -83,43 +83,23 @@ object MoviesNetworkClient {
             acceptJson = "application/json, text/plain, */*"
         ),
         BrowserProfile(
-            id = "chrome-win-133",
-            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36",
-            secChUa = "\"Not(A:Brand\";v=\"99\", \"Google Chrome\";v=\"133\", \"Chromium\";v=\"133\"",
-            secChUaMobile = "?0",
-            secChUaPlatform = "\"Windows\"",
-            acceptLanguage = "en-US,en;q=0.9,ta;q=0.8",
+            id = "chrome-android-131-samsung",
+            userAgent = "Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.200 Mobile Safari/537.36",
+            secChUa = "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"",
+            secChUaMobile = "?1",
+            secChUaPlatform = "\"Android\"",
+            acceptLanguage = "en-IN,en-GB;q=0.9,en-US;q=0.8,en;q=0.7,ta;q=0.6",
             acceptHtml = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
             acceptJson = "application/json, text/plain, */*"
         ),
         BrowserProfile(
-            id = "chrome-mac-132",
-            userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-            secChUa = "\"Not A(Brand\";v=\"8\", \"Chromium\";v=\"132\", \"Google Chrome\";v=\"132\"",
-            secChUaMobile = "?0",
-            secChUaPlatform = "\"macOS\"",
-            acceptLanguage = "en-GB,en-US;q=0.9,en;q=0.8",
+            id = "chrome-android-134",
+            userAgent = "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.135 Mobile Safari/537.36",
+            secChUa = "\"Chromium\";v=\"134\", \"Not:A-Brand\";v=\"24\", \"Google Chrome\";v=\"134\"",
+            secChUaMobile = "?1",
+            secChUaPlatform = "\"Android\"",
+            acceptLanguage = "en-IN,en-US;q=0.9,en;q=0.8",
             acceptHtml = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-            acceptJson = "application/json, text/plain, */*"
-        ),
-        BrowserProfile(
-            id = "edge-win-133",
-            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36 Edg/133.0.0.0",
-            secChUa = "\"Not(A:Brand\";v=\"99\", \"Microsoft Edge\";v=\"133\", \"Chromium\";v=\"133\"",
-            secChUaMobile = "?0",
-            secChUaPlatform = "\"Windows\"",
-            acceptLanguage = "en-US,en;q=0.9",
-            acceptHtml = "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8",
-            acceptJson = "application/json, text/plain, */*"
-        ),
-        BrowserProfile(
-            id = "firefox-win-135",
-            userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0",
-            secChUa = null,
-            secChUaMobile = null,
-            secChUaPlatform = null,
-            acceptLanguage = "en-US,en;q=0.8",
-            acceptHtml = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             acceptJson = "application/json, text/plain, */*"
         )
     )
@@ -263,7 +243,11 @@ object MoviesNetworkClient {
         val parsed = url.toHttpUrlOrNull()
         val activeProfile = profile ?: pickProfile(parsed?.host)
         val out = LinkedHashMap<String, String>(10)
-        val effectiveUa = if (minimalHeaders && !webViewPreferredUserAgent.isNullOrBlank()) {
+        val parsedHost = parsed?.host?.lowercase(Locale.US)
+        val hasWvCookiesForHost = !parsedHost.isNullOrBlank() && cookieStore.entries.any { (domain, list) ->
+            (parsedHost == domain || parsedHost.endsWith(".$domain")) && list.isNotEmpty()
+        }
+        val effectiveUa = if ((minimalHeaders || hasWvCookiesForHost) && !webViewPreferredUserAgent.isNullOrBlank()) {
             webViewPreferredUserAgent!!
         } else {
             activeProfile.userAgent
@@ -515,12 +499,18 @@ object MoviesNetworkClient {
         }
     }
 
+    private val dohRaceExecutor by lazy {
+        java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "MoviesDohRace").apply { isDaemon = true }
+        }
+    }
+
     private val dohProviders: List<DohProviderSlot> by lazy {
         listOfNotNull(
-            buildDohProvider("google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
             buildDohProvider("cloudflare-ip", "https://1.1.1.1/dns-query", "1.1.1.1", "1.0.0.1"),
-            buildDohProvider("cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
+            buildDohProvider("google", "https://dns.google/dns-query", "8.8.8.8", "8.8.4.4"),
             buildDohProvider("quad9", "https://dns.quad9.net/dns-query", "9.9.9.9", "149.112.112.112"),
+            buildDohProvider("cloudflare", "https://cloudflare-dns.com/dns-query", "1.1.1.1", "1.0.0.1"),
             buildDohProvider("adguard", "https://dns.adguard-dns.com/dns-query", "94.140.14.14", "94.140.15.15")
         )
     }
@@ -606,9 +596,50 @@ object MoviesNetworkClient {
 
                 fun tryDohChain(): List<InetAddress>? {
                     val currentMs = System.currentTimeMillis()
-                    // Try active providers first, then cooled-down providers as last resort
+                    // Race the top 3 healthy DoH providers concurrently so a carrier-throttled DNS IP cannot stall 14s
                     val ordered = dohProviders.sortedBy { if (it.cooldownUntilMs <= currentMs) 0 else 1 }
-                    for (slot in ordered) {
+                    val fastRace = ordered.take(3)
+                    if (fastRace.isNotEmpty()) {
+                        val winnerRef = java.util.concurrent.atomic.AtomicReference<List<InetAddress>?>(null)
+                        val blockedRef = java.util.concurrent.atomic.AtomicReference<UnknownHostException?>(null)
+                        val latch = java.util.concurrent.CountDownLatch(fastRace.size)
+                        for (slot in fastRace) {
+                            dohRaceExecutor.execute {
+                                try {
+                                    val resolved = slot.dns.lookup(normalized)
+                                    if (resolved.isNotEmpty()) {
+                                        if (resolved.any { isPrivateOrReservedInetAddress(it) }) {
+                                            blockedRef.compareAndSet(
+                                                null,
+                                                UnknownHostException("Blocked private address returned for $normalized")
+                                            )
+                                        } else {
+                                            slot.cooldownUntilMs = 0L
+                                            winnerRef.compareAndSet(null, preferIpv4First(resolved))
+                                        }
+                                    }
+                                } catch (uhe: UnknownHostException) {
+                                    if (uhe.message?.startsWith("Blocked") == true) {
+                                        blockedRef.compareAndSet(null, uhe)
+                                    }
+                                } catch (_: Throwable) {
+                                    slot.cooldownUntilMs = System.currentTimeMillis() + DOH_PROVIDER_COOLDOWN_MS
+                                } finally {
+                                    latch.countDown()
+                                }
+                            }
+                        }
+                        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(3000L)
+                        while (winnerRef.get() == null && blockedRef.get() == null && latch.count > 0) {
+                            val remMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                            if (remMs <= 0L) break
+                            runCatching { latch.await(minOf(120L, remMs), TimeUnit.MILLISECONDS) }
+                        }
+                        blockedRef.get()?.let { throw it }
+                        winnerRef.get()?.let { return it }
+                    }
+
+                    for (slot in ordered.drop(3)) {
                         try {
                             val resolved = slot.dns.lookup(normalized)
                             if (resolved.isNotEmpty()) {
@@ -740,7 +771,7 @@ object MoviesNetworkClient {
         private var handshakeSplitDone = false
 
         @Volatile
-        private var handshakeBytesRemaining = 700
+        private var handshakeBytesRemaining = 2400
 
         override fun connect(endpoint: SocketAddress) = delegate.connect(endpoint)
         override fun connect(endpoint: SocketAddress, timeout: Int) = delegate.connect(endpoint, timeout)
@@ -1025,11 +1056,19 @@ object MoviesNetworkClient {
                                 val altSniSplit = !useSniSplit
                                 val res = executeWithClient(clientForAttempt(altSniSplit))
                                 useSniSplit = altSniSplit
-                                if (altSniSplit) sniSplitPreferredHosts.add(hostKey)
+                                if (altSniSplit) sniSplitPreferredHosts.add(hostKey) else sniSplitPreferredHosts.remove(hostKey)
                                 res
                             } else {
                                 throw ioe
                             }
+                        } catch (ise: IllegalStateException) {
+                            val isChallenge = ise.message?.startsWith("HTTP 403 ") == true ||
+                                ise.message?.startsWith("HTTP 503 ") == true
+                            if (isIspBlocked && isChallenge) {
+                                val altSniSplit = !useSniSplit
+                                useSniSplit = altSniSplit
+                            }
+                            throw ise
                         }
                     }
                     hostLastError.remove(hostKey)
@@ -1075,6 +1114,7 @@ object MoviesNetworkClient {
         val raw = cookieHeader?.trim().orEmpty()
         if (raw.isEmpty()) return
         val cookies = ArrayList<Cookie>()
+        val cookieDomain = parsed.host.lowercase(Locale.US).removePrefix("www.")
         for (part in raw.split(';')) {
             val trimmed = part.trim()
             val eqIdx = trimmed.indexOf('=')
@@ -1084,7 +1124,7 @@ object MoviesNetworkClient {
             if (name.isEmpty() || value.isEmpty()) continue
             runCatching {
                 Cookie.Builder()
-                    .domain(parsed.host)
+                    .domain(cookieDomain)
                     .path("/")
                     .name(name)
                     .value(value)
@@ -1121,7 +1161,14 @@ object MoviesNetworkClient {
                     allowContentAccess = false
                     cacheMode = WebSettings.LOAD_NO_CACHE
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                    webViewPreferredUserAgent = userAgentString
+                    val cleanedUa = userAgentString
+                        .replace("; wv)", ")")
+                        .replace("; wv", "")
+                        .trim()
+                    if (cleanedUa.isNotBlank()) {
+                        userAgentString = cleanedUa
+                        webViewPreferredUserAgent = cleanedUa
+                    }
                 }
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
@@ -1162,7 +1209,7 @@ object MoviesNetworkClient {
                 wv.loadUrl(url)
 
                 val poller = launch {
-                    for (waitStep in longArrayOf(1400L, 1600L, 2000L, 2200L)) {
+                    for (waitStep in longArrayOf(1100L, 1200L, 1300L, 1500L, 1600L, 1800L)) {
                         delay(waitStep)
                         if (result.isCompleted) break
                         checkDomAndComplete()
