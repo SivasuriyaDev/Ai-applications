@@ -89,6 +89,14 @@ import {
   searchNetMirrorTamilCatalog,
 } from './netMirrorDirectResolver.ts';
 import {
+  fetchTamilBlastersCatalogBundle,
+  fetchTamilBlastersPageStreams,
+  isTamilBlastersRelatedUrl,
+  resolveTamilBlastersDownloadUrl,
+  sanitizeTrustedTamilBlastersUrl,
+  searchTamilBlastersDirectStreams,
+} from './tamilBlastersFallback.ts';
+import {
   pickBrowserProfile,
   stealthFetchBuffer,
   stealthFetchJson,
@@ -2370,6 +2378,14 @@ async function fetchLiveTamilMvBundle(forceRefresh = false): Promise<TamilMvLive
       writeJsonFile(TAMILMV_HOME_JSON_FILE, bundle);
       return bundle;
     }
+
+    // Automatic fallback to https://www.1tamilblasters.shop/ when all 1TamilMV mirrors fail or return empty
+    const tbFallback = await fetchTamilBlastersCatalogBundle(3).catch(() => null);
+    if (tbFallback && tbFallback.sections.length > 0) {
+      writeJsonFile(TAMILMV_HOME_JSON_FILE, tbFallback);
+      return tbFallback;
+    }
+
     if (hasSavedSections && saved) {
       return saved;
     }
@@ -3450,10 +3466,11 @@ export function registerMoviesRoutes(app: Express): void {
     const rawId = String(req.params.id || '').trim();
     const rawTopicUrl = String(req.query.topicUrl || '').trim();
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
+    const tamilBlastersUrl = sanitizeTrustedTamilBlastersUrl(rawTopicUrl);
     const netMirrorUrl = isNetMirrorRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const moviesdaUrl = isMoviesdaRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const isaiDubUrl = isIsaiDubRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
-    if (rawTopicUrl && !topicUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
+    if (rawTopicUrl && !topicUrl && !tamilBlastersUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
       return;
     }
@@ -3476,7 +3493,7 @@ export function registerMoviesRoutes(app: Express): void {
     const forceRefresh = String(req.query.refresh || '') === '1';
     const streamsRecordKey = `${rawId}::${tamilOnly ? 'ta' : 'all'}::${
       hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : mediaType
-    }::hybrid_v9`;
+    }::hybrid_v10`;
 
     if (!forceRefresh) {
       const memStreams = streamsMemoryCache.get(streamsRecordKey);
@@ -3838,9 +3855,24 @@ export function registerMoviesRoutes(app: Express): void {
       ? runIsaiDubSearch(titleHint, yearHint)
       : Promise.resolve([]);
 
+    const tamilBlastersPromise: Promise<MovieStreamOption[]> = tamilBlastersUrl
+      ? withSoftTimeout(
+          fetchTamilBlastersPageStreams(tamilBlastersUrl).catch(() => [] as MovieStreamOption[]),
+          4500,
+          [] as MovieStreamOption[]
+        )
+      : titleHint.length >= 2
+      ? withSoftTimeout(
+          searchTamilBlastersDirectStreams(titleHint, yearHint, 2).catch(() => [] as MovieStreamOption[]),
+          4500,
+          [] as MovieStreamOption[]
+        )
+      : Promise.resolve([]);
+
     const [
       tmvPrimaryRes,
       tmvCrossEarlyRes,
+      tamilBlastersStreams,
       netMirrorStreams,
       stremioEarlyStreams,
       cinemetaEarlyRes,
@@ -3850,6 +3882,7 @@ export function registerMoviesRoutes(app: Express): void {
     ] = await Promise.all([
       tmvPrimaryPromise,
       tmvCrossEarlyPromise,
+      tamilBlastersPromise,
       netMirrorPromise,
       stremioEarlyPromise,
       cinemetaEarlyPromise,
@@ -3858,7 +3891,11 @@ export function registerMoviesRoutes(app: Express): void {
       isaiDubEarlyPromise,
     ]);
 
-    const tmvStreams: MovieStreamOption[] = [...mdaEpStreams, ...tmvPrimaryRes.streams];
+    const tmvStreams: MovieStreamOption[] = [
+      ...mdaEpStreams,
+      ...tmvPrimaryRes.streams,
+      ...tamilBlastersStreams,
+    ];
     if (!resolvedImdbId && tmvPrimaryRes.imdbId) resolvedImdbId = tmvPrimaryRes.imdbId;
     if (tmvCrossEarlyRes) {
       if (tmvCrossEarlyRes.streams.length > 0) tmvStreams.push(...tmvCrossEarlyRes.streams);
@@ -4047,10 +4084,11 @@ export function registerMoviesRoutes(app: Express): void {
     const rawId = String(req.params.id || '').trim();
     const rawTopicUrl = String(req.query.topicUrl || '').trim();
     const topicUrl = sanitizeTrustedTamilMvUrl(rawTopicUrl);
+    const tamilBlastersUrl = sanitizeTrustedTamilBlastersUrl(rawTopicUrl);
     const netMirrorUrl = isNetMirrorRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const moviesdaUrl = isMoviesdaRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const isaiDubUrl = isIsaiDubRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
-    if (rawTopicUrl && !topicUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
+    if (rawTopicUrl && !topicUrl && !tamilBlastersUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
       return;
     }
@@ -5579,6 +5617,11 @@ export function registerMoviesRoutes(app: Express): void {
       const result = isNetMirrorRelatedUrl(rawUrl)
         ? await resolveNetMirrorDownloadUrl(rawUrl, {
             preferredQuality: rawQuality || undefined,
+            referer: safeReferer,
+            timeoutMs: 12_000,
+          })
+        : isTamilBlastersRelatedUrl(rawUrl)
+        ? await resolveTamilBlastersDownloadUrl(rawUrl, {
             referer: safeReferer,
             timeoutMs: 12_000,
           })
