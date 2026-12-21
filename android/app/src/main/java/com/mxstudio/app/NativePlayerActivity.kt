@@ -501,7 +501,7 @@ class NativePlayerActivity : AppCompatActivity() {
             val drmManager = DefaultDrmSessionManager.Builder()
                 .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
                 .build(callback)
-            mediaSourceFactory.setDrmSessionManagerProvider(DrmSessionManagerProvider { drmManager })
+            mediaSourceFactory.setDrmSessionManagerProvider(DrmSessionManagerProvider { _ -> drmManager })
         }
 
         val player = ExoPlayer.Builder(this, renderersFactory)

@@ -183,7 +183,7 @@ class MainActivity : AppCompatActivity() {
                 pendingFileCallback?.onReceiveValue(null)
                 pendingFileCallback = filePathCallback
                 val acceptTypes = fileChooserParams?.acceptTypes
-                    ?.mapNotNull { it?.trim() }
+                    ?.map { it.trim() }
                     ?.filter { it.isNotEmpty() }
                     ?.ifEmpty { listOf("*/*") }
                     ?: listOf("*/*")
@@ -383,7 +383,7 @@ class MainActivity : AppCompatActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     packageManager.getPackageInfo(
                         packageName,
-                        android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                        android.content.pm.PackageManager.PackageInfoFlags.of(0L)
                     ).versionName ?: "2.0.0"
                 } else {
                     @Suppress("DEPRECATION")

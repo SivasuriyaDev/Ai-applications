@@ -243,7 +243,7 @@ object NetClient {
         if (!referer.isNullOrBlank()) {
             reqBuilder.header("Referer", referer)
         }
-        val host = runCatching { URI(url).host.lowercase(Locale.US) }.getOrDefault("")
+        val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         cfSolvedHosts[host]?.let { (cookieStr, ts) ->
             if (System.currentTimeMillis() - ts < 20 * 60_000L && !extraHeaders.containsKey("Cookie")) {
                 reqBuilder.header("Cookie", cookieStr)
@@ -284,7 +284,9 @@ object NetClient {
         timeoutMs: Long = 10_000L
     ): String {
         val merged = HashMap<String, String>(extraHeaders)
-        merged.putIfAbsent("Accept", "application/json, text/plain, */*")
+        if (!merged.containsKey("Accept")) {
+            merged["Accept"] = "application/json, text/plain, */*"
+        }
         return fetchText(
             url = url,
             referer = referer,

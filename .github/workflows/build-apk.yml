@@ -132,15 +132,15 @@ jobs:
         shell: bash
         run: |
           set +e
-          gradle assembleDebug assembleRelease --no-daemon 2>&1 | tee /tmp/gradle-build.log
+          gradle assembleDebug assembleRelease --no-daemon --console=plain 2>&1 | tee /tmp/gradle-build.log
           GRADLE_RC=${PIPESTATUS[0]}
           set -e
           if [ "$GRADLE_RC" -ne 0 ]; then
             echo ""
+            echo "================ LAST 40 LOG LINES ========================"
+            tail -n 40 /tmp/gradle-build.log || true
             echo "================ EXACT BUILD ERROR SUMMARY ================"
-            grep -nE "(^e: |FAILURE:|What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:|Unresolved reference|Type mismatch)" /tmp/gradle-build.log | tail -n 100 || true
-            echo "================ LAST 80 LOG LINES ========================"
-            tail -n 80 /tmp/gradle-build.log || true
+            grep -nE "(^e: |Unresolved reference|Type mismatch|Cannot infer|Overload resolution|Syntax error|Expecting |Argument type mismatch|FAILURE:|What went wrong:|Execution failed|Manifest merger|AAPT|ERROR:)" /tmp/gradle-build.log | tail -n 60 || true
             echo "==========================================================="
             exit "$GRADLE_RC"
           fi

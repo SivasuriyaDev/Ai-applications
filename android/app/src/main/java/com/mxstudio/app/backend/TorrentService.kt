@@ -413,46 +413,49 @@ class TorrentService(private val context: Context) {
             .build()
 
         val listener = object : TorrentListener {
-            override fun onStreamPrepared(torrent: Torrent) {
-                session.torrent = torrent
-                val chosen = resolveBestVideoFileIdx(torrent, session.requestedFileIdx)
+            override fun onStreamPrepared(torrent: Torrent?) {
+                val t = torrent ?: return
+                session.torrent = t
+                val chosen = resolveBestVideoFileIdx(t, session.requestedFileIdx)
                 session.chosenFileIdx = chosen
-                readFileMetadata(torrent, chosen, session)
-                applyStreamingPriorities(torrent, chosen)
-                runCatching { torrent.startDownload() }
+                readFileMetadata(t, chosen, session)
+                applyStreamingPriorities(t, chosen)
+                runCatching { t.startDownload() }
                 session.preparedLatch.countDown()
             }
 
-            override fun onStreamStarted(torrent: Torrent) {
-                session.torrent = torrent
+            override fun onStreamStarted(torrent: Torrent?) {
+                val t = torrent ?: return
+                session.torrent = t
                 if (session.chosenFileIdx < 0) {
-                    session.chosenFileIdx = resolveBestVideoFileIdx(torrent, session.requestedFileIdx)
-                    readFileMetadata(torrent, session.chosenFileIdx, session)
+                    session.chosenFileIdx = resolveBestVideoFileIdx(t, session.requestedFileIdx)
+                    readFileMetadata(t, session.chosenFileIdx, session)
                 }
-                applyStreamingPriorities(torrent, session.chosenFileIdx)
+                applyStreamingPriorities(t, session.chosenFileIdx)
                 session.preparedLatch.countDown()
             }
 
-            override fun onStreamProgress(torrent: Torrent, status: StreamStatus) {
+            override fun onStreamProgress(torrent: Torrent?, status: StreamStatus?) {
+                val st = status ?: return
                 session.lastTouchedAt = System.currentTimeMillis()
-                session.peers = status.seeds
-                session.downloadSpeedBytesPerSec = status.downloadSpeed.toFloat()
-                session.progress = status.progress
-                if (status.progress >= 2.0f) {
+                session.peers = st.seeds
+                session.downloadSpeedBytesPerSec = st.downloadSpeed.toFloat()
+                session.progress = st.progress
+                if (st.progress >= 2.0f) {
                     session.ready = true
                     session.readyLatch.countDown()
                 }
             }
 
-            override fun onStreamReady(torrent: Torrent) {
-                session.torrent = torrent
+            override fun onStreamReady(torrent: Torrent?) {
+                if (torrent != null) session.torrent = torrent
                 session.ready = true
                 session.preparedLatch.countDown()
                 session.readyLatch.countDown()
             }
 
-            override fun onStreamError(torrent: Torrent, e: Exception) {
-                session.errorMsg = e.message ?: "Torrent error"
+            override fun onStreamError(torrent: Torrent?, e: Exception?) {
+                session.errorMsg = e?.message ?: "Torrent error"
                 session.preparedLatch.countDown()
                 session.readyLatch.countDown()
             }
@@ -597,11 +600,13 @@ class TorrentService(private val context: Context) {
 
     private fun applySessionSettings(ts: TorrentStream) {
         runCatching {
-            val sessionField = ts.javaClass.declaredFields.firstOrNull {
-                SessionManager::class.java.isAssignableFrom(it.type)
+            val mgr = ts.sessionManager ?: run {
+                val sessionField = ts.javaClass.declaredFields.firstOrNull {
+                    SessionManager::class.java.isAssignableFrom(it.type)
+                } ?: return@runCatching
+                sessionField.isAccessible = true
+                sessionField.get(ts) as? SessionManager
             } ?: return@runCatching
-            sessionField.isAccessible = true
-            val mgr = sessionField.get(ts) as? SessionManager ?: return@runCatching
             val sp = SettingsPack().apply {
                 anonymousMode(false)
                 setBoolean(settings_pack.bool_types.enable_dht.swigValue(), true)

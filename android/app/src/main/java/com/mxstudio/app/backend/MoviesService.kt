@@ -13,6 +13,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MoviesService(private val context: Context) {
 
@@ -45,7 +46,7 @@ class MoviesService(private val context: Context) {
         private val QUALITY_RX = Regex("""\b(4k|2160p|1440p|1080p|720p|576p|480p|360p)\b""", RegexOption.IGNORE_CASE)
         private val SIZE_RX = Regex("""([\d.]+\s*(?:GB|MB|GiB|MiB))""", RegexOption.IGNORE_CASE)
         private val INFOHASH_RX = Regex("""\b([a-fA-F0-9]{40})\b""")
-        private val YT_VIDEO_RX = Regex(""""videoId"\s*:\s*"([A-Za-z0-9_-]{11})"""")
+        private val YT_VIDEO_RX = Regex("\"videoId\"\\s*:\\s*\"([A-Za-z0-9_-]{11})\"")
     }
 
     private data class DirectStreamSession(
@@ -75,7 +76,7 @@ class MoviesService(private val context: Context) {
         }
         val payload = fetchTamilMvHomeBundle()
         val json = payload.toString()
-        if (payload.optJSONArray("sections")?.length() ?: 0 > 0) {
+        if ((payload.optJSONArray("sections")?.length() ?: 0) > 0) {
             cache.write("tamilmv_latest", json)
         }
         res.sendJson(200, json)
@@ -193,12 +194,12 @@ class MoviesService(private val context: Context) {
             return
         }
 
-        val tmvTask = Callable { searchTamilMv(rawQ) }
-        val nmTask = Callable { searchNetMirror(rawQ) }
-        val mdaTask = Callable { searchMoviesdaSeries(rawQ) }
-        val idbTask = Callable { searchIsaiDubCatalog(rawQ) }
-        val cmMovieTask = Callable { fetchStremioCatalog("$CINEMETA_BASE/catalog/movie/top/search=${URLEncoder.encode(rawQ, "UTF-8")}.json", "Cinemeta", false) }
-        val cmSeriesTask = Callable { fetchStremioCatalog("$CINEMETA_BASE/catalog/series/top/search=${URLEncoder.encode(rawQ, "UTF-8")}.json", "Cinemeta", true) }
+        val tmvTask = Callable<List<JSONObject>> { searchTamilMv(rawQ) }
+        val nmTask = Callable<List<JSONObject>> { searchNetMirror(rawQ) }
+        val mdaTask = Callable<List<JSONObject>> { searchMoviesdaSeries(rawQ) }
+        val idbTask = Callable<List<JSONObject>> { searchIsaiDubCatalog(rawQ) }
+        val cmMovieTask = Callable<List<JSONObject>> { fetchStremioCatalog("$CINEMETA_BASE/catalog/movie/top/search=${URLEncoder.encode(rawQ, "UTF-8")}.json", "Cinemeta", false) }
+        val cmSeriesTask = Callable<List<JSONObject>> { fetchStremioCatalog("$CINEMETA_BASE/catalog/series/top/search=${URLEncoder.encode(rawQ, "UTF-8")}.json", "Cinemeta", true) }
 
         val futures = pool.invokeAll(
             listOf(tmvTask, nmTask, mdaTask, idbTask, cmMovieTask, cmSeriesTask),
@@ -337,11 +338,13 @@ class MoviesService(private val context: Context) {
         }
 
         val allStreams = ArrayList<JSONObject>()
-        var resolvedImdb = when {
-            rawId.startsWith("tt") -> rawId
-            imdbHint.startsWith("tt") -> imdbHint
-            else -> ""
-        }
+        val resolvedImdbRef = AtomicReference(
+            when {
+                rawId.startsWith("tt") -> rawId
+                imdbHint.startsWith("tt") -> imdbHint
+                else -> ""
+            }
+        )
 
         val isSeries = mediaType == "series" || (season != null && episode != null) || rawId.startsWith("mda:") || rawId.startsWith("idb:")
 
@@ -350,30 +353,32 @@ class MoviesService(private val context: Context) {
         // 1. 1TamilMV topic scrape if tmv: ID or topicUrlHint present
         if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true)) {
             val tid = rawId.removePrefix("tmv:")
-            tasks.add(Callable {
+            tasks.add(Callable<List<JSONObject>> {
                 val resPair = scrapeTamilMvTopic(tid, topicUrlHint.ifBlank { null })
-                if (resolvedImdb.isBlank() && !resPair.second.isNullOrBlank()) {
-                    resolvedImdb = resPair.second!!
+                val foundImdb = resPair.second
+                if (!foundImdb.isNullOrBlank()) {
+                    resolvedImdbRef.compareAndSet("", foundImdb)
                 }
                 resPair.first
             })
         } else if (titleHint.length >= 2) {
-            tasks.add(Callable { searchTamilMvStreamsByTitle(titleHint, yearHint) })
+            tasks.add(Callable<List<JSONObject>> { searchTamilMvStreamsByTitle(titleHint, yearHint) })
         }
 
         // 2. NetMirror direct streams
         if (rawId.startsWith("nm:") || titleHint.length >= 2) {
-            tasks.add(Callable { findNetMirrorMovieStreams(rawId, titleHint, yearHint, isSeries, season ?: 1, episode ?: 1) })
+            tasks.add(Callable<List<JSONObject>> { findNetMirrorMovieStreams(rawId, titleHint, yearHint, isSeries, season ?: 1, episode ?: 1) })
         }
 
         // 3. isaiDub direct streams (especially dubbed movies / series)
         if (rawId.startsWith("idb:") || titleHint.length >= 2) {
-            tasks.add(Callable { findIsaiDubStreams(rawId, titleHint, yearHint, isSeries) })
+            tasks.add(Callable<List<JSONObject>> { findIsaiDubStreams(rawId, titleHint, yearHint, isSeries) })
         }
 
         // 4. Stremio addons when IMDb available
-        if (resolvedImdb.startsWith("tt")) {
-            val stremioTarget = if (season != null && episode != null) "$resolvedImdb:$season:$episode" else resolvedImdb
+        val initialImdb = resolvedImdbRef.get()
+        if (initialImdb.startsWith("tt")) {
+            val stremioTarget = if (season != null && episode != null) "$initialImdb:$season:$episode" else initialImdb
             val streamPath = if (season != null && episode != null) "series" else "movie"
             val epUrls = listOf(
                 "TorrentsDB" to "$TORRENTSDB_BASE/stream/$streamPath/${URLEncoder.encode(stremioTarget, "UTF-8")}.json",
@@ -382,7 +387,7 @@ class MoviesService(private val context: Context) {
                 "Comet" to "$COMET_BASE/stream/$streamPath/${URLEncoder.encode(stremioTarget, "UTF-8")}.json"
             )
             for ((addon, url) in epUrls) {
-                tasks.add(Callable { fetchStremioStreams(url, addon) })
+                tasks.add(Callable<List<JSONObject>> { fetchStremioStreams(url, addon) })
             }
         }
 
@@ -395,9 +400,10 @@ class MoviesService(private val context: Context) {
         }
 
         // Cross-check IMDb Stremio if TMV gave us an IMDb ID dynamically
-        if (allStreams.isEmpty() && resolvedImdb.startsWith("tt") && !rawId.startsWith("tt")) {
-            allStreams.addAll(fetchStremioStreams("$MEDIAFUSION_BASE/stream/movie/$resolvedImdb.json", "MediaFusion"))
-            allStreams.addAll(fetchStremioStreams("$TORRENTSDB_BASE/stream/movie/$resolvedImdb.json", "TorrentsDB"))
+        val dynamicImdb = resolvedImdbRef.get()
+        if (allStreams.isEmpty() && dynamicImdb.startsWith("tt") && !rawId.startsWith("tt")) {
+            allStreams.addAll(fetchStremioStreams("$MEDIAFUSION_BASE/stream/movie/$dynamicImdb.json", "MediaFusion"))
+            allStreams.addAll(fetchStremioStreams("$TORRENTSDB_BASE/stream/movie/$dynamicImdb.json", "TorrentsDB"))
         }
 
         val totalBefore = allStreams.size
