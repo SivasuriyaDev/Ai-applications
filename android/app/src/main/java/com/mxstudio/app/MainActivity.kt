@@ -606,7 +606,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         var isTrailerMuted = true
-        lateinit var playerWebView: WebView
 
         val soundBtn = TextView(this).apply {
             text = "Unmute"
@@ -623,10 +622,8 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 isTrailerMuted = !isTrailerMuted
                 text = if (isTrailerMuted) "Unmute" else "Mute"
-                if (::playerWebView.isInitialized) {
-                    val jsArg = if (isTrailerMuted) "true" else "false"
-                    playerWebView.evaluateJavascript("window.__mxSetTrailerMuted && window.__mxSetTrailerMuted($jsArg);", null)
-                }
+                val jsArg = if (isTrailerMuted) "true" else "false"
+                trailerWebView?.evaluateJavascript("window.__mxSetTrailerMuted && window.__mxSetTrailerMuted($jsArg);", null)
             }
         }
 
@@ -663,7 +660,7 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(openYtBtn)
         topBar.addView(closeBtn)
 
-        playerWebView = WebView(this).apply {
+        val playerWebView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
             setLayerType(View.LAYER_TYPE_HARDWARE, null)
             layoutParams = LinearLayout.LayoutParams(
