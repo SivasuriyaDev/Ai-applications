@@ -285,18 +285,36 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
         }
       }
 
-      if (isPlaying) {
+      if (isPlaying && !document.hidden) {
         rafId = requestAnimationFrame(draw);
       }
     };
 
-    if (isPlaying) {
-      rafId = requestAnimationFrame(draw);
-    } else {
-      draw(performance.now());
+    const handleVisibility = () => {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      if (!document.hidden) {
+        if (isPlaying) {
+          rafId = requestAnimationFrame(draw);
+        } else {
+          draw(performance.now());
+        }
+      }
+    };
+
+    if (!document.hidden) {
+      if (isPlaying) {
+        rafId = requestAnimationFrame(draw);
+      } else {
+        draw(performance.now());
+      }
     }
 
-    return () => cancelAnimationFrame(rafId);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      cancelAnimationFrame(rafId);
+    };
   }, [showVisualizer, isPlaying, analyserNode]);
 
   const palette = useMemo(

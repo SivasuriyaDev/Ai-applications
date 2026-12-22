@@ -13,6 +13,8 @@ export interface AndroidNativeBridgeInterface {
   openAppStorageSettings?: () => boolean;
   setScreenOrientation?: (mode: string) => boolean;
   setFullscreenUi?: (enabled: boolean) => boolean;
+  updateMediaPlayback?: (payloadJson: string) => boolean;
+  clearMediaPlayback?: () => boolean;
 }
 
 declare global {
@@ -21,6 +23,7 @@ declare global {
     __mxOnNativePlayerProgress?: (id: string, resumeSec: number, durationSec: number) => void;
     __mxOnStoragePermissionResult?: (granted: boolean) => void;
     __mxHandleAndroidBack?: () => string;
+    __mxOnMediaControlAction?: (action: string, seekSec?: number) => void;
   }
 }
 
@@ -252,6 +255,39 @@ export function setAndroidFullscreenUi(enabled: boolean): boolean {
   if (!bridge || typeof bridge.setFullscreenUi !== 'function') return false;
   try {
     return Boolean(bridge.setFullscreenUi(enabled));
+  } catch {
+    return false;
+  }
+}
+
+export interface AndroidMediaPlaybackPayload {
+  title: string;
+  artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+  playbackSpeed?: number;
+  canPrev?: boolean;
+  canNext?: boolean;
+}
+
+export function syncAndroidMediaPlayback(payload: AndroidMediaPlaybackPayload): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.updateMediaPlayback !== 'function') return false;
+  try {
+    return Boolean(bridge.updateMediaPlayback(JSON.stringify(payload)));
+  } catch {
+    return false;
+  }
+}
+
+export function clearAndroidMediaPlayback(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.clearMediaPlayback !== 'function') return false;
+  try {
+    return Boolean(bridge.clearMediaPlayback());
   } catch {
     return false;
   }

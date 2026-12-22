@@ -1,11 +1,13 @@
 package com.mxstudio.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -36,6 +38,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -63,8 +66,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fileChooserLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var nativePlayerLauncher: ActivityResultLauncher<Intent>
     private lateinit var storagePermissionLauncher: ActivityResultLauncher<Array<String>>
+    private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
     private var storagePermissionPromptedOnLaunch: Boolean = false
+    private var notificationPermissionPrompted: Boolean = false
     private var desiredWebOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    @Volatile private var isBackgroundAudioActive: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,6 +99,19 @@ class MainActivity : AppCompatActivity() {
             webView.restoreState(savedInstanceState)
         } else {
             webView.loadUrl("$serverBaseUrl/")
+        }
+
+        MediaPlaybackService.actionHandler = { action, seekSec ->
+            mainHandler.post {
+                if (::webView.isInitialized) {
+                    val safeAction = JSONObject.quote(action)
+                    val seekArg = if (seekSec != null) seekSec.toString() else "undefined"
+                    webView.evaluateJavascript(
+                        "window.__mxOnMediaControlAction && window.__mxOnMediaControlAction($safeAction, $seekArg);",
+                        null
+                    )
+                }
+            }
         }
 
         handleExternalMediaIntent(intent)
@@ -143,6 +162,27 @@ class MainActivity : AppCompatActivity() {
                         "window.__mxOnStoragePermissionResult && window.__mxOnStoragePermissionResult($granted);",
                         null
                     )
+                }
+            }
+        }
+
+        notificationPermissionLauncher = registerForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { _ -> }
+    }
+
+    private fun ensureNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (notificationPermissionPrompted) return
+        val granted = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            notificationPermissionPrompted = true
+            mainHandler.post {
+                runCatching {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
         }
@@ -650,17 +690,27 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::webView.isInitialized) webView.onResume()
+        if (::webView.isInitialized) {
+            webView.onResume()
+            webView.resumeTimers()
+        }
         trailerWebView?.onResume()
     }
 
     override fun onPause() {
         trailerWebView?.onPause()
-        if (::webView.isInitialized) webView.onPause()
+        if (::webView.isInitialized && !isBackgroundAudioActive) {
+            webView.onPause()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
+        MediaPlaybackService.actionHandler = null
+        if (isFinishing) {
+            isBackgroundAudioActive = false
+            MediaPlaybackService.stop(applicationContext)
+        }
         NetClient.detachWebViewHost(if (::rootContainer.isInitialized) rootContainer else null)
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
@@ -820,6 +870,33 @@ class MainActivity : AppCompatActivity() {
                     controller.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
+            return true
+        }
+
+        @JavascriptInterface
+        fun updateMediaPlayback(payloadJson: String): Boolean {
+            return try {
+                val obj = JSONObject(payloadJson)
+                val playing = obj.optBoolean("isPlaying", false)
+                isBackgroundAudioActive = playing
+                if (playing) {
+                    ensureNotificationPermissionIfNeeded()
+                }
+                val rawArt = obj.optString("artworkUrl", "").trim()
+                if (rawArt.startsWith("/") && serverBaseUrl.isNotBlank()) {
+                    obj.put("artworkUrl", "$serverBaseUrl$rawArt")
+                }
+                MediaPlaybackService.update(applicationContext, obj.toString(), playing)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun clearMediaPlayback(): Boolean {
+            isBackgroundAudioActive = false
+            MediaPlaybackService.stop(applicationContext)
             return true
         }
     }

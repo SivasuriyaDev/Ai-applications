@@ -984,7 +984,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
       resHtml.includes('magnet:?xt=') ||
       resHtml.includes('cPost_contentWrap') ||
       resHtml.includes('data-role="commentContent"') ||
-      /drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks/i.test(resHtml);
+      /drive\.google\.com|pixeldrain|gofile|gdflix|gdtot|hubcloud|ouo\.|gplinks|cyberloom|download-button|stackmint|messycloud/i.test(resHtml);
 
     try {
       const winner = await Promise.any(

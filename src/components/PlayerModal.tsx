@@ -7,6 +7,7 @@ import {
   Bookmark,
   Camera,
   Captions,
+  Check,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -54,11 +55,13 @@ import { UpNextQueuePanel } from './UpNextQueuePanel';
 import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import { hexToBase64Url } from '../utils/liveTv';
 import {
+  clearAndroidMediaPlayback,
   isAndroidWebView,
   openInNativeAndroidPlayer,
   setAndroidFullscreenUi,
   setAndroidScreenOrientation,
   shouldOffloadToNativePlayer,
+  syncAndroidMediaPlayback,
 } from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import type { TranslationStrings } from '../i18n/translations';
@@ -2541,82 +2544,130 @@ export function PlayerModal({
         keepAliveAudioRef.current?.pause();
         setIsPlaying(false);
         onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+      } else if (!document.hidden && isPlayingRef.current) {
+        if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+          audioCtxRef.current.resume().catch(() => {});
+        }
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [backgroundPlayAllowed, item.id]);
 
-  // Register MediaSession metadata & action handlers cleanly without re-creating every frame
+  // Register MediaSession & Android native lock-screen/notification controls cleanly without re-creating every frame
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    try {
-      const ms = navigator.mediaSession;
-      if (typeof MediaMetadata !== 'undefined') {
-        const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
-        const resolvedArtist =
-          item.kind === 'audio'
-            ? musicDisplay?.artist || musicDisplay?.subtitle || item.folder
-            : item.folder;
-        const resolvedAlbum =
-          item.album || (item.kind === 'audio' ? item.folder || 'MX Studio Music' : 'MX Studio Video');
-        const artwork = buildMediaSessionArtwork(
-          effectiveAudioArtwork || item.thumbnailUrl,
-          typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
-        );
-        ms.metadata = new MediaMetadata({
-          title: resolvedTitle,
-          artist: resolvedArtist,
-          album: resolvedAlbum,
-          artwork,
-        });
+    const handleMediaPlay = () => {
+      if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => {});
       }
-      ms.setActionHandler('play', () => {
-        if (videoRef.current && isRealMediaElement) {
-          videoRef.current.play().catch(() => {});
-        }
+      if (videoRef.current && isRealMediaElement) {
+        videoRef.current.play().catch(() => {});
+      }
+      if (!isRealMediaElement && backgroundPlayAllowed) {
         keepAliveAudioRef.current?.play().catch(() => {});
-        setIsPlaying(true);
-      });
-      ms.setActionHandler('pause', () => {
-        videoRef.current?.pause();
-        externalAudioRef.current?.pause();
-        keepAliveAudioRef.current?.pause();
-        setIsPlaying(false);
-        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
-      });
-      ms.setActionHandler('stop', () => {
-        videoRef.current?.pause();
-        externalAudioRef.current?.pause();
-        keepAliveAudioRef.current?.pause();
-        setIsPlaying(false);
-        onCloseRef.current(currentTimeRef.current, durationRef.current);
-      });
-      ms.setActionHandler(
-        'previoustrack',
-        onPrevTrackRef.current ? () => onPrevTrackRef.current?.(currentTimeRef.current) : null
-      );
-      ms.setActionHandler(
-        'nexttrack',
-        onNextTrackRef.current ? () => onNextTrackRef.current?.(currentTimeRef.current, false) : null
-      );
-      ms.setActionHandler('seekbackward', (details) => {
-        const step = details?.seekOffset ?? settings.seekStepSec;
-        seekTo(currentTimeRef.current - step);
-      });
-      ms.setActionHandler('seekforward', (details) => {
-        const step = details?.seekOffset ?? settings.seekStepSec;
-        seekTo(currentTimeRef.current + step);
-      });
-      ms.setActionHandler('seekto', (details) => {
-        if (typeof details.seekTime === 'number') {
-          seekTo(details.seekTime);
+      }
+      setIsPlaying(true);
+    };
+    const handleMediaPause = () => {
+      videoRef.current?.pause();
+      externalAudioRef.current?.pause();
+      keepAliveAudioRef.current?.pause();
+      setIsPlaying(false);
+      onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+    };
+    const handleMediaStop = () => {
+      videoRef.current?.pause();
+      externalAudioRef.current?.pause();
+      keepAliveAudioRef.current?.pause();
+      setIsPlaying(false);
+      clearAndroidMediaPlayback();
+      onCloseRef.current(currentTimeRef.current, durationRef.current);
+    };
+
+    if (typeof window !== 'undefined') {
+      window.__mxOnMediaControlAction = (action: string, seekSec?: number) => {
+        switch (action) {
+          case 'play':
+            handleMediaPlay();
+            break;
+          case 'pause':
+            handleMediaPause();
+            break;
+          case 'prev':
+            onPrevTrackRef.current?.(currentTimeRef.current);
+            break;
+          case 'next':
+            onNextTrackRef.current?.(currentTimeRef.current, false);
+            break;
+          case 'seekto':
+            if (typeof seekSec === 'number' && Number.isFinite(seekSec)) {
+              seekToRef.current(seekSec);
+            }
+            break;
+          case 'stop':
+            handleMediaStop();
+            break;
+          default:
+            break;
         }
-      });
-    } catch {
-      // Ignore browsers with partial MediaSession support
+      };
     }
+
+    if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+      try {
+        const ms = navigator.mediaSession;
+        if (typeof MediaMetadata !== 'undefined') {
+          const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
+          const resolvedArtist =
+            item.kind === 'audio'
+              ? musicDisplay?.artist || musicDisplay?.subtitle || item.folder
+              : item.folder;
+          const resolvedAlbum =
+            item.album || (item.kind === 'audio' ? item.folder || 'MX Studio Music' : 'MX Studio Video');
+          const artwork = buildMediaSessionArtwork(
+            effectiveAudioArtwork || item.thumbnailUrl,
+            typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+          );
+          ms.metadata = new MediaMetadata({
+            title: resolvedTitle,
+            artist: resolvedArtist,
+            album: resolvedAlbum,
+            artwork,
+          });
+        }
+        ms.setActionHandler('play', handleMediaPlay);
+        ms.setActionHandler('pause', handleMediaPause);
+        ms.setActionHandler('stop', handleMediaStop);
+        ms.setActionHandler(
+          'previoustrack',
+          onPrevTrackRef.current ? () => onPrevTrackRef.current?.(currentTimeRef.current) : null
+        );
+        ms.setActionHandler(
+          'nexttrack',
+          onNextTrackRef.current ? () => onNextTrackRef.current?.(currentTimeRef.current, false) : null
+        );
+        ms.setActionHandler('seekbackward', (details) => {
+          const step = details?.seekOffset ?? settings.seekStepSec;
+          seekToRef.current(currentTimeRef.current - step);
+        });
+        ms.setActionHandler('seekforward', (details) => {
+          const step = details?.seekOffset ?? settings.seekStepSec;
+          seekToRef.current(currentTimeRef.current + step);
+        });
+        ms.setActionHandler('seekto', (details) => {
+          if (typeof details.seekTime === 'number') {
+            seekToRef.current(details.seekTime);
+          }
+        });
+      } catch {
+        // Ignore browsers with partial MediaSession support
+      }
+    }
+
     return () => {
+      if (typeof window !== 'undefined') {
+        delete window.__mxOnMediaControlAction;
+      }
       try {
         if ('mediaSession' in navigator) {
           navigator.mediaSession.playbackState = 'none';
@@ -2637,32 +2688,81 @@ export function PlayerModal({
     musicDisplay,
     trackMeta.primaryTitle,
     isRealMediaElement,
+    backgroundPlayAllowed,
     settings.seekStepSec,
   ]);
 
-  // Sync MediaSession playbackState & lock screen scrubber position state on state/rate/duration changes
+  // Sync Web MediaSession + Android native Foreground Notification & Lock Screen state (and tick gently while playing)
   useEffect(() => {
-    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
-    try {
-      const ms = navigator.mediaSession;
-      ms.playbackState = isPlaying ? 'playing' : 'paused';
-      if (
-        !item.isLiveStream &&
-        typeof ms.setPositionState === 'function' &&
-        Number.isFinite(durationSec) &&
-        durationSec > 0
-      ) {
-        const safePos = Math.max(0, Math.min(durationSec, currentTimeRef.current));
-        ms.setPositionState({
-          duration: durationSec,
-          playbackRate: playbackSpeed || 1,
-          position: safePos,
+    const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
+    const resolvedArtist =
+      item.kind === 'audio'
+        ? musicDisplay?.artist || musicDisplay?.subtitle || item.folder
+        : item.folder;
+    const resolvedAlbum =
+      item.album || (item.kind === 'audio' ? item.folder || 'MX Studio Music' : 'MX Studio Video');
+    const resolvedArtwork = effectiveAudioArtwork || item.thumbnailUrl || '';
+
+    const pushPositionAndState = () => {
+      const safeDur = Number.isFinite(durationRef.current) && durationRef.current > 0 ? durationRef.current : 0;
+      const safePos = safeDur > 0 ? Math.max(0, Math.min(safeDur, currentTimeRef.current)) : Math.max(0, currentTimeRef.current);
+
+      if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+        try {
+          const ms = navigator.mediaSession;
+          ms.playbackState = isPlaying ? 'playing' : 'paused';
+          if (
+            !item.isLiveStream &&
+            typeof ms.setPositionState === 'function' &&
+            safeDur > 0
+          ) {
+            ms.setPositionState({
+              duration: safeDur,
+              playbackRate: playbackSpeed || 1,
+              position: safePos,
+            });
+          }
+        } catch {
+          // Ignore partial MediaSession implementations
+        }
+      }
+
+      if (backgroundPlayAllowed) {
+        syncAndroidMediaPlayback({
+          title: resolvedTitle,
+          artist: resolvedArtist,
+          album: resolvedAlbum,
+          artworkUrl: resolvedArtwork,
+          isPlaying,
+          positionSec: safePos,
+          durationSec: item.isLiveStream ? 0 : safeDur,
+          playbackSpeed: playbackSpeed || 1,
+          canPrev: Boolean(onPrevTrackRef.current),
+          canNext: Boolean(onNextTrackRef.current),
         });
       }
-    } catch {
-      // Ignore partial MediaSession implementations
-    }
-  }, [isPlaying, durationSec, playbackSpeed, item.isLiveStream]);
+    };
+
+    pushPositionAndState();
+
+    if (!isPlaying) return;
+    const interval = window.setInterval(pushPositionAndState, 2000);
+    return () => window.clearInterval(interval);
+  }, [
+    isPlaying,
+    durationSec,
+    playbackSpeed,
+    item.id,
+    item.isLiveStream,
+    item.kind,
+    item.album,
+    item.folder,
+    item.thumbnailUrl,
+    effectiveAudioArtwork,
+    musicDisplay,
+    trackMeta.primaryTitle,
+    backgroundPlayAllowed,
+  ]);
 
   // Demo Canvas Motion Cinema Engine & Timeline Ticker (skipped completely for real HTMLMediaElement playback)
   useEffect(() => {
@@ -2712,7 +2812,7 @@ export function PlayerModal({
       }
 
       const canvas = canvasRef.current;
-      if (canvas && !minimized && item.kind !== 'audio') {
+      if (canvas && !minimized && !document.hidden && item.kind !== 'audio') {
         const ctx = canvas.getContext('2d');
         if (ctx) {
           const w = canvas.width;
@@ -2792,28 +2892,70 @@ export function PlayerModal({
         }
       }
 
-      if (isPlaying && (!minimized || !isRealMediaElement)) {
+      if (isPlaying && !document.hidden && (!minimized || !isRealMediaElement)) {
         rafId = requestAnimationFrame(renderFrame);
+      }
+    };
+
+    // Fallback timer keeps demo song progress & track-end advancing smoothly while screen is locked / app backgrounded
+    let bgTickId = 0;
+    let lastBgTs = Date.now();
+    const syncTimerMode = () => {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+      if (bgTickId) {
+        window.clearInterval(bgTickId);
+        bgTickId = 0;
+      }
+      if (document.hidden && isPlaying && backgroundPlayAllowed) {
+        lastBgTs = Date.now();
+        bgTickId = window.setInterval(() => {
+          if (disposed || !isPlaying) return;
+          const nowWall = Date.now();
+          const dtSec = Math.min(1.5, (nowWall - lastBgTs) / 1000);
+          lastBgTs = nowWall;
+          let next = demoTimeRef.current + dtSec * playbackSpeed;
+          const loopTarget = evaluateAbRepeat(next, pointASec, pointBSec);
+          if (loopTarget !== null) {
+            next = loopTarget;
+            demoTimeRef.current = next;
+            currentTimeRef.current = next;
+          } else if (next >= durationSec) {
+            trackEndedRef.current();
+          } else {
+            demoTimeRef.current = next;
+            currentTimeRef.current = next;
+            const pNow = performance.now();
+            if (pNow - lastSavedProgressAtRef.current >= 2000) {
+              lastSavedProgressAtRef.current = pNow;
+              onProgressUpdateRef.current?.(item.id, next, durationSec);
+            }
+          }
+        }, 250);
+      } else if (!document.hidden && isPlaying && (!minimized || !isRealMediaElement)) {
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(renderFrame);
+      } else if (!document.hidden) {
+        renderFrame(performance.now());
       }
     };
 
     if (item.thumbnailUrl && item.kind !== 'audio') {
       img.onload = () => {
-        if (!disposed && (!isPlaying || minimized)) {
+        if (!disposed && !document.hidden && (!isPlaying || minimized)) {
           renderFrame(performance.now());
         }
       };
       img.src = item.thumbnailUrl;
     }
 
-    if (isPlaying && (!minimized || !isRealMediaElement)) {
-      rafId = requestAnimationFrame(renderFrame);
-    } else {
-      renderFrame(performance.now());
-    }
+    syncTimerMode();
+    document.addEventListener('visibilitychange', syncTimerMode);
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', syncTimerMode);
       cancelAnimationFrame(rafId);
+      if (bgTickId) window.clearInterval(bgTickId);
     };
   }, [
     isRealMediaElement,
@@ -2829,11 +2971,13 @@ export function PlayerModal({
     aspectMode,
     effectiveEqGains,
     minimized,
+    backgroundPlayAllowed,
   ]);
 
-  // Cleanup URLs, timers, and AudioContext strictly on unmount
+  // Cleanup URLs, timers, Android media notification, and AudioContext strictly on unmount
   useEffect(() => {
     return () => {
+      clearAndroidMediaPlayback();
       setLiveAnalyserNode(null);
       onAnalyserReadyRef.current?.(null);
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);
@@ -4117,9 +4261,112 @@ export function PlayerModal({
           </div>
         )}
 
-        {/* Responsive Subtitle or Multi-Language Audio & 10-Band EQ Drawer */}
+        {/* Compact Floating Audio Language Popover */}
+        {lockMode === 'none' && activeDrawer === 'languages' && (
+          <div
+            data-testid="player-language-popover"
+            onClick={(e) => e.stopPropagation()}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="mx-drawer-surface mx-sheet-enter absolute right-3 top-[4.75rem] z-30 max-h-[60vh] w-60 max-w-[calc(100%-1.5rem)] overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#0B0D13]/92 p-2.5 text-white shadow-2xl backdrop-blur-xl sm:right-4 sm:top-16 sm:w-64"
+          >
+            <div className="mb-1.5 flex items-center justify-between px-1.5">
+              <span className="font-display text-xs font-semibold text-white">Language</span>
+              <button
+                type="button"
+                onClick={() => setActiveDrawer('none')}
+                aria-label="Close audio language panel"
+                className="rounded-md p-1 text-slate-400 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="space-y-0.5">
+              {allAudioTracks.map((track) => {
+                const isActive = activeAudioTrackId === track.id;
+                return (
+                  <button
+                    key={track.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveAudioTrackId(track.id);
+                      showTempHud('Audio Track', track.label);
+                      if (!track.isExternalFile && track.id.startsWith('builtin-') && onSwitchBuiltInAudioTrack) {
+                        const idx = Number(track.id.slice('builtin-'.length));
+                        if (Number.isInteger(idx) && idx >= 0) {
+                          setIsPlaying(true);
+                          isPlayingRef.current = true;
+                          onSwitchBuiltInAudioTrack(
+                            idx,
+                            track.label,
+                            videoRef.current?.currentTime ?? currentTimeRef.current
+                          );
+                        }
+                      }
+                      if (!track.isExternalFile) {
+                        setActiveDrawer('none');
+                      }
+                    }}
+                    className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-emerald-500/20 font-semibold text-emerald-300'
+                        : 'text-slate-200 hover:bg-white/10'
+                    }`}
+                  >
+                    <span className="truncate">
+                      {track.label}
+                      {track.isExternalFile ? ` (${track.codec})` : ''}
+                    </span>
+                    {isActive && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="mt-2 border-t border-white/[0.08] pt-2">
+              <button
+                type="button"
+                onClick={() => audioTrackInputRef.current?.click()}
+                title={strings.loadAudioFileBtn}
+                aria-label={strings.loadAudioFileBtn}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-medium text-amber-200/90 transition-colors hover:bg-white/10 hover:text-amber-200 cursor-pointer"
+              >
+                <Upload className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span className="truncate">Add audio file</span>
+              </button>
+
+              {usingExternalAudioFile && (
+                <div className="mt-2 px-1">
+                  <div className="flex items-center justify-between text-[10px] text-slate-300">
+                    <span>Audio Sync</span>
+                    <span className="font-mono tabular-nums">
+                      {audioSyncOffsetMs >= 0 ? `+${audioSyncOffsetMs}` : audioSyncOffsetMs} ms
+                    </span>
+                  </div>
+                  <div className="mt-1 grid grid-cols-5 gap-1">
+                    {([-500, -100, 0, 100, 500] as const).map((delta) => (
+                      <button
+                        key={delta}
+                        type="button"
+                        onClick={() =>
+                          setAudioSyncOffsetMs((ms) => (delta === 0 ? 0 : ms + delta))
+                        }
+                        className="h-6 rounded bg-white/10 font-mono text-[9px] text-slate-200 hover:bg-white/20 cursor-pointer"
+                      >
+                        {delta === 0 ? '0' : delta > 0 ? `+${delta}` : delta}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Responsive Subtitle or Audio DSP & 10-Band EQ Drawer */}
         {lockMode === 'none' &&
           activeDrawer !== 'none' &&
+          activeDrawer !== 'languages' &&
           !(item.kind === 'audio' && activeDrawer === 'queue') && (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -4379,99 +4626,6 @@ export function PlayerModal({
                     </div>
                   </div>
                 )}
-              </div>
-            )}
-
-            {activeDrawer === 'languages' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <h2 className="font-display text-sm font-semibold text-white">
-                      Audio Language
-                    </h2>
-                    <p className="font-mono text-[10px] text-cyan-300/90">
-                      {allAudioTracks.length} track{allAudioTracks.length === 1 ? '' : 's'} available
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveDrawer('none')}
-                    aria-label="Close audio language panel"
-                    className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white cursor-pointer"
-                  >
-                    <X className="h-4 w-4" aria-hidden="true" />
-                  </button>
-                </div>
-
-                {/* Standalone Multi-Language Audio Track Switcher + External Dubbed File Loader */}
-                <div className="rounded-xl border border-slate-800 bg-[#0D0F14] p-3 space-y-2.5">
-                  <div className="flex flex-wrap gap-1.5">
-                    {allAudioTracks.map((track) => (
-                      <button
-                        key={track.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveAudioTrackId(track.id);
-                          showTempHud('Audio Track', track.label);
-                          if (!track.isExternalFile && track.id.startsWith('builtin-') && onSwitchBuiltInAudioTrack) {
-                            const idx = Number(track.id.slice('builtin-'.length));
-                            if (Number.isInteger(idx) && idx >= 0) {
-                              setIsPlaying(true);
-                              isPlayingRef.current = true;
-                              onSwitchBuiltInAudioTrack(
-                                idx,
-                                track.label,
-                                videoRef.current?.currentTime ?? currentTimeRef.current
-                              );
-                            }
-                          }
-                        }}
-                        className={`rounded-md px-2.5 py-1.5 text-xs font-medium cursor-pointer ${
-                          activeAudioTrackId === track.id
-                            ? 'bg-emerald-500 text-slate-950 font-semibold'
-                            : 'border border-slate-800 bg-[#161A22] text-slate-300 hover:bg-slate-800'
-                        }`}
-                      >
-                        {track.label}
-                        {track.isExternalFile ? ` (${track.codec})` : ''}
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => audioTrackInputRef.current?.click()}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-amber-400/35 bg-amber-500/12 px-3 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-500 hover:text-slate-950 cursor-pointer"
-                  >
-                    <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                    {strings.loadAudioFileBtn}
-                  </button>
-
-                  {usingExternalAudioFile && (
-                    <div className="pt-1">
-                      <div className="flex items-center justify-between text-[11px] text-slate-300">
-                        <span>External Audio Sync</span>
-                        <span className="font-mono tabular-nums">
-                          {audioSyncOffsetMs >= 0 ? `+${audioSyncOffsetMs}` : audioSyncOffsetMs} ms
-                        </span>
-                      </div>
-                      <div className="mt-1.5 grid grid-cols-5 gap-1">
-                        {([-500, -100, 0, 100, 500] as const).map((delta) => (
-                          <button
-                            key={delta}
-                            type="button"
-                            onClick={() =>
-                              setAudioSyncOffsetMs((ms) => (delta === 0 ? 0 : ms + delta))
-                            }
-                            className="h-8 rounded-md bg-[#161A22] font-mono text-[10px] text-slate-200 hover:bg-slate-800 cursor-pointer"
-                          >
-                            {delta === 0 ? '0ms' : delta > 0 ? `+${delta}` : delta}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
               </div>
             )}
 

@@ -85,6 +85,11 @@ const KNOWN_WRAPPER_OR_AD_HOSTS = [
   'uqload',
   'send.cm',
   'krakenfiles',
+  'cyberloom',
+  'stackmint',
+  'inkvoyage',
+  'messycloud',
+  'juicybits',
 ];
 
 const IGNORED_HOST_SUBSTRINGS = [
@@ -102,6 +107,19 @@ const IGNORED_HOST_SUBSTRINGS = [
   'ibb.co',
   'postimg.cc',
   'postimages.org',
+  'pixelbb.',
+  'pixhost.',
+  'imgbox.',
+  'imagebam.',
+  'turboimagehost.',
+  'imgchili.',
+  'imagetwist.',
+  'picstate.',
+  'imgdrive.',
+  'imagevenue.',
+  'lookpic.',
+  'pimpandhost.',
+  'freeimage.',
   'gravatar.com',
   'wikipedia.org',
   'themoviedb.org',
@@ -547,9 +565,19 @@ export function extractDirectLinksFromTopicHtml(
     if (/\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)/i.test(lowerUrl)) {
       return;
     }
+    if (/\/(?:image|img)\/[^/?#]*(?:vlcsnap|\.[a-z0-9]{4,})/i.test(lowerUrl)) {
+      return;
+    }
     if (seenUrls.has(absUrl)) return;
 
     const anchorText = $el.text().replace(/\s+/g, ' ').trim();
+    const classAttr = ($el.attr('class') || '').toLowerCase();
+    const isDownloadBtn = classAttr.includes('download-button') || classAttr.includes('download-btn');
+    // Skip empty image-only screenshot thumbnail links unless explicitly a download button/host
+    if (!anchorText && $el.find('img').length > 0 && !isDownloadBtn) {
+      return;
+    }
+
     const $block = $el.closest('p, div, li, td');
     const blockText = ($block.length > 0 ? $block.text() : anchorText)
       .replace(/\s+/g, ' ')
@@ -559,12 +587,23 @@ export function extractDirectLinksFromTopicHtml(
     // Isolate the exact line/clause immediately preceding this <a> inside the same block
     // so multi-quality blocks like "4K [GDrive] <br> 1080p [GDrive]" don't mislabel 1080p as 4K!
     let immediateLineText = '';
+    let prevMagnetDn = '';
     if ($block.length > 0) {
       const blockHtml = $block.html() || '';
       const rawEscapedHref = rawHref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const linkPosMatch = new RegExp(`href\\s*=\\s*["']${rawEscapedHref}["']`, 'i').exec(blockHtml);
       if (linkPosMatch && linkPosMatch.index >= 0) {
         const beforeLinkHtml = blockHtml.slice(0, linkPosMatch.index);
+        // On 1TamilMV each DIRECT LINK button sits right after its matching magnet:?xt=...&dn=... link
+        const magnetDns = Array.from(beforeLinkHtml.matchAll(/(?:\?|&amp;|&)dn=([^&"'<>]+)/gi));
+        if (magnetDns.length > 0) {
+          const rawDn = magnetDns[magnetDns.length - 1][1];
+          try {
+            prevMagnetDn = decodeURIComponent(rawDn.replace(/\+/g, ' '));
+          } catch {
+            prevMagnetDn = rawDn;
+          }
+        }
         const lastBreakIdx = Math.max(
           beforeLinkHtml.lastIndexOf('<br'),
           beforeLinkHtml.lastIndexOf('</a>'),
@@ -589,11 +628,11 @@ export function extractDirectLinksFromTopicHtml(
     const prevText = prevHasLinks
       ? ''
       : $prevSibling.text().replace(/\s+/g, ' ').trim().slice(0, 140);
-    const contextText = [anchorText, immediateLineText || blockText, prevText]
+    const contextText = [anchorText, prevMagnetDn || immediateLineText || blockText, prevText]
       .filter(Boolean)
       .join(' · ')
       .slice(0, 380);
-    const combinedSignal = `${anchorText} ${immediateLineText || blockText} ${lowerUrl}`;
+    const combinedSignal = `${anchorText} ${prevMagnetDn} ${immediateLineText || blockText} ${lowerUrl}`;
 
     const isDirectMediaExt = VIDEO_EXT_REGEX.test(lowerUrl);
     const isGoogleDrive = Boolean(extractGoogleDriveFileId(absUrl)) || host.includes('drive.google.com') || host.includes('drive.usercontent.google.com');
@@ -603,9 +642,11 @@ export function extractDirectLinksFromTopicHtml(
       KNOWN_DIRECT_MEDIA_HOSTS.some((h) => host.includes(h));
     const isKnownWrapperOrAd = KNOWN_WRAPPER_OR_AD_HOSTS.some((h) => host.includes(h));
 
+    // Only inspect anchorText/class/URL/immediateLine (NOT whole blockText) to avoid screenshot links inheriting movie specs
     const mentionsDirectOrDriveInText =
-      /\b(g[\s._-]*drive|google[\s._-]*drive|direct[\s._-]*link|direct[\s._-]*download|watch[\s._-]*online|mirror|stream|download[\s._-]*link|server\s*\d+|fast[\s._-]*download|1080p|720p|480p|2160p|4k|mkv|mp4)\b/i.test(
-        `${anchorText} ${blockText} ${lowerUrl}`
+      isDownloadBtn ||
+      /\b(g[\s._-]*drive|google[\s._-]*drive|direct[\s._-]*link|direct[\s._-]*download|watch[\s._-]*online|mirror|stream|download[\s._-]*link|server\s*\d+|fast[\s._-]*download|download\s+now)\b/i.test(
+        `${anchorText} ${immediateLineText} ${lowerUrl}`
       );
 
     if (!isDirectHoster && !isKnownWrapperOrAd && !mentionsDirectOrDriveInText) {
@@ -616,6 +657,10 @@ export function extractDirectLinksFromTopicHtml(
 
     const isMultiHopAdLink =
       !isDirectMediaExt && (isKnownWrapperOrAd || (!isDirectHoster && mentionsDirectOrDriveInText));
+    const magnetQuality =
+      prevMagnetDn && RESOLUTION_REGEX.test(prevMagnetDn)
+        ? extractQualityFromText(prevMagnetDn)
+        : null;
     const anchorQuality = RESOLUTION_REGEX.test(`${anchorText} ${lowerUrl}`)
       ? extractQualityFromText(`${anchorText} ${lowerUrl}`)
       : null;
@@ -623,16 +668,29 @@ export function extractDirectLinksFromTopicHtml(
       !anchorQuality && immediateLineText && RESOLUTION_REGEX.test(immediateLineText)
         ? extractQualityFromText(immediateLineText)
         : null;
+    const magnetSizeMatch = prevMagnetDn ? SIZE_REGEX.exec(prevMagnetDn) : null;
+    const inferredMagnetQuality = (() => {
+      if (!prevMagnetDn || magnetQuality) return null;
+      const sm = magnetSizeMatch?.[1]?.toUpperCase() || '';
+      const mbMatch = /^([\d.]+)\s*MB$/i.exec(sm);
+      if (mbMatch) {
+        const mb = Number(mbMatch[1]);
+        if (Number.isFinite(mb) && mb > 0 && mb <= 320) return '360p';
+        if (Number.isFinite(mb) && mb > 0 && mb <= 950) return '480p';
+      }
+      return 'HD';
+    })();
     const qualityLabel =
-      anchorQuality || lineQuality || extractQualityFromText(`${blockText} ${prevText}`);
+      anchorQuality || magnetQuality || lineQuality || inferredMagnetQuality || extractQualityFromText(`${blockText} ${prevText}`);
 
     const sizeMatch =
       SIZE_REGEX.exec(`${anchorText} ${lowerUrl}`) ||
+      magnetSizeMatch ||
       (immediateLineText ? SIZE_REGEX.exec(immediateLineText) : null) ||
       SIZE_REGEX.exec(`${blockText} ${prevText}`);
     const sizeLabel = sizeMatch?.[1]?.toUpperCase();
     const audioLanguages = extractLanguagesFromText(
-      `${anchorText} ${immediateLineText || blockText} ${prevText}`
+      `${anchorText} ${prevMagnetDn || immediateLineText || blockText} ${prevText}`
     );
 
     let priorityScore = 0;
@@ -821,12 +879,13 @@ function extractNextTargetFromInterstitialHtml(
     if (extractPixeldrainFileId(abs)) score += 820;
     if (/workers\.dev|r2\.dev|googleusercontent\.com/i.test(lower)) score += 780;
     if (KNOWN_DIRECT_MEDIA_HOSTS.some((h) => lower.includes(h))) score += 700;
-    if (/\/(?:instant|zfile|wfile|fserver|ddl|download)\//i.test(lower)) score += 620;
+    if (/\/(?:instant|zfile|wfile|fserver|ddl|download|out|go)(?:\/|\?|$)/i.test(lower)) score += 620;
     if (KNOWN_WRAPPER_OR_AD_HOSTS.some((h) => lower.includes(h))) score += 500;
     if (
-      /\b(get\s*link|continue|direct\s*download|instant\s*download|download\s*now|cloud\s*download|proceed|go\s*to\s*link|unlock\s*link|click\s*here)\b/i.test(
+      /\b(get\s*link|continue(?:\s+to\s+destination)?|direct\s*download|instant\s*download|download\s*now|cloud\s*download|proceed|go\s*to\s*link|unlock\s*link|click\s*here)\b/i.test(
         txt
-      )
+      ) ||
+      /\[m\d+\]\s*direct/i.test(txt)
     ) {
       score += 420;
     }
@@ -1109,7 +1168,21 @@ export async function resolveMultiHopDirectUrl(
     explicitFilename?: string
   ): MultiHopResolveResult => {
     const cleanFinalUrl = stripTrackingParams(finalUrl);
-    const finalName = explicitFilename || detectedFilename;
+    let urlInferredName: string | undefined;
+    try {
+      const seg = decodeURIComponent(new URL(cleanFinalUrl).pathname.split('/').pop() || '');
+      if (seg && VIDEO_EXT_REGEX.test(seg)) urlInferredName = seg;
+    } catch {
+      // Ignore invalid URL
+    }
+    const finalName = explicitFilename || detectedFilename || urlInferredName;
+    const computedSizeLabel =
+      detectedSizeLabel ||
+      (contentLength && Number.isFinite(contentLength) && contentLength > 0
+        ? contentLength >= 1024 * 1024 * 1024
+          ? `${(contentLength / (1024 * 1024 * 1024)).toFixed(2)} GB`
+          : `${Math.max(1, Math.round(contentLength / (1024 * 1024)))} MB`
+        : undefined);
     const lowerName = (finalName || cleanFinalUrl).toLowerCase();
     const needsRemux =
       lowerName.includes('.mkv') ||
@@ -1137,7 +1210,7 @@ export async function resolveMultiHopDirectUrl(
       streamUrl: `/api/movies/direct-stream/${session.token}`,
       token: session.token,
       filename: finalName,
-      sizeLabel: detectedSizeLabel,
+      sizeLabel: computedSizeLabel,
       contentType,
       contentLength,
       usedGDrive,

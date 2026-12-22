@@ -232,14 +232,28 @@ export function DspSpectrumCanvas({
           ctx.restore();
         }
       }
-      if (analyserNode) {
+      if (analyserNode && !document.hidden) {
         rafId = window.requestAnimationFrame(renderFrame);
       }
     };
 
+    const handleVisibility = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (!document.hidden) {
+        renderFrame(performance.now());
+      }
+    };
+
     drawFrameRef.current = renderFrame;
-    renderFrame(performance.now());
+    if (!document.hidden) {
+      renderFrame(performance.now());
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
   }, [analyserNode]);

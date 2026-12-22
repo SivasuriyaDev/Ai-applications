@@ -162,7 +162,11 @@ class MoviesService(private val context: Context) {
             RegexOption.IGNORE_CASE
         )
         private val DIRECT_HOST_RX = Regex(
-            """href=["'](https?://(?:[^"']*(?:drive\.google\.com|drive\.usercontent\.google\.com|pixeldrain\.(?:com|dev)|gofile\.io|buzzheavier\.com|archive\.org|mediafire\.com|workers\.dev|r2\.dev|userscloud\.com|filepress\.|gdtot\.|gdflix\.|hubcloud\.|driveseed\.|driveleech\.|appdrive\.))[^"']*)["']""",
+            """(?:drive\.google\.com|drive\.usercontent\.google\.com|pixeldrain\.(?:com|dev)|gofile\.io|buzzheavier\.com|archive\.org|mediafire\.com|workers\.dev|r2\.dev|userscloud\.com|filepress\.|gdtot\.|gdflix\.|hubcloud\.|driveseed\.|driveleech\.|appdrive\.|cyberloom\.|stackmint\.|inkvoyage\.|messycloud\.|juicybits\.)""",
+            RegexOption.IGNORE_CASE
+        )
+        private val IGNORED_DIRECT_HOST_RX = Regex(
+            """(?:1tamilmv\.|tamilmv\.|imdb\.com|youtube\.com|youtu\.be|facebook\.com|twitter\.com|x\.com|instagram\.com|imgur\.com|imgbb\.com|ibb\.co|postimg\.cc|postimages\.org|pixelbb\.|pixhost\.|imgbox\.|imagebam\.|turboimagehost\.|imgchili\.|imagetwist\.|picstate\.|imgdrive\.|imagevenue\.|lookpic\.|pimpandhost\.|freeimage\.|gravatar\.com|wikipedia\.org|themoviedb\.org|t\.me|telegram\.|whatsapp\.com)""",
             RegexOption.IGNORE_CASE
         )
     }
@@ -1720,28 +1724,97 @@ class MoviesService(private val context: Context) {
                 })
             }
 
-            // Direct & wrapper host links (GDrive, Pixeldrain, GoFile, Buzzheavier, Archive, Mediafire, HubCloud, GDFlix, GDTot, etc.)
+            // Direct & wrapper host links (cyberloom, GDrive, Pixeldrain, GoFile, download-button, etc.)
             val seenDl = HashSet<String>()
-            for (dm in DIRECT_HOST_RX.findAll(html)) {
-                val dlUrl = dm.groupValues[1].replace("&amp;", "&").trim()
+            val postScopeStart = html.indexOf("cPost_contentWrap").takeIf { it >= 0 }
+                ?: html.indexOf("""data-role="commentContent"""").takeIf { it >= 0 }
+                ?: 0
+            val postHtml = html.substring(postScopeStart)
+            val anchorDlRx = Regex("""<a\b([^>]*href=["'](https?://[^"']+)["'][^>]*)>([\s\S]{0,1800}?)</a>""", RegexOption.IGNORE_CASE)
+            for (dm in anchorDlRx.findAll(postHtml)) {
+                val attrs = dm.groupValues[1]
+                val dlUrl = dm.groupValues[2].replace("&amp;", "&").trim()
+                val innerHtml = dm.groupValues[3]
                 if (!NetClient.isSafePublicHttpUrl(dlUrl) || !seenDl.add(dlUrl)) continue
-                val q = QUALITY_RX.find(dlUrl)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: "1080p"
+                val lowerUrl = dlUrl.lowercase(Locale.US)
+                val hostOnly = runCatching { URI(dlUrl).host?.lowercase(Locale.US).orEmpty() }.getOrDefault("")
+                if (hostOnly.isBlank() || IGNORED_DIRECT_HOST_RX.containsMatchIn(hostOnly)) continue
+                if (Regex("""\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)) continue
+                if (Regex("""/(?:image|img)/[^/?#]*(?:vlcsnap|\.[a-z0-9]{4,})""", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)) continue
+
+                val anchorText = stripHtmlTags(innerHtml.replace(Regex("""<svg[\s\S]*?</svg>""", RegexOption.IGNORE_CASE), " ")).trim()
+                val isDownloadBtn = attrs.contains("download-button", true) || attrs.contains("download-btn", true)
+                if (anchorText.isEmpty() && innerHtml.contains("<img", true) && !isDownloadBtn) continue
+
+                val isKnownDirectOrWrapper = DIRECT_HOST_RX.containsMatchIn(hostOnly) ||
+                    Regex("""\.(?:mp4|mkv|webm|m4v|avi|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl)
+                val mentionsDirectLabel = isDownloadBtn || Regex(
+                    """\b(direct\s*link|direct\s*download|g[\s._-]*drive|google[\s._-]*drive|download\s*now|fast\s*download|watch\s*online|mirror|server\s*\d+)\b""",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(anchorText)
+                if (!isKnownDirectOrWrapper && !mentionsDirectLabel) continue
+
+                // Pair each DIRECT LINK button with the immediately preceding magnet:?xt=...&dn=... metadata
+                val beforeSlice = postHtml.substring((dm.range.first - 2200).coerceAtLeast(0), dm.range.first)
+                val prevDnRaw = Regex("""(?:\?|&amp;|&)dn=([^&"'<>]+)""", RegexOption.IGNORE_CASE)
+                    .findAll(beforeSlice).lastOrNull()?.groupValues?.getOrNull(1).orEmpty()
+                val prevDn = if (prevDnRaw.isNotBlank()) {
+                    runCatching { URLDecoder.decode(prevDnRaw.replace("+", " "), "UTF-8") }.getOrDefault(prevDnRaw)
+                } else ""
+                val metaText = "$anchorText $prevDn $dlUrl"
+                val sz = SIZE_RX.find(prevDn)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
+                    ?: SIZE_RX.find(anchorText)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)
+                val q = QUALITY_RX.find(metaText)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)?.let {
+                    if (it == "2160P" || it == "4K") "4K" else it.lowercase(Locale.US)
+                } ?: run {
+                    val mbVal = Regex("""^([\d.]+)\s*MB$""", RegexOption.IGNORE_CASE)
+                        .find(sz.orEmpty())?.groupValues?.getOrNull(1)?.toDoubleOrNull()
+                    when {
+                        mbVal != null && mbVal > 0 && mbVal <= 320.0 -> "360p"
+                        mbVal != null && mbVal > 0 && mbVal <= 950.0 -> "480p"
+                        prevDn.isNotBlank() -> "HD"
+                        else -> "1080p"
+                    }
+                }
+                val langs = extractAudioLanguages(metaText).ifEmpty { listOf("Tamil") }
                 val isGd = dlUrl.contains("drive.google.com", true) || dlUrl.contains("drive.usercontent.google.com", true)
+                val isWrapper = !Regex("""\.(?:mp4|mkv|webm|m4v|avi|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerUrl) && !isGd
+                val providerLabel = when {
+                    isGd -> "1TamilMV · Google Drive"
+                    isWrapper -> "1TamilMV · Ad-Cross Direct"
+                    else -> "1TamilMV · Direct Link"
+                }
+                val titleText = when {
+                    prevDn.isNotBlank() -> "$q${if (!sz.isNullOrBlank()) " · $sz" else ""} · ${anchorText.ifBlank { "DIRECT LINK" }}"
+                    anchorText.length > 3 -> "$anchorText ($q)"
+                    isGd -> "1TamilMV GDrive Direct ($q)"
+                    else -> "1TamilMV Direct Download ($q)"
+                }
+                val qBoost = when (q) {
+                    "1080p" -> 340
+                    "720p" -> 190
+                    "4K" -> 70
+                    else -> 100
+                }
                 out.add(makeStreamObj(
                     id = "tmv_dl_${topicId}_${idx++}",
-                    title = if (isGd) "1TamilMV GDrive Direct ($q)" else "1TamilMV Direct Download ($q)",
-                    providerName = if (isGd) "1TamilMV GDrive" else "1TamilMV Direct",
-                    sourceAddon = "1TamilMV",
+                    title = titleText,
+                    providerName = providerLabel,
+                    sourceAddon = "1TamilMV Direct",
                     qualityLabel = q,
-                    audioLabel = "Tamil",
-                    audioLanguages = listOf("Tamil"),
+                    audioLabel = if (langs.size > 1) langs.joinToString(" + ") else "Tamil",
+                    audioLanguages = langs,
                     pendingResolveUrl = dlUrl,
                     needsResolve = true,
                     referer = url,
                     fallbackOpenUrl = dlUrl,
                     isGoogleDrive = isGd,
-                    fastPlayScore = if (isGd) 8600 else if (q == "1080P") 8000 else 7300
-                ))
+                    sizeLabel = sz,
+                    fastPlayScore = (if (isGd) 8600 else 8000) + qBoost
+                ).apply {
+                    if (isWrapper) put("isMultiHopAdLink", true)
+                    if (prevDn.isNotBlank()) put("filename", prevDn)
+                })
             }
             if (out.isNotEmpty()) {
                 activeTmvMirror = origin
@@ -3620,26 +3693,45 @@ class MoviesService(private val context: Context) {
             }
         }
 
-        // 5. Ranked multi-hop HTML video/download link unwrapper (Moviesda / isaiDub / file hosts)
+        // 5. Ranked multi-hop HTML video/download link unwrapper (1TamilMV cyberloom / Moviesda / isaiDub / file hosts)
         var current = cleanInitialUrl
         var prevRef = referer
         val visitedHops = HashSet<String>()
         var detectedFilename: String? = null
-        val anchorRx = Regex("""href=["']([^"']+)["'][^>]*>([\s\S]{1,220}?)</a>""", RegexOption.IGNORE_CASE)
+        val anchorRx = Regex("""<a\b([^>]*href=["']([^"']+)["'][^>]*)>([\s\S]{0,1800}?)</a>""", RegexOption.IGNORE_CASE)
+        val dataAttrRx = Regex("""data-(?:href|url|link)=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        val videoExtRx = Regex("""\.(?:mp4|mkv|m4v|webm|mov)(?:[?#]|$)""", RegexOption.IGNORE_CASE)
 
-        for (hop in 0 until 8) {
+        for (hop in 0 until 10) {
             if (!visitedHops.add(current)) break
             var shouldStop = false
             try {
-                NetClient.openCall(current, referer = prevRef, timeoutMs = 10_000L).use { resp ->
-                    val finalUrl = resp.request.url.toString()
+                val probeRange = if (current.lowercase(Locale.US).contains("/files/") || videoExtRx.containsMatchIn(current)) {
+                    "bytes=0-1023"
+                } else null
+                var html = ""
+                var finalUrl = current
+                var resolvedDirectly = false
+                var directJson: JSONObject? = null
+                var needWebViewFallback = false
+
+                NetClient.openCall(current, referer = prevRef, rangeHeader = probeRange, timeoutMs = 10_000L).use { resp ->
+                    finalUrl = resp.request.url.toString()
                     val ct = (resp.header("Content-Type") ?: "").lowercase(Locale.US)
-                    if (ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska")) {
-                        val fn = detectedFilename ?: SafePathUtils.inferFilenameFromDispositionOrUrl(resp.header("Content-Disposition"), finalUrl, ct)
+                    val cd = (resp.header("Content-Disposition") ?: "")
+                    val isMedia = ct.startsWith("video/") || ct.contains("octet-stream") || ct.contains("matroska") ||
+                        (videoExtRx.containsMatchIn(finalUrl) && !ct.contains("text/html") && !ct.contains("application/xhtml"))
+                    if (resp.isSuccessful && isMedia) {
+                        val contentRange = resp.header("Content-Range").orEmpty()
+                        val totalBytes = Regex("""/(\d+)$""").find(contentRange)?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L }
+                            ?: 0L
+                        val fn = detectedFilename ?: SafePathUtils.inferFilenameFromDispositionOrUrl(cd.ifBlank { null }, finalUrl, ct)
                         val token = registerDirectSession(finalUrl, prevRef, NetClient.chromeUserAgent(finalUrl), null, null, fn)
                         val playPath = "/api/movies/direct-stream/$token"
                         hops.put(finalUrl)
-                        return JSONObject().apply {
+                        resolvedDirectly = true
+                        directJson = JSONObject().apply {
                             put("ok", true)
                             put("token", token)
                             put("streamUrl", playPath)
@@ -3647,95 +3739,138 @@ class MoviesService(private val context: Context) {
                             put("directStreamUrl", playPath)
                             put("resolvedUrl", finalUrl)
                             put("filename", fn)
+                            formatByteSize(totalBytes)?.let { put("sizeLabel", it) }
                             put("usedGDrive", finalUrl.contains("drive.usercontent.google.com", true))
                             put("needsRemux", fn.endsWith(".mkv", true))
                             put("hops", hops)
                         }
+                    } else if (resp.code == 403 || resp.code == 503) {
+                        needWebViewFallback = true
+                    } else {
+                        html = resp.body?.string().orEmpty()
                     }
-
-                    val html = resp.body?.string().orEmpty()
-                    if (detectedFilename == null) {
-                        val fnMatch = Regex("""File(?:\s*Name)?\s*[:\-]\s*([^<\n]+\.(?:mp4|mkv|m4v|webm))""", RegexOption.IGNORE_CASE).find(html)
-                        if (fnMatch != null) {
-                            detectedFilename = stripHtmlTags(fnMatch.groupValues[1]).trim()
-                        }
-                    }
-
-                    // 5a. Check direct video source tag or embedded MP4/MKV URL
-                    val sourceVideo = Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(finalUrl, it) }
-                        ?: Regex("""https?://[^\s"'<>\\]+\.(?:mp4|mkv|m4v|webm)(?:\?[^\s"'<>\\]*)?""", RegexOption.IGNORE_CASE)
-                            .find(html)?.value?.replace("&amp;", "&")?.replace(" ", "%20")
-                    if (!sourceVideo.isNullOrBlank() && NetClient.isSafePublicHttpUrl(sourceVideo)) {
-                        val fn = detectedFilename ?: SafePathUtils.inferFilenameFromDispositionOrUrl(null, sourceVideo, null)
-                        val token = registerDirectSession(sourceVideo, finalUrl, NetClient.chromeUserAgent(sourceVideo), null, null, fn)
-                        val playPath = "/api/movies/direct-stream/$token"
-                        hops.put(sourceVideo)
-                        return JSONObject().apply {
-                            put("ok", true)
-                            put("token", token)
-                            put("streamUrl", playPath)
-                            put("playUrl", playPath)
-                            put("directStreamUrl", playPath)
-                            put("resolvedUrl", sourceVideo)
-                            put("filename", fn)
-                            put("usedGDrive", false)
-                            put("needsRemux", fn.endsWith(".mkv", true))
-                            put("hops", hops)
-                        }
-                    }
-
-                    // 5b. Meta refresh redirect
-                    val metaRefresh = Regex("""http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'\s>]+)""", RegexOption.IGNORE_CASE)
-                        .find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(finalUrl, it) }
-                    if (!metaRefresh.isNullOrBlank() && !visitedHops.contains(metaRefresh)) {
-                        prevRef = finalUrl
-                        current = metaRefresh
-                        hops.put(current)
-                        return@use
-                    }
-
-                    // 5c. Ranked anchor scoring matching Node Moviesda / isaiDub unwrappers
-                    var bestHref: String? = null
-                    var bestScore = Int.MIN_VALUE
-                    for (m in anchorRx.findAll(html)) {
-                        val candHref = resolveUrl(finalUrl, m.groupValues[1]) ?: continue
-                        if (visitedHops.contains(candHref)) continue
-                        val candLbl = stripHtmlTags(m.groupValues[2]).trim().lowercase(Locale.US)
-                        val lowerHref = candHref.lowercase(Locale.US)
-                        if (lowerHref.contains("home") || lowerHref.contains("disclaimer") || lowerHref.contains("dmca") ||
-                            lowerHref.contains("recent-updates") || lowerHref.contains("collections") ||
-                            lowerHref.contains("/tamil-dubbed-movies") || lowerHref.contains("/tamil-web-series-download") ||
-                            candLbl.contains("home") || candLbl.contains("dmca") || candLbl.contains("telegram") ||
-                            candLbl.contains("trailer")
-                        ) {
-                            continue
-                        }
-                        var score = 0
-                        if (Regex("""\.(mp4|mkv|m4v|webm)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) score = 1000
-                        else if (lowerHref.contains("download.php?") || lowerHref.contains("uptomkv") || lowerHref.contains("dubshare") || lowerHref.contains("r2.cloudflarestorage.com")) score = 980
-                        else if (lowerHref.contains("/download-now/")) score = 960
-                        else if (lowerHref.contains("drive.google.com") || lowerHref.contains("pixeldrain")) score = 940
-                        else if (Regex("""/download/file/\d+""").containsMatchIn(lowerHref)) score = 900
-                        else if (Regex("""/download/view/\d+""").containsMatchIn(lowerHref)) score = 850
-                        else if (Regex("""/download/page/\d+""").containsMatchIn(lowerHref)) score = 800
-                        else if (lowerHref.contains("/download/")) score = 750
-                        else if (candLbl.contains("download server") || candLbl.contains("fast download") || candLbl.contains("direct download") || candLbl.contains("download now")) score = 720
-                        else if (Regex("""/stream/page/\d+""").containsMatchIn(lowerHref)) score = 600
-                        else if (lowerHref.contains("download") || lowerHref.contains("dls") || lowerHref.contains("file") || candLbl.contains("download") || candLbl.contains("server")) score = 500
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestHref = candHref
-                        }
-                    }
-
-                    if (!bestHref.isNullOrBlank() && bestScore >= 500) {
-                        prevRef = finalUrl
-                        current = bestHref
-                        hops.put(current)
+                }
+                if (resolvedDirectly && directJson != null) {
+                    return directJson!!
+                }
+                if (needWebViewFallback) {
+                    val wvRes = runCatching {
+                        NetClient.fetchTextWithMeta(
+                            url = finalUrl,
+                            referer = prevRef,
+                            timeoutMs = 5_000L,
+                            allowWebViewCfBypass = true,
+                            context = context,
+                            webViewTimeoutMs = 8_000L
+                        )
+                    }.getOrNull()
+                    if (wvRes != null && wvRes.body.isNotBlank()) {
+                        html = wvRes.body
+                        finalUrl = wvRes.finalUrl
                     } else {
                         shouldStop = true
                     }
+                }
+                if (shouldStop || html.isBlank()) break
+
+                if (detectedFilename == null) {
+                    val fnMatch = Regex("""File(?:\s*Name)?\s*[:\-]\s*([^<\n]+\.(?:mp4|mkv|m4v|webm))""", RegexOption.IGNORE_CASE).find(html)
+                    if (fnMatch != null) {
+                        detectedFilename = stripHtmlTags(fnMatch.groupValues[1]).trim()
+                    }
+                }
+
+                // 5a. Check explicit <source> tags or <a href> video file links first
+                val directAnchorVideo = anchorRx.findAll(html).firstNotNullOfOrNull { m ->
+                    val candidate = resolveUrl(finalUrl, m.groupValues[2]) ?: return@firstNotNullOfOrNull null
+                    if (videoExtRx.containsMatchIn(candidate) && NetClient.isSafePublicHttpUrl(candidate)) candidate else null
+                }
+                val sourceVideo = directAnchorVideo
+                    ?: Regex("""<source[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(finalUrl, it) }
+                if (!sourceVideo.isNullOrBlank() && NetClient.isSafePublicHttpUrl(sourceVideo) && !isTamilBlastersWrapperUrl(sourceVideo)) {
+                    val fn = detectedFilename ?: SafePathUtils.inferFilenameFromDispositionOrUrl(null, sourceVideo, null)
+                    val token = registerDirectSession(sourceVideo, finalUrl, NetClient.chromeUserAgent(sourceVideo), null, null, fn)
+                    val playPath = "/api/movies/direct-stream/$token"
+                    hops.put(sourceVideo)
+                    return JSONObject().apply {
+                        put("ok", true)
+                        put("token", token)
+                        put("streamUrl", playPath)
+                        put("playUrl", playPath)
+                        put("directStreamUrl", playPath)
+                        put("resolvedUrl", sourceVideo)
+                        put("filename", fn)
+                        put("usedGDrive", false)
+                        put("needsRemux", fn.endsWith(".mkv", true))
+                        put("hops", hops)
+                    }
+                }
+
+                // 5b. Meta refresh redirect
+                val metaRefresh = Regex("""http-equiv=["']refresh["'][^>]*content=["'][^"']*url=([^"'\s>]+)""", RegexOption.IGNORE_CASE)
+                    .find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(finalUrl, it) }
+                if (!metaRefresh.isNullOrBlank() && !visitedHops.contains(metaRefresh)) {
+                    prevRef = finalUrl
+                    current = metaRefresh
+                    hops.put(current)
+                    continue
+                }
+
+                // 5c. Ranked anchor scoring (1TamilMV cyberloom/stackmint/messycloud + Moviesda / isaiDub / file hosts)
+                var bestHref: String? = null
+                var bestScore = Int.MIN_VALUE
+                for (m in anchorRx.findAll(html)) {
+                    val candHref = resolveUrl(finalUrl, m.groupValues[2]) ?: continue
+                    if (visitedHops.contains(candHref)) continue
+                    val candLbl = stripHtmlTags(m.groupValues[3].replace(Regex("""<svg[\s\S]*?</svg>""", RegexOption.IGNORE_CASE), " ")).trim().lowercase(Locale.US)
+                    val lowerHref = candHref.lowercase(Locale.US)
+                    if (lowerHref.contains("/disclaimer") || lowerHref.contains("/dmca") ||
+                        lowerHref.contains("recent-updates") || lowerHref.contains("/collections") ||
+                        lowerHref.contains("/tamil-dubbed-movies") || lowerHref.contains("/tamil-web-series-download") ||
+                        candLbl == "home" || candLbl.contains("dmca") || candLbl.contains("telegram") ||
+                        candLbl.contains("trailer")
+                    ) {
+                        continue
+                    }
+                    var score = 0
+                    if (videoExtRx.containsMatchIn(lowerHref)) score = 1000
+                    else if (lowerHref.contains("download.php?") || lowerHref.contains("uptomkv") || lowerHref.contains("dubshare") || lowerHref.contains("r2.cloudflarestorage.com")) score = 980
+                    else if (lowerHref.contains("/download-now/")) score = 960
+                    else if (lowerHref.contains("drive.google.com") || lowerHref.contains("pixeldrain")) score = 940
+                    else if (Regex("""/(?:out|go)(?:\?|/|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) score = 920
+                    else if (Regex("""/download/file/\d+""").containsMatchIn(lowerHref)) score = 900
+                    else if (Regex("""/download/view/\d+""").containsMatchIn(lowerHref)) score = 850
+                    else if (Regex("""/download/page/\d+""").containsMatchIn(lowerHref)) score = 800
+                    else if (DIRECT_HOST_RX.containsMatchIn(lowerHref)) score = 780
+                    else if (lowerHref.contains("/download/")) score = 750
+                    else if (candLbl.contains("continue to destination") || Regex("""\[m\d+\]\s*direct""").containsMatchIn(candLbl)) score = 740
+                    else if (candLbl.contains("download server") || candLbl.contains("fast download") || candLbl.contains("direct download") || candLbl.contains("download now") || candLbl == "continue" || candLbl.contains("get link") || candLbl.contains("proceed")) score = 720
+                    else if (Regex("""/stream/page/\d+""").containsMatchIn(lowerHref)) score = 600
+                    else if (lowerHref.contains("download") || lowerHref.contains("dls") || lowerHref.contains("file") || candLbl.contains("download") || candLbl.contains("server") || candLbl.contains("direct")) score = 500
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestHref = candHref
+                    }
+                }
+
+                // 5d. Fallback data-href / data-url / data-link or inline JS redirect
+                if (bestHref == null || bestScore < 500) {
+                    val fallbackAttr = dataAttrRx.find(html)?.groupValues?.getOrNull(1)?.let { resolveUrl(finalUrl, it) }
+                        ?.takeIf { !visitedHops.contains(it) && NetClient.isSafePublicHttpUrl(it) }
+                    val jsRedir = Regex("""(?:location(?:\.href)?\s*=\s*|location\.(?:replace|assign)\(\s*)["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(html)?.groupValues?.getOrNull(1)?.replace("\\/", "/")
+                        ?.takeIf { !visitedHops.contains(it) && NetClient.isSafePublicHttpUrl(it) && !Regex("""\.(?:js|css|png|jpg|svg)(?:[?#]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+                    bestHref = fallbackAttr ?: jsRedir
+                    if (bestHref != null) bestScore = 500
+                }
+
+                if (!bestHref.isNullOrBlank() && bestScore >= 500) {
+                    prevRef = finalUrl
+                    current = bestHref
+                    hops.put(current)
+                } else {
+                    shouldStop = true
                 }
             } catch (_: Throwable) {
                 shouldStop = true
