@@ -241,6 +241,8 @@ export function PlayerModal({
   onSwitchMovieSource,
   onClose,
 }: PlayerModalProps) {
+  const modalContainerRef = useRef<HTMLDivElement | null>(null);
+  const manualOrientationRef = useRef<boolean>(false);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const externalAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -2085,6 +2087,18 @@ export function PlayerModal({
 
     const handleLoadedMetadata = () => {
       setVideoPlaybackError(null);
+      if (
+        isAndroidWebView() &&
+        item.kind === 'video' &&
+        !manualOrientationRef.current &&
+        videoEl.videoWidth > 0 &&
+        videoEl.videoHeight > 0
+      ) {
+        const preferredMode: 'landscape' | 'portrait' =
+          videoEl.videoHeight > videoEl.videoWidth ? 'portrait' : 'landscape';
+        setAndroidOrientationMode(preferredMode);
+        setAndroidScreenOrientation(preferredMode);
+      }
       applyPendingResumeSeek();
       startPlayback();
     };
@@ -3189,9 +3203,10 @@ export function PlayerModal({
   }, [minimized, settings.seekStepSec]);
 
   useEffect(() => {
-    setAndroidOrientationMode('sensor');
+    manualOrientationRef.current = false;
+    setAndroidOrientationMode(item.kind === 'video' ? 'landscape' : 'sensor');
     setRotationDeg(0);
-  }, [item.id]);
+  }, [item.id, item.kind]);
 
   useEffect(() => {
     if (!isAndroidWebView()) return;
@@ -3200,17 +3215,24 @@ export function PlayerModal({
       setAndroidFullscreenUi(false);
       return;
     }
+    setAndroidFullscreenUi(true);
     setAndroidScreenOrientation(androidOrientationMode);
     const onFullscreenChange = () => {
-      const isFs = Boolean(document.fullscreenElement);
-      setAndroidFullscreenUi(isFs);
-      if (!isFs) {
+      setAndroidFullscreenUi(true);
+      if (!document.fullscreenElement) {
         setAndroidScreenOrientation(androidOrientationMode);
       }
     };
+    const onVisibilityChange = () => {
+      if (!document.hidden) {
+        setAndroidFullscreenUi(true);
+      }
+    };
     document.addEventListener('fullscreenchange', onFullscreenChange);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFullscreenChange);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       setAndroidScreenOrientation('unspecified');
       setAndroidFullscreenUi(false);
     };
@@ -3511,28 +3533,45 @@ export function PlayerModal({
   };
 
   const handleFullscreen = () => {
-    if (!stageRef.current) return;
+    const targetEl = modalContainerRef.current || stageRef.current;
+    if (!targetEl) return;
+    if (isAndroidWebView()) {
+      manualOrientationRef.current = true;
+      const currentlyLandscape = window.innerWidth > window.innerHeight;
+      const nextMode: 'landscape' | 'portrait' = currentlyLandscape ? 'portrait' : 'landscape';
+      setAndroidFullscreenUi(true);
+      setAndroidOrientationMode(nextMode);
+      setAndroidScreenOrientation(nextMode);
+      showTempHud('Fullscreen', nextMode === 'landscape' ? 'Landscape' : 'Portrait');
+      return;
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
-      if (isAndroidWebView()) {
-        setAndroidFullscreenUi(false);
-        setAndroidScreenOrientation(androidOrientationMode);
+      try {
+        (screen.orientation as ScreenOrientation & { unlock?: () => void })?.unlock?.();
+      } catch {
+        // Ignore orientation unlock errors
       }
     } else {
-      if (isAndroidWebView()) {
-        setAndroidFullscreenUi(true);
-      }
-      const req = stageRef.current.requestFullscreen?.();
-      if (req && typeof req.catch === 'function') {
-        req.catch(() => {
-          if (isAndroidWebView()) {
-            setAndroidOrientationMode('landscape');
-            setAndroidScreenOrientation('landscape');
-          }
-        });
-      } else if (isAndroidWebView()) {
-        setAndroidOrientationMode('landscape');
-        setAndroidScreenOrientation('landscape');
+      const req = targetEl.requestFullscreen?.();
+      if (req && typeof req.then === 'function') {
+        req
+          .then(() => {
+            if (window.innerWidth < 1024) {
+              try {
+                (
+                  screen.orientation as ScreenOrientation & {
+                    lock?: (o: string) => Promise<void>;
+                  }
+                )
+                  ?.lock?.('landscape')
+                  ?.catch(() => {});
+              } catch {
+                // Ignore orientation lock errors
+              }
+            }
+          })
+          .catch(() => {});
       }
     }
   };
@@ -3611,6 +3650,7 @@ export function PlayerModal({
       />
 
       <div
+        ref={modalContainerRef}
         role={minimized ? undefined : 'dialog'}
         aria-modal={minimized ? undefined : true}
         aria-label={
@@ -3624,7 +3664,9 @@ export function PlayerModal({
         data-theme="dark"
         className={
           !minimized
-            ? 'bg-[#050608] text-white fixed inset-0 z-50 flex h-[100dvh] w-[100dvw] flex-col overflow-hidden select-none transition-colors duration-200'
+            ? `${
+                item.kind === 'video' ? 'bg-black' : 'bg-[#050608]'
+              } text-white fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden select-none transition-colors duration-200`
             : isFloatingPipVideo
             ? 'border-white/[0.12] bg-[#0B0D13]/96 text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96'
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
@@ -3642,7 +3684,9 @@ export function PlayerModal({
           onClick={isFloatingPipVideo ? () => togglePlay() : undefined}
           className={
             !minimized
-              ? 'relative flex-1 overflow-hidden touch-none bg-[#050608]'
+              ? `relative flex-1 overflow-hidden touch-none ${
+                  item.kind === 'video' ? 'bg-black' : 'bg-[#050608]'
+                }`
               : isFloatingPipVideo
               ? 'relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
               : 'h-px w-px overflow-hidden'
@@ -5981,9 +6025,9 @@ export function PlayerModal({
                       type="button"
                       onClick={handleFullscreen}
                       aria-label="Toggle fullscreen"
-                      className="hidden h-9 w-9 items-center justify-center rounded-xl bg-white/12 text-white transition-colors hover:bg-white/22 cursor-pointer md:inline-flex"
+                      className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-white/12 text-white transition-colors hover:bg-white/22 cursor-pointer sm:h-9 sm:w-9"
                     >
-                      <Maximize2 className="h-4 w-4" aria-hidden="true" />
+                      <Maximize2 className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
                     </button>
 
                     <button
@@ -6425,6 +6469,7 @@ export function PlayerModal({
                     type="button"
                     onClick={() => {
                       if (isAndroidWebView()) {
+                        manualOrientationRef.current = true;
                         const currentlyLandscape = window.innerWidth > window.innerHeight;
                         const nextMode: 'landscape' | 'portrait' = currentlyLandscape
                           ? 'portrait'

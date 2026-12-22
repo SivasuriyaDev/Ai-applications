@@ -33,6 +33,7 @@ import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -45,6 +46,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -140,6 +142,8 @@ class NativePlayerActivity : AppCompatActivity() {
     private var autoSwFallbackUsed = false
     private var initialSeekApplied = false
     private var appliedInitialAudioTrack = false
+    private var userChangedOrientation = false
+    private var autoAppliedVideoOrientation = false
     private var lastReportedPosSec = 0.0
     private var lastReportedDurSec = 0.0
 
@@ -165,11 +169,23 @@ class NativePlayerActivity : AppCompatActivity() {
         }
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        hideSystemBars()
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
         buildPlayerUi()
+        hideSystemBars()
         initExoPlayer(resumeFromMs = (initialResumeSec * 1000.0).toLong().coerceAtLeast(0L))
+    }
+
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemBars()
+        }
     }
 
     private fun readIntentExtras(intent: Intent?) {
@@ -412,6 +428,22 @@ class NativePlayerActivity : AppCompatActivity() {
         bottomBar.addView(actionRow)
 
         controlsOverlay.addView(bottomBar)
+        ViewCompat.setOnApplyWindowInsetsListener(controlsOverlay) { _, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            topBar.setPadding(
+                dp(12) + cutout.left,
+                dp(14) + cutout.top,
+                dp(12) + cutout.right,
+                dp(12)
+            )
+            bottomBar.setPadding(
+                dp(12) + cutout.left,
+                dp(8),
+                dp(12) + cutout.right,
+                dp(14) + cutout.bottom
+            )
+            insets
+        }
         root.addView(controlsOverlay)
 
         // Floating unlock button when locked
@@ -569,6 +601,15 @@ class NativePlayerActivity : AppCompatActivity() {
                 }
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (!userChangedOrientation && !autoAppliedVideoOrientation && videoSize.width > 0 && videoSize.height > 0) {
+                    autoAppliedVideoOrientation = true
+                    if (videoSize.height > videoSize.width) {
+                        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 loadingSpinner.visibility = View.GONE
                 if (!useSwDecoder && !autoSwFallbackUsed) {
@@ -660,6 +701,7 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun toggleOrientation() {
+        userChangedOrientation = true
         requestedOrientation = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
         } else {
@@ -896,7 +938,7 @@ class NativePlayerActivity : AppCompatActivity() {
     private fun setControlsVisible(show: Boolean) {
         controlsVisible = show
         controlsOverlay.visibility = if (show) View.VISIBLE else View.GONE
-        if (!show) hideSystemBars()
+        hideSystemBars()
     }
 
     private fun scheduleAutoHide() {
@@ -966,10 +1008,33 @@ class NativePlayerActivity : AppCompatActivity() {
     }
 
     private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+            }
+        }
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         controller.hide(WindowInsetsCompat.Type.systemBars())
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+            )
     }
 
     private fun finishWithResult() {

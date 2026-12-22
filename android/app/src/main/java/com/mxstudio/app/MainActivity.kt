@@ -21,6 +21,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
@@ -83,6 +84,7 @@ class MainActivity : AppCompatActivity() {
     private var notificationPermissionPrompted: Boolean = false
     private var desiredWebOrientation: Int = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     @Volatile private var isBackgroundAudioActive: Boolean = false
+    @Volatile private var isImmersiveVideoFullscreen: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -489,10 +491,7 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(container)
         webView.visibility = View.GONE
         trailerOverlay?.visibility = View.GONE
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.hide(WindowInsetsCompat.Type.systemBars())
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        applySystemBarMode(true)
     }
 
     private fun hideFullscreenCustomView() {
@@ -506,8 +505,53 @@ class MainActivity : AppCompatActivity() {
             webView.visibility = View.VISIBLE
         }
         requestedOrientation = desiredWebOrientation
+        applySystemBarMode(isImmersiveVideoFullscreen)
+    }
+
+    private fun applySystemBarMode(fullscreen: Boolean) {
         val controller = WindowInsetsControllerCompat(window, window.decorView)
-        controller.show(WindowInsetsCompat.Type.systemBars())
+        if (fullscreen) {
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                        } else {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        }
+                }
+            }
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        } else {
+            WindowCompat.setDecorFitsSystemWindows(window, true)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            window.statusBarColor = Color.parseColor("#050608")
+            window.navigationBarColor = Color.parseColor("#050608")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                }
+            }
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -714,12 +758,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (isImmersiveVideoFullscreen || fullscreenContainer != null) {
+            applySystemBarMode(true)
+        }
         if (::webView.isInitialized) {
             webView.keepAliveInBackground = isBackgroundAudioActive
             webView.onResume()
             webView.resumeTimers()
         }
         trailerWebView?.onResume()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && (isImmersiveVideoFullscreen || fullscreenContainer != null)) {
+            applySystemBarMode(true)
+        }
     }
 
     override fun onPause() {
@@ -892,15 +946,9 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun setFullscreenUi(enabled: Boolean): Boolean {
+            isImmersiveVideoFullscreen = enabled
             mainHandler.post {
-                val controller = WindowInsetsControllerCompat(window, window.decorView)
-                if (enabled) {
-                    controller.hide(WindowInsetsCompat.Type.systemBars())
-                    controller.systemBarsBehavior =
-                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                } else {
-                    controller.show(WindowInsetsCompat.Type.systemBars())
-                }
+                applySystemBarMode(enabled || fullscreenContainer != null)
             }
             return true
         }
