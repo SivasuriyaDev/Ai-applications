@@ -40,6 +40,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.mxstudio.app.backend.LocalMediaService
+import com.mxstudio.app.backend.NetClient
 import com.mxstudio.app.backend.SafePathUtils
 import org.json.JSONObject
 import java.util.Locale
@@ -81,6 +82,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         setContentView(rootContainer)
+        NetClient.attachWebViewHost(rootContainer)
 
         registerLaunchers()
         startBridgeServer()
@@ -659,6 +661,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        NetClient.detachWebViewHost(if (::rootContainer.isInitialized) rootContainer else null)
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         closeTrailerOverlay()

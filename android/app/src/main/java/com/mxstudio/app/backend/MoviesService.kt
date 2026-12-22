@@ -1,12 +1,14 @@
 package com.mxstudio.app.backend
 
 import android.content.Context
+import android.util.Log
 import com.mxstudio.app.LocalWebBridgeServer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Callable
@@ -27,6 +29,7 @@ class MoviesService(private val context: Context) {
             "https://www.1tamilmv.io",
             "https://1tamilmv.de"
         )
+        private const val TAMILBLASTERS_BASE = "https://www.1tamilblasters.shop"
         private const val CINEMETA_BASE = "https://v3-cinemeta.strem.io"
         private const val MEDIAFUSION_BASE = "https://mediafusion.elfhosted.com"
         private const val TORRENTSDB_BASE = "https://torrentsdb.com"
@@ -276,11 +279,11 @@ class MoviesService(private val context: Context) {
         val mdaFuture = pool.submit(Callable<List<JSONObject>> { fetchMoviesdaSeriesCatalog(forceRefresh = force) })
         val idbFuture = pool.submit(Callable<List<JSONObject>> { fetchIsaiDubSeriesCatalog(forceRefresh = force) })
 
-        val deadline = System.currentTimeMillis() + 28_000L
+        val deadline = System.currentTimeMillis() + 38_000L
         fun rem(cap: Long): Long = (deadline - System.currentTimeMillis()).coerceIn(1_200L, cap)
 
         // Await 1TamilMV first so slow secondary catalogs cannot starve it past the deadline
-        val tmvBundle = runCatching { tmvFuture.get(rem(24_000L), TimeUnit.MILLISECONDS) }.getOrNull()
+        val tmvBundle = runCatching { tmvFuture.get(rem(32_000L), TimeUnit.MILLISECONDS) }.getOrNull()
             ?: readCachedTmvBundle(24 * 60 * 60_000L)
         val mfSections = runCatching { mfFuture.get(rem(16_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         val nmCards = runCatching { nmFuture.get(rem(9_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
@@ -383,8 +386,9 @@ class MoviesService(private val context: Context) {
         val secArr = JSONArray()
         for (s in orderedSections) secArr.put(s)
 
+        val isTbFallback = tmvMirrorUsed.contains("1tamilblasters", true)
         val summary = buildList {
-            if (tmvSections.isNotEmpty()) add("1TamilMV")
+            if (tmvSections.isNotEmpty()) add(if (isTbFallback) "1TamilBlasters Fallback" else "1TamilMV")
             if (nmCards.isNotEmpty()) add("NetMirror")
             if (mdaItems.isNotEmpty() || idbItems.isNotEmpty()) add("Moviesda/isaiDub Fallback")
             if (mfSections.isNotEmpty()) add("MediaFusion")
@@ -599,8 +603,15 @@ class MoviesService(private val context: Context) {
         val isSeries = mediaType == "series" || (season != null && episode != null) || rawId.startsWith("mda:") || rawId.startsWith("idb:")
         val tasks = ArrayList<Callable<List<JSONObject>>>()
 
-        // 1. 1TamilMV topic scrape if tmv: ID or topicUrlHint present, else search by title across mirrors
-        if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true)) {
+        // 1. 1TamilMV / 1TamilBlasters topic scrape if explicit ID or topicUrlHint present, else search by title across mirrors
+        if (rawId.startsWith("tb:") || topicUrlHint.contains("1tamilblasters", true)) {
+            if (topicUrlHint.isNotBlank()) {
+                tasks.add(Callable<List<JSONObject>> { scrapeTamilBlastersTopic(topicUrlHint) })
+            }
+            if (titleHint.length >= 2) {
+                tasks.add(Callable<List<JSONObject>> { searchTamilMvStreamsByTitle(titleHint, yearHint) })
+            }
+        } else if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true)) {
             val tid = rawId.removePrefix("tmv:")
             tasks.add(Callable<List<JSONObject>> {
                 val resPair = scrapeTamilMvTopic(tid, topicUrlHint.ifBlank { null })
@@ -1045,7 +1056,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchTextWithMeta(
                         url = "$mirror/",
                         referer = "$mirror/",
-                        timeoutMs = 7_500L,
+                        timeoutMs = 5_800L,
                         allowWebViewCfBypass = false,
                         requiredMarker = "/forums/topic/"
                     )
@@ -1057,7 +1068,7 @@ class MoviesService(private val context: Context) {
                 }
             })
         }
-        val raceDeadline = System.currentTimeMillis() + 7_800L
+        val raceDeadline = System.currentTimeMillis() + 6_200L
         repeat(submitted.size) {
             val remMs = raceDeadline - System.currentTimeMillis()
             if (remMs <= 0L) return@repeat
@@ -1073,17 +1084,24 @@ class MoviesService(private val context: Context) {
         }
         for (s in submitted) s.cancel(true)
 
-        // 2. Fallback: WebView CF bypass on top 2 candidate mirrors sequentially (solves CF once & stores session cookie+UA)
-        for (mirror in candidates.take(2)) {
+        // 2. Fallback: WebView CF bypass across ALL unique mirrors within a bounded budget
+        val wvDeadline = System.currentTimeMillis() + 19_000L
+        for (mirror in candidates) {
+            val remBudget = wvDeadline - System.currentTimeMillis()
+            if (remBudget < 4_200L) break
+            val perMirrorWvTimeout = remBudget.coerceAtMost(9_000L)
             val res = runCatching {
                 NetClient.fetchTextWithMeta(
                     url = "$mirror/",
                     referer = "$mirror/",
-                    timeoutMs = 10_000L,
+                    timeoutMs = 4_500L,
                     allowWebViewCfBypass = true,
                     context = context,
-                    requiredMarker = "/forums/topic/"
+                    requiredMarker = "/forums/topic/",
+                    webViewTimeoutMs = perMirrorWvTimeout
                 )
+            }.onFailure { err ->
+                Log.w("MXTamilMV", "Mirror $mirror failed: ${err.message}")
             }.getOrNull()
             if (res != null && res.body.contains("/forums/topic/", true)) {
                 val origin = canonicalOrigin(res.finalUrl, mirror)
@@ -1091,6 +1109,7 @@ class MoviesService(private val context: Context) {
                 return origin to res.body
             }
         }
+        Log.w("MXTamilMV", "All ${candidates.size} 1TamilMV mirrors failed or were blocked")
         return null
     }
 
@@ -1098,7 +1117,8 @@ class MoviesService(private val context: Context) {
         baseOrigin: String,
         forumPath: String,
         pages: Int,
-        allowSeries: Boolean
+        allowSeries: Boolean,
+        retryPage1WithWebView: Boolean = false
     ): List<TamilMvEntry> {
         val cleanBase = if (forumPath.endsWith("/")) forumPath else "$forumPath/"
         val pageUrls = (1..pages.coerceAtLeast(1)).map { p ->
@@ -1110,7 +1130,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchText(
                         url = u,
                         referer = "$baseOrigin/",
-                        timeoutMs = 6_500L,
+                        timeoutMs = 5_800L,
                         allowWebViewCfBypass = false,
                         context = null
                     )
@@ -1124,10 +1144,29 @@ class MoviesService(private val context: Context) {
         }
         val out = ArrayList<TamilMvEntry>()
         val seen = HashSet<String>()
-        val futures = runCatching { pool.invokeAll(pageTasks, 7_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val futures = runCatching { pool.invokeAll(pageTasks, 6_800L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         for (f in futures) {
             if (f.isDone && !f.isCancelled) {
                 for (item in runCatching { f.get() }.getOrNull().orEmpty()) {
+                    if (seen.add(item.topicId)) out.add(item)
+                }
+            }
+        }
+        if (out.isEmpty() && retryPage1WithWebView && pageUrls.isNotEmpty()) {
+            val wvRes = runCatching {
+                NetClient.fetchTextWithMeta(
+                    url = pageUrls.first(),
+                    referer = "$baseOrigin/",
+                    timeoutMs = 4_500L,
+                    allowWebViewCfBypass = true,
+                    context = context,
+                    requiredMarker = "/forums/topic/",
+                    webViewTimeoutMs = 7_000L
+                )
+            }.getOrNull()
+            if (wvRes != null && wvRes.body.contains("/forums/topic/", true)) {
+                val resolvedOrigin = canonicalOrigin(wvRes.finalUrl, baseOrigin)
+                for (item in parseTamilMvTopicsFromHtml(wvRes.body, resolvedOrigin, allowSeries = allowSeries, requireTamil = true)) {
                     if (seen.add(item.topicId)) out.add(item)
                 }
             }
@@ -1165,19 +1204,27 @@ class MoviesService(private val context: Context) {
             }
         }
 
-        return runCatching { future.get(22_000L, TimeUnit.MILLISECONDS) }.getOrNull()
+        return runCatching { future.get(31_000L, TimeUnit.MILLISECONDS) }.getOrNull()
             ?: readCachedTmvBundle(24 * 60 * 60_000L)
             ?: emptyTmvBundle()
     }
 
     private fun fetchTamilMvHomeBundleLive(): JSONObject {
         val resolved = resolveActiveTamilMvMirrorAndHome()
-            ?: return readCachedTmvBundle(24 * 60 * 60_000L) ?: emptyTmvBundle()
+        if (resolved == null) {
+            fetchTamilBlastersCatalogBundle(maxPages = 3)?.let { tb ->
+                Log.w("MXTamilMV", "Using 1TamilBlasters fallback catalog")
+                lastGoodTmvBundle = tb
+                cache.write("tmv_bundle_v5", tb.toString())
+                return tb
+            }
+            return readCachedTmvBundle(24 * 60 * 60_000L) ?: emptyTmvBundle()
+        }
 
         val baseOrigin = resolved.first
         val homeHtml = resolved.second
 
-        // Immediately parse homepage as a fast fallback so even if sub-forums stall or timeout, 400+ releases are ready
+        // Immediately parse homepage as a fast fallback so even if sub-forums stall or timeout, releases are ready
         val homeFallback = parseTamilMvHomepageHtml(homeHtml, baseOrigin)?.also { fb ->
             if ((fb.optJSONArray("sections")?.length() ?: 0) > 0) {
                 val fbSigParts = ArrayList<String>()
@@ -1218,7 +1265,7 @@ class MoviesService(private val context: Context) {
         val forumTasks = forumSpecs.map { (path, pages, allowSeries) ->
             Callable<List<TamilMvEntry>> { fetchTamilMvForumEntries(baseOrigin, path, pages, allowSeries) }
         }
-        val futures = runCatching { pool.invokeAll(forumTasks, 8_000L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val futures = runCatching { pool.invokeAll(forumTasks, 8_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         fun resAt(i: Int): List<TamilMvEntry> =
             if (i < futures.size && futures[i].isDone && !futures[i].isCancelled) {
                 runCatching { futures[i].get() }.getOrNull().orEmpty()
@@ -1226,9 +1273,9 @@ class MoviesService(private val context: Context) {
                 emptyList()
             }
 
-        val webHdEntries = resAt(0)
-        val hollywoodEntries = resAt(1)
-        val hdRipsEntries = resAt(2)
+        var webHdEntries = resAt(0)
+        var hollywoodEntries = resAt(1)
+        var hdRipsEntries = resAt(2)
         val preDvdEntries = resAt(3)
         val hdtvEntries = resAt(4)
         val dvd9Entries = resAt(5)
@@ -1237,6 +1284,14 @@ class MoviesService(private val context: Context) {
         val hinSeriesEntries = resAt(8)
         val telSeriesEntries = resAt(9)
         val malSeriesEntries = resAt(10)
+
+        // If OkHttp hit 403/JA3 mismatch on core sub-forums after WebView solved homepage, retry core page 1 via WebView
+        if (webHdEntries.isEmpty() && hollywoodEntries.isEmpty() && hdRipsEntries.isEmpty() && preDvdEntries.isEmpty()) {
+            Log.w("MXTamilMV", "Sub-forums returned empty on $baseOrigin, retrying core forums via WebView")
+            webHdEntries = fetchTamilMvForumEntries(baseOrigin, forumSpecs[0].first, 1, false, retryPage1WithWebView = true)
+            hollywoodEntries = fetchTamilMvForumEntries(baseOrigin, forumSpecs[1].first, 1, false, retryPage1WithWebView = true)
+            hdRipsEntries = fetchTamilMvForumEntries(baseOrigin, forumSpecs[2].first, 1, false, retryPage1WithWebView = true)
+        }
 
         val hollywoodIds = hollywoodEntries.map { it.topicId }.toHashSet()
 
@@ -1298,36 +1353,49 @@ class MoviesService(private val context: Context) {
         val seriesItems = enrichedAt(7, seriesEntries, "1TamilMV · Series", 70, true)
 
         val sections = JSONArray()
+        val presentSectionIds = HashSet<String>()
         if (tamilItems.isNotEmpty()) {
             sections.put(makeSection("tmv_tamil", "1TamilMV · Latest Tamil Movies", "${tamilItems.size} Tamil Audio", "1TamilMV", tamilItems))
+            presentSectionIds.add("tmv_tamil")
         }
         if (hollywoodItems.isNotEmpty()) {
             sections.put(makeSection("tmv_hollywood", "1TamilMV · Hollywood Tamil", "${hollywoodItems.size} Multi-Audio", "1TamilMV", hollywoodItems))
+            presentSectionIds.add("tmv_hollywood")
         }
         if (dubbedItems.isNotEmpty()) {
             sections.put(makeSection("tmv_dubbed", "1TamilMV · Tamil Dubbed", "${dubbedItems.size} Dubbed HD", "1TamilMV", dubbedItems))
+            presentSectionIds.add("tmv_dubbed")
         }
         if (dubbedSeriesItems.isNotEmpty()) {
             sections.put(makeSection("tmv_dubbed_series", "1TamilMV · Tamil Dubbed Web Series", "${dubbedSeriesItems.size} Dubbed & Multi-Audio Shows", "1TamilMV", dubbedSeriesItems))
+            presentSectionIds.add("tmv_dubbed_series")
         }
         if (webHdItems.isNotEmpty()) {
             sections.put(makeSection("tmv_webhd", "1TamilMV · 4K UHD & WEB-HD Tamil", "${webHdItems.size} HD releases", "1TamilMV", webHdItems))
+            presentSectionIds.add("tmv_webhd")
         }
         if (preDvdItems.isNotEmpty()) {
             sections.put(makeSection("tmv_predvd", "1TamilMV · Theater / PreDVD", "${preDvdItems.size} releases", "1TamilMV", preDvdItems))
+            presentSectionIds.add("tmv_predvd")
         }
         if (classicsItems.isNotEmpty()) {
             sections.put(makeSection("tmv_classics", "1TamilMV · HDTV & DVD Classics", "${classicsItems.size} hits", "1TamilMV", classicsItems))
+            presentSectionIds.add("tmv_classics")
         }
         if (seriesItems.isNotEmpty()) {
             sections.put(makeSection("tmv_series", "1TamilMV · Tamil Web Series", "${seriesItems.size} shows", "1TamilMV", seriesItems))
+            presentSectionIds.add("tmv_series")
         }
 
-        // Fallback: if sub-forums timed out or were blocked while homepage succeeded, synthesize sections directly from homepage HTML
-        if (sections.length() == 0 && homeFallback != null) {
+        // Fill any missing core section directly from the already-fetched homepage HTML
+        if (homeFallback != null) {
             homeFallback.optJSONArray("sections")?.let { fbSecs ->
                 for (i in 0 until fbSecs.length()) {
-                    fbSecs.optJSONObject(i)?.let { sections.put(it) }
+                    val fbSec = fbSecs.optJSONObject(i) ?: continue
+                    val fbId = fbSec.optString("id")
+                    if (fbId.isNotBlank() && presentSectionIds.add(fbId)) {
+                        sections.put(fbSec)
+                    }
                 }
             }
             if (tamilItems.isEmpty()) {
@@ -1345,6 +1413,12 @@ class MoviesService(private val context: Context) {
         }
 
         if (sections.length() == 0) {
+            fetchTamilBlastersCatalogBundle(maxPages = 3)?.let { tb ->
+                Log.w("MXTamilMV", "1TamilMV yielded 0 sections; using 1TamilBlasters fallback catalog")
+                lastGoodTmvBundle = tb
+                cache.write("tmv_bundle_v5", tb.toString())
+                return tb
+            }
             return readCachedTmvBundle(24 * 60 * 60_000L) ?: emptyTmvBundle()
         }
 
@@ -1569,22 +1643,34 @@ class MoviesService(private val context: Context) {
         val out = ArrayList<JSONObject>()
         var foundImdb: String? = null
         val targetUrls = LinkedHashSet<String>()
+        val mirrorOrder = (listOf(activeTmvMirror) + TAMILMV_MIRRORS).distinct()
+        var hintPathAndQuery: String? = null
         if (!topicUrlHint.isNullOrBlank() && topicUrlHint.contains("/forums/topic/")) {
             targetUrls.add(topicUrlHint)
+            hintPathAndQuery = runCatching {
+                val u = URI(topicUrlHint)
+                val p = u.rawPath.orEmpty()
+                val q = u.rawQuery?.let { "?$it" }.orEmpty()
+                if (p.isNotBlank()) "$p$q" else null
+            }.getOrNull()
         }
-        val mirrorOrder = listOf(activeTmvMirror) + TAMILMV_MIRRORS.filter { it != activeTmvMirror }.take(2)
+        if (!hintPathAndQuery.isNullOrBlank()) {
+            for (m in mirrorOrder) {
+                targetUrls.add("$m$hintPathAndQuery")
+            }
+        }
         for (m in mirrorOrder) {
             targetUrls.add("$m/index.php?/forums/topic/$topicId-release/")
             targetUrls.add("$m/index.php?/forums/topic/$topicId-/")
         }
 
-        for (url in targetUrls.take(4)) {
+        for (url in targetUrls.take(6)) {
             val origin = runCatching {
                 val u = URI(url)
                 "${u.scheme}://${u.host}"
             }.getOrDefault(activeTmvMirror)
             val html = runCatching {
-                NetClient.fetchText(url, referer = "$origin/", timeoutMs = 10_000L, allowWebViewCfBypass = true, context = context)
+                NetClient.fetchText(url, referer = "$origin/", timeoutMs = 8_500L, allowWebViewCfBypass = true, context = context, webViewTimeoutMs = 8_000L)
             }.getOrNull() ?: continue
 
             if (foundImdb == null) {
@@ -1669,15 +1755,16 @@ class MoviesService(private val context: Context) {
         val cleaned = cleanTitleForSearch(query)
         if (cleaned.length < 2) return emptyList()
         val encoded = URLEncoder.encode(cleaned, "UTF-8")
-        val mirrors = listOf(activeTmvMirror) + TAMILMV_MIRRORS.filter { it != activeTmvMirror }.take(2)
+        val mirrors = (listOf(activeTmvMirror) + TAMILMV_MIRRORS).distinct()
         for (mirror in mirrors) {
             val html = runCatching {
                 NetClient.fetchText(
                     "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     referer = "$mirror/",
-                    timeoutMs = 8_500L,
+                    timeoutMs = 7_500L,
                     allowWebViewCfBypass = true,
-                    context = context
+                    context = context,
+                    webViewTimeoutMs = 7_500L
                 )
             }.getOrNull() ?: continue
             val parsed = parseTamilMvHomepageHtml(html, mirror) ?: continue
@@ -1692,6 +1779,239 @@ class MoviesService(private val context: Context) {
             if (out.isNotEmpty()) return out
         }
         return emptyList()
+    }
+
+    // ==================== 1TAMILBLASTERS FALLBACK (PARITY WITH NODE SERVER) ====================
+
+    private fun sha1Short(input: String): String {
+        return runCatching {
+            val bytes = MessageDigest.getInstance("SHA-1").digest(input.toByteArray(Charsets.UTF_8))
+            bytes.joinToString("") { "%02x".format(it) }.take(10)
+        }.getOrElse { Integer.toHexString(input.hashCode()).take(10) }
+    }
+
+    private fun isTamilBlastersWrapperUrl(rawUrl: String): Boolean {
+        val lower = rawUrl.lowercase(Locale.US)
+        return lower.contains("/files/") && lower.contains("1tamilblasters")
+    }
+
+    private fun fetchTamilBlastersCatalogBundle(maxPages: Int = 3): JSONObject? {
+        val safePages = maxPages.coerceIn(1, 3)
+        val pageUrls = (1..safePages).map { p ->
+            if (p == 1) "$TAMILBLASTERS_BASE/" else "$TAMILBLASTERS_BASE/page/$p/"
+        }
+        val htmlTasks = pageUrls.map { u ->
+            Callable<String> {
+                runCatching {
+                    NetClient.fetchText(
+                        url = u,
+                        referer = "$TAMILBLASTERS_BASE/",
+                        timeoutMs = 6_500L,
+                        allowWebViewCfBypass = true,
+                        context = context,
+                        webViewTimeoutMs = 7_500L
+                    )
+                }.getOrDefault("")
+            }
+        }
+        val futures = runCatching { pool.invokeAll(htmlTasks, 10_000L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val entries = ArrayList<TamilMvEntry>()
+        val seenSlugs = HashSet<String>()
+        for (f in futures) {
+            if (!f.isDone || f.isCancelled) continue
+            val html = runCatching { f.get() }.getOrDefault("")
+            if (!html.contains("<article", ignoreCase = true)) continue
+            for (e in parseTamilBlastersCatalogHtml(html)) {
+                if (seenSlugs.add(e.topicId)) entries.add(e)
+            }
+        }
+        if (entries.isEmpty()) return null
+
+        val tamilItems = entries.filter { !it.isSeries && !it.rawTitle.contains("english", true) }
+            .map { tbEntryToJson(it, "1TamilBlasters · Tamil") }
+        val hollywoodItems = entries.filter { !it.isSeries && it.audioLanguages.contains("English") }
+            .map { tbEntryToJson(it, "1TamilBlasters · Hollywood") }
+        val dubbedItems = entries.filter { !it.isSeries && it.audioLanguages.size > 1 }
+            .map { tbEntryToJson(it, "1TamilBlasters · Dubbed") }
+        val dubbedSeriesItems = entries.filter { it.isSeries && it.audioLanguages.size > 1 }
+            .map { tbEntryToJson(it, "1TamilBlasters · Dubbed Series") }
+        val seriesItems = entries.filter { it.isSeries }
+            .map { tbEntryToJson(it, "1TamilBlasters · Series") }
+
+        val sections = JSONArray()
+        if (tamilItems.isNotEmpty()) sections.put(makeSection("tmv_tamil", "1TamilBlasters · Latest Tamil Movies", "${tamilItems.size} Tamil Audio (Fallback)", "1TamilBlasters", tamilItems))
+        if (hollywoodItems.isNotEmpty()) sections.put(makeSection("tmv_hollywood", "1TamilBlasters · Hollywood Tamil", "${hollywoodItems.size} Multi-Audio (Fallback)", "1TamilBlasters", hollywoodItems))
+        if (dubbedItems.isNotEmpty()) sections.put(makeSection("tmv_dubbed", "1TamilBlasters · Tamil Dubbed", "${dubbedItems.size} Dubbed HD (Fallback)", "1TamilBlasters", dubbedItems))
+        if (dubbedSeriesItems.isNotEmpty()) sections.put(makeSection("tmv_dubbed_series", "1TamilBlasters · Tamil Dubbed Web Series", "${dubbedSeriesItems.size} Shows (Fallback)", "1TamilBlasters", dubbedSeriesItems))
+        if (seriesItems.isNotEmpty()) sections.put(makeSection("tmv_series", "1TamilBlasters · Tamil Web Series", "${seriesItems.size} Shows (Fallback)", "1TamilBlasters", seriesItems))
+        if (sections.length() == 0) return null
+
+        val sigParts = ArrayList<String>()
+        for (m in tamilItems.take(10)) sigParts.add(m.optString("id"))
+        for (m in hollywoodItems.take(8)) sigParts.add(m.optString("id"))
+        for (m in dubbedItems.take(8)) sigParts.add(m.optString("id"))
+        return JSONObject().apply {
+            put("tamil", toJsonArray(tamilItems))
+            put("hollywood", toJsonArray(hollywoodItems))
+            put("dubbed", toJsonArray(dubbedItems))
+            put("sections", sections)
+            put("signature", sigParts.joinToString(","))
+            put("syncedAt", System.currentTimeMillis())
+            put("mirrorUsed", TAMILBLASTERS_BASE)
+        }
+    }
+
+    private val tbPosterMap = ConcurrentHashMap<String, String>()
+
+    private fun parseTamilBlastersCatalogHtml(html: String): List<TamilMvEntry> {
+        val articleRx = Regex("""<article\b[^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
+        val headingAnchorRx = Regex("""<h[23][^>]*>[\s\S]*?<a[^>]+href=["'](https?://[^"']*1tamilblasters\.shop/[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val imgAnchorRx = Regex("""<a[^>]+class=["'][^"']*post-card-image[^"']*["'][^>]+href=["'](https?://[^"']*1tamilblasters\.shop/[^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val imgSrcRx = Regex("""<img[^>]+(?:data-src|src)=["'](https://[^"']+)["']""", RegexOption.IGNORE_CASE)
+
+        val out = ArrayList<TamilMvEntry>()
+        val seen = HashSet<String>()
+        for (am in articleRx.findAll(html)) {
+            val block = am.groupValues[1]
+            val ha = headingAnchorRx.find(block)
+            val topicUrl = (ha?.groupValues?.getOrNull(1) ?: imgAnchorRx.find(block)?.groupValues?.getOrNull(1))
+                ?.trim()?.replace("&amp;", "&") ?: continue
+            if (!NetClient.isSafePublicHttpUrl(topicUrl)) continue
+            val path = runCatching { URI(topicUrl).path.orEmpty().trim('/') }.getOrDefault("")
+            if (path.isBlank() || path.startsWith("page/", true)) continue
+            val slug = path.lowercase(Locale.US).replace(Regex("""[^a-z0-9_-]+"""), "-").take(96)
+            if (slug.isBlank() || !seen.add(slug)) continue
+
+            val rawTitle = ha?.groupValues?.getOrNull(2)?.let { stripHtmlTags(it).trim() }.orEmpty()
+                .ifBlank { slug.replace('-', ' ') }
+            if (rawTitle.length < 3) continue
+            val combined = "$rawTitle ${slug.replace('-', ' ')}"
+            val langs = extractAudioLanguages(combined).toMutableList()
+            if (!langs.contains("Tamil")) continue
+
+            val imgUrl = imgSrcRx.find(block)?.groupValues?.getOrNull(1)?.trim()
+            if (!imgUrl.isNullOrBlank() && NetClient.isSafePublicHttpUrl(imgUrl)) {
+                tbPosterMap[slug] = imgUrl
+            }
+
+            val isSeries = SERIES_EPISODE_RX.containsMatchIn(combined)
+            val year = YEAR_RX.find(combined)?.groupValues?.getOrNull(1).orEmpty()
+            val cleanName = cleanMovieTitle(rawTitle)
+            if (cleanName.length < 2) continue
+            val quality = QUALITY_RX.find(combined)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)?.let {
+                if (it == "2160P" || it == "4K") "4K" else it.lowercase(Locale.US)
+            } ?: "HD"
+            out.add(TamilMvEntry(slug, topicUrl, rawTitle, cleanName, year, langs, quality, isSeries))
+        }
+        return out
+    }
+
+    private fun tbEntryToJson(e: TamilMvEntry, catalogSource: String): JSONObject {
+        val isMulti = e.audioLanguages.size > 1
+        val badge = if (isMulti) "TAM+${e.audioLanguages.size - 1}" else "TAMIL"
+        val poster = tbPosterMap[e.topicId]
+        return JSONObject().apply {
+            put("id", "tb:${sha1Short(e.topicId)}")
+            put("topicUrl", e.topicUrl)
+            put("name", e.cleanName)
+            if (!poster.isNullOrBlank()) {
+                put("posterUrl", poster)
+                put("backgroundUrl", poster)
+            }
+            if (e.year.isNotBlank()) put("releaseYear", e.year)
+            put("description", "${e.rawTitle} · Audio: ${e.audioLanguages.joinToString(" + ")}")
+            put("catalogSource", catalogSource)
+            put("qualityBadge", e.qualityBadge)
+            put("audioBadge", badge)
+            put("isMultiAudio", isMulti)
+            put("hasTamilAudio", true)
+            put("isSeries", e.isSeries)
+        }
+    }
+
+    private fun scrapeTamilBlastersTopic(pageUrl: String): List<JSONObject> {
+        if (!NetClient.isSafePublicHttpUrl(pageUrl) || !pageUrl.contains("1tamilblasters.shop", true)) {
+            return emptyList()
+        }
+        val html = runCatching {
+            NetClient.fetchText(
+                url = pageUrl,
+                referer = "$TAMILBLASTERS_BASE/",
+                timeoutMs = 8_500L,
+                allowWebViewCfBypass = true,
+                context = context,
+                webViewTimeoutMs = 8_000L
+            )
+        }.getOrNull() ?: return emptyList()
+
+        val out = ArrayList<JSONObject>()
+        val seen = HashSet<String>()
+        var idx = 1
+        val videoHrefRx = Regex("""href=["'](https?://[^"']+\.(?:mkv|mp4|webm|m4v|avi|mov)(?:[?#][^"']*)?)["'][^>]*>([\s\S]{0,180}?)</a>""", RegexOption.IGNORE_CASE)
+        for (m in videoHrefRx.findAll(html)) {
+            val href = m.groupValues[1].replace("&amp;", "&").trim()
+            if (!NetClient.isSafePublicHttpUrl(href) || !seen.add(href)) continue
+            val lbl = stripHtmlTags(m.groupValues[2]).trim()
+            val combined = "$lbl $href"
+            val q = QUALITY_RX.find(combined)?.groupValues?.getOrNull(1)?.uppercase(Locale.US)?.let {
+                if (it == "2160P" || it == "4K") "4K" else it
+            } ?: "1080p"
+            val sz = SIZE_RX.find(combined)?.groupValues?.getOrNull(1)
+            val isWrapper = isTamilBlastersWrapperUrl(href)
+            out.add(makeStreamObj(
+                id = "tb_dl_${sha1Short(href)}_${idx++}",
+                title = lbl.ifBlank { "1TamilBlasters Direct ($q)" },
+                providerName = "1TamilBlasters",
+                sourceAddon = "1TamilBlasters Direct",
+                qualityLabel = q,
+                audioLabel = inferAudioLabel(combined),
+                audioLanguages = extractAudioLanguages(combined).ifEmpty { listOf("Tamil") },
+                directUrl = if (isWrapper) null else href,
+                pendingResolveUrl = if (isWrapper) href else null,
+                needsResolve = isWrapper,
+                referer = pageUrl,
+                fallbackOpenUrl = href,
+                sizeLabel = sz,
+                fastPlayScore = if (q == "1080P") 5750 else if (q == "720P") 5550 else 5380
+            ))
+        }
+        val magRx = Regex("""href=["'](magnet:\?xt=urn:btih:[^"']+)["']""", RegexOption.IGNORE_CASE)
+        for (mm in magRx.findAll(html)) {
+            val magnet = mm.groupValues[1].replace("&amp;", "&")
+            val hash = Regex("""urn:btih:([a-fA-F0-9]{32,40}|[A-Za-z2-7]{32})""", RegexOption.IGNORE_CASE)
+                .find(magnet)?.groupValues?.getOrNull(1)?.lowercase(Locale.US) ?: continue
+            if (!seen.add(hash)) continue
+            val dnRaw = Regex("""[?&]dn=([^&]+)""").find(magnet)?.groupValues?.getOrNull(1).orEmpty()
+            val dn = runCatching { URLDecoder.decode(dnRaw, "UTF-8") }.getOrDefault(dnRaw).ifBlank { "1TamilBlasters Release $idx" }
+            val q = QUALITY_RX.find(dn)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: "1080p"
+            val sz = SIZE_RX.find(dn)?.groupValues?.getOrNull(1)
+            val trackersArr = JSONArray()
+            for (tr in Regex("""[?&]tr=([^&]+)""").findAll(magnet)) {
+                runCatching { URLDecoder.decode(tr.groupValues[1], "UTF-8") }.getOrNull()?.let { trackersArr.put(it) }
+            }
+            out.add(JSONObject().apply {
+                put("id", "tb_mag_${sha1Short(hash)}_${idx++}")
+                put("title", dn)
+                put("displayTitle", "$dn [1TamilBlasters]")
+                put("sourceAddon", "1TamilBlasters")
+                put("providerName", "1TamilBlasters")
+                put("qualityLabel", q)
+                put("qualityRank", qualityRank(q))
+                put("audioLabel", inferAudioLabel(dn))
+                put("audioLanguages", JSONArray().put("Tamil"))
+                put("isTamilOrDual", true)
+                put("isPureTamil", !dn.contains("dual", true) && !dn.contains("multi", true))
+                put("isMultiAudio", dn.contains("dual", true) || dn.contains("multi", true))
+                if (sz != null) put("sizeLabel", sz)
+                put("seeders", 40)
+                put("infoHash", hash)
+                put("filename", dn)
+                put("referer", pageUrl)
+                put("sourcesTrackers", trackersArr)
+                put("fastPlayScore", if (q == "1080P") 2350 else 1650)
+            })
+        }
+        return out
     }
 
     private fun searchTamilMvStreamsByTitle(title: String, year: String): List<JSONObject> {
@@ -3279,8 +3599,10 @@ class MoviesService(private val context: Context) {
             }
         }
 
-        // 4. Direct media URL already ending in video extension
-        if (Regex("""\.(mp4|mkv|m4v|webm|mov|m3u8|mpd)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(cleanInitialUrl)) {
+        // 4. Direct media URL already ending in video extension (skip HTML wrapper URLs like Swissupload /files/...1tamilblasters...)
+        if (!isTamilBlastersWrapperUrl(cleanInitialUrl) &&
+            Regex("""\.(mp4|mkv|m4v|webm|mov|m3u8|mpd)(\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(cleanInitialUrl)
+        ) {
             val fn = SafePathUtils.inferFilenameFromDispositionOrUrl(null, cleanInitialUrl, null)
             val token = registerDirectSession(cleanInitialUrl, referer, NetClient.chromeUserAgent(cleanInitialUrl), null, null, fn)
             val playPath = "/api/movies/direct-stream/$token"
@@ -3392,6 +3714,7 @@ class MoviesService(private val context: Context) {
                         var score = 0
                         if (Regex("""\.(mp4|mkv|m4v|webm)(?:\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(lowerHref)) score = 1000
                         else if (lowerHref.contains("download.php?") || lowerHref.contains("uptomkv") || lowerHref.contains("dubshare") || lowerHref.contains("r2.cloudflarestorage.com")) score = 980
+                        else if (lowerHref.contains("/download-now/")) score = 960
                         else if (lowerHref.contains("drive.google.com") || lowerHref.contains("pixeldrain")) score = 940
                         else if (Regex("""/download/file/\d+""").containsMatchIn(lowerHref)) score = 900
                         else if (Regex("""/download/view/\d+""").containsMatchIn(lowerHref)) score = 850

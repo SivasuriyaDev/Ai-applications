@@ -3,12 +3,16 @@ package com.mxstudio.app.backend
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import okhttp3.Cache
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -16,11 +20,13 @@ import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.dnsoverhttps.DnsOverHttps
 import java.io.File
 import java.io.IOException
+import java.lang.ref.WeakReference
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -85,7 +91,23 @@ object NetClient {
     private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     private val dnsPool = Executors.newCachedThreadPool()
 
+    @Volatile
+    private var webViewHostRef: WeakReference<ViewGroup>? = null
+
+    fun attachWebViewHost(container: ViewGroup?) {
+        webViewHostRef = if (container != null) WeakReference(container) else null
+    }
+
+    fun detachWebViewHost(container: ViewGroup?) {
+        val current = webViewHostRef?.get()
+        if (container == null || current === container) {
+            webViewHostRef = null
+        }
+    }
+
     lateinit var apiClient: OkHttpClient
+        private set
+    lateinit var http1Client: OkHttpClient
         private set
     lateinit var playerClient: OkHttpClient
         private set
@@ -213,6 +235,11 @@ object NetClient {
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .build()
 
+            // Separate HTTP/1.1 client for mobile carrier networks where HTTP/2 ALPN or multiplexed streams stall/reset
+            http1Client = apiClient.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .build()
+
             playerClient = OkHttpClient.Builder()
                 .dns(multiDns)
                 .cookieJar(cookieJar)
@@ -321,7 +348,8 @@ object NetClient {
         timeoutMs: Long = 12_000L,
         allowWebViewCfBypass: Boolean = true,
         context: Context? = null,
-        requiredMarker: String? = null
+        requiredMarker: String? = null,
+        webViewTimeoutMs: Long = 10_000L
     ): FetchTextResult {
         if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
@@ -361,6 +389,7 @@ object NetClient {
         if (!referer.isNullOrBlank()) {
             reqBuilder.header("Referer", referer)
         }
+        val usedCfCookie = !extraHeaders.containsKey("Cookie") && cfSession != null
         if (!extraHeaders.containsKey("Cookie")) {
             cfSession?.first?.let { reqBuilder.header("Cookie", it) }
         }
@@ -368,31 +397,77 @@ object NetClient {
             reqBuilder.header(k, v)
         }
 
-        val client = apiClient.newBuilder()
-            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .build()
+        val req = reqBuilder.build()
+        val deadline = System.currentTimeMillis() + timeoutMs
+        var lastErr: IOException? = null
+        val clients = if (timeoutMs >= 5_000L && !isJson) {
+            listOf(apiClient, http1Client)
+        } else {
+            listOf(apiClient)
+        }
 
-        client.newCall(reqBuilder.build()).execute().use { resp ->
-            val finalUrl = resp.request.url.toString()
-            val bodyStr = resp.body?.string().orEmpty()
-            val isCf = looksLikeCloudflareChallenge(bodyStr)
-            val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
-            if (resp.isSuccessful && !isCf && markerOk) {
-                return FetchTextResult(bodyStr, finalUrl)
-            }
-            if ((resp.code == 403 || resp.code == 503 || isCf || (!requiredMarker.isNullOrBlank() && !markerOk)) &&
-                allowWebViewCfBypass && context != null
-            ) {
-                val solved = solveCloudflareWithWebView(context, finalUrl, requiredMarker)
-                if (solved != null && solved.first.isNotBlank()) {
-                    return FetchTextResult(solved.first, solved.second)
+        for ((attemptIdx, baseClient) in clients.withIndex()) {
+            val remMs = (deadline - System.currentTimeMillis()).coerceAtLeast(2_000L)
+            if (attemptIdx > 0 && deadline - System.currentTimeMillis() < 2_200L) break
+            val client = baseClient.newBuilder()
+                .callTimeout(remMs, TimeUnit.MILLISECONDS)
+                .build()
+            try {
+                client.newCall(req).execute().use { resp ->
+                    val finalUrl = resp.request.url.toString()
+                    val bodyStr = resp.body?.string().orEmpty()
+                    val isCf = looksLikeCloudflareChallenge(bodyStr)
+                    val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
+                    if (resp.isSuccessful && !isCf && markerOk) {
+                        return FetchTextResult(bodyStr, finalUrl)
+                    }
+                    val needsWebView = resp.code == 403 || resp.code == 503 || isCf ||
+                        (!requiredMarker.isNullOrBlank() && !markerOk)
+                    if (needsWebView && allowWebViewCfBypass && context != null) {
+                        val solved = solveCloudflareWithWebView(
+                            context = context,
+                            url = finalUrl,
+                            requiredMarker = requiredMarker,
+                            timeoutMs = webViewTimeoutMs,
+                            skipCookieRetry = usedCfCookie
+                        )
+                        if (solved != null && solved.first.isNotBlank()) {
+                            return FetchTextResult(solved.first, solved.second)
+                        }
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IOException("HTTP ${resp.code} for $url")
+                    }
+                    return FetchTextResult(bodyStr, finalUrl)
+                }
+            } catch (io: IOException) {
+                lastErr = io
+                val msg = io.message.orEmpty()
+                val looksLikeHttpOrUnsafe = msg.startsWith("HTTP ") || msg == "Unsafe URL"
+                if (looksLikeHttpOrUnsafe) {
+                    throw io
+                }
+                if (attemptIdx == 0 && clients.size > 1) {
+                    Log.w("MXNet", "HTTP/2 fetch failed for $host ($msg), retrying HTTP/1.1")
                 }
             }
-            if (!resp.isSuccessful) {
-                throw IOException("HTTP ${resp.code} for $url")
-            }
-            return FetchTextResult(bodyStr, finalUrl)
         }
+
+        // Last resort on network/TLS/SNI reset: try Chromium WebView stack directly when allowed
+        if (allowWebViewCfBypass && context != null) {
+            Log.w("MXNet", "OkHttp failed for $host (${lastErr?.message}), trying WebView fallback")
+            val solved = solveCloudflareWithWebView(
+                context = context,
+                url = url,
+                requiredMarker = requiredMarker,
+                timeoutMs = webViewTimeoutMs,
+                skipCookieRetry = true
+            )
+            if (solved != null && solved.first.isNotBlank()) {
+                return FetchTextResult(solved.first, solved.second)
+            }
+        }
+        throw lastErr ?: IOException("Network fetch failed for $url")
     }
 
     fun fetchText(
@@ -401,14 +476,16 @@ object NetClient {
         extraHeaders: Map<String, String> = emptyMap(),
         timeoutMs: Long = 12_000L,
         allowWebViewCfBypass: Boolean = true,
-        context: Context? = null
+        context: Context? = null,
+        webViewTimeoutMs: Long = 10_000L
     ): String = fetchTextWithMeta(
         url = url,
         referer = referer,
         extraHeaders = extraHeaders,
         timeoutMs = timeoutMs,
         allowWebViewCfBypass = allowWebViewCfBypass,
-        context = context
+        context = context,
+        webViewTimeoutMs = webViewTimeoutMs
     ).body
 
     fun fetchJson(
@@ -512,6 +589,18 @@ object NetClient {
             lower.contains("checking your browser before accessing")
     }
 
+    private fun looksLikeIspBlockPage(html: String): Boolean {
+        if (html.length > 25_000) return false
+        val lower = html.lowercase(Locale.US)
+        return lower.contains("blocked as per instructions") ||
+            lower.contains("department of telecommunications") ||
+            lower.contains("this site has been blocked") ||
+            lower.contains("access to this site has been restricted") ||
+            lower.contains("has been blocked on this network") ||
+            lower.contains("blocked by government") ||
+            lower.contains("high court order")
+    }
+
     private fun sanitizeWebViewUa(raw: String?): String {
         val base = raw.orEmpty().trim()
         if (base.isEmpty()) return CHROME_PROFILES[1].userAgent
@@ -521,99 +610,192 @@ object NetClient {
     private fun solveCloudflareWithWebView(
         context: Context,
         url: String,
-        requiredMarker: String? = null
+        requiredMarker: String? = null,
+        timeoutMs: Long = 10_000L,
+        skipCookieRetry: Boolean = false
     ): Pair<String, String>? {
         if (Looper.myLooper() == Looper.getMainLooper()) return null
+        val safeTimeout = timeoutMs.coerceIn(4_000L, 16_000L)
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val bareHost = host.removePrefix("www.")
         val lock = cfSolveLocks.getOrPut(bareHost.ifBlank { url }) { Any() }
         synchronized(lock) {
             // If another thread just solved Cloudflare for this host, retry via OkHttp cleanly!
-            lookupCfSession(host)?.let { (ck, solvedUa) ->
-                val directRetry = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", solvedUa)
-                        .header("Cookie", ck)
-                        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                        .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
-                        .build()
-                    apiClient.newBuilder().callTimeout(8_000L, TimeUnit.MILLISECONDS).build()
-                        .newCall(req).execute().use { resp ->
-                            val s = resp.body?.string().orEmpty()
-                            val fUrl = resp.request.url.toString()
-                            val markerOk = requiredMarker.isNullOrBlank() || s.contains(requiredMarker, ignoreCase = true)
-                            if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500 && markerOk) s to fUrl else null
-                        }
-                }.getOrNull()
-                if (directRetry != null) return directRetry
+            if (!skipCookieRetry) {
+                lookupCfSession(host)?.let { (ck, solvedUa) ->
+                    val directRetry = runCatching {
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", solvedUa)
+                            .header("Cookie", ck)
+                            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                            .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
+                            .build()
+                        apiClient.newBuilder().callTimeout(5_500L, TimeUnit.MILLISECONDS).build()
+                            .newCall(req).execute().use { resp ->
+                                val s = resp.body?.string().orEmpty()
+                                val fUrl = resp.request.url.toString()
+                                val markerOk = requiredMarker.isNullOrBlank() || s.contains(requiredMarker, ignoreCase = true)
+                                if (resp.isSuccessful && !looksLikeCloudflareChallenge(s) && s.length > 500 && markerOk) s to fUrl else null
+                            }
+                    }.getOrNull()
+                    if (directRetry != null) return directRetry
+                }
             }
 
             val latch = CountDownLatch(1)
             var resultPair: Pair<String, String>? = null
             val mainHandler = Handler(Looper.getMainLooper())
+            val deadlineMs = System.currentTimeMillis() + safeTimeout - 400L
+            val finished = AtomicBoolean(false)
+            var cleanupRef: (() -> Unit)? = null
+
             mainHandler.post {
                 var wv: WebView? = null
+                var hostView: ViewGroup? = null
+                var solverContainer: FrameLayout? = null
+                var fatalMainFrameError = false
+
+                fun cleanup() {
+                    val activeWv = wv
+                    wv = null
+                    if (activeWv != null) {
+                        runCatching {
+                            activeWv.stopLoading()
+                            activeWv.loadUrl("about:blank")
+                        }
+                        runCatching {
+                            solverContainer?.removeView(activeWv)
+                        }
+                        runCatching {
+                            if (solverContainer != null && hostView != null) {
+                                hostView?.removeView(solverContainer)
+                            }
+                        }
+                        runCatching { activeWv.destroy() }
+                    }
+                    solverContainer = null
+                    hostView = null
+                }
+                cleanupRef = ::cleanup
+
+                if (finished.get()) {
+                    latch.countDown()
+                    return@post
+                }
+
                 try {
-                    wv = WebView(context.applicationContext).apply {
+                    val attachedHost = webViewHostRef?.get()?.takeIf { it.isAttachedToWindow }
+                    val wvContext = attachedHost?.context ?: context.applicationContext
+                    val createdWv = WebView(wvContext).apply {
                         settings.javaScriptEnabled = true
                         settings.domStorageEnabled = true
+                        settings.databaseEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
                         // Use real Android WebView UA (without '; wv') so Sec-CH-UA-Platform matches Cloudflare Turnstile
                         settings.userAgentString = sanitizeWebViewUa(settings.userAgentString)
                         settings.cacheMode = WebSettings.LOAD_NO_CACHE
                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     }
-                    val activeWvUa = wv.settings.userAgentString ?: CHROME_PROFILES[1].userAgent
+                    wv = createdWv
+
+                    // Attach behind the main app WebView with real dimensions so Turnstile/CF JS checks execute properly
+                    if (attachedHost != null) {
+                        hostView = attachedHost
+                        val w = attachedHost.width.takeIf { it > 0 } ?: 1080
+                        val h = attachedHost.height.takeIf { it > 0 } ?: 1920
+                        val container = FrameLayout(wvContext).apply {
+                            alpha = 0f
+                            translationX = -10000f
+                            isClickable = false
+                            isFocusable = false
+                            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                            layoutParams = FrameLayout.LayoutParams(w, h)
+                            addView(
+                                createdWv,
+                                FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                                )
+                            )
+                        }
+                        solverContainer = container
+                        attachedHost.addView(container, 0)
+                    } else {
+                        val widthSpec = View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY)
+                        val heightSpec = View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY)
+                        createdWv.measure(widthSpec, heightSpec)
+                        createdWv.layout(0, 0, 1080, 1920)
+                    }
+
+                    val activeWvUa = createdWv.settings.userAgentString ?: CHROME_PROFILES[1].userAgent
                     CookieManager.getInstance().setAcceptCookie(true)
-                    CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(createdWv, true)
+
                     var attempts = 0
                     val checkScheduled = AtomicBoolean(false)
-                    val finished = AtomicBoolean(false)
                     val checkRunnable = object : Runnable {
                         override fun run() {
                             if (finished.get()) return
                             val currentWv = wv ?: return
                             attempts++
                             val currentLoadedUrl = currentWv.url?.takeIf { it.startsWith("http", true) } ?: url
-                            currentWv.evaluateJavascript("document.documentElement.outerHTML") { raw ->
+                            currentWv.evaluateJavascript("document.documentElement ? document.documentElement.outerHTML : ''") { raw ->
                                 if (finished.get()) return@evaluateJavascript
                                 val unescaped = decodeJsString(raw)
                                 val markerOk = requiredMarker.isNullOrBlank() ||
                                     unescaped.contains(requiredMarker, ignoreCase = true)
+                                val isCf = looksLikeCloudflareChallenge(unescaped)
+                                val isIspBlocked = !markerOk && !isCf && unescaped.length > 80 && looksLikeIspBlockPage(unescaped)
                                 val looksReady = unescaped.length > 1200 &&
-                                    !looksLikeCloudflareChallenge(unescaped) &&
+                                    !isCf &&
                                     markerOk &&
                                     (unescaped.contains("<a ", ignoreCase = true) || unescaped.contains("href=", ignoreCase = true))
+
                                 if (looksReady) {
-                                    finished.set(true)
-                                    resultPair = unescaped to currentLoadedUrl
-                                    val cm = CookieManager.getInstance()
-                                    val finalHost = runCatching { URI(currentLoadedUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-                                    val ck = cm.getCookie(currentLoadedUrl)
-                                        ?: cm.getCookie(url)
-                                        ?: (if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null)
-                                        ?: (if (host.isNotEmpty()) cm.getCookie("https://$host") else null)
-                                    if (!ck.isNullOrBlank()) {
-                                        if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, activeWvUa)
-                                        if (host.isNotEmpty()) saveCfSession(host, ck, activeWvUa)
+                                    if (finished.compareAndSet(false, true)) {
+                                        resultPair = unescaped to currentLoadedUrl
+                                        val cm = CookieManager.getInstance()
+                                        val finalHost = runCatching { URI(currentLoadedUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                                        val ck = cm.getCookie(currentLoadedUrl)
+                                            ?: cm.getCookie(url)
+                                            ?: (if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null)
+                                            ?: (if (host.isNotEmpty()) cm.getCookie("https://$host") else null)
+                                        if (!ck.isNullOrBlank()) {
+                                            if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, activeWvUa)
+                                            if (host.isNotEmpty()) saveCfSession(host, ck, activeWvUa)
+                                        }
+                                        runCatching { cm.flush() }
+                                        cleanup()
+                                        latch.countDown()
                                     }
-                                    runCatching { cm.flush() }
-                                    runCatching { currentWv.destroy() }
-                                    latch.countDown()
-                                } else if (attempts >= 16) {
-                                    finished.set(true)
-                                    runCatching { currentWv.destroy() }
-                                    latch.countDown()
+                                } else if (isIspBlocked || (fatalMainFrameError && attempts >= 2) || System.currentTimeMillis() >= deadlineMs) {
+                                    if (finished.compareAndSet(false, true)) {
+                                        if (isIspBlocked) {
+                                            Log.w("MXNet", "ISP block page detected on $host")
+                                        }
+                                        cleanup()
+                                        latch.countDown()
+                                    }
                                 } else {
-                                    mainHandler.postDelayed(this, 800L)
+                                    mainHandler.postDelayed(this, 650L)
                                 }
                             }
                         }
                     }
-                    wv.webViewClient = object : WebViewClient() {
+
+                    // Safety poll if onPageFinished never fires (e.g. stalled JS challenge or slow mobile subresource)
+                    mainHandler.postDelayed({
+                        if (!finished.get() && checkScheduled.compareAndSet(false, true)) {
+                            mainHandler.post(checkRunnable)
+                        }
+                    }, 2_200L)
+
+                    createdWv.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
                             if (checkScheduled.compareAndSet(false, true)) {
-                                mainHandler.postDelayed(checkRunnable, 850L)
+                                mainHandler.postDelayed(checkRunnable, 700L)
                             }
                         }
 
@@ -622,18 +804,40 @@ object NetClient {
                             request: WebResourceRequest?,
                             error: WebResourceError?
                         ) {
-                            if (request?.isForMainFrame == true && checkScheduled.compareAndSet(false, true)) {
-                                mainHandler.postDelayed(checkRunnable, 1200L)
+                            if (request?.isForMainFrame == true) {
+                                val code = error?.errorCode ?: 0
+                                if (code == WebViewClient.ERROR_HOST_LOOKUP ||
+                                    code == WebViewClient.ERROR_CONNECT ||
+                                    code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE ||
+                                    code == WebViewClient.ERROR_TIMEOUT
+                                ) {
+                                    fatalMainFrameError = true
+                                }
+                                if (checkScheduled.compareAndSet(false, true)) {
+                                    mainHandler.postDelayed(checkRunnable, 600L)
+                                }
                             }
                         }
                     }
-                    wv.loadUrl(url)
-                } catch (_: Throwable) {
-                    runCatching { wv?.destroy() }
+                    createdWv.loadUrl(url)
+                } catch (e: Throwable) {
+                    Log.w("MXNet", "WebView CF solver failed for $host: ${e.message}")
+                    if (finished.compareAndSet(false, true)) {
+                        cleanup()
+                        latch.countDown()
+                    }
+                }
+            }
+
+            val completed = runCatching { latch.await(safeTimeout, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!completed) {
+                mainHandler.post {
+                    if (finished.compareAndSet(false, true)) {
+                        cleanupRef?.invoke()
+                    }
                     latch.countDown()
                 }
             }
-            latch.await(15, TimeUnit.SECONDS)
             return resultPair
         }
     }
