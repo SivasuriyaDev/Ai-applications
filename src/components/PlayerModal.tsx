@@ -56,11 +56,14 @@ import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import { hexToBase64Url } from '../utils/liveTv';
 import {
   clearAndroidMediaPlayback,
+  isNativeAndroidAudioAvailable,
   isAndroidWebView,
   openInNativeAndroidPlayer,
+  sendAndroidNativeAudioControl,
   setAndroidFullscreenUi,
   setAndroidScreenOrientation,
   shouldOffloadToNativePlayer,
+  startAndroidNativeAudio,
   syncAndroidMediaPlayback,
 } from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
@@ -299,6 +302,15 @@ export function PlayerModal({
   const extAudioSourceConnectedRef = useRef(false);
 
   const isRealMediaElement = Boolean(item.sourceUrl);
+  const useNativeAndroidAudio = useMemo(
+    () =>
+      isNativeAndroidAudioAvailable() &&
+      item.kind === 'audio' &&
+      Boolean(item.sourceUrl) &&
+      !item.sourceUrl!.startsWith('blob:') &&
+      !item.sourceUrl!.startsWith('data:'),
+    [item.kind, item.sourceUrl]
+  );
   const resolvePreferredInitialStage = (targetItem: MediaItem): VideoLoadStage => {
     const baseStage = resolveInitialVideoLoadStage(targetItem.sourceUrl);
     if (
@@ -926,6 +938,7 @@ export function PlayerModal({
 
   // Initialize Dolby Atmos + Samsung Music SoundAlive Web Audio Mastering Pipeline
   const ensureAudioGraph = () => {
+    if (useNativeAndroidAudio) return;
     const videoEl = videoRef.current;
     const extEl = externalAudioRef.current;
     if (!videoEl && !extEl) return;
@@ -1446,6 +1459,12 @@ export function PlayerModal({
 
   // Sync perceptual volume & mute to both Web Audio gain and fallback HTML media elements
   useEffect(() => {
+    const mediaVol = computePerceptualMediaVolume(volumePercent, isMuted);
+    if (useNativeAndroidAudio) {
+      const nativeGain = isMuted ? 0 : Math.max(0, Math.min(2, volumePercent / 100));
+      sendAndroidNativeAudioControl('volume', nativeGain);
+      return;
+    }
     const gain = gainNodeRef.current;
     const ctx = audioCtxRef.current;
     if (gain && ctx) {
@@ -1454,7 +1473,6 @@ export function PlayerModal({
       gain.gain.cancelScheduledValues(ctx.currentTime);
       gain.gain.setTargetAtTime(target, ctx.currentTime, 0.025);
     }
-    const mediaVol = computePerceptualMediaVolume(volumePercent, isMuted);
     if (videoRef.current) {
       videoRef.current.muted = isMuted || usingExternalAudioFile;
       if (!mediaSourceConnectedRef.current) {
@@ -1471,7 +1489,7 @@ export function PlayerModal({
         externalAudioRef.current.volume = 1;
       }
     }
-  }, [volumePercent, isMuted, usingExternalAudioFile]);
+  }, [volumePercent, isMuted, usingExternalAudioFile, useNativeAndroidAudio]);
 
   // Sync Dolby Atmos + Samsung Music SoundAlive + Unified DspEngineState parameters live
   useEffect(() => {
@@ -1681,13 +1699,17 @@ export function PlayerModal({
 
   // Sync playback rate
   useEffect(() => {
+    if (useNativeAndroidAudio) {
+      sendAndroidNativeAudioControl('speed', playbackSpeed);
+      return;
+    }
     if (videoRef.current) {
       videoRef.current.playbackRate = playbackSpeed;
     }
     if (externalAudioRef.current) {
       externalAudioRef.current.playbackRate = playbackSpeed;
     }
-  }, [playbackSpeed]);
+  }, [playbackSpeed, useNativeAndroidAudio]);
 
   // Keep external dubbed <audio> file synchronized with main video/demo timeline
   useEffect(() => {
@@ -1720,6 +1742,9 @@ export function PlayerModal({
     if (sleepRemainingSec === null) return;
     if (sleepRemainingSec <= 0) {
       setIsPlaying(false);
+      if (useNativeAndroidAudio) {
+        sendAndroidNativeAudioControl('pause');
+      }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       setSleepRemainingSec(null);
@@ -1730,12 +1755,86 @@ export function PlayerModal({
       setSleepRemainingSec((prev) => (prev !== null ? prev - 1 : null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [sleepRemainingSec]);
+  }, [sleepRemainingSec, useNativeAndroidAudio]);
+
+  // Native Android ExoPlayer background audio engine (zero WebView throttling, real lock screen & notification)
+  useEffect(() => {
+    if (!useNativeAndroidAudio || !item.sourceUrl) return;
+    const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
+    const resolvedArtist = musicDisplay?.artist || musicDisplay?.subtitle || item.folder || 'MX Studio';
+    const resolvedAlbum = item.album || item.folder || 'MX Studio Music';
+    const resumeStart =
+      typeof item.forceResumeSec === 'number' && Number.isFinite(item.forceResumeSec)
+        ? Math.max(0, item.forceResumeSec)
+        : Math.max(0, item.resumeSec || 0);
+    const nativeGain = isMuted ? 0 : Math.max(0, Math.min(2, volumePercent / 100));
+
+    let lastSavedAt = 0;
+    window.__mxOnNativeAudioState = (rawJson: string) => {
+      try {
+        const st = JSON.parse(rawJson) as {
+          trackId?: string;
+          isPlaying?: boolean;
+          positionSec?: number;
+          durationSec?: number;
+          ended?: boolean;
+          error?: string;
+        };
+        if (st.trackId && st.trackId !== item.id) return;
+        if (typeof st.durationSec === 'number' && Number.isFinite(st.durationSec) && st.durationSec > 0) {
+          durationRef.current = st.durationSec;
+          setDurationSec(st.durationSec);
+        }
+        if (typeof st.positionSec === 'number' && Number.isFinite(st.positionSec)) {
+          currentTimeRef.current = st.positionSec;
+          setCurrentTimeSec(st.positionSec);
+          const now = Date.now();
+          if (now - lastSavedAt >= 2000) {
+            lastSavedAt = now;
+            onProgressUpdateRef.current?.(item.id, st.positionSec, durationRef.current);
+          }
+        }
+        if (typeof st.isPlaying === 'boolean') {
+          isPlayingRef.current = st.isPlaying;
+          setIsPlaying(st.isPlaying);
+        }
+        if (st.ended) {
+          trackEndedRef.current();
+        }
+      } catch {
+        // Ignore malformed native bridge state payloads
+      }
+    };
+
+    const started = startAndroidNativeAudio({
+      id: item.id,
+      url: item.sourceUrl,
+      title: resolvedTitle,
+      artist: resolvedArtist,
+      album: resolvedAlbum,
+      artworkUrl: effectiveAudioArtwork || item.thumbnailUrl || '',
+      isPlaying: true,
+      positionSec: resumeStart,
+      durationSec: item.durationSec || 0,
+      playbackSpeed: playbackSpeed || 1,
+      volume: nativeGain,
+      canPrev: Boolean(onPrevTrackRef.current),
+      canNext: Boolean(onNextTrackRef.current),
+    });
+    if (started) {
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+    }
+
+    return () => {
+      delete window.__mxOnNativeAudioState;
+    };
+  }, [useNativeAndroidAudio, item.id, item.sourceUrl]);
 
   // Real <video> (plus hls.js / dash.js / FFmpeg live-remux for Live TV) initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
     const videoEl = videoRef.current;
-    if (!isRealMediaElement || !videoEl || !effectiveVideoSrc) return;
+    if (!isRealMediaElement || useNativeAndroidAudio || !videoEl || !effectiveVideoSrc) return;
 
     let hls: Hls | null = null;
     let dashPlayer: dashjs.MediaPlayerClass | null = null;
@@ -2557,6 +2656,11 @@ export function PlayerModal({
   // Register MediaSession & Android native lock-screen/notification controls cleanly without re-creating every frame
   useEffect(() => {
     const handleMediaPlay = () => {
+      if (useNativeAndroidAudio) {
+        sendAndroidNativeAudioControl('play');
+        setIsPlaying(true);
+        return;
+      }
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
@@ -2569,6 +2673,9 @@ export function PlayerModal({
       setIsPlaying(true);
     };
     const handleMediaPause = () => {
+      if (useNativeAndroidAudio) {
+        sendAndroidNativeAudioControl('pause');
+      }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       keepAliveAudioRef.current?.pause();
@@ -2576,6 +2683,9 @@ export function PlayerModal({
       onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
     };
     const handleMediaStop = () => {
+      if (useNativeAndroidAudio) {
+        sendAndroidNativeAudioControl('stop');
+      }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       keepAliveAudioRef.current?.pause();
@@ -2727,7 +2837,7 @@ export function PlayerModal({
         }
       }
 
-      if (backgroundPlayAllowed) {
+      if (backgroundPlayAllowed && !useNativeAndroidAudio) {
         syncAndroidMediaPlayback({
           title: resolvedTitle,
           artist: resolvedArtist,
@@ -2762,6 +2872,7 @@ export function PlayerModal({
     musicDisplay,
     trackMeta.primaryTitle,
     backgroundPlayAllowed,
+    useNativeAndroidAudio,
   ]);
 
   // Demo Canvas Motion Cinema Engine & Timeline Ticker (skipped completely for real HTMLMediaElement playback)
@@ -3007,6 +3118,11 @@ export function PlayerModal({
     currentTimeRef.current = clamped;
     setCurrentTimeSec(clamped);
     pendingResumeSeekRef.current = null;
+    if (useNativeAndroidAudio) {
+      sendAndroidNativeAudioControl('seek', clamped);
+      onProgressUpdateRef.current?.(item.id, clamped, durationRef.current);
+      return;
+    }
     if (videoRef.current) {
       videoRef.current.currentTime = clamped;
     }
@@ -3101,6 +3217,16 @@ export function PlayerModal({
   }, [minimized, item.kind, androidOrientationMode]);
 
   const togglePlay = () => {
+    if (useNativeAndroidAudio) {
+      const next = !isPlayingRef.current;
+      isPlayingRef.current = next;
+      setIsPlaying(next);
+      sendAndroidNativeAudioControl(next ? 'play' : 'pause');
+      if (!next) {
+        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+      }
+      return;
+    }
     ensureAudioGraph();
     if (audioCtxRef.current?.state === 'suspended') {
       audioCtxRef.current.resume().catch(() => {});
@@ -3551,7 +3677,7 @@ export function PlayerModal({
                   height={720}
                   className="h-full w-full transform-gpu object-cover will-change-transform"
                 />
-                {isRealMediaElement && (
+                {isRealMediaElement && !useNativeAndroidAudio && (
                   <video
                     ref={videoRef}
                     src={useHlsJs || useDashJs ? undefined : effectiveVideoSrc}
@@ -3562,7 +3688,7 @@ export function PlayerModal({
                   />
                 )}
               </>
-            ) : isRealMediaElement ? (
+            ) : isRealMediaElement && !useNativeAndroidAudio ? (
               <video
                 ref={videoRef}
                 src={useHlsJs || useDashJs ? undefined : effectiveVideoSrc}

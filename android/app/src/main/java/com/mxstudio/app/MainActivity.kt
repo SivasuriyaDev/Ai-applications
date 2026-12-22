@@ -50,8 +50,20 @@ import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
+    private class BackgroundAudioWebView(context: Context) : WebView(context) {
+        @Volatile var keepAliveInBackground: Boolean = false
+
+        override fun onWindowVisibilityChanged(visibility: Int) {
+            if (visibility != View.GONE && visibility != View.INVISIBLE) {
+                super.onWindowVisibilityChanged(visibility)
+            } else if (!keepAliveInBackground) {
+                super.onWindowVisibilityChanged(visibility)
+            }
+        }
+    }
+
     private lateinit var rootContainer: FrameLayout
-    private lateinit var webView: WebView
+    private lateinit var webView: BackgroundAudioWebView
     private var fullscreenContainer: FrameLayout? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var trailerOverlay: FrameLayout? = null
@@ -108,6 +120,18 @@ class MainActivity : AppCompatActivity() {
                     val seekArg = if (seekSec != null) seekSec.toString() else "undefined"
                     webView.evaluateJavascript(
                         "window.__mxOnMediaControlAction && window.__mxOnMediaControlAction($safeAction, $seekArg);",
+                        null
+                    )
+                }
+            }
+        }
+
+        MediaPlaybackService.stateHandler = { stateJson ->
+            mainHandler.post {
+                if (::webView.isInitialized) {
+                    val safePayload = JSONObject.quote(stateJson)
+                    webView.evaluateJavascript(
+                        "window.__mxOnNativeAudioState && window.__mxOnNativeAudioState($safePayload);",
                         null
                     )
                 }
@@ -204,7 +228,7 @@ class MainActivity : AppCompatActivity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView() {
-        webView = WebView(this).apply {
+        webView = BackgroundAudioWebView(this).apply {
             setBackgroundColor(Color.parseColor("#050608"))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
@@ -691,6 +715,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (::webView.isInitialized) {
+            webView.keepAliveInBackground = isBackgroundAudioActive
             webView.onResume()
             webView.resumeTimers()
         }
@@ -699,23 +724,30 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         trailerWebView?.onPause()
-        if (::webView.isInitialized && !isBackgroundAudioActive) {
-            webView.onPause()
+        if (::webView.isInitialized) {
+            webView.keepAliveInBackground = isBackgroundAudioActive
+            if (!isBackgroundAudioActive) {
+                webView.onPause()
+            } else {
+                webView.resumeTimers()
+            }
         }
         super.onPause()
     }
 
     override fun onDestroy() {
         MediaPlaybackService.actionHandler = null
+        MediaPlaybackService.stateHandler = null
         if (isFinishing) {
             isBackgroundAudioActive = false
-            MediaPlaybackService.stop(applicationContext)
+            MediaPlaybackService.scheduleStop(applicationContext, 0L)
         }
         NetClient.detachWebViewHost(if (::rootContainer.isInitialized) rootContainer else null)
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null
         closeTrailerOverlay()
         if (::webView.isInitialized) {
+            webView.keepAliveInBackground = false
             rootContainer.removeView(webView)
             webView.destroy()
         }
@@ -874,11 +906,60 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun playNativeAudio(payloadJson: String): Boolean {
+            return try {
+                val obj = JSONObject(payloadJson)
+                val rawUrl = obj.optString("url", "").trim()
+                if (rawUrl.isEmpty()) return false
+                val finalUrl = if (rawUrl.startsWith("/") && serverBaseUrl.isNotBlank()) {
+                    "$serverBaseUrl$rawUrl"
+                } else rawUrl
+                obj.put("url", finalUrl)
+                val rawArt = obj.optString("artworkUrl", "").trim()
+                if (rawArt.startsWith("/") && serverBaseUrl.isNotBlank()) {
+                    obj.put("artworkUrl", "$serverBaseUrl$rawArt")
+                }
+                val playing = obj.optBoolean("isPlaying", true)
+                isBackgroundAudioActive = true
+                if (::webView.isInitialized) webView.keepAliveInBackground = true
+                if (playing) ensureNotificationPermissionIfNeeded()
+                MediaPlaybackService.playNative(applicationContext, obj.toString())
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun controlNativeAudio(action: String, value: Double): Boolean {
+            return try {
+                val act = action.trim().lowercase(Locale.US)
+                if (act == "pause") {
+                    isBackgroundAudioActive = false
+                    if (::webView.isInitialized) webView.keepAliveInBackground = false
+                } else if (act == "play" || act == "resume") {
+                    isBackgroundAudioActive = true
+                    if (::webView.isInitialized) webView.keepAliveInBackground = true
+                } else if (act == "stop") {
+                    isBackgroundAudioActive = false
+                    if (::webView.isInitialized) webView.keepAliveInBackground = false
+                    MediaPlaybackService.scheduleStop(applicationContext, 0L)
+                    return true
+                }
+                MediaPlaybackService.control(applicationContext, act, value)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun updateMediaPlayback(payloadJson: String): Boolean {
             return try {
                 val obj = JSONObject(payloadJson)
                 val playing = obj.optBoolean("isPlaying", false)
                 isBackgroundAudioActive = playing
+                if (::webView.isInitialized) webView.keepAliveInBackground = playing
                 if (playing) {
                     ensureNotificationPermissionIfNeeded()
                 }
@@ -886,7 +967,7 @@ class MainActivity : AppCompatActivity() {
                 if (rawArt.startsWith("/") && serverBaseUrl.isNotBlank()) {
                     obj.put("artworkUrl", "$serverBaseUrl$rawArt")
                 }
-                MediaPlaybackService.update(applicationContext, obj.toString(), playing)
+                MediaPlaybackService.updateMirror(applicationContext, obj.toString(), playing)
                 true
             } catch (_: Throwable) {
                 false
@@ -896,7 +977,8 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun clearMediaPlayback(): Boolean {
             isBackgroundAudioActive = false
-            MediaPlaybackService.stop(applicationContext)
+            if (::webView.isInitialized) webView.keepAliveInBackground = false
+            MediaPlaybackService.scheduleStop(applicationContext, 650L)
             return true
         }
     }

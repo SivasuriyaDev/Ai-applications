@@ -15,6 +15,8 @@ export interface AndroidNativeBridgeInterface {
   setFullscreenUi?: (enabled: boolean) => boolean;
   updateMediaPlayback?: (payloadJson: string) => boolean;
   clearMediaPlayback?: () => boolean;
+  playNativeAudio?: (payloadJson: string) => boolean;
+  controlNativeAudio?: (action: string, value: number) => boolean;
 }
 
 declare global {
@@ -24,6 +26,7 @@ declare global {
     __mxOnStoragePermissionResult?: (granted: boolean) => void;
     __mxHandleAndroidBack?: () => string;
     __mxOnMediaControlAction?: (action: string, seekSec?: number) => void;
+    __mxOnNativeAudioState?: (stateJson: string) => void;
   }
 }
 
@@ -288,6 +291,64 @@ export function clearAndroidMediaPlayback(): boolean {
   if (!bridge || typeof bridge.clearMediaPlayback !== 'function') return false;
   try {
     return Boolean(bridge.clearMediaPlayback());
+  } catch {
+    return false;
+  }
+}
+
+export interface AndroidNativeAudioPayload {
+  id: string;
+  url: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  isPlaying: boolean;
+  positionSec: number;
+  durationSec: number;
+  playbackSpeed?: number;
+  volume?: number;
+  canPrev?: boolean;
+  canNext?: boolean;
+}
+
+export function isNativeAndroidAudioAvailable(): boolean {
+  const bridge = getAndroidBridge();
+  return Boolean(
+    bridge &&
+      typeof bridge.playNativeAudio === 'function' &&
+      typeof bridge.controlNativeAudio === 'function'
+  );
+}
+
+export function startAndroidNativeAudio(payload: AndroidNativeAudioPayload): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.playNativeAudio !== 'function') return false;
+  const baseUrl = typeof bridge.getBaseUrl === 'function' ? bridge.getBaseUrl() : '';
+  const resolvedUrl = resolveNativePlayableUrl(payload.url, baseUrl);
+  if (!resolvedUrl) return false;
+  try {
+    return Boolean(
+      bridge.playNativeAudio(
+        JSON.stringify({
+          ...payload,
+          url: resolvedUrl,
+        })
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function sendAndroidNativeAudioControl(
+  action: 'play' | 'pause' | 'resume' | 'seek' | 'volume' | 'speed' | 'stop',
+  value = 0
+): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.controlNativeAudio !== 'function') return false;
+  try {
+    return Boolean(bridge.controlNativeAudio(action, value));
   } catch {
     return false;
   }
