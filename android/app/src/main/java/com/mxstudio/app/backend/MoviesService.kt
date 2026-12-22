@@ -3,6 +3,9 @@ package com.mxstudio.app.backend
 import android.content.Context
 import android.util.Log
 import com.mxstudio.app.LocalWebBridgeServer
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -210,6 +213,7 @@ class MoviesService(private val context: Context) {
     )
 
     private val cache = DiskCache(context)
+    private val masterDb = TamilMasterDbBridge(context)
     private val pool = Executors.newCachedThreadPool()
     private val directSessions = ConcurrentHashMap<String, DirectStreamSession>()
 
@@ -227,18 +231,80 @@ class MoviesService(private val context: Context) {
     @Volatile
     private var lastGoodTmvBundle: JSONObject? = null
 
+    @Volatile
+    private var lastBackgroundScraperIngestAt = 0L
+
+    private fun hasLegacyExternalSections(sections: JSONArray?): Boolean {
+        if (sections == null) return false
+        for (i in 0 until sections.length()) {
+            val id = sections.optJSONObject(i)?.optString("id").orEmpty()
+            if (id.startsWith("tmv_") ||
+                id.startsWith("mf_") ||
+                id == "netmirror_tamil" ||
+                id == "moviesda_tamil_series" ||
+                id == "isaidub_dubbed_series" ||
+                id == "cinemeta_top" ||
+                id.startsWith("tamil_")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun syncLiveScrapersIntoMasterDb(force: Boolean = false): Int {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastBackgroundScraperIngestAt < 12 * 60_000L) return 0
+        lastBackgroundScraperIngestAt = now
+
+        val tmvFut = pool.submit(Callable { runCatching { fetchTamilMvHomeBundle(force) }.getOrNull() })
+        val mfFut = pool.submit(Callable { runCatching { fetchMediaFusionDeepSections(force) }.getOrDefault(emptyList()) })
+        val nmFut = pool.submit(Callable { runCatching { fetchNetMirrorHomeCards(force) }.getOrDefault(emptyList()) })
+        val mdaFut = pool.submit(Callable { runCatching { fetchMoviesdaSeriesCatalog(force) }.getOrDefault(emptyList()) })
+        val idbFut = pool.submit(Callable { runCatching { fetchIsaiDubSeriesCatalog(force) }.getOrDefault(emptyList()) })
+
+        var added = 0
+        val nmCards = runCatching { nmFut.get(9_000L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+        if (nmCards.isNotEmpty()) added += masterDb.ingestCatalogItems(nmCards, "tm")
+
+        val mdaItems = runCatching { mdaFut.get(9_000L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+        if (mdaItems.isNotEmpty()) added += masterDb.ingestCatalogItems(mdaItems, "ts")
+
+        val idbItems = runCatching { idbFut.get(9_000L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+        if (idbItems.isNotEmpty()) added += masterDb.ingestCatalogItems(idbItems, "ds")
+
+        val tmvBundle = runCatching { tmvFut.get(28_000L, TimeUnit.MILLISECONDS) }.getOrNull()
+        tmvBundle?.optJSONArray("sections")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sec = arr.optJSONObject(i) ?: continue
+                val secId = sec.optString("id")
+                val fallback = if (secId == "tmv_dubbed" || secId == "tmv_hollywood") "dm" else "tm"
+                val moviesArr = sec.optJSONArray("movies") ?: continue
+                val list = (0 until moviesArr.length()).mapNotNull { moviesArr.optJSONObject(it) }
+                added += masterDb.ingestCatalogItems(list, fallback)
+            }
+        }
+
+        val mfSecs = runCatching { mfFut.get(12_000L, TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
+        for (sec in mfSecs) {
+            val secId = sec.optString("id")
+            val moviesArr = sec.optJSONArray("movies") ?: continue
+            val list = (0 until moviesArr.length()).mapNotNull { moviesArr.optJSONObject(it) }
+            val fallback = if (secId.contains("dubbed", true)) {
+                if (list.firstOrNull()?.optBoolean("isSeries") == true) "ds" else "dm"
+            } else {
+                if (list.firstOrNull()?.optBoolean("isSeries") == true) "ts" else "tm"
+            }
+            added += masterDb.ingestCatalogItems(list, fallback)
+        }
+
+        if (added > 0) masterDb.persistDynamicUpdates()
+        return added
+    }
+
     fun handleTamilMvLatest(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
         val force = req.queryParam("refresh") == "1"
         val sinceSig = req.queryParam("sinceSignature").orEmpty().trim()
-        if (!force && sinceSig.isEmpty()) {
-            cache.read("tamilmv_latest_v5", 8 * 60_000L)?.let { cachedStr ->
-                val cachedObj = runCatching { JSONObject(cachedStr) }.getOrNull()
-                if ((cachedObj?.optJSONArray("sections")?.length() ?: 0) > 0) {
-                    res.sendJson(200, cachedStr)
-                    return
-                }
-            }
-        }
         val payload = fetchTamilMvHomeBundle(forceRefresh = force || sinceSig.isNotEmpty())
         val sig = payload.optString("signature", "")
         if (sinceSig.isNotEmpty() && sig.isNotEmpty() && sig == sinceSig && !force) {
@@ -255,161 +321,115 @@ class MoviesService(private val context: Context) {
             res.sendJson(200, unchangedObj.toString())
             return
         }
-        val json = payload.toString()
-        if ((payload.optJSONArray("sections")?.length() ?: 0) > 0) {
-            cache.write("tamilmv_latest_v5", json)
+        var added = 0
+        payload.optJSONArray("sections")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val sec = arr.optJSONObject(i) ?: continue
+                val secId = sec.optString("id")
+                val fallback = if (secId == "tmv_dubbed" || secId == "tmv_hollywood") "dm" else "tm"
+                val moviesArr = sec.optJSONArray("movies") ?: continue
+                val list = (0 until moviesArr.length()).mapNotNull { moviesArr.optJSONObject(it) }
+                added += masterDb.ingestCatalogItems(list, fallback)
+            }
         }
-        res.sendJson(200, json)
+        if (added > 0) masterDb.persistDynamicUpdates()
+        val dailySec = masterDb.getStructuredHomeSections().firstOrNull { it.optString("id") == "db_daily_releases" }
+        val outSections = JSONArray().apply {
+            if (dailySec != null) put(dailySec)
+        }
+        val resp = JSONObject().apply {
+            put("tamil", JSONArray())
+            put("hollywood", JSONArray())
+            put("dubbed", JSONArray())
+            put("sections", outSections)
+            put("signature", sig)
+            put("syncedAt", payload.optLong("syncedAt", System.currentTimeMillis()))
+            put("mirrorUsed", payload.optString("mirrorUsed", activeTmvMirror))
+        }.toString()
+        res.sendJson(200, resp)
+    }
+
+    fun handleDatabase(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        masterDb.handleDatabaseQuery(req, res)
+    }
+
+    fun handleDailyUpdates(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val refresh = req.queryParam("refresh") == "1"
+        val payload = if (refresh) masterDb.syncDailyRealtime(true) else masterDb.buildDailyUpdatesSnapshot(0)
+        res.sendJson(200, payload.toString())
+    }
+
+    fun handleSyncDaily(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val payload = masterDb.syncDailyRealtime(true)
+        res.sendJson(200, payload.toString())
     }
 
     fun handleHome(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
         val force = req.queryParam("refresh") == "1"
         if (!force) {
-            cache.read("movies_home_v5", 12 * 60_000L)?.let { cachedStr ->
+            cache.read("movies_home_v7", 15 * 60_000L)?.let { cachedStr ->
                 val cachedObj = runCatching { JSONObject(cachedStr) }.getOrNull()
-                val hasTmv = cachedObj?.optJSONArray("sections")?.let { arr ->
-                    (0 until arr.length()).any { idx -> arr.optJSONObject(idx)?.optString("id")?.startsWith("tmv_") == true }
-                } ?: false
-                if (hasTmv) {
+                val arr = cachedObj?.optJSONArray("sections")
+                val hasDb = arr != null && (0 until arr.length()).any { idx -> arr.optJSONObject(idx)?.optString("id") == "db_daily_releases" }
+                val hasGenre = arr != null && (0 until arr.length()).any { idx -> arr.optJSONObject(idx)?.optString("id") == "genre_action" }
+                val dbTotal = cachedObj?.optJSONObject("databaseStats")?.optInt("total", 0) ?: 0
+                if (hasDb && hasGenre && dbTotal >= 5000 && !hasLegacyExternalSections(arr)) {
                     res.sendJson(200, cachedStr)
                     return
                 }
             }
         }
-
-        val tmvFuture = pool.submit(Callable<JSONObject> { fetchTamilMvHomeBundle(forceRefresh = force) })
-        val mfFuture = pool.submit(Callable<List<JSONObject>> { fetchMediaFusionDeepSections(force) })
-        val nmFuture = pool.submit(Callable<List<JSONObject>> { fetchNetMirrorHomeCards(forceRefresh = force) })
-        val mdaFuture = pool.submit(Callable<List<JSONObject>> { fetchMoviesdaSeriesCatalog(forceRefresh = force) })
-        val idbFuture = pool.submit(Callable<List<JSONObject>> { fetchIsaiDubSeriesCatalog(forceRefresh = force) })
-
-        val deadline = System.currentTimeMillis() + 38_000L
-        fun rem(cap: Long): Long = (deadline - System.currentTimeMillis()).coerceIn(1_200L, cap)
-
-        // Await 1TamilMV first so slow secondary catalogs cannot starve it past the deadline
-        val tmvBundle = runCatching { tmvFuture.get(rem(32_000L), TimeUnit.MILLISECONDS) }.getOrNull()
-            ?: readCachedTmvBundle(24 * 60 * 60_000L)
-        val mfSections = runCatching { mfFuture.get(rem(16_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-        val nmCards = runCatching { nmFuture.get(rem(9_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-        val mdaItems = runCatching { mdaFuture.get(rem(9_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-        val idbItems = runCatching { idbFuture.get(rem(9_000L), TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-
-        val tmvSections = ArrayList<JSONObject>()
-        var tmvSig = ""
-        var tmvSyncedAt = System.currentTimeMillis()
-        var tmvMirrorUsed = ""
-        val effectiveTmvBundle = if ((tmvBundle?.optJSONArray("sections")?.length() ?: 0) > 0) {
-            tmvBundle
+        masterDb.ensureInitialized()
+        if (force) {
+            pool.execute { runCatching { masterDb.syncDailyRealtime(true) } }
+            pool.execute { runCatching { syncLiveScrapersIntoMasterDb(true) } }
         } else {
-            readCachedTmvBundle(24 * 60 * 60_000L)
-        }
-        if (effectiveTmvBundle != null) {
-            val tmvSecs = effectiveTmvBundle.optJSONArray("sections")
-            if (tmvSecs != null && tmvSecs.length() > 0) {
-                tmvSig = effectiveTmvBundle.optString("signature", "")
-                tmvSyncedAt = effectiveTmvBundle.optLong("syncedAt", tmvSyncedAt)
-                tmvMirrorUsed = effectiveTmvBundle.optString("mirrorUsed", activeTmvMirror)
-                for (i in 0 until tmvSecs.length()) {
-                    tmvSecs.optJSONObject(i)?.let { tmvSections.add(it) }
-                }
-            }
+            pool.execute { runCatching { syncLiveScrapersIntoMasterDb(false) } }
         }
 
-        val rawCombined = ArrayList<JSONObject>().apply {
-            addAll(tmvSections)
-            addAll(mfSections)
-        }
-        val baseCombined = if (rawCombined.isNotEmpty()) batchEnrichSectionsMetadata(rawCombined) else rawCombined
+        val dbSections = masterDb.getStructuredHomeSections()
+        val (marvelMovies, marvelSeries) = buildMarvelSections()
+        val genreSections = masterDb.getGenreSections()
 
-        val orderedSections = ArrayList<JSONObject>()
-        val sourceNames = ArrayList<String>()
-
-        if (baseCombined.isNotEmpty() || nmCards.isNotEmpty() || mdaItems.isNotEmpty() || idbItems.isNotEmpty()) {
-            val (marvelMovies, marvelSeries) = buildMarvelSections(baseCombined)
-            val genreSections = buildGenreCategorySections(baseCombined)
-
-            val tmvTopIds = setOf("tmv_tamil", "tmv_hollywood", "tmv_dubbed")
-            for (sec in baseCombined) {
-                if (sec.optString("id") in tmvTopIds) orderedSections.add(sec)
+        val finalOrdered = ArrayList<JSONObject>().apply {
+            val addedIds = HashSet<String>()
+            fun addUnique(sec: JSONObject?) {
+                if (sec == null) return
+                val id = sec.optString("id")
+                if (id.isNotBlank() && addedIds.add(id)) add(sec)
             }
-            if (nmCards.isNotEmpty()) {
-                sourceNames.add("NetMirror")
-                orderedSections.add(
-                    makeSection(
-                        "netmirror_tamil",
-                        "NetMirror · Tamil & Multi-Audio",
-                        "${nmCards.size} Direct HD MP4 · Tamil Default + Switchable Audio",
-                        "NetMirror",
-                        nmCards
-                    )
-                )
+            for (sec in dbSections) {
+                if (!sec.optString("id").startsWith("db_decade_")) addUnique(sec)
             }
-            if (mdaItems.isNotEmpty()) {
-                sourceNames.add("Moviesda")
-                orderedSections.add(
-                    makeSection(
-                        "moviesda_tamil_series",
-                        "Moviesda · Tamil Web Series (Fallback)",
-                        "${mdaItems.size} Tamil Series · Episode-Wise Fallback Direct MP4",
-                        "Moviesda",
-                        mdaItems
-                    )
-                )
-            }
-            if (idbItems.isNotEmpty()) {
-                sourceNames.add("isaiDub")
-                orderedSections.add(
-                    makeSection(
-                        "isaidub_dubbed_series",
-                        "isaiDub · Tamil Dubbed Series (Fallback)",
-                        "${idbItems.size} Tamil Dubbed Series · Episode-Wise Fallback Direct MP4",
-                        "isaiDub",
-                        idbItems
-                    )
-                )
-            }
-            if (marvelMovies != null) orderedSections.add(marvelMovies)
-            if (marvelSeries != null) orderedSections.add(marvelSeries)
-            orderedSections.addAll(genreSections)
-            for (sec in baseCombined) {
-                if (sec.optString("id") !in tmvTopIds) orderedSections.add(sec)
-            }
-
-            if (tmvSections.isNotEmpty()) sourceNames.add(0, "1TamilMV")
-            if (mfSections.isNotEmpty()) sourceNames.add("MediaFusion")
-        }
-
-        if (orderedSections.isEmpty()) {
-            val topMovies = fetchStremioCatalog("$CINEMETA_BASE/catalog/movie/top.json", "Cinemeta", false, maxItems = 100)
-            if (topMovies.isNotEmpty()) {
-                orderedSections.add(makeSection("cinemeta_top", "Popular Movies (Cinemeta)", "Fallback Catalog", "Cinemeta", topMovies))
+            addUnique(marvelMovies)
+            addUnique(marvelSeries)
+            for (sec in genreSections) addUnique(sec)
+            for (sec in dbSections) {
+                if (sec.optString("id").startsWith("db_decade_")) addUnique(sec)
             }
         }
 
-        val uniqueCount = countUniqueMovies(orderedSections)
         val secArr = JSONArray()
-        for (s in orderedSections) secArr.put(s)
+        for (s in finalOrdered) secArr.put(s)
 
-        val isTbFallback = tmvMirrorUsed.contains("1tamilblasters", true)
-        val summary = buildList {
-            if (tmvSections.isNotEmpty()) add(if (isTbFallback) "1TamilBlasters Fallback" else "1TamilMV")
-            if (nmCards.isNotEmpty()) add("NetMirror")
-            if (mdaItems.isNotEmpty() || idbItems.isNotEmpty()) add("Moviesda/isaiDub Fallback")
-            if (mfSections.isNotEmpty()) add("MediaFusion")
-        }.joinToString(" + ").ifBlank { "Catalog Ready" }
+        val statsJson = masterDb.getStatsJson()
+        val bannersArr = masterDb.getHeroBanners(16, "all")
+        val summary = "Master DB (${statsJson.optInt("total")}) · Scrapers Connected"
 
         val respJson = JSONObject().apply {
             put("sections", secArr)
+            put("heroBanners", bannersArr)
+            put("databaseStats", statsJson)
+            put("dailySyncedAt", statsJson.optLong("lastDailySyncAt", System.currentTimeMillis()))
             put("activeSourceSummary", summary)
-            put("usedFallbackOnly", sourceNames.isEmpty())
-            put("tamilmvActiveMirror", if (tmvSections.isNotEmpty()) tmvMirrorUsed.ifBlank { activeTmvMirror } else "")
-            put("tamilmvSignature", tmvSig)
-            put("tamilmvSyncedAt", tmvSyncedAt)
+            put("usedFallbackOnly", false)
+            put("tamilmvActiveMirror", activeTmvMirror)
+            put("tamilmvSignature", "")
+            put("tamilmvSyncedAt", System.currentTimeMillis())
         }.toString()
 
-        // Persist long home cache only when both full catalog (>= 250) and 1TamilMV sections are populated
-        if (uniqueCount >= 250 && tmvSections.isNotEmpty()) {
-            cache.write("movies_home_v5", respJson)
+        if (statsJson.optInt("total", 0) >= 5000 && secArr.length() >= 8) {
+            cache.write("movies_home_v7", respJson)
         }
         res.sendJson(200, respJson)
     }
@@ -421,61 +441,19 @@ class MoviesService(private val context: Context) {
             res.sendJson(200, """{"metas":[],"fetchedAt":${System.currentTimeMillis()}}""")
             return
         }
-        val cacheKey = "search_v3_${rawQ.lowercase(Locale.US)}"
+        val cacheKey = "search_v4_${rawQ.lowercase(Locale.US)}"
         if (!force) {
-            cache.read(cacheKey, 6 * 60_000L)?.let {
+            cache.read(cacheKey, 10 * 60_000L)?.let {
                 res.sendJson(200, it)
                 return
             }
         }
 
-        val encQ = URLEncoder.encode(rawQ, "UTF-8")
-        val tasks = listOf<Callable<List<JSONObject>>>(
-            Callable { searchTamilMv(rawQ) },
-            Callable { searchNetMirror(rawQ) },
-            Callable { searchMoviesdaSeries(rawQ) },
-            Callable { searchIsaiDubCatalog(rawQ) },
-            Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_hdrip/search=$encQ.json", "MediaFusion", false, maxItems = 40) },
-            Callable { fetchStremioCatalog("$MEDIAFUSION_BASE/catalog/movie/tamil_dubbed/search=$encQ.json", "MediaFusion", false, maxItems = 40) },
-            Callable { fetchStremioCatalog("$CINEMETA_BASE/catalog/movie/top/search=$encQ.json", "Cinemeta", false, maxItems = 30) },
-            Callable { fetchStremioCatalog("$CINEMETA_BASE/catalog/series/top/search=$encQ.json", "Cinemeta", true, maxItems = 30) }
-        )
-
-        val futures = pool.invokeAll(tasks, 12_000L, TimeUnit.MILLISECONDS)
-
-        val merged = LinkedHashMap<String, JSONObject>()
-        for (f in futures) {
-            if (f.isDone && !f.isCancelled) {
-                val list = runCatching { f.get() }.getOrNull().orEmpty()
-                for (item in list) {
-                    val id = item.optString("id")
-                    if (id.isNotBlank() && !merged.containsKey(id)) {
-                        merged[id] = item
-                    }
-                }
-            }
-        }
-
-        val qLower = rawQ.lowercase(Locale.US)
-        val sorted = merged.values.sortedByDescending { m ->
-            val name = m.optString("name").lowercase(Locale.US)
-            val id = m.optString("id")
-            var score = 0
-            if (name == qLower) score += 1000
-            else if (name.startsWith(qLower)) score += 600
-            else if (name.contains(qLower)) score += 300
-            if (id.startsWith("tmv:")) score += 260
-            if (id.startsWith("nm:")) score += 245
-            if (id.startsWith("mda:")) score += 190
-            if (id.startsWith("idb:")) score += 185
-            if (m.optString("posterUrl").isNotBlank()) score += 50
-            score
-        }
-
+        val matches = masterDb.searchRecords(rawQ, 150)
         val arr = JSONArray()
-        for (item in sorted) arr.put(item)
+        for (item in matches) arr.put(item)
         val respJson = JSONObject().put("metas", arr).put("fetchedAt", System.currentTimeMillis()).toString()
-        if (sorted.isNotEmpty()) cache.write(cacheKey, respJson)
+        if (matches.isNotEmpty()) cache.write(cacheKey, respJson)
         res.sendJson(200, respJson)
     }
 
@@ -554,6 +532,7 @@ class MoviesService(private val context: Context) {
             val metaJson = JSONObject().apply {
                 put("id", rawId)
                 put("imdbId", targetImdb)
+                put("imdbUrl", "https://www.imdb.com/title/$targetImdb/")
                 put("name", name)
                 put("posterUrl", m.optString("poster"))
                 put("backgroundUrl", m.optString("background").ifBlank { m.optString("poster") })
@@ -570,24 +549,36 @@ class MoviesService(private val context: Context) {
             res.sendJson(200, payload)
             return
         }
+        val dbFallback = masterDb.getRecordById(targetImdb)
+        if (dbFallback != null) {
+            val payload = JSONObject().put("meta", dbFallback).toString()
+            res.sendJson(200, payload)
+            return
+        }
         res.sendJson(200, """{"meta":null}""")
     }
 
     fun handleStreams(rawIdParam: String, req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
         val rawId = runCatching { URLDecoder.decode(rawIdParam.substringBefore('?'), "UTF-8") }.getOrDefault(rawIdParam).trim()
-        val titleHint = req.queryParam("title").orEmpty().trim()
-        val yearHint = req.queryParam("year").orEmpty().trim()
-        val imdbHint = req.queryParam("imdbId").orEmpty().trim()
+        val reqImdbHint = req.queryParam("imdbId").orEmpty().trim()
+        val dbRecord = masterDb.getRecordById(rawId)
+            ?: if (reqImdbHint.startsWith("tt")) masterDb.getRecordById(reqImdbHint) else null
+
+        val titleHint = req.queryParam("title").orEmpty().trim().ifBlank { dbRecord?.optString("name").orEmpty() }
+        val yearHint = req.queryParam("year").orEmpty().trim().ifBlank { dbRecord?.optString("releaseYear").orEmpty() }
+        val imdbHint = reqImdbHint.ifBlank { dbRecord?.optString("imdbId").orEmpty() }
         val mediaType = req.queryParam("type").orEmpty().trim().lowercase(Locale.US)
+            .ifBlank { if (dbRecord?.optBoolean("isSeries", false) == true) "series" else "" }
         val season = req.queryParam("season")?.toIntOrNull()
         val episode = req.queryParam("episode")?.toIntOrNull()
         val topicUrlHint = req.queryParam("topicUrl").orEmpty().trim()
         val catalogSourceHint = req.queryParam("catalogSource").orEmpty().trim()
+            .ifBlank { dbRecord?.optString("catalogSource").orEmpty() }
         val tamilOnlyRaw = req.queryParam("tamilOnly")
         val tamilOnly = tamilOnlyRaw != "0" && tamilOnlyRaw != "false"
         val force = req.queryParam("refresh") == "1"
 
-        val cacheKey = "streams_v3_${rawId}_${titleHint}_${yearHint}_${imdbHint}_${mediaType}_${season}_${episode}_$tamilOnly"
+        val cacheKey = "streams_v4_${rawId}_${titleHint}_${yearHint}_${imdbHint}_${mediaType}_${season}_${episode}_$tamilOnly"
         if (!force) {
             cache.read(cacheKey, 10 * 60_000L)?.let {
                 res.sendJson(200, it)
@@ -604,7 +595,7 @@ class MoviesService(private val context: Context) {
             }
         )
 
-        val isSeries = mediaType == "series" || (season != null && episode != null) || rawId.startsWith("mda:") || rawId.startsWith("idb:")
+        val isSeries = mediaType == "series" || (season != null && episode != null) || rawId.startsWith("mda:") || rawId.startsWith("idb:") || (dbRecord?.optBoolean("isSeries", false) == true)
         val tasks = ArrayList<Callable<List<JSONObject>>>()
 
         // 1. 1TamilMV / 1TamilBlasters topic scrape if explicit ID or topicUrlHint present, else search by title across mirrors
@@ -613,7 +604,14 @@ class MoviesService(private val context: Context) {
                 tasks.add(Callable<List<JSONObject>> { scrapeTamilBlastersTopic(topicUrlHint) })
             }
             if (titleHint.length >= 2) {
-                tasks.add(Callable<List<JSONObject>> { searchTamilMvStreamsByTitle(titleHint, yearHint) })
+                tasks.add(Callable<List<JSONObject>> {
+                    val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint)
+                    val foundImdb = resPair.second
+                    if (!foundImdb.isNullOrBlank()) {
+                        resolvedImdbRef.compareAndSet("", foundImdb)
+                    }
+                    resPair.first
+                })
             }
         } else if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true)) {
             val tid = rawId.removePrefix("tmv:")
@@ -626,7 +624,14 @@ class MoviesService(private val context: Context) {
                 resPair.first
             })
         } else if (titleHint.length >= 2) {
-            tasks.add(Callable<List<JSONObject>> { searchTamilMvStreamsByTitle(titleHint, yearHint) })
+            tasks.add(Callable<List<JSONObject>> {
+                val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint)
+                val foundImdb = resPair.second
+                if (!foundImdb.isNullOrBlank()) {
+                    resolvedImdbRef.compareAndSet("", foundImdb)
+                }
+                resPair.first
+            })
         }
 
         // 2. NetMirror direct MP4 streams (using real /search?q= + /browse + /api/download-info APIs!)
@@ -681,7 +686,7 @@ class MoviesService(private val context: Context) {
         }
 
         if (tasks.isNotEmpty()) {
-            val results = pool.invokeAll(tasks, 16_000L, TimeUnit.MILLISECONDS)
+            val results = pool.invokeAll(tasks, 19_000L, TimeUnit.MILLISECONDS)
             for (f in results) {
                 if (f.isDone && !f.isCancelled) {
                     val list = runCatching { f.get() }.getOrNull().orEmpty()
@@ -756,14 +761,19 @@ class MoviesService(private val context: Context) {
 
     fun handleSeriesEpisodes(rawIdParam: String, req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
         val rawId = runCatching { URLDecoder.decode(rawIdParam.substringBefore('?'), "UTF-8") }.getOrDefault(rawIdParam).trim()
-        val titleHint = req.queryParam("title").orEmpty().trim()
-        val yearHint = req.queryParam("year").orEmpty().trim()
+        val reqImdbHint = req.queryParam("imdbId").orEmpty().trim()
+        val dbRecord = masterDb.getRecordById(rawId)
+            ?: if (reqImdbHint.startsWith("tt")) masterDb.getRecordById(reqImdbHint) else null
+
+        val titleHint = req.queryParam("title").orEmpty().trim().ifBlank { dbRecord?.optString("name").orEmpty() }
+        val yearHint = req.queryParam("year").orEmpty().trim().ifBlank { dbRecord?.optString("releaseYear").orEmpty() }
         val topicUrlHint = req.queryParam("topicUrl").orEmpty().trim()
         val catalogSourceHint = req.queryParam("catalogSource").orEmpty().trim()
+            .ifBlank { dbRecord?.optString("catalogSource").orEmpty() }
         val preferredQuality = req.queryParam("quality").orEmpty().trim().ifBlank { "1080p" }
         val force = req.queryParam("refresh") == "1"
 
-        val cacheKey = "series_v3_${rawId}_${titleHint}_${yearHint}_${preferredQuality}"
+        val cacheKey = "series_v4_${rawId}_${titleHint}_${yearHint}_${preferredQuality}"
         if (!force) {
             cache.read(cacheKey, 10 * 60_000L)?.let {
                 res.sendJson(200, it)
@@ -853,8 +863,8 @@ class MoviesService(private val context: Context) {
             }
             val addon = epObj.optJSONObject("stream")?.optString("sourceAddon").orEmpty()
             val srcScore = when {
+                addon.contains("1TamilMV", true) -> 50
                 addon.contains("NetMirror", true) -> 45
-                addon.contains("1TamilMV", true) -> 35
                 addon.contains("Moviesda", true) -> 25
                 addon.contains("isaiDub", true) -> 20
                 else -> 10
@@ -1002,19 +1012,118 @@ class MoviesService(private val context: Context) {
         }
     }
 
+    private val trailerDirectStreamCache = ConcurrentHashMap<String, Triple<String, String, Long>>()
+
     fun extractYoutubePlayable(ytId: String): Pair<String, String>? {
+        val safeId = ytId.trim()
+        if (!safeId.matches(Regex("""^[A-Za-z0-9_-]{11}$"""))) return null
+        val now = System.currentTimeMillis()
+        trailerDirectStreamCache[safeId]?.let { (url, title, ts) ->
+            if (now - ts < 15 * 60_000L && NetClient.isSafePublicHttpUrl(url)) {
+                return url to title
+            }
+        }
+
+        // 1. Fast YouTube InnerTube ANDROID_VR / ANDROID player API (returns progressive MP4 with audio+video)
+        val innertube = runCatching {
+            val payload = JSONObject().apply {
+                put("videoId", safeId)
+                put("context", JSONObject().apply {
+                    put("client", JSONObject().apply {
+                        put("clientName", "ANDROID_VR")
+                        put("clientVersion", "1.57.29")
+                        put("androidSdkVersion", 33)
+                        put("hl", "en")
+                        put("gl", "US")
+                    })
+                })
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }.toString()
+            val client = NetClient.apiClient.newBuilder()
+                .callTimeout(5_500L, TimeUnit.MILLISECONDS)
+                .build()
+            val req = Request.Builder()
+                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.57.29 (Linux; U; Android 13) gzip")
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.youtube.com")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return@runCatching null
+                val root = JSONObject(body)
+                val title = root.optJSONObject("videoDetails")?.optString("title").orEmpty().ifBlank { "Official Trailer" }
+                val streamingData = root.optJSONObject("streamingData") ?: return@runCatching null
+                val formats = streamingData.optJSONArray("formats")
+                var bestUrl: String? = null
+                var bestScore = -1
+                if (formats != null) {
+                    for (i in 0 until formats.length()) {
+                        val fmt = formats.optJSONObject(i) ?: continue
+                        val u = fmt.optString("url").trim()
+                        if (!NetClient.isSafePublicHttpUrl(u)) continue
+                        val mime = fmt.optString("mimeType").lowercase(Locale.US)
+                        val height = fmt.optInt("height", 360)
+                        val score = (if (mime.contains("video/mp4")) 1000 else 0) + height
+                        if (score > bestScore) {
+                            bestScore = score
+                            bestUrl = u
+                        }
+                    }
+                }
+                if (bestUrl == null) {
+                    val hls = streamingData.optString("hlsManifestUrl").trim()
+                    if (NetClient.isSafePublicHttpUrl(hls)) {
+                        bestUrl = hls
+                    }
+                }
+                bestUrl?.let { it to title }
+            }
+        }.getOrNull()
+
+        if (innertube != null) {
+            trailerDirectStreamCache[safeId] = Triple(innertube.first, innertube.second, now)
+            return innertube
+        }
+
+        // 2. Fallback: watch HTML regex scan
         val html = runCatching {
-            NetClient.fetchText("https://www.youtube.com/watch?v=$ytId", timeoutMs = 6000L, allowWebViewCfBypass = false)
+            NetClient.fetchText("https://www.youtube.com/watch?v=$safeId", timeoutMs = 6000L, allowWebViewCfBypass = false)
         }.getOrNull() ?: return null
         val title = Regex("""<title>([^<]+)</title>""").find(html)?.groupValues?.getOrNull(1)
             ?.replace(" - YouTube", "")?.trim().orEmpty().ifBlank { "Trailer" }
         val urlMatch = Regex(""""url":"(https://[^"]*googlevideo\.com/videoplayback[^"]+)"""").find(html)?.groupValues?.getOrNull(1)
             ?.replace("\\u0026", "&")
         return if (!urlMatch.isNullOrBlank() && NetClient.isSafePublicHttpUrl(urlMatch)) {
+            trailerDirectStreamCache[safeId] = Triple(urlMatch, title, now)
             urlMatch to title
         } else {
             null
         }
+    }
+
+    fun handleTrailerStream(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val ytId = req.queryParam("ytId").orEmpty().trim()
+        if (!ytId.matches(Regex("""^[A-Za-z0-9_-]{11}$"""))) {
+            res.sendJson(400, """{"ok":false,"error":"Invalid YouTube video ID"}""")
+            return
+        }
+        val resolved = extractYoutubePlayable(ytId)
+        if (resolved == null) {
+            res.sendJson(404, """{"ok":false,"ytId":"$ytId","error":"Unable to resolve direct trailer stream"}""")
+            return
+        }
+        val payload = JSONObject().apply {
+            put("ok", true)
+            put("ytId", ytId)
+            put("streamUrl", resolved.first)
+            put("mimeType", if (resolved.first.contains(".m3u8", true)) "application/x-mpegURL" else "video/mp4")
+            put("title", resolved.second)
+        }.toString()
+        res.sendJson(200, payload)
     }
 
     // ==================== 1TAMILMV (MULTI-FORUM + 8 SECTIONS) ====================
@@ -1036,12 +1145,18 @@ class MoviesService(private val context: Context) {
         .put("mirrorUsed", "")
 
     private fun readCachedTmvBundle(maxAgeMs: Long): JSONObject? {
-        lastGoodTmvBundle?.takeIf { (it.optJSONArray("sections")?.length() ?: 0) > 0 }?.let { mem ->
+        lastGoodTmvBundle?.takeIf {
+            !it.optBoolean("isFallback", false) &&
+                (it.optJSONArray("sections")?.length() ?: 0) > 0
+        }?.let { mem ->
             val age = System.currentTimeMillis() - mem.optLong("syncedAt", 0L)
             if (age in 0L..maxAgeMs) return mem
         }
         val cachedStr = cache.read("tmv_bundle_v5", maxAgeMs) ?: return null
         val obj = runCatching { JSONObject(cachedStr) }.getOrNull() ?: return null
+        if (obj.optBoolean("isFallback", false)) return null
+        val mirrorUsed = obj.optString("mirrorUsed").lowercase(Locale.US)
+        if (mirrorUsed.contains("1tamilblasters")) return null
         return if ((obj.optJSONArray("sections")?.length() ?: 0) > 0) {
             lastGoodTmvBundle = obj
             obj
@@ -1060,7 +1175,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchTextWithMeta(
                         url = "$mirror/",
                         referer = "$mirror/",
-                        timeoutMs = 5_800L,
+                        timeoutMs = 8_500L,
                         allowWebViewCfBypass = false,
                         requiredMarker = "/forums/topic/"
                     )
@@ -1072,7 +1187,7 @@ class MoviesService(private val context: Context) {
                 }
             })
         }
-        val raceDeadline = System.currentTimeMillis() + 6_200L
+        val raceDeadline = System.currentTimeMillis() + 9_200L
         repeat(submitted.size) {
             val remMs = raceDeadline - System.currentTimeMillis()
             if (remMs <= 0L) return@repeat
@@ -1088,17 +1203,17 @@ class MoviesService(private val context: Context) {
         }
         for (s in submitted) s.cancel(true)
 
-        // 2. Fallback: WebView CF bypass across ALL unique mirrors within a bounded budget
-        val wvDeadline = System.currentTimeMillis() + 19_000L
+        // 2. Fallback: WebView CF bypass across unique mirrors within a bounded budget
+        val wvDeadline = System.currentTimeMillis() + 24_000L
         for (mirror in candidates) {
             val remBudget = wvDeadline - System.currentTimeMillis()
-            if (remBudget < 4_200L) break
-            val perMirrorWvTimeout = remBudget.coerceAtMost(9_000L)
+            if (remBudget < 4_500L) break
+            val perMirrorWvTimeout = remBudget.coerceAtMost(11_000L)
             val res = runCatching {
                 NetClient.fetchTextWithMeta(
                     url = "$mirror/",
                     referer = "$mirror/",
-                    timeoutMs = 4_500L,
+                    timeoutMs = 6_000L,
                     allowWebViewCfBypass = true,
                     context = context,
                     requiredMarker = "/forums/topic/",
@@ -1134,7 +1249,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchText(
                         url = u,
                         referer = "$baseOrigin/",
-                        timeoutMs = 5_800L,
+                        timeoutMs = 8_000L,
                         allowWebViewCfBypass = false,
                         context = null
                     )
@@ -1148,7 +1263,7 @@ class MoviesService(private val context: Context) {
         }
         val out = ArrayList<TamilMvEntry>()
         val seen = HashSet<String>()
-        val futures = runCatching { pool.invokeAll(pageTasks, 6_800L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val futures = runCatching { pool.invokeAll(pageTasks, 9_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         for (f in futures) {
             if (f.isDone && !f.isCancelled) {
                 for (item in runCatching { f.get() }.getOrNull().orEmpty()) {
@@ -1161,11 +1276,11 @@ class MoviesService(private val context: Context) {
                 NetClient.fetchTextWithMeta(
                     url = pageUrls.first(),
                     referer = "$baseOrigin/",
-                    timeoutMs = 4_500L,
+                    timeoutMs = 5_500L,
                     allowWebViewCfBypass = true,
                     context = context,
                     requiredMarker = "/forums/topic/",
-                    webViewTimeoutMs = 7_000L
+                    webViewTimeoutMs = 9_500L
                 )
             }.getOrNull()
             if (wvRes != null && wvRes.body.contains("/forums/topic/", true)) {
@@ -1208,7 +1323,7 @@ class MoviesService(private val context: Context) {
             }
         }
 
-        return runCatching { future.get(31_000L, TimeUnit.MILLISECONDS) }.getOrNull()
+        return runCatching { future.get(36_000L, TimeUnit.MILLISECONDS) }.getOrNull()
             ?: readCachedTmvBundle(24 * 60 * 60_000L)
             ?: emptyTmvBundle()
     }
@@ -1216,13 +1331,17 @@ class MoviesService(private val context: Context) {
     private fun fetchTamilMvHomeBundleLive(): JSONObject {
         val resolved = resolveActiveTamilMvMirrorAndHome()
         if (resolved == null) {
+            readCachedTmvBundle(24 * 60 * 60_000L)?.let { staleReal ->
+                Log.w("MXTamilMV", "Using stale real 1TamilMV cache instead of fallback")
+                return staleReal
+            }
             fetchTamilBlastersCatalogBundle(maxPages = 3)?.let { tb ->
-                Log.w("MXTamilMV", "Using 1TamilBlasters fallback catalog")
-                lastGoodTmvBundle = tb
-                cache.write("tmv_bundle_v5", tb.toString())
+                Log.w("MXTamilMV", "Using 1TamilBlasters fallback catalog (not overwriting 1TamilMV cache)")
+                tb.put("isFallback", true)
+                cache.write("tb_fallback_bundle_v1", tb.toString())
                 return tb
             }
-            return readCachedTmvBundle(24 * 60 * 60_000L) ?: emptyTmvBundle()
+            return emptyTmvBundle()
         }
 
         val baseOrigin = resolved.first
@@ -1269,7 +1388,7 @@ class MoviesService(private val context: Context) {
         val forumTasks = forumSpecs.map { (path, pages, allowSeries) ->
             Callable<List<TamilMvEntry>> { fetchTamilMvForumEntries(baseOrigin, path, pages, allowSeries) }
         }
-        val futures = runCatching { pool.invokeAll(forumTasks, 8_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val futures = runCatching { pool.invokeAll(forumTasks, 11_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         fun resAt(i: Int): List<TamilMvEntry> =
             if (i < futures.size && futures[i].isDone && !futures[i].isCancelled) {
                 runCatching { futures[i].get() }.getOrNull().orEmpty()
@@ -1417,13 +1536,14 @@ class MoviesService(private val context: Context) {
         }
 
         if (sections.length() == 0) {
+            readCachedTmvBundle(24 * 60 * 60_000L)?.let { return it }
             fetchTamilBlastersCatalogBundle(maxPages = 3)?.let { tb ->
-                Log.w("MXTamilMV", "1TamilMV yielded 0 sections; using 1TamilBlasters fallback catalog")
-                lastGoodTmvBundle = tb
-                cache.write("tmv_bundle_v5", tb.toString())
+                Log.w("MXTamilMV", "1TamilMV yielded 0 sections; using 1TamilBlasters fallback catalog (not overwriting 1TamilMV cache)")
+                tb.put("isFallback", true)
+                cache.write("tb_fallback_bundle_v1", tb.toString())
                 return tb
             }
-            return readCachedTmvBundle(24 * 60 * 60_000L) ?: emptyTmvBundle()
+            return emptyTmvBundle()
         }
 
         val sigParts = ArrayList<String>()
@@ -1509,7 +1629,10 @@ class MoviesService(private val context: Context) {
         val seenIds = HashSet<String>()
 
         for (m in topicRx.findAll(html)) {
-            val rawHref = m.groupValues[1].trim().replace("&amp;", "&").substringBefore('#')
+            val rawHref = m.groupValues[1].trim()
+                .replace("&amp;", "&")
+                .substringBefore('#')
+                .replace(Regex("""&do=findComment(?:&comment=\d+)?""", RegexOption.IGNORE_CASE), "")
             val fullUrl = resolveUrl(baseOrigin, rawHref) ?: continue
             val tid = m.groupValues[2].trim()
             val slug = m.groupValues[3].trim()
@@ -1646,37 +1769,111 @@ class MoviesService(private val context: Context) {
     private fun scrapeTamilMvTopic(topicId: String, topicUrlHint: String?): Pair<List<JSONObject>, String?> {
         val out = ArrayList<JSONObject>()
         var foundImdb: String? = null
-        val targetUrls = LinkedHashSet<String>()
         val mirrorOrder = (listOf(activeTmvMirror) + TAMILMV_MIRRORS).distinct()
         var hintPathAndQuery: String? = null
-        if (!topicUrlHint.isNullOrBlank() && topicUrlHint.contains("/forums/topic/")) {
-            targetUrls.add(topicUrlHint)
+        val cleanHint = topicUrlHint
+            ?.replace("&amp;", "&")
+            ?.substringBefore('#')
+            ?.replace(Regex("""&do=findComment(?:&comment=\d+)?""", RegexOption.IGNORE_CASE), "")
+            ?.takeIf { it.contains("/forums/topic/") }
+        if (!cleanHint.isNullOrBlank()) {
             hintPathAndQuery = runCatching {
-                val u = URI(topicUrlHint)
+                val u = URI(cleanHint)
                 val p = u.rawPath.orEmpty()
                 val q = u.rawQuery?.let { "?$it" }.orEmpty()
                 if (p.isNotBlank()) "$p$q" else null
             }.getOrNull()
         }
+
+        // Build one canonical candidate URL per distinct mirror for fast parallel racing
+        val raceUrls = LinkedHashSet<String>()
+        if (!cleanHint.isNullOrBlank()) raceUrls.add(cleanHint)
         if (!hintPathAndQuery.isNullOrBlank()) {
-            for (m in mirrorOrder) {
-                targetUrls.add("$m$hintPathAndQuery")
+            for (m in mirrorOrder) raceUrls.add("$m$hintPathAndQuery")
+        } else {
+            for (m in mirrorOrder) raceUrls.add("$m/index.php?/forums/topic/$topicId-release/")
+        }
+
+        val fetchedPages = ArrayList<Pair<String, String>>()
+        // Phase 1: fast parallel race without WebView CF bypass
+        val ecs = ExecutorCompletionService<Pair<String, String>?>(pool)
+        val submitted = raceUrls.take(5).map { candidateUrl ->
+            ecs.submit(Callable<Pair<String, String>?> {
+                val origin = canonicalOrigin(candidateUrl, activeTmvMirror)
+                val res = runCatching {
+                    NetClient.fetchTextWithMeta(
+                        url = candidateUrl,
+                        referer = "$origin/",
+                        timeoutMs = 7_500L,
+                        allowWebViewCfBypass = false,
+                        requiredMarker = "cPost_contentWrap"
+                    )
+                }.getOrNull() ?: return@Callable null
+                if (res.body.contains("magnet:", true) ||
+                    res.body.contains("download-button", true) ||
+                    res.body.contains("download-btn", true) ||
+                    res.body.contains("cPost_contentWrap", true)
+                ) {
+                    canonicalOrigin(res.finalUrl, origin) to res.body
+                } else {
+                    null
+                }
+            })
+        }
+        val raceDeadline = System.currentTimeMillis() + 8_200L
+        for (i in submitted.indices) {
+            val remMs = raceDeadline - System.currentTimeMillis()
+            if (remMs <= 0L) break
+            val done = runCatching { ecs.poll(remMs, TimeUnit.MILLISECONDS) }.getOrNull() ?: break
+            val hit = runCatching { done.get() }.getOrNull()
+            if (hit != null) {
+                fetchedPages.add(hit)
+                activeTmvMirror = hit.first
+                for (s in submitted) {
+                    if (s !== done) s.cancel(true)
+                }
+                break
             }
         }
-        for (m in mirrorOrder) {
-            targetUrls.add("$m/index.php?/forums/topic/$topicId-release/")
-            targetUrls.add("$m/index.php?/forums/topic/$topicId-/")
+        for (s in submitted) s.cancel(true)
+
+        // Phase 2: fallback to WebView CF bypass on top 2 distinct mirrors if Phase 1 missed
+        if (fetchedPages.isEmpty()) {
+            val fallbackTargets = LinkedHashSet<String>()
+            if (!cleanHint.isNullOrBlank()) fallbackTargets.add(cleanHint)
+            if (!hintPathAndQuery.isNullOrBlank()) {
+                for (m in mirrorOrder) fallbackTargets.add("$m$hintPathAndQuery")
+            }
+            for (m in mirrorOrder) {
+                fallbackTargets.add("$m/index.php?/forums/topic/$topicId-release/")
+            }
+            val wvDeadline = System.currentTimeMillis() + 14_000L
+            for (url in fallbackTargets.take(2)) {
+                val remBudget = wvDeadline - System.currentTimeMillis()
+                if (remBudget < 4_200L) break
+                val origin = canonicalOrigin(url, activeTmvMirror)
+                val res = runCatching {
+                    NetClient.fetchTextWithMeta(
+                        url = url,
+                        referer = "$origin/",
+                        timeoutMs = 5_500L,
+                        allowWebViewCfBypass = true,
+                        context = context,
+                        requiredMarker = "cPost_contentWrap",
+                        webViewTimeoutMs = remBudget.coerceAtMost(9_000L)
+                    )
+                }.getOrNull() ?: continue
+                if (res.body.isNotBlank()) {
+                    val resolvedOrigin = canonicalOrigin(res.finalUrl, origin)
+                    fetchedPages.add(resolvedOrigin to res.body)
+                    activeTmvMirror = resolvedOrigin
+                    break
+                }
+            }
         }
 
-        for (url in targetUrls.take(6)) {
-            val origin = runCatching {
-                val u = URI(url)
-                "${u.scheme}://${u.host}"
-            }.getOrDefault(activeTmvMirror)
-            val html = runCatching {
-                NetClient.fetchText(url, referer = "$origin/", timeoutMs = 8_500L, allowWebViewCfBypass = true, context = context, webViewTimeoutMs = 8_000L)
-            }.getOrNull() ?: continue
-
+        for ((origin, html) in fetchedPages) {
+            val url = cleanHint ?: "$origin/index.php?/forums/topic/$topicId-release/"
             if (foundImdb == null) {
                 foundImdb = Regex("""imdb\.com/title/(tt\d{5,12})""", RegexOption.IGNORE_CASE).find(html)?.groupValues?.getOrNull(1)
             }
@@ -1684,6 +1881,7 @@ class MoviesService(private val context: Context) {
             // Magnets (supports 40-char hex and 32-char base32 infohashes)
             val magRx = Regex("""href=["'](magnet:\?xt=urn:btih:[^"']+)["']""", RegexOption.IGNORE_CASE)
             var idx = 1
+            val seenMagHashes = HashSet<String>()
             for (mm in magRx.findAll(html)) {
                 val magnet = mm.groupValues[1].replace("&amp;", "&")
                 val hashRaw = Regex("""urn:btih:([a-fA-F0-9]{32,40}|[A-Za-z2-7]{32})""", RegexOption.IGNORE_CASE)
@@ -1691,6 +1889,7 @@ class MoviesService(private val context: Context) {
                     ?: INFOHASH_RX.find(magnet)?.groupValues?.getOrNull(1)
                     ?: continue
                 val hash = hashRaw.lowercase(Locale.US)
+                if (!seenMagHashes.add(hash)) continue
                 val dnRaw = Regex("""[?&]dn=([^&]+)""").find(magnet)?.groupValues?.getOrNull(1).orEmpty()
                 val dn = runCatching { URLDecoder.decode(dnRaw, "UTF-8") }.getOrDefault(dnRaw).ifBlank { "1TamilMV Release $idx" }
                 val q = QUALITY_RX.find(dn)?.groupValues?.getOrNull(1)?.uppercase(Locale.US) ?: "1080p"
@@ -1701,6 +1900,10 @@ class MoviesService(private val context: Context) {
                 }
                 val trackersArr = JSONArray()
                 for (t in trackers) trackersArr.put(t)
+                val langs = extractAudioLanguages(dn).ifEmpty { listOf("Tamil") }
+                val langsArr = JSONArray()
+                for (l in langs) langsArr.put(l)
+                val isMulti = langs.size > 1 || dn.contains("dual", true) || dn.contains("multi", true)
                 out.add(JSONObject().apply {
                     put("id", "tmv_mag_${topicId}_${idx++}")
                     put("title", dn)
@@ -1709,22 +1912,26 @@ class MoviesService(private val context: Context) {
                     put("providerName", "1TamilMV")
                     put("qualityLabel", q)
                     put("qualityRank", qualityRank(q))
-                    put("audioLabel", inferAudioLabel(dn))
-                    put("audioLanguages", JSONArray().put("Tamil"))
+                    put("audioLabel", if (isMulti) inferAudioLabel(dn) else langs.first())
+                    put("audioLanguages", langsArr)
                     put("isTamilOrDual", true)
-                    put("isPureTamil", !dn.contains("dual", true) && !dn.contains("multi", true))
-                    put("isMultiAudio", dn.contains("dual", true) || dn.contains("multi", true))
+                    put("isPureTamil", !isMulti)
+                    put("isMultiAudio", isMulti)
                     if (sz != null) put("sizeLabel", sz)
                     put("seeders", 35)
                     put("infoHash", hash)
                     put("filename", dn)
                     put("referer", url)
                     put("sourcesTrackers", trackersArr)
-                    put("fastPlayScore", if (q == "1080P") 2400 else 1700)
+                    put("fastPlayScore", when (q.uppercase(Locale.US)) {
+                        "1080P" -> 2600
+                        "720P" -> 1950
+                        else -> 1800
+                    })
                 })
             }
 
-            // Direct & wrapper host links (cyberloom, GDrive, Pixeldrain, GoFile, download-button, etc.)
+            // Direct & wrapper host links (cyberloom, stackmint, messycloud, juicybits, GDrive, Pixeldrain, GoFile, download-button, etc.)
             val seenDl = HashSet<String>()
             val postScopeStart = html.indexOf("cPost_contentWrap").takeIf { it >= 0 }
                 ?: html.indexOf("""data-role="commentContent"""").takeIf { it >= 0 }
@@ -1810,7 +2017,7 @@ class MoviesService(private val context: Context) {
                     fallbackOpenUrl = dlUrl,
                     isGoogleDrive = isGd,
                     sizeLabel = sz,
-                    fastPlayScore = (if (isGd) 8600 else 8000) + qBoost
+                    fastPlayScore = (if (isGd) 9650 else 9250) + qBoost
                 ).apply {
                     if (isWrapper) put("isMultiHopAdLink", true)
                     if (prevDn.isNotBlank()) put("filename", prevDn)
@@ -1824,32 +2031,89 @@ class MoviesService(private val context: Context) {
         return out to foundImdb
     }
 
+    private fun tamilMvEntriesToSearchJson(entries: List<TamilMvEntry>): List<JSONObject> {
+        return entries.map { e ->
+            val isMulti = e.audioLanguages.size > 1
+            val badge = if (isMulti) "TAM+${e.audioLanguages.size - 1}" else "TAMIL"
+            JSONObject().apply {
+                put("id", "tmv:${e.topicId}")
+                put("topicUrl", e.topicUrl)
+                put("rawTitle", e.rawTitle)
+                put("name", e.cleanName)
+                if (e.year.isNotBlank()) put("releaseYear", e.year)
+                put("catalogSource", "1TamilMV Search")
+                put("qualityBadge", e.qualityBadge)
+                put("audioBadge", badge)
+                put("isMultiAudio", isMulti)
+                put("hasTamilAudio", e.audioLanguages.contains("Tamil") || TAMIL_ONLY_RX.containsMatchIn(e.rawTitle))
+                put("isSeries", e.isSeries)
+            }
+        }
+    }
+
     private fun searchTamilMv(query: String): List<JSONObject> {
         val cleaned = cleanTitleForSearch(query)
         if (cleaned.length < 2) return emptyList()
         val encoded = URLEncoder.encode(cleaned, "UTF-8")
         val mirrors = (listOf(activeTmvMirror) + TAMILMV_MIRRORS).distinct()
-        for (mirror in mirrors) {
-            val html = runCatching {
-                NetClient.fetchText(
-                    "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
+
+        // 1. Fast parallel race across mirrors without WebView CF bypass
+        val ecs = ExecutorCompletionService<Pair<String, List<TamilMvEntry>>?>(pool)
+        val submitted = mirrors.map { mirror ->
+            ecs.submit(Callable<Pair<String, List<TamilMvEntry>>?> {
+                val res = runCatching {
+                    NetClient.fetchTextWithMeta(
+                        url = "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
+                        referer = "$mirror/",
+                        timeoutMs = 7_500L,
+                        allowWebViewCfBypass = false,
+                        requiredMarker = "/forums/topic/"
+                    )
+                }.getOrNull() ?: return@Callable null
+                if (!res.body.contains("/forums/topic/", true)) return@Callable null
+                val resolvedOrigin = canonicalOrigin(res.finalUrl, mirror)
+                val entries = parseTamilMvTopicsFromHtml(res.body, resolvedOrigin, allowSeries = true, requireTamil = false)
+                if (entries.isNotEmpty()) resolvedOrigin to entries else null
+            })
+        }
+        val deadline = System.currentTimeMillis() + 8_200L
+        repeat(submitted.size) {
+            val remMs = deadline - System.currentTimeMillis()
+            if (remMs <= 0L) return@repeat
+            val done = runCatching { ecs.poll(remMs, TimeUnit.MILLISECONDS) }.getOrNull() ?: return@repeat
+            val hit = runCatching { done.get() }.getOrNull()
+            if (hit != null) {
+                activeTmvMirror = hit.first
+                for (s in submitted) {
+                    if (s !== done) s.cancel(true)
+                }
+                return tamilMvEntriesToSearchJson(hit.second)
+            }
+        }
+        for (s in submitted) s.cancel(true)
+
+        // 2. Fallback: WebView CF bypass across top 3 unique mirrors
+        val wvDeadline = System.currentTimeMillis() + 14_000L
+        for (mirror in mirrors.take(3)) {
+            val remBudget = wvDeadline - System.currentTimeMillis()
+            if (remBudget < 4_200L) break
+            val res = runCatching {
+                NetClient.fetchTextWithMeta(
+                    url = "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     referer = "$mirror/",
-                    timeoutMs = 7_500L,
+                    timeoutMs = 5_500L,
                     allowWebViewCfBypass = true,
                     context = context,
-                    webViewTimeoutMs = 7_500L
+                    requiredMarker = "/forums/topic/",
+                    webViewTimeoutMs = remBudget.coerceAtMost(8_500L)
                 )
             }.getOrNull() ?: continue
-            val parsed = parseTamilMvHomepageHtml(html, mirror) ?: continue
-            activeTmvMirror = mirror
-            val out = ArrayList<JSONObject>()
-            for (key in listOf("tamil", "dubbed", "hollywood", "series")) {
-                val arr = parsed.optJSONArray(key) ?: continue
-                for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { out.add(it) }
-                }
+            val resolvedOrigin = canonicalOrigin(res.finalUrl, mirror)
+            val entries = parseTamilMvTopicsFromHtml(res.body, resolvedOrigin, allowSeries = true, requireTamil = false)
+            if (entries.isNotEmpty()) {
+                activeTmvMirror = resolvedOrigin
+                return tamilMvEntriesToSearchJson(entries)
             }
-            if (out.isNotEmpty()) return out
         }
         return emptyList()
     }
@@ -2087,22 +2351,128 @@ class MoviesService(private val context: Context) {
         return out
     }
 
-    private fun searchTamilMvStreamsByTitle(title: String, year: String): List<JSONObject> {
-        val hits = searchTamilMv(title)
-        if (hits.isEmpty()) return emptyList()
-        val normTarget = normalizeMatch(title)
-        val matched = hits.firstOrNull { h ->
-            val n = normalizeMatch(h.optString("name"))
-            val yrOk = year.isBlank() || h.optString("releaseYear").isBlank() || h.optString("releaseYear") == year
-            yrOk && (n.contains(normTarget) || normTarget.contains(n))
-        } ?: hits.firstOrNull { h ->
-            val n = normalizeMatch(h.optString("name"))
-            n.contains(normTarget) || normTarget.contains(n)
-        } ?: return emptyList()
-        val tid = matched.optString("id").removePrefix("tmv:")
-        if (tid.isEmpty()) return emptyList()
-        return scrapeTamilMvTopic(tid, matched.optString("topicUrl").ifBlank { null }).first
+    private fun normalizeMovieTitleForMatch(rawTitle: String): String {
+        return rawTitle.lowercase(Locale.US)
+            .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
+            .replace(Regex("""\[[^\]]*]"""), " ")
+            .replace(
+                Regex("""\b(?:tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|uhd|4k|2160p|1080p|720p|480p|esub|hc-esub|x264|x265|hevc)\b"""),
+                " "
+            )
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
     }
+
+    private fun scoreTamilMvTopicMatch(
+        targetTitle: String,
+        targetYear: String,
+        candidateRawTitle: String,
+        candidateCleanTitle: String,
+        candidateYear: String
+    ): Int {
+        val normTarget = normalizeMovieTitleForMatch(targetTitle)
+        val normCand = normalizeMovieTitleForMatch(candidateCleanTitle.ifBlank { candidateRawTitle })
+        if (normTarget.isEmpty() || normCand.isEmpty()) return 0
+
+        var score = 0
+        if (normTarget == normCand) {
+            score += 1000
+        } else {
+            val targetTokens = normTarget.split(' ').filter { it.length >= 2 }
+            val candTokens = normCand.split(' ').filter { it.length >= 2 }
+            if (targetTokens.isEmpty() || candTokens.isEmpty()) {
+                if (normCand.contains(normTarget) || normTarget.contains(normCand)) {
+                    score += 550
+                }
+            } else {
+                val candSet = candTokens.toHashSet()
+                val targetSet = targetTokens.toHashSet()
+                val overlap = targetSet.count { it in candSet }
+                val recall = overlap.toDouble() / targetSet.size
+                val precision = overlap.toDouble() / candSet.size
+                score += when {
+                    recall == 1.0 && precision >= 0.75 -> 850
+                    recall >= 0.8 && precision >= 0.5 -> 650
+                    normCand.startsWith(normTarget) || normTarget.startsWith(normCand) -> 540
+                    recall >= 0.6 -> (recall * 420).toInt()
+                    else -> (recall * 180).toInt()
+                }
+            }
+        }
+
+        val cleanTargetYear = YEAR_RX.find(targetYear)?.groupValues?.getOrNull(1)
+        val cleanCandYear = YEAR_RX.find(candidateYear)?.groupValues?.getOrNull(1)
+            ?: YEAR_RX.find(candidateRawTitle)?.groupValues?.getOrNull(1)
+        if (cleanTargetYear != null && cleanCandYear != null) {
+            val diff = kotlin.math.abs(cleanTargetYear.toInt() - cleanCandYear.toInt())
+            score += when {
+                diff == 0 -> 320
+                diff == 1 -> 80
+                else -> -600
+            }
+        }
+
+        val lowerRaw = candidateRawTitle.lowercase(Locale.US)
+        val hasTamil = TAMIL_ONLY_RX.containsMatchIn(candidateRawTitle)
+        if (hasTamil || lowerRaw.contains("multi") || lowerRaw.contains("dual")) {
+            score += 160
+        } else if (NON_TAMIL_ONLY_TITLE_RX.containsMatchIn(candidateRawTitle)) {
+            score -= 450
+        }
+        if (lowerRaw.contains("collection") || lowerRaw.contains("all languages") || lowerRaw.contains("movies pack")) {
+            score -= 500
+        }
+        if (lowerRaw.contains("untouched") || lowerRaw.contains("remux")) {
+            score -= 40
+        }
+        return score
+    }
+
+    private fun searchTamilMvStreamsByTitleWithImdb(title: String, year: String): Pair<List<JSONObject>, String?> {
+        val hits = searchTamilMv(title)
+        if (hits.isEmpty()) return emptyList<JSONObject>() to null
+
+        val rankedTopics = hits.mapNotNull { h ->
+            val tid = h.optString("id").removePrefix("tmv:").trim()
+            if (tid.isEmpty()) return@mapNotNull null
+            val raw = h.optString("rawTitle").ifBlank { h.optString("name") }
+            val clean = h.optString("name")
+            val candYear = h.optString("releaseYear")
+            val sc = scoreTamilMvTopicMatch(title, year, raw, clean, candYear)
+            if (sc >= 450) Triple(tid, h.optString("topicUrl").ifBlank { null }, sc) else null
+        }.sortedByDescending { it.third }.take(3)
+
+        if (rankedTopics.isEmpty()) return emptyList<JSONObject>() to null
+
+        val tasks = rankedTopics.map { (tid, tUrl, _) ->
+            Callable<Pair<List<JSONObject>, String?>> { scrapeTamilMvTopic(tid, tUrl) }
+        }
+        val futures = runCatching { pool.invokeAll(tasks, 11_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val merged = ArrayList<JSONObject>()
+        val seenKeys = HashSet<String>()
+        var foundImdb: String? = null
+        for (f in futures) {
+            if (f.isDone && !f.isCancelled) {
+                val pair = runCatching { f.get() }.getOrNull() ?: continue
+                if (foundImdb.isNullOrBlank() && !pair.second.isNullOrBlank()) {
+                    foundImdb = pair.second
+                }
+                for (st in pair.first) {
+                    val key = st.optString("pendingResolveUrl").ifBlank {
+                        st.optString("infoHash").ifBlank { st.optString("id") }
+                    }
+                    if (key.isNotBlank() && seenKeys.add(key)) {
+                        merged.add(st)
+                    }
+                }
+            }
+        }
+        return merged to foundImdb
+    }
+
+    private fun searchTamilMvStreamsByTitle(title: String, year: String): List<JSONObject> =
+        searchTamilMvStreamsByTitleWithImdb(title, year).first
 
     private fun fetch1TamilMvSeriesEpisodes(
         rawId: String,
@@ -2915,7 +3285,13 @@ class MoviesService(private val context: Context) {
                 roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-web-series/")
                 roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-web-series/")
                 roots.add("$MOVIESDA_BASE/$cleanSlug-web-series/")
-                if (yr.isNotBlank()) roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-movie/")
+                if (yr.isNotBlank()) {
+                    roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-movie/")
+                    roots.add("$MOVIESDA_BASE/$cleanSlug$yr-movie-download/")
+                    roots.add("$MOVIESDA_BASE/$cleanSlug-$yearHint/")
+                }
+                roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-movie/")
+                roots.add("$MOVIESDA_BASE/$cleanSlug-movie-download/")
                 roots.add("$MOVIESDA_BASE/$cleanSlug/")
             }
         }
@@ -3715,7 +4091,13 @@ class MoviesService(private val context: Context) {
                 var directJson: JSONObject? = null
                 var needWebViewFallback = false
 
-                NetClient.openCall(current, referer = prevRef, rangeHeader = probeRange, timeoutMs = 10_000L).use { resp ->
+                NetClient.openCall(
+                    current,
+                    referer = prevRef,
+                    rangeHeader = probeRange,
+                    timeoutMs = 10_000L,
+                    htmlNavigate = probeRange == null
+                ).use { resp ->
                     finalUrl = resp.request.url.toString()
                     val ct = (resp.header("Content-Type") ?: "").lowercase(Locale.US)
                     val cd = (resp.header("Content-Disposition") ?: "")
@@ -3747,7 +4129,10 @@ class MoviesService(private val context: Context) {
                     } else if (resp.code == 403 || resp.code == 503) {
                         needWebViewFallback = true
                     } else {
-                        html = resp.body?.string().orEmpty()
+                        html = runCatching { resp.peekBody(512L * 1024L).string() }.getOrDefault("")
+                        if (NetClient.looksLikeCloudflareChallenge(html)) {
+                            needWebViewFallback = true
+                        }
                     }
                 }
                 if (resolvedDirectly && directJson != null) {
@@ -3848,6 +4233,9 @@ class MoviesService(private val context: Context) {
                     else if (candLbl.contains("download server") || candLbl.contains("fast download") || candLbl.contains("direct download") || candLbl.contains("download now") || candLbl == "continue" || candLbl.contains("get link") || candLbl.contains("proceed")) score = 720
                     else if (Regex("""/stream/page/\d+""").containsMatchIn(lowerHref)) score = 600
                     else if (lowerHref.contains("download") || lowerHref.contains("dls") || lowerHref.contains("file") || candLbl.contains("download") || candLbl.contains("server") || candLbl.contains("direct")) score = 500
+                    if (score > 0 && (m.groupValues[1].contains("id=\"cta\"", true) || m.groupValues[1].contains("download-btn", true))) {
+                        score += 100
+                    }
                     if (score > bestScore) {
                         bestScore = score
                         bestHref = candHref
@@ -4104,10 +4492,10 @@ class MoviesService(private val context: Context) {
         return sections
     }
 
-    private fun buildMarvelSections(baseSections: List<JSONObject>): Pair<JSONObject?, JSONObject?> {
+    private fun buildMarvelSections(): Pair<JSONObject?, JSONObject?> {
         fun buildCurated(seeds: List<CuratedMarvelSeed>, isSeries: Boolean): List<JSONObject> =
             seeds.map { seed ->
-                JSONObject().apply {
+                masterDb.getRecordById(seed.imdbId) ?: JSONObject().apply {
                     put("id", seed.imdbId)
                     put("imdbId", seed.imdbId)
                     put("name", seed.fallbackName)
@@ -4123,23 +4511,17 @@ class MoviesService(private val context: Context) {
                 }
             }
 
-        val liveMarvelMovies = ArrayList<JSONObject>()
-        val liveMarvelSeries = ArrayList<JSONObject>()
-        for (sec in baseSections) {
-            val arr = sec.optJSONArray("movies") ?: continue
-            for (i in 0 until arr.length()) {
-                val m = arr.optJSONObject(i) ?: continue
-                val name = m.optString("name")
-                if (!MARVEL_MATCH_RX.containsMatchIn(name) || MARVEL_EXCLUDE_RX.containsMatchIn(name)) continue
-                if (m.optBoolean("isSeries", false)) liveMarvelSeries.add(m) else liveMarvelMovies.add(m)
-            }
+        val dbMarvelItems = masterDb.filterRecords(120) { rec ->
+            MARVEL_MATCH_RX.containsMatchIn(rec.name) && !MARVEL_EXCLUDE_RX.containsMatchIn(rec.name)
         }
+        val dbMarvelMovies = dbMarvelItems.filter { !it.optBoolean("isSeries", false) }
+        val dbMarvelSeries = dbMarvelItems.filter { it.optBoolean("isSeries", false) }
 
-        fun mergeUnique(live: List<JSONObject>, curated: List<JSONObject>, forceSeries: Boolean): List<JSONObject> {
+        fun mergeUnique(dbHits: List<JSONObject>, curated: List<JSONObject>, forceSeries: Boolean): List<JSONObject> {
             val seenIds = HashSet<String>()
             val seenNames = HashSet<String>()
             val out = ArrayList<JSONObject>()
-            for (item in live + curated) {
+            for (item in dbHits + curated) {
                 val idKey = item.optString("imdbId").ifBlank { item.optString("id") }
                 val nameKey = normalizeMatch(item.optString("name"))
                 if (idKey.isBlank() || nameKey.isBlank()) continue
@@ -4151,8 +4533,8 @@ class MoviesService(private val context: Context) {
             return out
         }
 
-        val mergedMovies = mergeUnique(liveMarvelMovies, buildCurated(CURATED_MARVEL_MOVIES, false), false)
-        val mergedSeries = mergeUnique(liveMarvelSeries, buildCurated(CURATED_MARVEL_SERIES, true), true)
+        val mergedMovies = mergeUnique(dbMarvelMovies, buildCurated(CURATED_MARVEL_MOVIES, false), false)
+        val mergedSeries = mergeUnique(dbMarvelSeries, buildCurated(CURATED_MARVEL_SERIES, true), true)
 
         val moviesSec = if (mergedMovies.isNotEmpty()) {
             makeSection("marvel_movies", "Marvel Movies", "${mergedMovies.size} MCU & Marvel Films · Tamil / Multi-Audio", "Marvel", mergedMovies)
@@ -4161,53 +4543,6 @@ class MoviesService(private val context: Context) {
             makeSection("marvel_series", "Marvel Series", "${mergedSeries.size} Marvel Web Series · Episode-Wise", "Marvel", mergedSeries)
         } else null
         return moviesSec to seriesSec
-    }
-
-    private fun buildGenreCategorySections(baseSections: List<JSONObject>): List<JSONObject> {
-        val uniqueMovies = ArrayList<JSONObject>()
-        val seen = HashSet<String>()
-        for (sec in baseSections) {
-            val arr = sec.optJSONArray("movies") ?: continue
-            for (i in 0 until arr.length()) {
-                val m = arr.optJSONObject(i) ?: continue
-                if (m.optBoolean("isSeries", false)) continue
-                val key = m.optString("imdbId").ifBlank { normalizeMatch(m.optString("name")) }.ifBlank { m.optString("id") }
-                if (key.isNotBlank() && seen.add(key)) uniqueMovies.add(m)
-            }
-        }
-
-        val genreConfigs = listOf(
-            Triple("genre_action", "Action Movies", setOf("action")),
-            Triple("genre_drama", "Drama Movies", setOf("drama")),
-            Triple("genre_comedy", "Comedy Movies", setOf("comedy")),
-            Triple("genre_thriller", "Thriller & Crime", setOf("thriller", "crime", "mystery")),
-            Triple("genre_scifi", "Sci-Fi & Fantasy", setOf("sci-fi", "fantasy", "adventure")),
-            Triple("genre_horror", "Horror Movies", setOf("horror")),
-            Triple("genre_romance", "Romance Movies", setOf("romance"))
-        )
-
-        val out = ArrayList<JSONObject>()
-        for ((id, title, matchGenres) in genreConfigs) {
-            val matched = ArrayList<JSONObject>()
-            for (m in uniqueMovies) {
-                val gArr = m.optJSONArray("genres") ?: continue
-                var hit = false
-                for (i in 0 until gArr.length()) {
-                    if (gArr.optString(i).trim().lowercase(Locale.US) in matchGenres) {
-                        hit = true
-                        break
-                    }
-                }
-                if (hit) {
-                    matched.add(m)
-                    if (matched.size >= 60) break
-                }
-            }
-            if (matched.isNotEmpty()) {
-                out.add(makeSection(id, title, "${matched.size} Tamil & Dubbed titles", "Genre", matched))
-            }
-        }
-        return out
     }
 
     private fun countUniqueMovies(sections: List<JSONObject>): Int {
@@ -4459,7 +4794,7 @@ class MoviesService(private val context: Context) {
                 put("thumbnailUrl", "https://i.ytimg.com/vi/$safeId/hqdefault.jpg")
                 if (!duration.isNullOrBlank()) put("duration", duration)
                 put("type", type)
-                put("embedUrl", "https://www.youtube.com/embed/$safeId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
+                put("embedUrl", "https://www.youtube.com/embed/$safeId?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1")
                 put("watchUrl", "https://www.youtube.com/watch?v=$safeId")
                 put("quality", "1080p HD")
             }
@@ -4590,7 +4925,7 @@ class MoviesService(private val context: Context) {
                         put("thumbnailUrl", "https://i.ytimg.com/vi/$vid/hqdefault.jpg")
                         if (durText.isNotBlank()) put("duration", durText)
                         put("type", type)
-                        put("embedUrl", "https://www.youtube.com/embed/$vid?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
+                        put("embedUrl", "https://www.youtube.com/embed/$vid?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1")
                         put("watchUrl", "https://www.youtube.com/watch?v=$vid")
                         put("quality", "1080p HD")
                     }
@@ -4611,7 +4946,7 @@ class MoviesService(private val context: Context) {
                     put("title", "$cleanTitle Official Trailer")
                     put("thumbnailUrl", "https://i.ytimg.com/vi/$ytId/hqdefault.jpg")
                     put("type", "Trailer")
-                    put("embedUrl", "https://www.youtube.com/embed/$ytId?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1")
+                    put("embedUrl", "https://www.youtube.com/embed/$ytId?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1")
                     put("watchUrl", "https://www.youtube.com/watch?v=$ytId")
                     put("quality", "HD")
                 }

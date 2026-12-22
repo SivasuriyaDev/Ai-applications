@@ -520,6 +520,11 @@ export default function App() {
   activeMovieCandidateIdxRef.current = activeMovieCandidateIdx;
   const triedMovieCandidateIndicesRef = useRef<Set<number>>(new Set());
   const switchingMovieSourceRef = useRef<boolean>(false);
+  const [nativePlayerReturnCount, setNativePlayerReturnCount] = useState(0);
+  const playerExitHandlerRef = useRef<(() => void) | null>(null);
+  const registerPlayerExitHandler = useCallback((handler: (() => void) | null) => {
+    playerExitHandlerRef.current = handler;
+  }, []);
 
   useEffect(() => {
     try {
@@ -2327,7 +2332,11 @@ export default function App() {
       return 'handled';
     }
     if (activePlayerId && !playerMinimized) {
-      setPlayerMinimized(true);
+      if (playerExitHandlerRef.current) {
+        playerExitHandlerRef.current();
+      } else {
+        setPlayerMinimized(true);
+      }
       return 'handled';
     }
     if (openFolderMenuKey) {
@@ -2414,6 +2423,7 @@ export default function App() {
   useEffect(() => {
     window.__mxOnNativePlayerProgress = (id, resumeSec, durationSec) => {
       handlePlayerProgressUpdate(id, resumeSec, durationSec);
+      setNativePlayerReturnCount((c) => c + 1);
     };
     window.__mxHandleAndroidBack = () => handleAppBackRef.current();
     return () => {
@@ -3854,6 +3864,7 @@ export default function App() {
           <MoviesOttView
             globalSearchQuery={searchQuery}
             activeMovieId={activePlayerId}
+            nativePlayerReturnCount={nativePlayerReturnCount}
             onPlayMovie={handlePlayMovieOtt}
             registerBackHandler={registerMoviesBackHandler}
           />
@@ -4456,6 +4467,7 @@ export default function App() {
               ? handleSwitchMovieSource
               : undefined
           }
+          registerExitHandler={registerPlayerExitHandler}
           onClose={handleClosePlayer}
         />
       )}

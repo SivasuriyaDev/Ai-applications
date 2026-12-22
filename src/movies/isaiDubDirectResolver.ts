@@ -133,7 +133,7 @@ const ISAIDUB_ALLOWED_SOURCE_OR_HINT_REGEX =
 const ISAIDUB_FOREIGN_OR_REGIONAL_LANG_REGEX =
   /\b(english|eng|hindi|hin|telugu|tel|malayalam|mal|kannada|kan|korean|kor|japanese|jap|spanish|french|chinese|mandarin|german|italian|russian|turkish|thai|indonesian|arabic|persian|usa|united states|uk|united kingdom|south korea|japan|france|spain|germany|china)\b/i;
 const ISAIDUB_NATIVE_TAMIL_SOURCE_REGEX =
-  /^(?:moviesda(?:\s*·\s*tamil\s*web\s*series)?|1tamilmv\s*·\s*(?:tamil|predvd|tamil\s*web\s*series)|tamil\s*hd|new\s*tamil|classic\s*tamil|tamil\s*web\s*series|mediafusion\s*·\s*(?:latest\s*tamil\s*hd|tamil\s*new\s*releases|classic\s*tamil\s*hits|tamil\s*web\s*series))$/i;
+  /^(?:moviesda(?:\s*·\s*tamil\s*web\s*series)?|1tamilmv\s*·\s*(?:tamil|predvd|tamil\s*web\s*series)|tamil\s*movies|tamil\s*hd|new\s*tamil|classic\s*tamil|tamil\s*web\s*series|mediafusion\s*·\s*(?:latest\s*tamil\s*hd|tamil\s*new\s*releases|classic\s*tamil\s*hits|tamil\s*web\s*series))$/i;
 
 /**
  * Allows isaiDub direct resolution ONLY for:

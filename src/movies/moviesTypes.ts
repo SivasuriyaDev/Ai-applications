@@ -10,9 +10,16 @@ export interface MovieTrailerItem {
   quality?: string;
 }
 
+export type MovieContentCategory =
+  | 'tamil_movie'
+  | 'tamil_series'
+  | 'dubbed_movie'
+  | 'dubbed_series';
+
 export interface MovieCatalogItem {
   id: string;
   imdbId?: string;
+  imdbUrl?: string;
   topicUrl?: string;
   name: string;
   posterUrl?: string;
@@ -28,6 +35,10 @@ export interface MovieCatalogItem {
   isMultiAudio?: boolean;
   hasTamilAudio?: boolean;
   isSeries?: boolean;
+  isDubbed?: boolean;
+  isDailyRelease?: boolean;
+  contentCategory?: MovieContentCategory;
+  addedAt?: number;
   progressPercent?: number;
   resumeSec?: number;
   durationSec?: number;
@@ -42,6 +53,40 @@ export interface MovieCategorySection {
   sourceTag?: string;
   movies: MovieCatalogItem[];
   isContinueWatching?: boolean;
+}
+
+export interface DatabaseStats {
+  total: number;
+  tamilMovies: number;
+  tamilSeries: number;
+  dubbedMovies: number;
+  dubbedSeries: number;
+  dailyReleases: number;
+  yearMin: number;
+  yearMax: number;
+  byDecade: Record<string, number>;
+  lastDailySyncAt: number;
+}
+
+export interface DatabaseQueryResponse {
+  items: MovieCatalogItem[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+  stats: DatabaseStats;
+  banners?: MovieCatalogItem[];
+}
+
+export interface DailyUpdatesResponse {
+  ok: boolean;
+  syncedAt: number;
+  newlyAddedCount: number;
+  totalDailyCount: number;
+  items: MovieCatalogItem[];
+  banners: MovieCatalogItem[];
+  sourcesChecked: string[];
 }
 
 export interface MovieAudioLanguageOption {
@@ -134,6 +179,9 @@ export interface MoviesHomeResponse {
   tamilmvActiveMirror?: string;
   tamilmvSignature?: string;
   tamilmvSyncedAt?: number;
+  heroBanners?: MovieCatalogItem[];
+  databaseStats?: DatabaseStats;
+  dailySyncedAt?: number;
 }
 
 export interface TamilMvSlidesResponse {

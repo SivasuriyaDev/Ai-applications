@@ -297,7 +297,7 @@ function buildTrailerItem(
     thumbnailUrl: `https://i.ytimg.com/vi/${safeId}/hqdefault.jpg`,
     duration,
     type,
-    embedUrl: `https://www.youtube.com/embed/${safeId}?autoplay=1&rel=0&modestbranding=1&playsinline=1&enablejsapi=1`,
+    embedUrl: `https://www.youtube.com/embed/${safeId}?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1`,
     watchUrl: `https://www.youtube.com/watch?v=${safeId}`,
     quality: '1080p HD',
   };
@@ -935,5 +935,125 @@ export async function handleGetMovieTrailers(req: Request, res: Response): Promi
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to resolve trailer';
     res.status(500).json({ ok: false, error: message });
+  }
+}
+
+const directTrailerStreamCache = new Map<
+  string,
+  { streamUrl: string; title: string; mimeType: string; cachedAt: number }
+>();
+const DIRECT_TRAILER_STREAM_TTL_MS = 15 * 60 * 1000;
+
+export async function resolveDirectYouTubeTrailerStream(ytId: string): Promise<{
+  ok: boolean;
+  streamUrl?: string;
+  title?: string;
+  mimeType?: string;
+}> {
+  const safeId = (ytId || '').trim();
+  if (!YOUTUBE_ID_REGEX.test(safeId)) {
+    return { ok: false };
+  }
+
+  const cached = directTrailerStreamCache.get(safeId);
+  if (cached && Date.now() - cached.cachedAt < DIRECT_TRAILER_STREAM_TTL_MS) {
+    return {
+      ok: true,
+      streamUrl: cached.streamUrl,
+      title: cached.title,
+      mimeType: cached.mimeType,
+    };
+  }
+
+  const clientOrder: ClientType[] = [
+    ClientType.ANDROID_VR,
+    ClientType.IOS,
+    ClientType.ANDROID,
+    ClientType.TV,
+  ];
+
+  for (const clientType of clientOrder) {
+    try {
+      const yt = await Promise.race([
+        Innertube.create({ client_type: clientType, retrieve_player: true }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 4500)),
+      ]);
+      const info = await Promise.race([
+        yt.getBasicInfo(safeId),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 4500)),
+      ]);
+      if (info.playability_status?.status !== 'OK' || !info.streaming_data) continue;
+
+      const title = info.basic_info?.title?.trim() || `Trailer (${safeId})`;
+      const muxedFormats = (info.streaming_data.formats || [])
+        .filter((f) => f.has_video && f.has_audio)
+        .sort((a, b) => (b.height || 0) - (a.height || 0));
+
+      for (const fmt of muxedFormats) {
+        const directUrl =
+          fmt.url ||
+          (typeof fmt.decipher === 'function' ? await fmt.decipher(yt.session.player) : undefined);
+        if (directUrl && /^https:\/\//i.test(directUrl)) {
+          const entry = {
+            streamUrl: directUrl,
+            title,
+            mimeType: fmt.mime_type || 'video/mp4',
+            cachedAt: Date.now(),
+          };
+          directTrailerStreamCache.set(safeId, entry);
+          return {
+            ok: true,
+            streamUrl: entry.streamUrl,
+            title: entry.title,
+            mimeType: entry.mimeType,
+          };
+        }
+      }
+
+      const hls = info.streaming_data.hls_manifest_url;
+      if (hls && /^https:\/\//i.test(hls)) {
+        const entry = {
+          streamUrl: hls,
+          title,
+          mimeType: 'application/x-mpegURL',
+          cachedAt: Date.now(),
+        };
+        directTrailerStreamCache.set(safeId, entry);
+        return {
+          ok: true,
+          streamUrl: entry.streamUrl,
+          title: entry.title,
+          mimeType: entry.mimeType,
+        };
+      }
+    } catch {
+      // Try next InnerTube client
+    }
+  }
+
+  return { ok: false };
+}
+
+export async function handleGetMovieTrailerStream(req: Request, res: Response): Promise<void> {
+  const ytId = typeof req.query.ytId === 'string' ? req.query.ytId.trim() : '';
+  if (!YOUTUBE_ID_REGEX.test(ytId)) {
+    res.status(400).json({ ok: false, error: 'Valid YouTube video ID is required.' });
+    return;
+  }
+  try {
+    const resolved = await resolveDirectYouTubeTrailerStream(ytId);
+    if (resolved.ok && resolved.streamUrl) {
+      res.json({
+        ok: true,
+        ytId,
+        streamUrl: resolved.streamUrl,
+        title: resolved.title,
+        mimeType: resolved.mimeType || 'video/mp4',
+      });
+      return;
+    }
+    res.json({ ok: false, ytId });
+  } catch {
+    res.json({ ok: false, ytId });
   }
 }

@@ -769,6 +769,194 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
   return response;
 }
 
+export interface MoviesdaMovieCandidate {
+  downloadPageUrl: string;
+  sourcePageUrl: string;
+  label: string;
+  qualityLabel: string;
+  sizeLabel?: string;
+  filename: string;
+}
+
+const directMoviesCache = new Map<
+  string,
+  { items: MoviesdaMovieCandidate[]; fetchedAt: number }
+>();
+
+export async function searchMoviesdaDirectMovies(opts: {
+  title: string;
+  year?: string;
+  maxResults?: number;
+  timeoutMs?: number;
+  skipCache?: boolean;
+  fetcher?: HopFetcher;
+  dnsChecker?: (url: string) => Promise<boolean>;
+}): Promise<MoviesdaMovieCandidate[]> {
+  const cleanTitle = (opts.title || '').trim();
+  const slug = slugifyMoviesdaTitle(cleanTitle);
+  if (slug.length < 2) return [];
+
+  const yr = opts.year ? YEAR_REGEX.exec(opts.year)?.[1] : undefined;
+  const cacheKey = `${slug}::${yr || ''}`;
+  if (!opts.skipCache && !opts.fetcher) {
+    const cached = directMoviesCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < EPISODES_CACHE_TTL_MS) {
+      return cached.items.slice(0, opts.maxResults ?? 8);
+    }
+  }
+
+  const fetcher = opts.fetcher || getDefaultFetcher();
+  const useDefaultFetcher = !opts.fetcher;
+  const verifySafeUrl = async (candidate: string) => {
+    if (!isSafeExternalHttpUrl(candidate)) return false;
+    if (opts.dnsChecker) return opts.dnsChecker(candidate);
+    if (useDefaultFetcher) return assertSafeExternalUrlWithDns(candidate);
+    return true;
+  };
+
+  const probeUrls = Array.from(
+    new Set(
+      [
+        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-tamil-movie/` : '',
+        yr ? `${MOVIESDA_BASE_URL}/${slug}-tamil-${yr}-movie/` : '',
+        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-movie/` : '',
+        `${MOVIESDA_BASE_URL}/${slug}-tamil-movie/`,
+      ].filter(Boolean)
+    )
+  );
+
+  const probeRes = await Promise.all(
+    probeUrls.map((u) =>
+      fetchHtmlWithGuards(u, {
+        referer: `${MOVIESDA_BASE_URL}/`,
+        timeoutMs: Math.min(opts.timeoutMs ?? 4500, 4200),
+        fetcher,
+        verifySafeUrl,
+      })
+    )
+  );
+
+  const matchedRoots = probeRes.filter(
+    (r) => r.ok && r.html && !/not\s*found|404/i.test(r.html.slice(0, 600))
+  );
+  if (matchedRoots.length === 0) return [];
+
+  const collected = new Map<string, MoviesdaMovieCandidate>();
+  const visited = new Set<string>();
+  const queue: Array<{ url: string; html?: string; depth: number }> = matchedRoots.map((r) => ({
+    url: r.finalUrl,
+    html: r.html,
+    depth: 0,
+  }));
+
+  let budget = 8;
+  while (queue.length > 0 && budget > 0) {
+    const batch = queue.splice(0, 3);
+    const pages = await Promise.all(
+      batch.map(async (node) => {
+        if (visited.has(node.url) || budget <= 0) return null;
+        visited.add(node.url);
+        budget--;
+        let html = node.html;
+        let finalUrl = node.url;
+        if (!html) {
+          const res = await fetchHtmlWithGuards(node.url, {
+            referer: `${MOVIESDA_BASE_URL}/`,
+            timeoutMs: 3600,
+            fetcher,
+            verifySafeUrl,
+          });
+          if (!res.ok || !res.html) return null;
+          html = res.html;
+          finalUrl = res.finalUrl;
+        }
+        return { node, finalUrl, html };
+      })
+    );
+
+    for (const page of pages) {
+      if (!page) continue;
+      const $ = cheerio.load(page.html);
+      const subFolders: Array<{ url: string; qScore: number }> = [];
+
+      $('a[href]').each((_, el) => {
+        const $el = $(el);
+        const rawHref = ($el.attr('href') || '').trim();
+        if (!rawHref || rawHref.startsWith('#') || rawHref.startsWith('javascript:')) return;
+        let absUrl = '';
+        try {
+          absUrl = new URL(rawHref, page.finalUrl).toString();
+        } catch {
+          return;
+        }
+        if (!isMoviesdaRelatedUrl(absUrl) || absUrl === page.finalUrl) return;
+        const label = $el.text().replace(/\s+/g, ' ').trim();
+        const combined = `${label} ${absUrl}`;
+        if (/\b(?:trailer|sample|promo)\b/i.test(combined)) return;
+
+        let pathname = '';
+        try {
+          pathname = new URL(absUrl).pathname.toLowerCase();
+        } catch {
+          return;
+        }
+
+        if (pathname.startsWith('/download/') || VIDEO_EXT_REGEX.test(pathname)) {
+          if (collected.has(absUrl)) return;
+          const q = normalizeMoviesdaQualityLabel(combined);
+          const qLabel = q === 'HD' ? '720p' : q;
+          const sizeM = SIZE_REGEX.exec(combined)?.[1]?.toUpperCase();
+          const cleanFile = label
+            .replace(/^Moviesda\.[a-z]+\s*-\s*/i, '')
+            .replace(/\.(mp4|mkv|avi)$/i, '')
+            .trim();
+          collected.set(absUrl, {
+            downloadPageUrl: absUrl,
+            sourcePageUrl: page.finalUrl,
+            label: cleanFile || `${cleanTitle} (${qLabel})`,
+            qualityLabel: qLabel,
+            sizeLabel: sizeM,
+            filename: cleanFile ? `${cleanFile}.mp4` : `${cleanTitle}.${qLabel}.mp4`,
+          });
+          return;
+        }
+
+        if (
+          page.node.depth < 2 &&
+          !visited.has(absUrl) &&
+          $el.closest('header, footer, nav').length === 0 &&
+          ($el.closest('.f').length > 0 ||
+            RESOLUTION_REGEX.test(combined) ||
+            /\b(?:original|hdrip|web|single[\s-]?part|tamil)\b/i.test(combined)) &&
+          !/\/tamil-(?:movies|atoz|dubbed|web-series)/i.test(pathname)
+        ) {
+          const q = normalizeMoviesdaQualityLabel(combined);
+          const qScore = q === '1080p' ? 400 : q === '720p' ? 300 : q === '480p' ? 150 : 200;
+          subFolders.push({ url: absUrl, qScore });
+        }
+      });
+
+      subFolders.sort((a, b) => b.qScore - a.qScore);
+      for (const sf of subFolders.slice(0, 4)) {
+        if (!visited.has(sf.url)) {
+          queue.push({ url: sf.url, depth: page.node.depth + 1 });
+        }
+      }
+    }
+  }
+
+  const out = Array.from(collected.values()).sort((a, b) => {
+    const rank = (q: string) =>
+      q === '1080p' ? 4 : q === '720p' ? 3 : q === '4K' ? 2 : q === '480p' ? 1 : 2;
+    return rank(b.qualityLabel) - rank(a.qualityLabel);
+  });
+
+  if (useDefaultFetcher && out.length > 0) {
+    directMoviesCache.set(cacheKey, { items: out, fetchedAt: Date.now() });
+  }
+  return out.slice(0, opts.maxResults ?? 8);
+}
+
 /**
  * Unwraps Moviesda download chain:
  *   moviesda37.com/download/<slug>/

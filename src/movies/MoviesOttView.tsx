@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeft,
+  Calendar,
   Check,
   ChevronLeft,
   ChevronRight,
+  Database,
   Film,
   Grid,
   Info,
@@ -23,9 +25,13 @@ import {
 import type { MediaItem } from '../types/media';
 import { MovieDetailPage, type DetailStreamFilter } from './MovieDetailPage';
 import type {
+  DailyUpdatesResponse,
+  DatabaseQueryResponse,
+  DatabaseStats,
   MovieAudioTrackInfo,
   MovieCatalogItem,
   MovieCategorySection,
+  MovieContentCategory,
   MovieStreamOption,
   MovieTorrentPlaybackSession,
   MovieTrailerItem,
@@ -37,7 +43,6 @@ import type {
 import {
   getContinueWatchingMovies,
   getMovieResumeSec,
-  mergeTamilMvSectionsIncremental,
   purgeLegacyMovieCaches,
 } from './moviesStorage';
 import {
@@ -52,6 +57,7 @@ import { resolveMoviesBackStep } from '../utils/appBackNavigation';
 interface MoviesOttViewProps {
   globalSearchQuery: string;
   activeMovieId?: string | null;
+  nativePlayerReturnCount?: number;
   onPlayMovie: (
     mediaItem: MediaItem,
     movieMeta: MovieCatalogItem,
@@ -63,26 +69,34 @@ interface MoviesOttViewProps {
 type StreamFilter = DetailStreamFilter;
 type HomeCategoryFilter =
   | 'all'
+  | 'daily'
+  | 'tamil_movies'
+  | 'tamil_series'
+  | 'dubbed_movies'
+  | 'dubbed_series'
+  | 'top_imdb'
+  | 'decade_2010s'
+  | 'decade_2000s'
+  | 'decade_1990s'
+  | 'decade_1980s'
   | 'marvel_movies'
   | 'marvel_series'
   | 'action'
+  | 'thriller'
   | 'drama'
   | 'comedy'
-  | 'thriller'
+  | 'romance'
   | 'scifi'
   | 'horror'
-  | 'romance'
-  | '1tamilmv'
-  | 'tmv_hollywood'
-  | 'tmv_dubbed'
-  | 'dubbed_series'
-  | 'webhd'
-  | 'predvd'
-  | 'classics'
+  | 'family'
+  | 'animation'
   | 'series'
-  | 'mediafusion';
-type SlideTab = 'tamil' | 'hollywood' | 'dubbed';
-type ExpandedSort = 'default' | 'az' | 'year';
+  | 'classics';
+type SlideTab = 'daily' | 'tamil' | 'series' | 'dubbed';
+type ExpandedSort = 'default' | 'az' | 'year' | 'rating';
+type DbCategoryFilter = 'all' | 'daily' | MovieContentCategory;
+type DbDecadeFilter = 'all' | '2020s' | '2010s' | '2000s' | '1990s' | '1980s';
+type DbSortMode = 'latest' | 'rating' | 'year_desc' | 'year_asc' | 'az';
 
 
 function isWebSeriesItem(movie: MovieCatalogItem): boolean {
@@ -188,6 +202,14 @@ function MoviePosterCard({
           </div>
 
           {/* Single clean corner indicator (no double-pill clutter) */}
+          {movie.imdbRating &&
+            movie.imdbRating !== '0' &&
+            movie.imdbRating !== '0.0' &&
+            !isContinueWatching && (
+              <span className="absolute left-2 top-2 inline-flex items-center gap-0.5 rounded-full bg-black/80 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 backdrop-blur-md">
+                ★ {movie.imdbRating}
+              </span>
+            )}
           {isContinueWatching && (movie.progressPercent ?? 0) > 0 ? (
             <>
               <span className="absolute right-2 top-2 rounded-full bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-cyan-300 backdrop-blur-md">
@@ -208,7 +230,9 @@ function MoviePosterCard({
 
           {/* Subtle bottom inline caption inside gradient scrim */}
           <span className="pointer-events-none absolute bottom-2 left-2.5 right-2.5 truncate font-mono text-[10px] font-medium text-slate-200/90">
-            {isWebSeriesItem(movie) ? `SERIES · ${audioLabel}` : `${audioLabel} · ${sourceShort}`}
+            {isWebSeriesItem(movie)
+              ? `${movie.isDubbed ? 'DUB SERIES' : 'SERIES'} · ${audioLabel}`
+              : `${audioLabel} · ${sourceShort}`}
           </span>
         </button>
 
@@ -253,15 +277,31 @@ function MoviePosterCard({
 
 const MOVIES_HOME_INCREMENTAL_SYNC_MS = 90 * 1000;
 
+function restoreWindowScrollY(targetY: number) {
+  if (typeof window === 'undefined') return;
+  const clamped = Math.max(0, Math.round(targetY));
+  const apply = () => window.scrollTo({ top: clamped, behavior: 'auto' });
+  apply();
+  window.requestAnimationFrame(() => {
+    apply();
+    window.requestAnimationFrame(apply);
+  });
+  window.setTimeout(apply, 45);
+}
+
 export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   globalSearchQuery,
   activeMovieId,
+  nativePlayerReturnCount = 0,
   onPlayMovie,
   registerBackHandler,
 }) => {
   const [sections, setSections] = useState<MovieCategorySection[]>([]);
+  const [heroBanners, setHeroBanners] = useState<MovieCatalogItem[]>([]);
+  const [databaseStats, setDatabaseStats] = useState<DatabaseStats | null>(null);
   const [tamilMvMirror, setTamilMvMirror] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncingDaily, setSyncingDaily] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [continueItems, setContinueItems] = useState<MovieCatalogItem[]>(() =>
@@ -277,17 +317,30 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [tamilAudioOnly, setTamilAudioOnly] = useState(true);
   const [viewMode, setViewMode] = useState<'rows' | 'grid'>('rows');
 
+  // Full 1980-2026 Database Explorer state
+  const [dbMode, setDbMode] = useState(false);
+  const [dbCategory, setDbCategory] = useState<DbCategoryFilter>('all');
+  const [dbDecade, setDbDecade] = useState<DbDecadeFilter>('all');
+  const [dbYearFrom, setDbYearFrom] = useState<number>(1980);
+  const [dbYearTo, setDbYearTo] = useState<number>(2026);
+  const [dbGenre, setDbGenre] = useState<string>('all');
+  const [dbSort, setDbSort] = useState<DbSortMode>('latest');
+  const [dbQuery, setDbQuery] = useState<string>('');
+  const [dbPage, setDbPage] = useState<number>(1);
+  const [dbData, setDbData] = useState<DatabaseQueryResponse | null>(null);
+  const [dbLoading, setDbLoading] = useState(false);
+
   // Full Category View (opened via ">" arrow mark next to any category title)
   const [expandedSectionId, setExpandedSectionId] = useState<string | null>(null);
   const [categoryInternalFilter, setCategoryInternalFilter] = useState('');
   const [expandedSort, setExpandedSort] = useState<ExpandedSort>('default');
 
-  // 1TamilMV 3-Category Latest Slide View state
-  const [slideTab, setSlideTab] = useState<SlideTab>('tamil');
+  // Hero Banner Carousel state (Daily Releases / Tamil / Series / Tamil Dubbed)
+  const [slideTab, setSlideTab] = useState<SlideTab>('daily');
   const [slideIndex, setSlideIndex] = useState(0);
   const [slidePaused, setSlidePaused] = useState(false);
 
-  // Live Auto-Update state when 1TamilMV posts new movies
+  // Live Auto-Update state when daily releases or 1TamilMV updates arrive
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [autoUpdateBanner, setAutoUpdateBanner] = useState<string | null>(null);
   const lastSignatureRef = useRef<string>('');
@@ -320,11 +373,41 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const [preferredDetailTrailerId, setPreferredDetailTrailerId] = useState<string | undefined>(undefined);
 
   const selectedDetailMovieIdRef = useRef<string | null>(null);
+  const selectedMovieRef = useRef<MovieCatalogItem | null>(selectedMovie);
+  selectedMovieRef.current = selectedMovie;
+  const savedCatalogScrollYRef = useRef<number>(0);
+  const savedSubViewScrollYRef = useRef<number>(0);
+  const savedPlayerReturnScrollYRef = useRef<number>(0);
+  const prevActiveMovieIdRef = useRef<string | null>(activeMovieId ?? null);
+  const prevNativeReturnCountRef = useRef<number>(nativePlayerReturnCount);
+
+  const closeMovieDetails = useCallback(() => {
+    selectedDetailMovieIdRef.current = null;
+    setSelectedMovie(null);
+    setPreferredDetailTrailerId(undefined);
+    restoreWindowScrollY(savedCatalogScrollYRef.current);
+  }, []);
+
+  const closeDbExplorer = useCallback(() => {
+    setDbMode(false);
+    restoreWindowScrollY(savedSubViewScrollYRef.current);
+  }, []);
+
+  const closeExpandedSection = useCallback(() => {
+    setExpandedSectionId(null);
+    setCategoryInternalFilter('');
+    setExpandedSort('default');
+    restoreWindowScrollY(savedSubViewScrollYRef.current);
+  }, []);
 
   const searchTimerRef = useRef<number | null>(null);
   const effectiveSearch = (localSearch || globalSearchQuery).trim();
 
   const handleBackStep = useCallback(() => {
+    if (!selectedMovie && !expandedSectionId && !localSearch.trim() && dbMode) {
+      closeDbExplorer();
+      return true;
+    }
     const action = resolveMoviesBackStep({
       hasSelectedMovie: selectedMovie !== null,
       isSeries: selectedMovie ? isWebSeriesItem(selectedMovie) : false,
@@ -339,17 +422,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         setShowRawSourcesForSeries(false);
         return true;
       case 'close_movie_detail':
-        selectedDetailMovieIdRef.current = null;
-        setSelectedMovie(null);
-        setPreferredDetailTrailerId(undefined);
+        closeMovieDetails();
         return true;
       case 'clear_search':
         setLocalSearch('');
         return true;
       case 'close_expanded_section':
-        setExpandedSectionId(null);
-        setCategoryInternalFilter('');
-        setExpandedSort('default');
+        closeExpandedSection();
         return true;
       case 'reset_category_filter':
         setCategoryFilter('all');
@@ -367,6 +446,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     expandedSectionId,
     categoryFilter,
     viewMode,
+    dbMode,
+    closeDbExplorer,
+    closeMovieDetails,
+    closeExpandedSection,
   ]);
 
   const handleBackStepRef = useRef(handleBackStep);
@@ -385,15 +468,25 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     purgeLegacyMovieCaches();
   }, []);
 
-  // Refresh Continue Watching row whenever player closes / activeMovieId updates
+  // Refresh Continue Watching row and restore exact scroll position whenever playback closes
   useEffect(() => {
+    const prevId = prevActiveMovieIdRef.current;
+    const nextId = activeMovieId ?? null;
+    prevActiveMovieIdRef.current = nextId;
+
+    const nativeReturned = prevNativeReturnCountRef.current !== nativePlayerReturnCount;
+    prevNativeReturnCountRef.current = nativePlayerReturnCount;
+
     setContinueItems(getContinueWatchingMovies());
-  }, [activeMovieId]);
+    if ((prevId && !nextId) || nativeReturned) {
+      restoreWindowScrollY(savedPlayerReturnScrollYRef.current);
+    }
+  }, [activeMovieId, nativePlayerReturnCount]);
 
   const recordKnownTmvIds = useCallback((secList: MovieCategorySection[]) => {
     const ids = new Set<string>();
     for (const sec of secList) {
-      if (sec.id.startsWith('tmv_')) {
+      if (sec.id === 'db_daily_releases') {
         for (const m of sec.movies) ids.add(m.id);
       }
     }
@@ -403,7 +496,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   const loadingRef = useRef(loading);
   loadingRef.current = loading;
 
-  // Incremental 1TamilMV new-change sync (merges new items into JSON-backed catalog)
+  // Incremental live scraper sync feeding newly discovered releases into our Master DB
   const checkTamilMvIncrementalUpdate = useCallback(
     async (force = false, ignoreLoading = false) => {
       if (loadingRef.current && !ignoreLoading) return;
@@ -434,18 +527,24 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         if (!Array.isArray(data.sections) || data.sections.length === 0) return;
 
         lastSignatureRef.current = data.signature;
+        const freshDaily = data.sections.find((s) => s.id === 'db_daily_releases') || data.sections[0];
+        if (!freshDaily || freshDaily.movies.length === 0) return;
+
         setSections((prev) => {
-          const { sections: mergedSections, newMoviesCount } = mergeTamilMvSectionsIncremental(
-            prev,
-            data.sections
-          );
-          recordKnownTmvIds(mergedSections);
-          if (newMoviesCount > 0) {
+          const prevKnown = new Set(knownTmvIdsRef.current);
+          let newlySynced = 0;
+          for (const m of freshDaily.movies) {
+            if (!prevKnown.has(m.id)) newlySynced++;
+          }
+          const withoutDaily = prev.filter((s) => s.id !== 'db_daily_releases');
+          const next = [freshDaily, ...withoutDaily];
+          recordKnownTmvIds(next);
+          if (newlySynced > 0 && prevKnown.size > 0) {
             setAutoUpdateBanner(
-              `Synced ${newMoviesCount} new release${newMoviesCount > 1 ? 's' : ''} into JSON catalog`
+              `Synced ${newlySynced} new daily release${newlySynced > 1 ? 's' : ''} into Master Database`
             );
           }
-          return mergedSections;
+          return next;
         });
       } catch {
         // Silent background incremental check failure
@@ -453,6 +552,78 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     },
     [recordKnownTmvIds]
   );
+
+  const loadDatabasePage = useCallback(async () => {
+    setDbLoading(true);
+    try {
+      const params = new URLSearchParams({
+        category: dbCategory,
+        decade: dbDecade,
+        yearFrom: String(dbYearFrom),
+        yearTo: String(dbYearTo),
+        sort: dbSort,
+        page: String(dbPage),
+        limit: '48',
+      });
+      if (dbGenre && dbGenre !== 'all') params.set('genre', dbGenre);
+      if (dbQuery.trim()) params.set('q', dbQuery.trim());
+      const res = await fetch(`/api/movies/database?${params.toString()}`);
+      if (!res.ok) return;
+      const data = (await res.json()) as DatabaseQueryResponse;
+      setDbData(data);
+      if (data.stats) setDatabaseStats(data.stats);
+    } catch {
+      // Ignore transient database query failure
+    } finally {
+      setDbLoading(false);
+    }
+  }, [dbCategory, dbDecade, dbYearFrom, dbYearTo, dbGenre, dbSort, dbQuery, dbPage]);
+
+  useEffect(() => {
+    if (!dbMode) return;
+    const t = window.setTimeout(() => {
+      void loadDatabasePage();
+    }, dbQuery.trim() ? 220 : 0);
+    return () => window.clearTimeout(t);
+  }, [dbMode, dbQuery, loadDatabasePage]);
+
+  const triggerRealtimeDailySync = useCallback(async () => {
+    if (syncingDaily) return;
+    setSyncingDaily(true);
+    try {
+      const res = await fetch('/api/movies/sync-daily', { method: 'POST' });
+      if (!res.ok) return;
+      const data = (await res.json()) as DailyUpdatesResponse & { stats?: DatabaseStats };
+      if (data.syncedAt) setLastSyncedAt(data.syncedAt);
+      if (data.stats) setDatabaseStats(data.stats);
+      if (Array.isArray(data.banners) && data.banners.length > 0) {
+        setHeroBanners(data.banners);
+      }
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        setSections((prev) => {
+          const dailySec: MovieCategorySection = {
+            id: 'db_daily_releases',
+            title: 'Daily Releases & 2025–2026 New Arrivals',
+            subtitle: `${data.totalDailyCount} real-time updated releases with IMDb & Banners`,
+            sourceTag: 'Daily Sync',
+            movies: data.items,
+          };
+          const withoutDaily = prev.filter((s) => s.id !== 'db_daily_releases');
+          return [dailySec, ...withoutDaily];
+        });
+      }
+      setAutoUpdateBanner(
+        data.newlyAddedCount > 0
+          ? `Synced ${data.newlyAddedCount} new daily release${data.newlyAddedCount > 1 ? 's' : ''} (${data.sourcesChecked.join(', ')})`
+          : `Daily database synced · ${data.totalDailyCount} 2025–2026 releases active`
+      );
+      if (dbMode) void loadDatabasePage();
+    } catch {
+      // Ignore sync error
+    } finally {
+      setSyncingDaily(false);
+    }
+  }, [syncingDaily, dbMode, loadDatabasePage]);
 
   const loadHome = useCallback(
     async (forceRefresh = false) => {
@@ -466,16 +637,22 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         }
         const loadedSections = Array.isArray(data.sections) ? data.sections : [];
         setSections(loadedSections);
+        if (Array.isArray(data.heroBanners) && data.heroBanners.length > 0) {
+          setHeroBanners(data.heroBanners);
+        }
+        if (data.databaseStats) {
+          setDatabaseStats(data.databaseStats);
+        }
         setTamilMvMirror(data.tamilmvActiveMirror || null);
         if (data.tamilmvSignature) lastSignatureRef.current = data.tamilmvSignature;
-        const syncedAt = data.tamilmvSyncedAt || 0;
+        const syncedAt = data.dailySyncedAt || data.tamilmvSyncedAt || 0;
         const isTmvStale = !syncedAt || Date.now() - syncedAt >= MOVIES_HOME_INCREMENTAL_SYNC_MS;
         setLastSyncedAt(syncedAt || Date.now());
         recordKnownTmvIds(loadedSections);
         if (forceRefresh) {
           lastSyncAttemptRef.current = Date.now();
-          setAutoUpdateBanner('Movies catalog refreshed with latest releases');
-        } else if (!loadedSections.some((sec) => sec.id.startsWith('tmv_')) || isTmvStale) {
+          setAutoUpdateBanner('Master 1980–2026 database & daily releases refreshed');
+        } else if (isTmvStale) {
           lastSyncAttemptRef.current = 0;
           void checkTamilMvIncrementalUpdate(true, true);
         } else {
@@ -499,6 +676,17 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   useEffect(() => {
     const timer = window.setInterval(() => {
       void checkTamilMvIncrementalUpdate(false);
+      void (async () => {
+        try {
+          const r = await fetch('/api/movies/daily-updates');
+          if (!r.ok) return;
+          const d = (await r.json()) as DailyUpdatesResponse;
+          if (d.syncedAt) setLastSyncedAt(d.syncedAt);
+          if (Array.isArray(d.banners) && d.banners.length > 0) setHeroBanners(d.banners);
+        } catch {
+          // Silent background daily check
+        }
+      })();
     }, MOVIES_HOME_INCREMENTAL_SYNC_MS);
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
@@ -668,6 +856,9 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   const openMovieDetails = useCallback(
     async (movie: MovieCatalogItem, preferredTrailerId?: string) => {
+      if (!selectedMovieRef.current && typeof window !== 'undefined') {
+        savedCatalogScrollYRef.current = window.scrollY || window.pageYOffset || 0;
+      }
       const seriesMode = isWebSeriesItem(movie);
       setSelectedMovie(movie);
       setPreferredDetailTrailerId(preferredTrailerId);
@@ -731,11 +922,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         })();
       }
 
-      if ((movie.id.startsWith('tt') || movie.imdbId) && (!movie.description || !movie.runtime)) {
+      if (!movie.imdbId || !movie.imdbRating || !movie.description || !movie.runtime) {
         void (async () => {
           try {
             const metaParams = new URLSearchParams();
             if (movie.imdbId) metaParams.set('imdbId', movie.imdbId);
+            if (movie.name) metaParams.set('title', movie.name);
+            if (movie.releaseYear) metaParams.set('year', movie.releaseYear);
             if (seriesMode) metaParams.set('type', 'series');
             const metaRes = await fetch(
               `/api/movies/meta/${encodeURIComponent(movie.id)}?${metaParams.toString()}`
@@ -747,6 +940,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 prev && prev.id === movie.id
                   ? {
                       ...prev,
+                      imdbId: prev.imdbId || metaPayload.meta?.imdbId,
+                      imdbUrl: prev.imdbUrl || metaPayload.meta?.imdbUrl,
                       posterUrl: prev.posterUrl || metaPayload.meta?.posterUrl,
                       backgroundUrl:
                         metaPayload.meta?.backgroundUrl || prev.backgroundUrl || prev.posterUrl,
@@ -938,8 +1133,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             audioTracks: audioTrackLabels,
             defaultSubtitles: [],
           };
-          selectedDetailMovieIdRef.current = null;
-          setSelectedMovie(null);
+          savedPlayerReturnScrollYRef.current =
+            typeof window !== 'undefined' ? window.scrollY || window.pageYOffset || 0 : 0;
           setPreparingStreamLabel(null);
           onPlayMovie(
             item,
@@ -1570,12 +1765,13 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
   // Total unique catalog movies count for header summary
   const totalCatalogCount = useMemo(() => {
+    if (databaseStats && databaseStats.total > 0) return databaseStats.total;
     const ids = new Set<string>();
     for (const s of sections) {
       for (const m of s.movies) ids.add(m.id);
     }
     return ids.size;
-  }, [sections]);
+  }, [sections, databaseStats]);
 
   // Filter sections cleanly by category tab & strict Tamil-audio setting
   const visibleSections = useMemo(() => {
@@ -1597,54 +1793,56 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       .filter((sec) => {
         if (sec.isContinueWatching) return categoryFilter === 'all';
         switch (categoryFilter) {
+          case 'daily':
+            return sec.id === 'db_daily_releases';
+          case 'tamil_movies':
+            return sec.id === 'db_tamil_latest' || sec.id.startsWith('db_decade_');
+          case 'tamil_series':
+            return sec.id === 'db_tamil_series';
+          case 'dubbed_movies':
+            return sec.id === 'db_dubbed_movies';
+          case 'dubbed_series':
+            return sec.id === 'db_dubbed_series';
+          case 'top_imdb':
+            return sec.id === 'db_top_imdb';
+          case 'decade_2010s':
+            return sec.id === 'db_decade_2010s';
+          case 'decade_2000s':
+            return sec.id === 'db_decade_2000s';
+          case 'decade_1990s':
+            return sec.id === 'db_decade_1990s';
+          case 'decade_1980s':
+            return sec.id === 'db_decade_1980s';
           case 'marvel_movies':
             return sec.id === 'marvel_movies';
           case 'marvel_series':
             return sec.id === 'marvel_series';
           case 'action':
             return sec.id === 'genre_action';
+          case 'thriller':
+            return sec.id === 'genre_thriller';
           case 'drama':
             return sec.id === 'genre_drama';
           case 'comedy':
             return sec.id === 'genre_comedy';
-          case 'thriller':
-            return sec.id === 'genre_thriller';
+          case 'romance':
+            return sec.id === 'genre_romance';
           case 'scifi':
             return sec.id === 'genre_scifi';
           case 'horror':
             return sec.id === 'genre_horror';
-          case 'romance':
-            return sec.id === 'genre_romance';
-          case '1tamilmv':
-            return sec.id.startsWith('tmv_');
-          case 'tmv_hollywood':
-            return sec.id === 'tmv_hollywood';
-          case 'tmv_dubbed':
-            return sec.id === 'tmv_dubbed' || sec.id === 'tamil_dubbed';
-          case 'dubbed_series':
-            return (
-              sec.id === 'isaidub_dubbed_series' ||
-              sec.id === 'tmv_dubbed_series' ||
-              sec.id === 'mf_dubbed_series'
-            );
-          case 'webhd':
-            return sec.id === 'tmv_webhd' || sec.id === 'tamil_hdrip';
-          case 'predvd':
-            return sec.id === 'tmv_predvd' || sec.id === 'tamil_tcrip';
+          case 'family':
+            return sec.id === 'genre_family';
+          case 'animation':
+            return sec.id === 'genre_animation';
           case 'classics':
-            return sec.id === 'tmv_classics' || sec.id === 'tamil_old';
+            return sec.id.startsWith('db_decade_');
           case 'series':
             return (
-              sec.id === 'moviesda_tamil_series' ||
-              sec.id === 'isaidub_dubbed_series' ||
-              sec.id === 'tmv_series' ||
-              sec.id === 'tmv_dubbed_series' ||
-              sec.id === 'mf_tamil_series' ||
-              sec.id === 'mf_dubbed_series' ||
+              sec.id === 'db_tamil_series' ||
+              sec.id === 'db_dubbed_series' ||
               sec.id === 'marvel_series'
             );
-          case 'mediafusion':
-            return sec.sourceTag === 'MediaFusion';
           default:
             return true;
         }
@@ -1658,26 +1856,45 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       .filter((sec) => sec.movies.length > 0);
   }, [sections, continueItems, categoryFilter, tamilAudioOnly]);
 
-  // 1TamilMV 3-category slide datasets (Tamil, Hollywood, Tamil Dubbed)
-  const tmvSlidesByCategory = useMemo(() => {
-    const findMovies = (id: string) =>
-      sections.find((s) => s.id === id)?.movies.slice(0, 12) ?? [];
-    return {
-      tamil: findMovies('tmv_tamil'),
-      hollywood: findMovies('tmv_hollywood'),
-      dubbed: findMovies('tmv_dubbed'),
+  // Hero Banner Carousel across Daily Releases, Tamil Movies, Tamil Web Series & Tamil Dubbed
+  const slidesByCategory = useMemo(() => {
+    const findMovies = (ids: string[]) => {
+      for (const id of ids) {
+        const list = sections.find((s) => s.id === id)?.movies;
+        if (list && list.length > 0) return list.slice(0, 12);
+      }
+      return [];
     };
-  }, [sections]);
+    const dailyFromBanners =
+      heroBanners.length > 0
+        ? heroBanners.filter((b) => b.isDailyRelease).slice(0, 12)
+        : [];
+    const dailyList =
+      dailyFromBanners.length > 0
+        ? dailyFromBanners
+        : findMovies(['db_daily_releases', 'db_tamil_latest']);
+    const tamilList = findMovies(['db_tamil_latest', 'db_top_imdb']);
+    const seriesList = findMovies(['db_tamil_series', 'db_dubbed_series', 'marvel_series']);
+    const dubbedList = findMovies(['db_dubbed_movies', 'db_dubbed_series', 'marvel_movies']);
+    return {
+      daily: dailyList.length > 0 ? dailyList : heroBanners.slice(0, 12),
+      tamil: tamilList,
+      series: seriesList,
+      dubbed: dubbedList,
+    };
+  }, [sections, heroBanners]);
 
   const activeSlideList = useMemo(() => {
-    const chosen = tmvSlidesByCategory[slideTab];
+    const chosen = slidesByCategory[slideTab];
     if (chosen.length > 0) return chosen;
     return (
-      tmvSlidesByCategory.tamil.length > 0
-        ? tmvSlidesByCategory.tamil
+      slidesByCategory.daily.length > 0
+        ? slidesByCategory.daily
+        : slidesByCategory.tamil.length > 0
+        ? slidesByCategory.tamil
         : visibleSections.filter((s) => !s.isContinueWatching).flatMap((s) => s.movies).slice(0, 8)
     );
-  }, [tmvSlidesByCategory, slideTab, visibleSections]);
+  }, [slidesByCategory, slideTab, visibleSections]);
 
   useEffect(() => {
     setSlideIndex(0);
@@ -1690,12 +1907,12 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   }, [activeSlideList.length, slideIndex]);
 
   useEffect(() => {
-    if (slidePaused || activeSlideList.length <= 1 || expandedSectionId) return;
+    if (slidePaused || activeSlideList.length <= 1 || expandedSectionId || dbMode) return;
     const t = window.setInterval(() => {
       setSlideIndex((prev) => (prev + 1) % activeSlideList.length);
     }, 5000);
     return () => window.clearInterval(t);
-  }, [slidePaused, activeSlideList.length, expandedSectionId]);
+  }, [slidePaused, activeSlideList.length, expandedSectionId, dbMode]);
 
   const currentSlideMovie = activeSlideList[slideIndex] ?? null;
 
@@ -1731,6 +1948,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
     } else if (expandedSort === 'year') {
       filtered = [...filtered].sort((a, b) =>
         (b.releaseYear || '0').localeCompare(a.releaseYear || '0')
+      );
+    } else if (expandedSort === 'rating') {
+      filtered = [...filtered].sort(
+        (a, b) => parseFloat(b.imdbRating || '0') - parseFloat(a.imdbRating || '0')
       );
     }
     return { ...found, movies: filtered, totalMovies: baseList.length };
@@ -1930,9 +2151,123 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
   );
 
   const openCategoryGrid = useCallback((sectionId: string) => {
-    setCategoryInternalFilter('');
-    setExpandedSort('default');
-    setExpandedSectionId(sectionId);
+    if (typeof window !== 'undefined') {
+      savedSubViewScrollYRef.current = window.scrollY || window.pageYOffset || 0;
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+    const openFullDbWith = (opts: {
+      category?: DbCategoryFilter;
+      decade?: DbDecadeFilter;
+      yearFrom?: number;
+      yearTo?: number;
+      genre?: string;
+      sort?: DbSortMode;
+    }) => {
+      setExpandedSectionId(null);
+      setDbCategory(opts.category ?? 'all');
+      setDbDecade(opts.decade ?? 'all');
+      setDbYearFrom(opts.yearFrom ?? 1980);
+      setDbYearTo(opts.yearTo ?? 2026);
+      setDbGenre(opts.genre ?? 'all');
+      setDbSort(opts.sort ?? 'latest');
+      setDbQuery('');
+      setDbPage(1);
+      setDbMode(true);
+    };
+
+    switch (sectionId) {
+      case 'db_daily_releases':
+        openFullDbWith({ category: 'daily', sort: 'latest' });
+        return;
+      case 'db_tamil_latest':
+        openFullDbWith({
+          category: 'tamil_movie',
+          decade: '2020s',
+          yearFrom: 2020,
+          yearTo: 2026,
+          sort: 'year_desc',
+        });
+        return;
+      case 'db_tamil_series':
+        openFullDbWith({ category: 'tamil_series', sort: 'year_desc' });
+        return;
+      case 'db_dubbed_movies':
+        openFullDbWith({ category: 'dubbed_movie', sort: 'year_desc' });
+        return;
+      case 'db_dubbed_series':
+        openFullDbWith({ category: 'dubbed_series', sort: 'year_desc' });
+        return;
+      case 'db_top_imdb':
+        openFullDbWith({ category: 'all', sort: 'rating' });
+        return;
+      case 'db_decade_2010s':
+        openFullDbWith({
+          category: 'tamil_movie',
+          decade: '2010s',
+          yearFrom: 2010,
+          yearTo: 2019,
+          sort: 'rating',
+        });
+        return;
+      case 'db_decade_2000s':
+        openFullDbWith({
+          category: 'tamil_movie',
+          decade: '2000s',
+          yearFrom: 2000,
+          yearTo: 2009,
+          sort: 'rating',
+        });
+        return;
+      case 'db_decade_1990s':
+        openFullDbWith({
+          category: 'tamil_movie',
+          decade: '1990s',
+          yearFrom: 1990,
+          yearTo: 1999,
+          sort: 'rating',
+        });
+        return;
+      case 'db_decade_1980s':
+        openFullDbWith({
+          category: 'tamil_movie',
+          decade: '1980s',
+          yearFrom: 1980,
+          yearTo: 1989,
+          sort: 'rating',
+        });
+        return;
+      case 'genre_action':
+        openFullDbWith({ genre: 'Action', sort: 'rating' });
+        return;
+      case 'genre_thriller':
+        openFullDbWith({ genre: 'Thriller', sort: 'rating' });
+        return;
+      case 'genre_drama':
+        openFullDbWith({ genre: 'Drama', sort: 'rating' });
+        return;
+      case 'genre_comedy':
+        openFullDbWith({ genre: 'Comedy', sort: 'rating' });
+        return;
+      case 'genre_romance':
+        openFullDbWith({ genre: 'Romance', sort: 'rating' });
+        return;
+      case 'genre_scifi':
+        openFullDbWith({ genre: 'Sci-Fi', sort: 'rating' });
+        return;
+      case 'genre_horror':
+        openFullDbWith({ genre: 'Horror', sort: 'rating' });
+        return;
+      case 'genre_family':
+        openFullDbWith({ genre: 'Family', sort: 'rating' });
+        return;
+      case 'genre_animation':
+        openFullDbWith({ genre: 'Animation', sort: 'rating' });
+        return;
+      default:
+        setCategoryInternalFilter('');
+        setExpandedSort('default');
+        setExpandedSectionId(sectionId);
+    }
   }, []);
 
   if (selectedMovie) {
@@ -1944,6 +2279,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         <MovieDetailPage
           movie={selectedMovie}
           isSeries={isWebSeriesItem(selectedMovie)}
+          isPlayerOpen={Boolean(activeMovieId)}
           trailers={selectedMovieTrailers}
           trailersLoading={selectedMovieTrailersLoading}
           initialTrailerId={preferredDetailTrailerId}
@@ -1968,11 +2304,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
           preparingStreamLabel={preparingStreamLabel}
           prepareError={prepareError}
           downloadingStreamId={downloadingStreamId}
-          onBack={() => {
-            selectedDetailMovieIdRef.current = null;
-            setSelectedMovie(null);
-            setPreferredDetailTrailerId(undefined);
-          }}
+          onBack={closeMovieDetails}
           onDismissPrepareError={() => setPrepareError(null)}
           onSelectStreamFilter={setStreamFilter}
           onToggleNonTamilStreams={(includeAll) => void fetchStreamsForSelected(includeAll, false)}
@@ -2014,9 +2346,15 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             Movies
           </h2>
           <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400 tabular-nums">
-            <span>{totalCatalogCount > 0 ? `${totalCatalogCount} Tamil titles synced` : 'Tamil OTT Cinema'}</span>
+            <span>
+              {totalCatalogCount > 0
+                ? `${totalCatalogCount.toLocaleString()} Titles (1980–2026)`
+                : 'Tamil & Dubbed Cinema (1980–2026)'}
+            </span>
             <span aria-hidden="true">·</span>
-            <span>{tamilMvMirror ? '1TamilMV Live + MediaFusion + TorrentsDB' : 'Multi-Source DoH'}</span>
+            <span className="text-amber-300 font-semibold">IMDb Verified</span>
+            <span aria-hidden="true">·</span>
+            <span>{tamilMvMirror ? 'All Scrapers Connected · Daily Sync' : 'All Scrapers Connected · Real-Time Updates'}</span>
             {lastSyncedAt && (
               <>
                 <span aria-hidden="true">·</span>
@@ -2029,7 +2367,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[240px] flex-1 sm:w-80">
+          <div className="relative min-w-[220px] flex-1 sm:w-72">
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -2038,7 +2376,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               type="search"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Search movies across 1TamilMV & catalogs..."
+              placeholder="Search 1980–2026 movies, series & IMDb..."
               className="h-11 w-full rounded-full border border-white/[0.09] bg-[#050608] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
             />
             {localSearch && (
@@ -2055,6 +2393,30 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
           <button
             type="button"
+            onClick={() => {
+              if (dbMode) {
+                closeDbExplorer();
+              } else {
+                if (typeof window !== 'undefined') {
+                  savedSubViewScrollYRef.current = window.scrollY || window.pageYOffset || 0;
+                  window.scrollTo({ top: 0, behavior: 'auto' });
+                }
+                setExpandedSectionId(null);
+                setDbMode(true);
+              }
+            }}
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+              dbMode
+                ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
+                : 'border-white/[0.09] bg-[#050608] text-slate-200 hover:bg-white/[0.08]'
+            }`}
+          >
+            <Database className="h-4 w-4" aria-hidden="true" />
+            <span>Full DB (1980–2026)</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTamilAudioOnly((v) => !v)}
             title="Filter strictly to movies with Tamil audio"
             className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
@@ -2068,7 +2430,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             {tamilAudioOnly && <Check className="h-3.5 w-3.5" aria-hidden="true" />}
           </button>
 
-          {!expandedSectionId && (
+          {!expandedSectionId && !dbMode && (
             <button
               type="button"
               onClick={() => setViewMode((m) => (m === 'rows' ? 'grid' : 'rows'))}
@@ -2086,12 +2448,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
           <button
             type="button"
-            onClick={() => void loadHome(true)}
-            aria-label="Refresh movies catalog"
-            title="Sync latest 1TamilMV releases"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white cursor-pointer"
+            onClick={() => void triggerRealtimeDailySync()}
+            disabled={syncingDaily}
+            aria-label="Sync daily releases"
+            title="Sync real-time daily releases (IMDb + MediaFusion + Wikidata)"
+            className="inline-flex h-11 items-center gap-1.5 shrink-0 rounded-full border border-white/[0.09] bg-[#050608] px-3.5 text-xs font-bold text-slate-200 hover:border-emerald-400/40 hover:text-emerald-200 disabled:opacity-60 cursor-pointer"
           >
-            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+            <RefreshCw className={`h-4 w-4 ${syncingDaily || loading ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
+            <span className="hidden sm:inline">Daily Sync</span>
           </button>
         </div>
       </div>
@@ -2112,29 +2476,32 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       )}
 
       {/* Segmented Category Filter Bar */}
-      {!expandedSectionId && (
+      {!expandedSectionId && !dbMode && (
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1 lg:flex-wrap lg:overflow-visible">
           {(
             [
               { id: 'all', label: 'All Categories' },
+              { id: 'daily', label: 'Daily 2025–2026' },
+              { id: 'tamil_movies', label: 'Tamil Movies' },
+              { id: 'tamil_series', label: 'Tamil Web Series' },
+              { id: 'dubbed_movies', label: 'Tamil Dubbed Movies' },
+              { id: 'dubbed_series', label: 'Tamil Dubbed Series' },
+              { id: 'top_imdb', label: 'IMDb ★ Top' },
+              { id: 'decade_2010s', label: '2010s' },
+              { id: 'decade_2000s', label: '2000s' },
+              { id: 'decade_1990s', label: '1990s' },
+              { id: 'decade_1980s', label: '1980s' },
               { id: 'marvel_movies', label: 'Marvel Movies' },
               { id: 'marvel_series', label: 'Marvel Series' },
               { id: 'action', label: 'Action' },
+              { id: 'thriller', label: 'Thriller' },
               { id: 'drama', label: 'Drama' },
               { id: 'comedy', label: 'Comedy' },
-              { id: 'thriller', label: 'Thriller' },
+              { id: 'romance', label: 'Romance' },
               { id: 'scifi', label: 'Sci-Fi' },
               { id: 'horror', label: 'Horror' },
-              { id: 'romance', label: 'Romance' },
-              { id: '1tamilmv', label: '1TamilMV Latest' },
-              { id: 'tmv_hollywood', label: 'Hollywood' },
-              { id: 'tmv_dubbed', label: 'Tamil Dubbed' },
-              { id: 'dubbed_series', label: 'Tamil Dubbed Series' },
-              { id: 'webhd', label: '4K / WEB-HD' },
-              { id: 'predvd', label: 'Theater / PreDVD' },
-              { id: 'classics', label: 'HDTV & DVD' },
-              { id: 'series', label: 'Web Series' },
-              { id: 'mediafusion', label: 'MediaFusion' },
+              { id: 'family', label: 'Family' },
+              { id: 'animation', label: 'Animation' },
             ] as { id: HomeCategoryFilter; label: string }[]
           ).map((tab) => {
             const active = categoryFilter === tab.id;
@@ -2144,9 +2511,10 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 type="button"
                 onClick={() => {
                   setCategoryFilter(tab.id);
-                  if (tab.id === 'tmv_hollywood') setSlideTab('hollywood');
-                  else if (tab.id === 'tmv_dubbed') setSlideTab('dubbed');
-                  else if (tab.id === '1tamilmv' || tab.id === 'all') setSlideTab('tamil');
+                  if (tab.id === 'daily') setSlideTab('daily');
+                  else if (tab.id === 'dubbed_movies') setSlideTab('dubbed');
+                  else if (tab.id === 'tamil_series' || tab.id === 'dubbed_series' || tab.id === 'series' || tab.id === 'marvel_series') setSlideTab('series');
+                  else if (tab.id === 'tamil_movies' || tab.id === 'top_imdb') setSlideTab('tamil');
                 }}
                 className={`h-10 shrink-0 whitespace-nowrap rounded-full px-4 text-xs font-bold transition-colors cursor-pointer ${
                   active
@@ -2192,14 +2560,14 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             <div>
               <h3 className="font-display text-base font-bold text-white sm:text-lg">
                 {searching
-                  ? `Searching "${effectiveSearch}" across 1TamilMV & Tamil catalogs...`
+                  ? `Searching "${effectiveSearch}" across ${totalCatalogCount > 0 ? totalCatalogCount.toLocaleString() : '5,000+'} Tamil & Dubbed DB...`
                   : `Results for "${effectiveSearch}" (${searchResults?.length ?? 0})`}
               </h3>
               {!searching && (
                 <p className="mt-0.5 text-xs text-slate-400">
                   {searchSavedAt
-                    ? `JSON results (${new Date(searchSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Matches from 1TamilMV, MediaFusion & catalogs`
-                    : 'Matches from live 1TamilMV search, MediaFusion Tamil & global metadata'}
+                    ? `Master DB (${new Date(searchSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}) · Click any title to fetch live stream & download links`
+                    : 'Matches across 1980–2026 Tamil & Tamil-Dubbed Master Database · All scrapers connected on click'}
                 </p>
               )}
             </div>
@@ -2276,6 +2644,249 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         </div>
       )}
 
+      {/* Full 1980-2026 Tamil & Tamil-Dubbed Database Explorer */}
+      {!loading && !expandedSection && !effectiveSearch && dbMode && (
+        <div className="space-y-5">
+          <div className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#050608] p-4 sm:p-5">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={closeDbExplorer}
+                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                  <span>Home</span>
+                </button>
+                <div>
+                  <h3 className="font-display text-lg font-extrabold text-white sm:text-xl">
+                    Master Cinema Database (1980–2026)
+                  </h3>
+                  <p className="text-xs text-slate-400 tabular-nums">
+                    {dbData
+                      ? `${dbData.total.toLocaleString()} matching titles · Tamil Movies (${dbData.stats.tamilMovies.toLocaleString()}), Web Series (${dbData.stats.tamilSeries}), Dubbed Movies (${dbData.stats.dubbedMovies}), Dubbed Series (${dbData.stats.dubbedSeries})`
+                      : 'Loading 1980–2026 Tamil & Tamil-Dubbed database...'}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => void triggerRealtimeDailySync()}
+                disabled={syncingDaily}
+                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full bg-emerald-500/20 border border-emerald-400/40 px-4 text-xs font-bold text-emerald-200 hover:bg-emerald-500/30 disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingDaily ? 'animate-spin' : ''}`} />
+                <span>{syncingDaily ? 'Syncing Daily...' : 'Sync Daily Releases'}</span>
+              </button>
+            </div>
+
+            {/* 4 Content Categories + Daily Releases */}
+            <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
+              {(
+                [
+                  { id: 'all', label: 'All (1980–2026)' },
+                  { id: 'daily', label: 'Daily Releases (2025–2026)' },
+                  { id: 'tamil_movie', label: 'Tamil Movies' },
+                  { id: 'tamil_series', label: 'Tamil Web Series' },
+                  { id: 'dubbed_movie', label: 'Tamil Dubbed Movies' },
+                  { id: 'dubbed_series', label: 'Tamil Dubbed Series' },
+                ] as { id: DbCategoryFilter; label: string }[]
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setDbCategory(c.id);
+                    setDbPage(1);
+                  }}
+                  className={`h-9 shrink-0 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                    dbCategory === c.id
+                      ? 'bg-white text-slate-950'
+                      : 'border border-white/[0.08] bg-[#0B0D13] text-slate-300 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Decade Pills + Exact Year Range (1980-2026) + Genre + Sort + Filter Search */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1 rounded-full border border-white/[0.08] bg-[#0B0D13] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All Years', from: 1980, to: 2026 },
+                    { id: '2020s', label: '2020–26', from: 2020, to: 2026 },
+                    { id: '2010s', label: '2010s', from: 2010, to: 2019 },
+                    { id: '2000s', label: '2000s', from: 2000, to: 2009 },
+                    { id: '1990s', label: '1990s', from: 1990, to: 1999 },
+                    { id: '1980s', label: '1980s', from: 1980, to: 1989 },
+                  ] as { id: DbDecadeFilter; label: string; from: number; to: number }[]
+                ).map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    onClick={() => {
+                      setDbDecade(d.id);
+                      setDbYearFrom(d.from);
+                      setDbYearTo(d.to);
+                      setDbPage(1);
+                    }}
+                    className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                      dbDecade === d.id
+                        ? 'bg-rose-500 text-white'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {d.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5 rounded-full border border-white/[0.08] bg-[#0B0D13] px-3 h-10 text-xs text-slate-300">
+                <Calendar className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                <select
+                  aria-label="Year from"
+                  value={dbYearFrom}
+                  onChange={(e) => {
+                    const y = Number(e.target.value);
+                    setDbDecade('all');
+                    setDbYearFrom(y);
+                    if (y > dbYearTo) setDbYearTo(y);
+                    setDbPage(1);
+                  }}
+                  className="bg-transparent font-mono text-xs font-bold text-white focus:outline-none cursor-pointer"
+                >
+                  {Array.from({ length: 47 }, (_, idx) => 1980 + idx).map((y) => (
+                    <option key={y} value={y} className="bg-[#0B0D13] text-white">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+                <span className="text-slate-500">–</span>
+                <select
+                  aria-label="Year to"
+                  value={dbYearTo}
+                  onChange={(e) => {
+                    const y = Number(e.target.value);
+                    setDbDecade('all');
+                    setDbYearTo(y);
+                    if (y < dbYearFrom) setDbYearFrom(y);
+                    setDbPage(1);
+                  }}
+                  className="bg-transparent font-mono text-xs font-bold text-white focus:outline-none cursor-pointer"
+                >
+                  {Array.from({ length: 47 }, (_, idx) => 2026 - idx).map((y) => (
+                    <option key={y} value={y} className="bg-[#0B0D13] text-white">
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <select
+                aria-label="Filter by genre"
+                value={dbGenre}
+                onChange={(e) => {
+                  setDbGenre(e.target.value);
+                  setDbPage(1);
+                }}
+                className="h-10 rounded-full border border-white/[0.08] bg-[#0B0D13] px-3.5 text-xs font-bold text-white focus:outline-none cursor-pointer"
+              >
+                {['all', 'Action', 'Thriller', 'Crime', 'Drama', 'Comedy', 'Romance', 'Horror', 'Sci-Fi', 'Fantasy', 'Adventure', 'Mystery', 'Family', 'Animation'].map(
+                  (g) => (
+                    <option key={g} value={g} className="bg-[#0B0D13] text-white">
+                      {g === 'all' ? 'All Genres' : g}
+                    </option>
+                  )
+                )}
+              </select>
+
+              <select
+                aria-label="Sort database"
+                value={dbSort}
+                onChange={(e) => {
+                  setDbSort(e.target.value as DbSortMode);
+                  setDbPage(1);
+                }}
+                className="h-10 rounded-full border border-white/[0.08] bg-[#0B0D13] px-3.5 text-xs font-bold text-white focus:outline-none cursor-pointer"
+              >
+                <option value="latest" className="bg-[#0B0D13] text-white">Sort: Latest Releases</option>
+                <option value="rating" className="bg-[#0B0D13] text-white">Sort: IMDb Rating ★</option>
+                <option value="year_desc" className="bg-[#0B0D13] text-white">Sort: Year (2026 → 1980)</option>
+                <option value="year_asc" className="bg-[#0B0D13] text-white">Sort: Year (1980 → 2026)</option>
+                <option value="az" className="bg-[#0B0D13] text-white">Sort: A–Z</option>
+              </select>
+
+              <div className="relative min-w-[200px] flex-1">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={dbQuery}
+                  onChange={(e) => {
+                    setDbQuery(e.target.value);
+                    setDbPage(1);
+                  }}
+                  placeholder="Filter title, year or IMDb ID (tt...)"
+                  className="h-10 w-full rounded-full border border-white/[0.09] bg-[#0B0D13] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          {dbLoading && !dbData ? (
+            <div className="flex items-center justify-center py-16">
+              <Loader2 className="h-7 w-7 animate-spin text-rose-400" />
+            </div>
+          ) : !dbData || dbData.items.length === 0 ? (
+            <div className="rounded-2xl border border-white/[0.08] bg-[#050608] py-14 text-center text-xs text-slate-400">
+              No titles found for this 1980–2026 filter combination.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6">
+                {dbData.items.map((movie) => (
+                  <MoviePosterCard
+                    key={`db_${movie.id}`}
+                    movie={movie}
+                    gridMode
+                    onClick={(m) => void openMovieDetails(m)}
+                    onOpenTrailer={handleOpenMovieTrailer}
+                  />
+                ))}
+              </div>
+
+              {dbData.totalPages > 1 && (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-white/[0.08] bg-[#050608] px-4 py-3">
+                  <button
+                    type="button"
+                    disabled={dbPage <= 1 || dbLoading}
+                    onClick={() => setDbPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex h-9 items-center gap-1 rounded-full border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    <span>Previous</span>
+                  </button>
+                  <span className="font-mono text-xs text-slate-300 tabular-nums">
+                    Page {dbData.page} of {dbData.totalPages} · {dbData.total.toLocaleString()} titles
+                  </span>
+                  <button
+                    type="button"
+                    disabled={!dbData.hasMore || dbLoading}
+                    onClick={() => setDbPage((p) => p + 1)}
+                    className="inline-flex h-9 items-center gap-1 rounded-full border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 disabled:opacity-40 cursor-pointer"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
       {/* Full Expanded Category Grid View (opened when clicking ">" arrow) */}
       {!loading && !errorMsg && expandedSection && (
         <div className="space-y-5">
@@ -2283,7 +2894,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => setExpandedSectionId(null)}
+                onClick={closeExpandedSection}
                 className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -2294,7 +2905,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                   {expandedSection.title}
                 </h3>
                 <p className="text-xs text-slate-400 tabular-nums">
-                  Showing {expandedSection.movies.length} of {expandedSection.totalMovies} movies
+                  Showing {expandedSection.movies.length} of {expandedSection.totalMovies} titles
                 </p>
               </div>
             </div>
@@ -2304,6 +2915,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 {(
                   [
                     { id: 'default', label: 'Latest' },
+                    { id: 'rating', label: 'IMDb ★' },
                     { id: 'year', label: 'Year' },
                     { id: 'az', label: 'A–Z' },
                   ] as { id: ExpandedSort; label: string }[]
@@ -2357,8 +2969,8 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         </div>
       )}
 
-      {/* Main Home: Cinematic 1TamilMV 3-Category Slide View + Category Carousels */}
-      {!loading && !errorMsg && !expandedSection && (
+      {/* Main Home: Cinematic Daily & 1980-2026 Banner Spotlight + Category Carousels */}
+      {!loading && !errorMsg && !expandedSection && !dbMode && (
         <div className="space-y-8">
           {currentSlideMovie && (
             <div
@@ -2366,17 +2978,19 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
               onMouseLeave={() => setSlidePaused(false)}
               className="relative overflow-hidden rounded-3xl border border-white/[0.09] bg-[#050608] shadow-2xl"
             >
-              {/* 3-Category Switcher Toolbar */}
+              {/* 4-Category Banner Switcher Toolbar */}
               <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] bg-[#050608]/85 px-4 py-2.5 backdrop-blur-md">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="mr-2 text-[11px] font-bold tracking-wide text-rose-400">
-                    1TamilMV Spotlight
+                  <span className="mr-2 inline-flex items-center gap-1 text-[11px] font-bold tracking-wide text-rose-400">
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    Daily &amp; IMDb Spotlight
                   </span>
                   {(
                     [
-                      { id: 'tamil', label: 'Tamil', count: tmvSlidesByCategory.tamil.length },
-                      { id: 'hollywood', label: 'Hollywood', count: tmvSlidesByCategory.hollywood.length },
-                      { id: 'dubbed', label: 'Tamil Dubbed', count: tmvSlidesByCategory.dubbed.length },
+                      { id: 'daily', label: 'Daily Releases', count: slidesByCategory.daily.length },
+                      { id: 'tamil', label: 'Tamil Movies', count: slidesByCategory.tamil.length },
+                      { id: 'series', label: 'Web Series', count: slidesByCategory.series.length },
+                      { id: 'dubbed', label: 'Tamil Dubbed', count: slidesByCategory.dubbed.length },
                     ] as { id: SlideTab; label: string; count: number }[]
                   ).map((st) => {
                     const active = slideTab === st.id;
@@ -2431,7 +3045,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                 </div>
               </div>
 
-              {/* Balanced 2-Column Hero Stage */}
+              {/* Balanced 2-Column Hero Banner Stage */}
               <div className="relative min-h-[290px] sm:min-h-[340px]">
                 {(currentSlideMovie.backgroundUrl || currentSlideMovie.posterUrl) && (
                   <img
@@ -2447,18 +3061,32 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
                 <div className="relative flex min-h-[290px] items-end justify-between gap-8 p-5 sm:min-h-[340px] sm:p-8">
                   <div className="max-w-2xl flex-1">
-                    {/* Unboxed clean metadata line */}
-                    <p className="text-xs font-semibold text-emerald-300 tabular-nums">
-                      {[
-                        currentSlideMovie.catalogSource,
-                        currentSlideMovie.audioBadge || 'Tamil Audio',
-                        currentSlideMovie.qualityBadge,
-                        currentSlideMovie.releaseYear,
-                        currentSlideMovie.imdbRating ? `IMDb ★ ${currentSlideMovie.imdbRating}` : null,
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                    </p>
+                    {/* Clean metadata line with IMDb badge */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs font-semibold tabular-nums">
+                      <span className="text-emerald-300">
+                        {[
+                          currentSlideMovie.catalogSource,
+                          currentSlideMovie.audioBadge || 'Tamil Audio',
+                          currentSlideMovie.qualityBadge,
+                          currentSlideMovie.releaseYear,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                      {(currentSlideMovie.imdbRating || currentSlideMovie.imdbId) && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 font-mono text-[11px] font-extrabold text-amber-200">
+                          <Star className="h-3 w-3 fill-amber-300 text-amber-300" aria-hidden="true" />
+                          <span>
+                            {currentSlideMovie.imdbRating &&
+                            currentSlideMovie.imdbRating !== '0' &&
+                            currentSlideMovie.imdbRating !== '0.0'
+                              ? `IMDb ${currentSlideMovie.imdbRating}`
+                              : 'IMDb'}
+                            {currentSlideMovie.imdbId ? ` · ${currentSlideMovie.imdbId}` : ''}
+                          </span>
+                        </span>
+                      )}
+                    </div>
 
                     <h3
                       className="mt-2 font-display text-2xl font-black tracking-tight text-white sm:text-4xl"
@@ -2469,7 +3097,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
 
                     <p className="mt-2.5 line-clamp-2 max-w-xl text-xs leading-relaxed text-slate-300 sm:text-sm">
                       {currentSlideMovie.description ||
-                        'Synced live from 1TamilMV with fast HD P2P streaming & multi-audio switching inside the player.'}
+                        'Indexed with verified IMDb metadata & fast multi-audio HD streaming inside the player.'}
                     </p>
 
                     <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -2495,7 +3123,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                         className="inline-flex h-11 items-center gap-2 rounded-full border border-white/15 bg-white/10 px-5 text-xs font-semibold text-white backdrop-blur-md transition-colors hover:bg-white/20 cursor-pointer"
                       >
                         <Info className="h-4 w-4" aria-hidden="true" />
-                        Sources &amp; Audio Tracks
+                        IMDb &amp; Sources
                       </button>
                     </div>
 
@@ -2543,7 +3171,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             <div className="space-y-4">
               <div className="flex items-baseline justify-between">
                 <h3 className="font-display text-base font-bold text-white sm:text-lg">
-                  Tamil Movies Grid ({gridMovies.length})
+                  Tamil &amp; Dubbed Cinema Grid ({gridMovies.length})
                 </h3>
                 <span className="text-xs text-emerald-300">
                   {tamilAudioOnly ? 'Strictly Tamil Audio' : 'All Languages'}
@@ -2565,23 +3193,22 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
             <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.08] bg-[#050608] px-6 py-14 text-center">
               <AlertTriangle className="h-9 w-9 text-amber-400" aria-hidden="true" />
               <h3 className="mt-3 font-display text-base font-bold text-white">
-                {categoryFilter === '1tamilmv' || categoryFilter.startsWith('tmv_')
-                  ? '1TamilMV Releases Not Loaded Yet'
-                  : 'No Movies Match Current Filter'}
+                No Movies Match Current Filter
               </h3>
               <p className="mt-1 max-w-md text-xs text-slate-400">
-                {categoryFilter === '1tamilmv' || categoryFilter.startsWith('tmv_')
-                  ? 'Sync live releases from 1TamilMV mirrors or reset your filter.'
-                  : 'Try toggling Tamil Only off or switching to All Categories.'}
+                Try opening Full DB (1980–2026) or switching back to All Categories.
               </p>
               <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
-                  onClick={() => void loadHome(true)}
+                  onClick={() => {
+                    setCategoryFilter('all');
+                    setDbMode(true);
+                  }}
                   className="inline-flex h-10 items-center gap-2 rounded-full bg-white px-5 text-xs font-bold text-slate-950 shadow-lg hover:bg-slate-100 cursor-pointer"
                 >
-                  <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                  Sync 1TamilMV Now
+                  <Database className="h-4 w-4" aria-hidden="true" />
+                  Browse Full 1980–2026 DB
                 </button>
                 {categoryFilter !== 'all' && (
                   <button
@@ -2619,7 +3246,11 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
                       onClick={() => openCategoryGrid(section.id)}
                       className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.04] px-3.5 text-xs font-semibold text-slate-300 hover:border-white/25 hover:text-white cursor-pointer tabular-nums"
                     >
-                      <span>See All ({section.movies.length})</span>
+                      <span>
+                        {section.id.startsWith('db_') || section.id.startsWith('genre_')
+                          ? 'Browse All'
+                          : `See All (${section.movies.length})`}
+                      </span>
                       <ChevronRight className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
                     </button>
                   </div>

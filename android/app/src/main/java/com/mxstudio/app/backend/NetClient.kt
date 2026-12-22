@@ -339,6 +339,39 @@ object NetClient {
         if (bare != host) cfSolvedHosts[bare] = Triple(cookieStr, ua, now)
     }
 
+    private fun clearCfSession(host: String) {
+        if (host.isBlank()) return
+        cfSolvedHosts.remove(host)
+        val bare = host.removePrefix("www.")
+        if (bare != host) cfSolvedHosts.remove(bare)
+    }
+
+    private fun mergeCookieHeaders(vararg headers: String?): String? {
+        val ordered = LinkedHashMap<String, String>()
+        for (raw in headers) {
+            if (raw.isNullOrBlank()) continue
+            for (part in raw.split(';')) {
+                val trimmed = part.trim()
+                val eq = trimmed.indexOf('=')
+                if (eq <= 0) continue
+                val name = trimmed.substring(0, eq).trim()
+                val value = trimmed.substring(eq + 1).trim()
+                if (name.isNotEmpty() && value.isNotEmpty()) {
+                    ordered[name] = value
+                }
+            }
+        }
+        if (ordered.isEmpty()) return null
+        return ordered.entries.joinToString("; ") { "${it.key}=${it.value}" }
+    }
+
+    private fun cookiesFromStoreForUrl(url: String): String? {
+        val httpUrl = url.toHttpUrlOrNull() ?: return null
+        val jarCookies = runCatching { apiClient.cookieJar.loadForRequest(httpUrl) }.getOrNull().orEmpty()
+        if (jarCookies.isEmpty()) return null
+        return jarCookies.joinToString("; ") { "${it.name}=${it.value}" }
+    }
+
     data class FetchTextResult(val body: String, val finalUrl: String)
 
     fun fetchTextWithMeta(
@@ -391,7 +424,12 @@ object NetClient {
         }
         val usedCfCookie = !extraHeaders.containsKey("Cookie") && cfSession != null
         if (!extraHeaders.containsKey("Cookie")) {
-            cfSession?.first?.let { reqBuilder.header("Cookie", it) }
+            val jarCk = cookiesFromStoreForUrl(url)
+            val webCk = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+            val mergedCk = mergeCookieHeaders(cfSession?.first, jarCk, webCk)
+            if (!mergedCk.isNullOrBlank()) {
+                reqBuilder.header("Cookie", mergedCk)
+            }
         }
         for ((k, v) in extraHeaders) {
             reqBuilder.header(k, v)
@@ -400,7 +438,7 @@ object NetClient {
         val req = reqBuilder.build()
         val deadline = System.currentTimeMillis() + timeoutMs
         var lastErr: IOException? = null
-        val clients = if (timeoutMs >= 5_000L && !isJson) {
+        val clients = if (timeoutMs >= 4_500L && !isJson) {
             listOf(apiClient, http1Client)
         } else {
             listOf(apiClient)
@@ -415,6 +453,7 @@ object NetClient {
             try {
                 client.newCall(req).execute().use { resp ->
                     val finalUrl = resp.request.url.toString()
+                    val finalHost = runCatching { URI(finalUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
                     val bodyStr = resp.body?.string().orEmpty()
                     val isCf = looksLikeCloudflareChallenge(bodyStr)
                     val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
@@ -423,6 +462,10 @@ object NetClient {
                     }
                     val needsWebView = resp.code == 403 || resp.code == 503 || isCf ||
                         (!requiredMarker.isNullOrBlank() && !markerOk)
+                    if (needsWebView && usedCfCookie && (resp.code == 403 || resp.code == 503 || isCf)) {
+                        clearCfSession(host)
+                        if (finalHost.isNotEmpty() && finalHost != host) clearCfSession(finalHost)
+                    }
                     if (needsWebView && allowWebViewCfBypass && context != null) {
                         val solved = solveCloudflareWithWebView(
                             context = context,
@@ -538,43 +581,78 @@ object NetClient {
         cookie: String? = null,
         origin: String? = null,
         rangeHeader: String? = null,
-        timeoutMs: Long = 20_000L
+        timeoutMs: Long = 20_000L,
+        htmlNavigate: Boolean = false
     ): Response {
         if (!isSafePublicHttpUrl(url)) throw IOException("Blocked non-public URL")
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val cfSession = lookupCfSession(host)
-        val resolvedUa = userAgent?.takeIf { it.isNotBlank() } ?: cfSession?.second ?: chromeUserAgent(url)
-        val resolvedCookie = cookie?.takeIf { it.isNotBlank() } ?: cfSession?.first
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", resolvedUa)
-            .header("Accept", "*/*")
-            .header("Accept-Language", "en-US,en;q=0.9")
-        if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
-        if (!origin.isNullOrBlank()) reqBuilder.header("Origin", origin)
-        if (!resolvedCookie.isNullOrBlank()) reqBuilder.header("Cookie", resolvedCookie)
-        if (!rangeHeader.isNullOrBlank()) reqBuilder.header("Range", rangeHeader)
+        val profile = pickBrowserProfile(url)
+        val resolvedUa = userAgent?.takeIf { it.isNotBlank() } ?: cfSession?.second ?: profile.userAgent
+        val jarCk = cookiesFromStoreForUrl(url)
+        val webCk = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        val resolvedCookie = mergeCookieHeaders(cookie, cfSession?.first, jarCk, webCk)
 
-        val client = playerClient.newBuilder()
+        fun buildReq(includeRefAndOrigin: Boolean): Request {
+            val rb = Request.Builder()
+                .url(url)
+                .header("User-Agent", resolvedUa)
+                .header(
+                    "Accept",
+                    if (htmlNavigate) "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+                    else "*/*"
+                )
+                .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
+            if (htmlNavigate) {
+                val refHost = if (includeRefAndOrigin && !referer.isNullOrBlank()) {
+                    runCatching { URI(referer).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                } else ""
+                val site = when {
+                    refHost.isBlank() -> "none"
+                    refHost == host -> "same-origin"
+                    else -> "cross-site"
+                }
+                rb.header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", site)
+                    .header("Sec-Fetch-User", "?1")
+                    .header("Upgrade-Insecure-Requests", "1")
+            }
+            if (includeRefAndOrigin) {
+                if (!referer.isNullOrBlank()) rb.header("Referer", referer)
+                if (!origin.isNullOrBlank()) rb.header("Origin", origin)
+            }
+            if (!resolvedCookie.isNullOrBlank()) rb.header("Cookie", resolvedCookie)
+            if (!rangeHeader.isNullOrBlank()) rb.header("Range", rangeHeader)
+            return rb.build()
+        }
+
+        val h2Client = playerClient.newBuilder()
             .connectTimeout(timeoutMs.coerceAtMost(15_000L), TimeUnit.MILLISECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .build()
-        val first = client.newCall(reqBuilder.build()).execute()
+        val h1Client = h2Client.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+
+        val first = try {
+            h2Client.newCall(buildReq(true)).execute()
+        } catch (io: IOException) {
+            Log.w("MXNet", "openCall HTTP/2 failed for $host (${io.message}), retrying HTTP/1.1")
+            h1Client.newCall(buildReq(true)).execute()
+        }
         if ((first.code == 401 || first.code == 403) && (!referer.isNullOrBlank() || !origin.isNullOrBlank())) {
             runCatching { first.close() }
-            val retryBuilder = Request.Builder()
-                .url(url)
-                .header("User-Agent", resolvedUa)
-                .header("Accept", "*/*")
-                .header("Accept-Language", "en-US,en;q=0.9")
-            if (!resolvedCookie.isNullOrBlank()) retryBuilder.header("Cookie", resolvedCookie)
-            if (!rangeHeader.isNullOrBlank()) retryBuilder.header("Range", rangeHeader)
-            return client.newCall(retryBuilder.build()).execute()
+            return try {
+                h2Client.newCall(buildReq(false)).execute()
+            } catch (_: IOException) {
+                h1Client.newCall(buildReq(false)).execute()
+            }
         }
         return first
     }
 
-    private fun looksLikeCloudflareChallenge(html: String): Boolean {
+    fun looksLikeCloudflareChallenge(html: String): Boolean {
         if (html.length > 260_000) return false
         val lower = html.lowercase(Locale.US)
         return lower.contains("just a moment...") ||
@@ -748,7 +826,8 @@ object NetClient {
                                     unescaped.contains(requiredMarker, ignoreCase = true)
                                 val isCf = looksLikeCloudflareChallenge(unescaped)
                                 val isIspBlocked = !markerOk && !isCf && unescaped.length > 80 && looksLikeIspBlockPage(unescaped)
-                                val looksReady = unescaped.length > 1200 &&
+                                val minLen = if (!requiredMarker.isNullOrBlank()) 600 else 1200
+                                val looksReady = unescaped.length > minLen &&
                                     !isCf &&
                                     markerOk &&
                                     (unescaped.contains("<a ", ignoreCase = true) || unescaped.contains("href=", ignoreCase = true))
@@ -758,10 +837,15 @@ object NetClient {
                                         resultPair = unescaped to currentLoadedUrl
                                         val cm = CookieManager.getInstance()
                                         val finalHost = runCatching { URI(currentLoadedUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-                                        val ck = cm.getCookie(currentLoadedUrl)
-                                            ?: cm.getCookie(url)
-                                            ?: (if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null)
-                                            ?: (if (host.isNotEmpty()) cm.getCookie("https://$host") else null)
+                                        val finalBare = finalHost.removePrefix("www.")
+                                        val ck = mergeCookieHeaders(
+                                            cm.getCookie(currentLoadedUrl),
+                                            cm.getCookie(url),
+                                            if (finalHost.isNotEmpty()) cm.getCookie("https://$finalHost") else null,
+                                            if (finalBare.isNotEmpty()) cm.getCookie("https://$finalBare") else null,
+                                            if (host.isNotEmpty()) cm.getCookie("https://$host") else null,
+                                            if (bareHost.isNotEmpty()) cm.getCookie("https://$bareHost") else null
+                                        )
                                         if (!ck.isNullOrBlank()) {
                                             if (finalHost.isNotEmpty()) saveCfSession(finalHost, ck, activeWvUa)
                                             if (host.isNotEmpty()) saveCfSession(host, ck, activeWvUa)
@@ -779,7 +863,7 @@ object NetClient {
                                         latch.countDown()
                                     }
                                 } else {
-                                    mainHandler.postDelayed(this, 650L)
+                                    mainHandler.postDelayed(this, 500L)
                                 }
                             }
                         }
@@ -790,12 +874,13 @@ object NetClient {
                         if (!finished.get() && checkScheduled.compareAndSet(false, true)) {
                             mainHandler.post(checkRunnable)
                         }
-                    }, 2_200L)
+                    }, 1_800L)
 
                     createdWv.webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, loadedUrl: String?) {
+                            if (loadedUrl.isNullOrBlank() || loadedUrl == "about:blank") return
                             if (checkScheduled.compareAndSet(false, true)) {
-                                mainHandler.postDelayed(checkRunnable, 700L)
+                                mainHandler.postDelayed(checkRunnable, 450L)
                             }
                         }
 
@@ -843,11 +928,26 @@ object NetClient {
     }
 
     private fun decodeJsString(raw: String?): String {
-        if (raw == null || raw == "null") return ""
+        if (raw.isNullOrEmpty() || raw == "null") return ""
         return try {
-            org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+            org.json.JSONArray("[$raw]").optString(0, "")
         } catch (_: Throwable) {
-            raw.trim('"')
+            try {
+                org.json.JSONTokener(raw).nextValue()?.toString().orEmpty()
+            } catch (_: Throwable) {
+                raw.trim('"')
+                    .replace("\\u003C", "<")
+                    .replace("\\u003c", "<")
+                    .replace("\\u003E", ">")
+                    .replace("\\u003e", ">")
+                    .replace("\\u0026", "&")
+                    .replace("\\\"", "\"")
+                    .replace("\\/", "/")
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\\\\", "\\")
+            }
         }
     }
 }

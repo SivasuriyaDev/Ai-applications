@@ -15,6 +15,8 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  Volume2,
+  VolumeX,
   Youtube,
   Zap,
 } from 'lucide-react';
@@ -62,6 +64,7 @@ interface MovieDetailPageProps {
   trailersLoading: boolean;
   initialTrailerId?: string;
   autoplayTrailer?: boolean;
+  isPlayerOpen?: boolean;
   streams: MovieStreamOption[];
   filteredStreams: MovieStreamOption[];
   totalStreamsBeforeFilter: number;
@@ -106,6 +109,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   trailersLoading,
   initialTrailerId,
   autoplayTrailer = true,
+  isPlayerOpen = false,
   streams,
   filteredStreams,
   totalStreamsBeforeFilter,
@@ -148,16 +152,27 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   const [useNoCookie, setUseNoCookie] = useState(false);
   const [retriedMirrorForId, setRetriedMirrorForId] = useState<string | null>(null);
   const [embedErrorCode, setEmbedErrorCode] = useState<number | null>(null);
+  const [trailerMuted, setTrailerMuted] = useState<boolean>(Boolean(autoplayTrailer));
+  const [directStreamUrl, setDirectStreamUrl] = useState<string | null>(null);
+  const [directStreamLoading, setDirectStreamLoading] = useState(false);
+  const [directStreamFailed, setDirectStreamFailed] = useState(false);
   const [episodeChunkIdx, setEpisodeChunkIdx] = useState<number>(0);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const directVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastInitSyncKeyRef = useRef<string>('');
+  const lastScrolledMovieIdRef = useRef<string | null>(null);
+  const userUnmutedRef = useRef<boolean>(false);
   const pageTopRef = useRef<HTMLDivElement | null>(null);
   const sourcesSectionRef = useRef<HTMLDivElement | null>(null);
 
-  // Scroll cleanly to top when opening a movie page
+  const inAndroidApp = isAndroidWebView();
+
+  // Scroll cleanly to top ONLY when opening a newly selected movie detail page
   useEffect(() => {
-    pageTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (lastScrolledMovieIdRef.current === movie.id) return;
+    lastScrolledMovieIdRef.current = movie.id;
+    window.scrollTo({ top: 0, behavior: 'auto' });
   }, [movie.id]);
 
   // Sync selected trailer ONLY when movie / initialTrailerId changes or initial trailers load
@@ -177,12 +192,17 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
       setIframeLoaded(false);
       setEmbedErrorCode(null);
       setRetriedMirrorForId(null);
+      setDirectStreamUrl(null);
+      setDirectStreamFailed(false);
+      setTrailerMuted(userUnmutedRef.current ? false : Boolean(autoplayTrailer));
     } else if (!selectedYtId || !trailers.some((t) => t.ytId === selectedYtId)) {
       setSelectedYtId(trailers[0].ytId);
       setIframeLoaded(false);
       setEmbedErrorCode(null);
+      setDirectStreamUrl(null);
+      setDirectStreamFailed(false);
     }
-  }, [movie.id, trailers, initialTrailerId, selectedYtId]);
+  }, [movie.id, trailers, initialTrailerId, selectedYtId, autoplayTrailer]);
 
   const activeIndex = useMemo(() => {
     const idx = trailers.findIndex((t) => t.ytId === selectedYtId);
@@ -191,12 +211,68 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
 
   const activeTrailer = trailers[activeIndex] || trailers[0];
 
+  const fetchDirectTrailerStream = useCallback(async (ytId: string): Promise<string | null> => {
+    if (!ytId) return null;
+    setDirectStreamLoading(true);
+    setDirectStreamFailed(false);
+    try {
+      const res = await fetch(`/api/movies/trailer-stream?ytId=${encodeURIComponent(ytId)}`);
+      if (!res.ok) {
+        setDirectStreamFailed(true);
+        return null;
+      }
+      const data = (await res.json()) as { ok?: boolean; streamUrl?: string };
+      if (data.ok && data.streamUrl) {
+        setDirectStreamUrl(data.streamUrl);
+        return data.streamUrl;
+      }
+      setDirectStreamFailed(true);
+      return null;
+    } catch {
+      setDirectStreamFailed(true);
+      return null;
+    } finally {
+      setDirectStreamLoading(false);
+    }
+  }, []);
+
+  // In Android WebView, inline cross-origin YouTube iframes on http://127.0.0.1 frequently turn black.
+  // Proactively resolve a native direct MP4 stream for inline <video>, or show crisp HD launcher poster.
+  useEffect(() => {
+    if (!inAndroidApp || !activeTrailer?.ytId) return;
+    let cancelled = false;
+    setDirectStreamUrl(null);
+    setDirectStreamFailed(false);
+    setDirectStreamLoading(true);
+    fetch(`/api/movies/trailer-stream?ytId=${encodeURIComponent(activeTrailer.ytId)}`)
+      .then((r) => (r.ok ? r.json() : { ok: false }))
+      .then((data: { ok?: boolean; streamUrl?: string }) => {
+        if (cancelled) return;
+        if (data.ok && data.streamUrl) {
+          setDirectStreamUrl(data.streamUrl);
+        } else {
+          setDirectStreamFailed(true);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDirectStreamFailed(true);
+      })
+      .finally(() => {
+        if (!cancelled) setDirectStreamLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [inAndroidApp, activeTrailer?.ytId]);
+
   const handleSelectTrailer = useCallback(
     (ytId: string) => {
       if (!ytId || ytId === selectedYtId) return;
       setIframeLoaded(false);
       setEmbedErrorCode(null);
       setRetriedMirrorForId(null);
+      setDirectStreamUrl(null);
+      setDirectStreamFailed(false);
       setSelectedYtId(ytId);
     },
     [selectedYtId]
@@ -212,16 +288,52 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
     [trailers, activeIndex, handleSelectTrailer]
   );
 
-  // Safety timeout so loading overlay never stays stuck
+  const handleToggleTrailerMute = useCallback(() => {
+    setTrailerMuted((prev) => {
+      const nextMuted = !prev;
+      if (!nextMuted) userUnmutedRef.current = true;
+      if (directVideoRef.current) {
+        directVideoRef.current.muted = nextMuted;
+        if (!nextMuted) {
+          directVideoRef.current.volume = 1;
+          void directVideoRef.current.play().catch(() => {});
+        }
+      }
+      try {
+        const win = iframeRef.current?.contentWindow;
+        if (win) {
+          win.postMessage(
+            JSON.stringify({ event: 'command', func: nextMuted ? 'mute' : 'unMute', args: [] }),
+            '*'
+          );
+          if (!nextMuted) {
+            win.postMessage(
+              JSON.stringify({ event: 'command', func: 'setVolume', args: [100] }),
+              '*'
+            );
+            win.postMessage(
+              JSON.stringify({ event: 'command', func: 'playVideo', args: [] }),
+              '*'
+            );
+          }
+        }
+      } catch {
+        // Ignore cross-origin postMessage restrictions
+      }
+      return nextMuted;
+    });
+  }, []);
+
+  // Safety timeout so loading overlay never stays stuck over iframe
   useEffect(() => {
-    if (!activeTrailer || iframeLoaded) return;
+    if (!activeTrailer || iframeLoaded || directStreamUrl || inAndroidApp) return;
     const timer = window.setTimeout(() => {
       setIframeLoaded(true);
-    }, 2600);
+    }, 1800);
     return () => window.clearTimeout(timer);
-  }, [activeTrailer, iframeLoaded, useNoCookie]);
+  }, [activeTrailer, iframeLoaded, useNoCookie, directStreamUrl, inAndroidApp]);
 
-  // Listen for YouTube embed errors (101 / 150 / 153)
+  // Listen for YouTube embed errors (101 / 150 / 153) & ready/playing telemetry
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (
@@ -240,6 +352,22 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
       }
       if (!data || typeof data !== 'object') return;
       const payload = data as { event?: string; info?: unknown };
+      if (payload.event === 'onReady') {
+        setIframeLoaded(true);
+        return;
+      }
+      if (
+        payload.event === 'infoDelivery' &&
+        payload.info &&
+        typeof payload.info === 'object' &&
+        typeof (payload.info as { playerState?: unknown }).playerState === 'number'
+      ) {
+        const st = (payload.info as { playerState: number }).playerState;
+        if (st === 1 || st === 2 || st === 3 || st === 5) {
+          setIframeLoaded(true);
+        }
+        return;
+      }
       if (payload.event === 'onError' && typeof payload.info === 'number') {
         const errCode = payload.info;
         if (activeTrailer && retriedMirrorForId !== activeTrailer.ytId) {
@@ -248,17 +376,28 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           setIframeLoaded(false);
           return;
         }
+        if (activeTrailer && !directStreamUrl && !directStreamFailed) {
+          void fetchDirectTrailerStream(activeTrailer.ytId).then((resolved) => {
+            if (!resolved) {
+              setEmbedErrorCode(errCode);
+              setIframeLoaded(true);
+            }
+          });
+          return;
+        }
         setEmbedErrorCode(errCode);
         setIframeLoaded(true);
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [activeTrailer, retriedMirrorForId]);
+  }, [activeTrailer, retriedMirrorForId, directStreamUrl, directStreamFailed, fetchDirectTrailerStream]);
 
-  // Escape goes back to catalog; Left/Right switches trailers
+  // Escape goes back to catalog ONLY when PlayerModal is NOT open; Left/Right switches trailers
   useEffect(() => {
+    if (isPlayerOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
       if (e.key === 'Escape') {
@@ -271,15 +410,18 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onBack, handleStepTrailer]);
+  }, [isPlayerOpen, onBack, handleStepTrailer]);
 
   const handleIframeLoad = () => {
     setIframeLoaded(true);
     try {
-      iframeRef.current?.contentWindow?.postMessage(
-        JSON.stringify({ event: 'listening', id: activeTrailer?.ytId || 'trailer' }),
-        '*'
-      );
+      const win = iframeRef.current?.contentWindow;
+      if (win) {
+        win.postMessage(
+          JSON.stringify({ event: 'listening', id: activeTrailer?.ytId || 'trailer', channel: 'widget' }),
+          '*'
+        );
+      }
     } catch {
       // Ignore cross-origin postMessage restrictions
     }
@@ -289,11 +431,15 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   const backdrop = movie.backgroundUrl || movie.posterUrl;
   const embedHost = useNoCookie ? 'https://www.youtube-nocookie.com' : 'https://www.youtube.com';
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-  const isLocalOrigin = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(currentOrigin);
-  const inAndroidApp = isAndroidWebView();
+  const hasHttpOrigin = /^https?:\/\//i.test(currentOrigin);
+  // Note: mute=1 on autoplay prevents Chrome/WebView/Safari autoplay block black-screens.
   const embedSrc = activeTrailer
-    ? `${embedHost}/embed/${activeTrailer.ytId}?autoplay=${autoplayTrailer ? 1 : 0}&rel=0&modestbranding=1&playsinline=1&enablejsapi=1${
-        currentOrigin && !isLocalOrigin ? `&origin=${encodeURIComponent(currentOrigin)}` : ''
+    ? `${embedHost}/embed/${activeTrailer.ytId}?autoplay=${autoplayTrailer ? 1 : 0}&mute=${
+        autoplayTrailer ? (trailerMuted ? 1 : 0) : trailerMuted ? 1 : 0
+      }&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1${
+        hasHttpOrigin
+          ? `&origin=${encodeURIComponent(currentOrigin)}&widget_referrer=${encodeURIComponent(currentOrigin)}`
+          : ''
       }`
     : '';
   const youtubeSearchUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(
@@ -451,14 +597,75 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     </p>
                   </div>
                 </div>
+              ) : activeTrailer && directStreamUrl ? (
+                <video
+                  ref={directVideoRef}
+                  key={`direct_${movie.id}_${activeTrailer.ytId}`}
+                  src={directStreamUrl}
+                  poster={activeTrailer.thumbnailUrl}
+                  controls
+                  autoPlay={autoplayTrailer}
+                  muted={trailerMuted}
+                  playsInline
+                  onError={() => {
+                    setDirectStreamUrl(null);
+                    setDirectStreamFailed(true);
+                  }}
+                  className="h-full w-full bg-black object-contain"
+                />
+              ) : activeTrailer && inAndroidApp ? (
+                <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
+                  <img
+                    src={activeTrailer.thumbnailUrl}
+                    alt={activeTrailer.title}
+                    referrerPolicy="no-referrer"
+                    className="absolute inset-0 h-full w-full object-cover opacity-80"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/30" />
+                  <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center">
+                    {directStreamLoading ? (
+                      <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-semibold text-white">
+                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
+                        <span>Preparing HD Trailer...</span>
+                      </div>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openAndroidTrailerPlayer(
+                              activeTrailer.ytId,
+                              activeTrailer.title || `${movie.name} Trailer`
+                            )
+                          }
+                          className="inline-flex h-14 items-center gap-2.5 rounded-full bg-rose-600 px-6 text-sm font-extrabold text-white shadow-2xl shadow-rose-950/60 transition-transform hover:scale-105 hover:bg-rose-500 cursor-pointer"
+                        >
+                          <Play className="h-5 w-5 fill-white" />
+                          <span>Play Official Trailer HD</span>
+                        </button>
+                        <p className="max-w-xs truncate text-xs font-semibold text-slate-200 drop-shadow">
+                          {activeTrailer.title}
+                        </p>
+                      </>
+                    )}
+                  </div>
+                </div>
               ) : activeTrailer && embedErrorCode === null ? (
                 <>
                   {!iframeLoaded && (
-                    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/80 backdrop-blur-sm">
-                      <Loader2 className="h-8 w-8 animate-spin text-rose-500" />
-                      <span className="mt-2 text-xs font-medium text-slate-300">
-                        Loading HD trailer...
-                      </span>
+                    <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center bg-black/50">
+                      <img
+                        src={activeTrailer.thumbnailUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="absolute inset-0 h-full w-full object-cover opacity-55"
+                      />
+                      <div className="relative z-10 flex flex-col items-center rounded-2xl border border-white/10 bg-black/75 px-5 py-3">
+                        <Loader2 className="h-7 w-7 animate-spin text-rose-500" />
+                        <span className="mt-1.5 text-xs font-medium text-slate-200">
+                          Loading HD trailer...
+                        </span>
+                      </div>
                     </div>
                   )}
                   <iframe
@@ -467,11 +674,35 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     src={embedSrc}
                     title={activeTrailer.title || `${movie.name} Trailer`}
                     referrerPolicy="strict-origin-when-cross-origin"
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                     allowFullScreen
                     onLoad={handleIframeLoad}
-                    className="h-full w-full border-0"
+                    className="block h-full w-full border-0 bg-black"
                   />
+                  {iframeLoaded && (
+                    <button
+                      type="button"
+                      onClick={handleToggleTrailerMute}
+                      title={trailerMuted ? 'Unmute trailer sound' : 'Mute trailer sound'}
+                      className={`absolute right-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold shadow-lg transition-colors cursor-pointer ${
+                        trailerMuted
+                          ? 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500 hover:text-slate-950'
+                          : 'border-white/15 bg-black/70 text-slate-200 hover:bg-black/90'
+                      }`}
+                    >
+                      {trailerMuted ? (
+                        <>
+                          <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Tap for Sound</span>
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                          <span>Sound On</span>
+                        </>
+                      )}
+                    </button>
+                  )}
                 </>
               ) : activeTrailer && embedErrorCode !== null ? (
                 <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 overflow-hidden p-5 text-center">
@@ -479,19 +710,28 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     src={activeTrailer.thumbnailUrl}
                     alt={activeTrailer.title}
                     referrerPolicy="no-referrer"
-                    className="absolute inset-0 h-full w-full object-cover opacity-25 blur-sm"
+                    className="absolute inset-0 h-full w-full object-cover opacity-35"
                   />
-                  <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/85 p-5 backdrop-blur-md">
+                  <div className="relative z-10 flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 bg-black/85 p-5">
                     <AlertCircle className="h-8 w-8 text-amber-400" />
                     <div>
                       <p className="text-sm font-bold text-white">
-                        Studio blocked embedded playback (Error {embedErrorCode})
+                        Embedded player blocked (Error {embedErrorCode})
                       </p>
                       <p className="mt-1 text-xs text-slate-300">
-                        Try the next trailer or watch it directly on YouTube, or start the full movie below.
+                        Switch to Direct HD stream, try the next trailer, or open directly on YouTube.
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void fetchDirectTrailerStream(activeTrailer.ytId)}
+                        disabled={directStreamLoading}
+                        className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-white" />
+                        <span>{directStreamLoading ? 'Resolving...' : 'Play Direct HD'}</span>
+                      </button>
                       {inAndroidApp && (
                         <button
                           type="button"
@@ -511,7 +751,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         <button
                           type="button"
                           onClick={() => handleStepTrailer(1)}
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2 text-xs font-bold text-white hover:bg-white/20 cursor-pointer"
                         >
                           <ChevronRight className="h-3.5 w-3.5" />
                           <span>Try Next Trailer</span>
@@ -597,17 +837,67 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setEmbedErrorCode(null);
-                      setIframeLoaded(false);
-                      setUseNoCookie((prev) => !prev);
-                    }}
-                    title="Switch YouTube embed player host if video shows an error"
-                    className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                    onClick={handleToggleTrailerMute}
+                    title={trailerMuted ? 'Unmute trailer sound' : 'Mute trailer sound'}
+                    className={`flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                      trailerMuted
+                        ? 'border-amber-400/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                        : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    }`}
                   >
-                    <RefreshCw className="h-3 w-3" />
-                    <span>{useNoCookie ? 'Standard Player' : 'Privacy Mirror'}</span>
+                    {trailerMuted ? (
+                      <>
+                        <VolumeX className="h-3 w-3" />
+                        <span>Unmute</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3 w-3" />
+                        <span>Muted Off</span>
+                      </>
+                    )}
                   </button>
+                  {!inAndroidApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (directStreamUrl) {
+                          setDirectStreamUrl(null);
+                          setEmbedErrorCode(null);
+                          setIframeLoaded(false);
+                        } else {
+                          void fetchDirectTrailerStream(activeTrailer.ytId);
+                        }
+                      }}
+                      disabled={directStreamLoading}
+                      title="Switch to direct HD stream if YouTube embed is black"
+                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white disabled:opacity-50 cursor-pointer"
+                    >
+                      <Zap className="h-3 w-3 text-amber-400" />
+                      <span>
+                        {directStreamLoading
+                          ? 'Loading...'
+                          : directStreamUrl
+                          ? 'Use Embed'
+                          : 'Direct MP4'}
+                      </span>
+                    </button>
+                  )}
+                  {!directStreamUrl && !inAndroidApp && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEmbedErrorCode(null);
+                        setIframeLoaded(false);
+                        setUseNoCookie((prev) => !prev);
+                      }}
+                      title="Switch YouTube embed player host if video shows an error"
+                      className="flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      <span>{useNoCookie ? 'Standard' : 'Mirror'}</span>
+                    </button>
+                  )}
                   <a
                     href={activeTrailer.watchUrl}
                     target="_blank"
@@ -724,12 +1014,45 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 )}
               </div>
 
-              <div className="min-w-0 flex-1 space-y-1.5">
-                {isSeries && (
-                  <p className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                    Web Series · {activeQuality}
-                  </p>
-                )}
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                    {movie.contentCategory === 'tamil_series'
+                      ? 'Tamil Web Series'
+                      : movie.contentCategory === 'dubbed_series'
+                      ? 'Tamil Dubbed Series'
+                      : movie.contentCategory === 'dubbed_movie'
+                      ? 'Tamil Dubbed Movie'
+                      : isSeries
+                      ? `Web Series · ${activeQuality}`
+                      : 'Tamil Movie'}
+                  </span>
+                  {movie.isDailyRelease && (
+                    <span className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                      Daily Release
+                    </span>
+                  )}
+                  {(movie.imdbId || movie.imdbRating) && (
+                    <a
+                      href={
+                        movie.imdbUrl ||
+                        (movie.imdbId
+                          ? `https://www.imdb.com/title/${movie.imdbId}/`
+                          : `https://www.imdb.com/find/?q=${encodeURIComponent(movie.name)}`)
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200 hover:bg-amber-400/25"
+                    >
+                      <span>IMDb</span>
+                      {movie.imdbRating && movie.imdbRating !== '0' && movie.imdbRating !== '0.0' && (
+                        <span>★ {movie.imdbRating}</span>
+                      )}
+                      {movie.imdbId && <span className="text-amber-300/80">· {movie.imdbId}</span>}
+                      <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </div>
                 <h2 className="font-display text-xl font-extrabold leading-tight text-white sm:text-2xl">
                   {movie.name}
                 </h2>
@@ -741,13 +1064,15 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       : movie.qualityBadge,
                     movie.releaseYear,
                     movie.runtime,
-                    movie.imdbRating ? `IMDb ★ ${movie.imdbRating}` : null,
+                    movie.imdbRating && movie.imdbRating !== '0' && movie.imdbRating !== '0.0'
+                      ? `IMDb ★ ${movie.imdbRating}/10`
+                      : null,
                   ]
                     .filter(Boolean)
                     .join(' · ') || movie.catalogSource}
                 </p>
                 {movie.genres && movie.genres.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
                     {movie.genres.slice(0, 4).map((g) => (
                       <span
                         key={g}

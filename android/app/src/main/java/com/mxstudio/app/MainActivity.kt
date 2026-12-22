@@ -605,6 +605,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        var isTrailerMuted = true
+        lateinit var playerWebView: WebView
+
+        val soundBtn = TextView(this).apply {
+            text = "Unmute"
+            setTextColor(Color.parseColor("#6EE7B7"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setBackgroundColor(Color.parseColor("#112622"))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
+            }
+            setOnClickListener {
+                isTrailerMuted = !isTrailerMuted
+                text = if (isTrailerMuted) "Unmute" else "Mute"
+                if (::playerWebView.isInitialized) {
+                    val jsArg = if (isTrailerMuted) "true" else "false"
+                    playerWebView.evaluateJavascript("window.__mxSetTrailerMuted && window.__mxSetTrailerMuted($jsArg);", null)
+                }
+            }
+        }
+
         val openYtBtn = TextView(this).apply {
             text = "YouTube"
             setTextColor(Color.parseColor("#FDA4AF"))
@@ -634,11 +659,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         topBar.addView(titleView)
+        topBar.addView(soundBtn)
         topBar.addView(openYtBtn)
         topBar.addView(closeBtn)
 
-        val playerWebView = WebView(this).apply {
+        playerWebView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
@@ -648,7 +675,7 @@ class MainActivity : AppCompatActivity() {
             settings.domStorageEnabled = true
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
             settings.cacheMode = WebSettings.LOAD_DEFAULT
@@ -662,9 +689,15 @@ class MainActivity : AppCompatActivity() {
                 ): Boolean {
                     val u = request?.url?.toString() ?: return false
                     if (request.isForMainFrame == false) return false
+                    val host = request.url?.host?.lowercase(Locale.US).orEmpty()
                     if (
-                        u.startsWith("https://www.youtube.com/embed/", ignoreCase = true) ||
-                        u.startsWith("https://www.youtube-nocookie.com/embed/", ignoreCase = true) ||
+                        host == "www.youtube.com" ||
+                        host == "youtube.com" ||
+                        host == "m.youtube.com" ||
+                        host == "www.youtube-nocookie.com" ||
+                        host == "youtube-nocookie.com" ||
+                        host.endsWith(".googlevideo.com") ||
+                        host.endsWith(".ytimg.com") ||
                         u.startsWith("https://www.mxstudio.app", ignoreCase = true)
                     ) {
                         return false
@@ -696,17 +729,55 @@ class MainActivity : AppCompatActivity() {
             <head>
               <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
               <style>
-                html, body { margin:0; padding:0; width:100%; height:100%; background:#000; overflow:hidden; }
-                iframe { border:0; width:100%; height:100%; display:block; }
+                html, body { margin:0; padding:0; width:100%; height:100%; background:#050608; overflow:hidden; position:relative; }
+                .poster { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:0.45; }
+                iframe { position:relative; z-index:2; border:0; width:100%; height:100%; display:block; background:transparent; }
               </style>
             </head>
             <body>
+              <img class="poster" src="https://i.ytimg.com/vi/$ytId/hqdefault.jpg" alt="" />
               <iframe
-                src="https://www.youtube-nocookie.com/embed/$ytId?autoplay=1&rel=0&modestbranding=1&playsinline=1&fs=1"
+                id="ytFrame"
+                src="https://www.youtube.com/embed/$ytId?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1&origin=https%3A%2F%2Fwww.mxstudio.app"
                 referrerpolicy="strict-origin-when-cross-origin"
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
                 allowfullscreen>
               </iframe>
+              <script>
+                (function() {
+                  var f = document.getElementById('ytFrame');
+                  var isPrimary = true;
+                  function sendCmd(func, args) {
+                    if (!f || !f.contentWindow) return;
+                    try {
+                      f.contentWindow.postMessage(JSON.stringify({ event: 'command', func: func, args: args || [] }), '*');
+                    } catch (e) {}
+                  }
+                  window.__mxSetTrailerMuted = function(muted) {
+                    sendCmd(muted ? 'mute' : 'unMute');
+                    if (!muted) { sendCmd('setVolume', [100]); sendCmd('playVideo'); }
+                  };
+                  window.addEventListener('message', function(ev) {
+                    try {
+                      var data = typeof ev.data === 'string' ? JSON.parse(ev.data) : ev.data;
+                      if (!data) return;
+                      if (data.event === 'onReady') {
+                        sendCmd('playVideo');
+                      } else if (data.event === 'onError' && isPrimary) {
+                        isPrimary = false;
+                        f.src = 'https://www.youtube-nocookie.com/embed/$ytId?autoplay=1&mute=1&rel=0&modestbranding=1&playsinline=1&fs=1&enablejsapi=1&origin=https%3A%2F%2Fwww.mxstudio.app';
+                      }
+                    } catch (e) {}
+                  });
+                  if (f) {
+                    f.addEventListener('load', function() {
+                      try {
+                        f.contentWindow.postMessage(JSON.stringify({ event: 'listening' }), '*');
+                      } catch (e) {}
+                    });
+                  }
+                })();
+              </script>
             </body>
             </html>
         """.trimIndent()

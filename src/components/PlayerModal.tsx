@@ -190,6 +190,7 @@ interface PlayerModalProps {
   isSwitchingMovieSource?: boolean;
   activeTorrentInfoHash?: string;
   onSwitchMovieSource?: (autoFailover?: boolean) => Promise<boolean>;
+  registerExitHandler?: (handler: (() => void) | null) => void;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
 
@@ -239,6 +240,7 @@ export function PlayerModal({
   isSwitchingMovieSource = false,
   activeTorrentInfoHash,
   onSwitchMovieSource,
+  registerExitHandler,
   onClose,
 }: PlayerModalProps) {
   const modalContainerRef = useRef<HTMLDivElement | null>(null);
@@ -3191,6 +3193,8 @@ export function PlayerModal({
       } else if (e.key.toLowerCase() === 'l') {
         setLockMode((prev) => (prev === 'none' ? 'standard' : 'none'));
       } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
         if (activeDrawerRef.current !== 'none') {
           setActiveDrawer('none');
         } else {
@@ -3201,6 +3205,16 @@ export function PlayerModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [minimized, settings.seekStepSec]);
+
+  useEffect(() => {
+    if (!registerExitHandler) return;
+    if (minimized) {
+      registerExitHandler(null);
+      return;
+    }
+    registerExitHandler(() => handleExitPlayerRef.current());
+    return () => registerExitHandler(null);
+  }, [minimized, registerExitHandler]);
 
   useEffect(() => {
     manualOrientationRef.current = false;

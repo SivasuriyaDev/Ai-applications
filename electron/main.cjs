@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, shell } = require('electron');
+const { app, BrowserWindow, dialog, session, shell } = require('electron');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
@@ -243,6 +243,24 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     try {
+      session.defaultSession.webRequest.onBeforeSendHeaders(
+        {
+          urls: [
+            'https://www.youtube.com/*',
+            'https://www.youtube-nocookie.com/*',
+            'https://youtube.com/*',
+          ],
+        },
+        (details, callback) => {
+          const headers = { ...details.requestHeaders };
+          const ref = headers.Referer || headers.referer || '';
+          if (!ref || /^https?:\/\/(localhost|127\.0\.0\.1)/i.test(ref) || ref.startsWith('file://')) {
+            headers.Referer = 'https://www.youtube.com/';
+            delete headers.referer;
+          }
+          callback({ requestHeaders: headers });
+        }
+      );
       const serverUrl = await startBackendServer();
       createMainWindow(serverUrl);
     } catch (err) {

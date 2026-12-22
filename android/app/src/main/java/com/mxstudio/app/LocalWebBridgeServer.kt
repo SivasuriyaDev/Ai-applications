@@ -380,9 +380,13 @@ class LocalWebBridgeServer(private val context: Context) {
                 path == "/api/proxy-stream" -> liveTvService.handleProxyStream(req, res)
                 path == "/api/live-remux" -> liveTvService.handleLiveRemux(req, res)
                 path == "/api/movies/tamilmv-latest" -> moviesService.handleTamilMvLatest(req, res)
+                path == "/api/movies/database" -> moviesService.handleDatabase(req, res)
+                path == "/api/movies/daily-updates" -> moviesService.handleDailyUpdates(req, res)
+                path == "/api/movies/sync-daily" -> moviesService.handleSyncDaily(req, res)
                 path == "/api/movies/home" -> moviesService.handleHome(req, res)
                 path == "/api/movies/search" -> moviesService.handleSearch(req, res)
                 path == "/api/movies/trailer" -> moviesService.handleTrailer(req, res)
+                path == "/api/movies/trailer-stream" -> moviesService.handleTrailerStream(req, res)
                 path.startsWith("/api/movies/meta/") -> {
                     val id = path.removePrefix("/api/movies/meta/")
                     moviesService.handleMeta(id, req, res)
