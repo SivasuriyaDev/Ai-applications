@@ -1,6 +1,7 @@
 package com.mxstudio.app.backend
 
 import android.content.Context
+import android.util.Log
 import com.mxstudio.app.LocalWebBridgeServer
 import org.json.JSONArray
 import org.json.JSONObject
@@ -73,14 +74,26 @@ class TamilMasterDbBridge(private val context: Context) {
         if (initialized) return
         synchronized(initLock) {
             if (initialized) return
-            runCatching {
-                context.assets.open("web/tamilMasterCatalog.json").use { input ->
-                    val jsonStr = input.bufferedReader(Charsets.UTF_8).readText()
-                    val arr = JSONArray(jsonStr)
-                    for (i in 0 until arr.length()) {
-                        arr.optJSONObject(i)?.let { upsertObj(it, preferIncoming = false) }
+            var loadedCatalog = false
+            val assetCandidates = listOf("tamilMasterCatalog.json", "web/tamilMasterCatalog.json")
+            for (assetPath in assetCandidates) {
+                try {
+                    context.assets.open(assetPath).use { input ->
+                        val jsonStr = input.bufferedReader(Charsets.UTF_8).readText()
+                        val arr = JSONArray(jsonStr)
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { upsertObj(it, preferIncoming = false) }
+                        }
                     }
+                    loadedCatalog = map.isNotEmpty()
+                    Log.i("MXMasterDb", "Loaded ${map.size} records from asset $assetPath")
+                    break
+                } catch (e: Throwable) {
+                    Log.w("MXMasterDb", "Catalog asset $assetPath unavailable: ${e.message}")
                 }
+            }
+            if (!loadedCatalog) {
+                Log.e("MXMasterDb", "Built-in tamilMasterCatalog.json failed to load from APK assets!")
             }
             runCatching {
                 cache.read(UPDATES_CACHE_KEY, 30L * 24 * 60 * 60_000L)?.let { saved ->
@@ -97,7 +110,9 @@ class TamilMasterDbBridge(private val context: Context) {
                     }
                 }
             }
-            initialized = true
+            if (loadedCatalog || map.isNotEmpty()) {
+                initialized = true
+            }
         }
     }
 

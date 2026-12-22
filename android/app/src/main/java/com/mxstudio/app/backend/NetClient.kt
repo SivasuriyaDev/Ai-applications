@@ -138,17 +138,18 @@ object NetClient {
                 listOf("8.8.8.8", "8.8.4.4")
             )
 
-            // Race DoH providers + cache results for 10 min so movie loading is fast and ISP-block resistant
+            // Race DoH providers + cache results for 30 min so movie scraping is fast and ISP-block resistant
             val multiDns = object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
                     val key = hostname.lowercase(Locale.US)
                     if (key == "localhost" || key == "127.0.0.1") {
                         return listOf(InetAddress.getByName("127.0.0.1"))
                     }
-                    dnsCache[key]?.let { (cached, ts) ->
-                        if (cached.isNotEmpty() && System.currentTimeMillis() - ts < 30 * 60_000L) {
-                            return cached
-                        }
+                    val cachedEntry = dnsCache[key]
+                    if (cachedEntry != null && cachedEntry.first.isNotEmpty() &&
+                        System.currentTimeMillis() - cachedEntry.second < 30 * 60_000L
+                    ) {
+                        return cachedEntry.first
                     }
 
                     val providers = listOfNotNull(cfDoh, googleDoh, quad9Doh)
@@ -160,7 +161,7 @@ object NetClient {
                                     .filter { isPublicInetAddress(it) }
                             })
                         }
-                        val deadline = System.currentTimeMillis() + 3_500L
+                        val deadline = System.currentTimeMillis() + 5_500L
                         try {
                             repeat(submitted.size) {
                                 val rem = deadline - System.currentTimeMillis()
@@ -179,6 +180,20 @@ object NetClient {
                             }
                         } catch (_: Throwable) {
                         }
+                        for (s in submitted) s.cancel(true)
+                    }
+
+                    // Fallback to Cloudflare 1.1.1.1 JSON DoH directly by IP before ever touching poisoned system DNS
+                    val jsonDoh = resolveViaCloudflareJsonDoh(bootstrapClient, hostname)
+                    if (jsonDoh.isNotEmpty()) {
+                        val ordered = jsonDoh.sortedBy { if (it is Inet4Address) 0 else 1 }
+                        dnsCache[key] = ordered to System.currentTimeMillis()
+                        return ordered
+                    }
+
+                    // Prefer stale DoH IP over ISP-poisoned Dns.SYSTEM when mobile data briefly slows down
+                    if (cachedEntry != null && cachedEntry.first.isNotEmpty()) {
+                        return cachedEntry.first
                     }
 
                     // Do NOT cache Dns.SYSTEM fallback so a transient slow DoH query never poisons ISP-blocked domains
@@ -264,6 +279,39 @@ object NetClient {
                 .build()
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    private fun resolveViaCloudflareJsonDoh(client: OkHttpClient, hostname: String): List<InetAddress> {
+        return try {
+            val reqUrl = "https://1.1.1.1/dns-query".toHttpUrlOrNull()
+                ?.newBuilder()
+                ?.addQueryParameter("name", hostname)
+                ?.addQueryParameter("type", "A")
+                ?.build() ?: return emptyList()
+            val req = Request.Builder()
+                .url(reqUrl)
+                .header("Accept", "application/dns-json")
+                .build()
+            client.newBuilder().callTimeout(4_000L, TimeUnit.MILLISECONDS).build()
+                .newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return emptyList()
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return emptyList()
+                    val answers = org.json.JSONObject(body).optJSONArray("Answer") ?: return emptyList()
+                    val out = ArrayList<InetAddress>()
+                    for (i in 0 until answers.length()) {
+                        val ans = answers.optJSONObject(i) ?: continue
+                        if (ans.optInt("type", 0) != 1) continue
+                        val data = ans.optString("data").trim()
+                        if (!Regex("""^\d{1,3}(\.\d{1,3}){3}$""").matches(data)) continue
+                        val addr = runCatching { InetAddress.getByName(data) }.getOrNull() ?: continue
+                        if (isPublicInetAddress(addr)) out.add(addr)
+                    }
+                    out
+                }
+        } catch (_: Throwable) {
+            emptyList()
         }
     }
 

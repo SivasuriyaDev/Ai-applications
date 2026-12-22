@@ -2430,25 +2430,62 @@ class MoviesService(private val context: Context) {
     }
 
     private fun searchTamilMvStreamsByTitleWithImdb(title: String, year: String): Pair<List<JSONObject>, String?> {
-        val hits = searchTamilMv(title)
-        if (hits.isEmpty()) return emptyList<JSONObject>() to null
+        val normQuery = normalizeMovieTitleForMatch(title)
+        val liveHits = ArrayList<JSONObject>()
+        liveHits.addAll(searchTamilMv(title))
+        if (liveHits.isEmpty() && normQuery.length >= 2 && !normQuery.equals(cleanTitleForSearch(title), ignoreCase = true)) {
+            liveHits.addAll(searchTamilMv(normQuery))
+        }
 
-        val rankedTopics = hits.mapNotNull { h ->
+        // Also search cached live 1TamilMV bundle (parity with Node server's savedTmvBundle lookup)
+        val cachedCandidates = ArrayList<JSONObject>()
+        readCachedTmvBundle(24 * 60 * 60_000L)?.optJSONArray("sections")?.let { secs ->
+            for (i in 0 until secs.length()) {
+                val moviesArr = secs.optJSONObject(i)?.optJSONArray("movies") ?: continue
+                for (j in 0 until moviesArr.length()) {
+                    val m = moviesArr.optJSONObject(j) ?: continue
+                    val id = m.optString("id")
+                    if (!id.startsWith("tmv:")) continue
+                    cachedCandidates.add(JSONObject().apply {
+                        put("id", id)
+                        put("topicUrl", m.optString("topicUrl"))
+                        put("rawTitle", m.optString("description").ifBlank { m.optString("name") })
+                        put("name", m.optString("name"))
+                        put("releaseYear", m.optString("releaseYear"))
+                    })
+                }
+            }
+        }
+
+        val bestByTopic = LinkedHashMap<String, Triple<String, String?, Int>>()
+        val allCandidates = liveHits + cachedCandidates
+        for (h in allCandidates) {
             val tid = h.optString("id").removePrefix("tmv:").trim()
-            if (tid.isEmpty()) return@mapNotNull null
+            if (tid.isEmpty()) continue
             val raw = h.optString("rawTitle").ifBlank { h.optString("name") }
             val clean = h.optString("name")
             val candYear = h.optString("releaseYear")
-            val sc = scoreTamilMvTopicMatch(title, year, raw, clean, candYear)
-            if (sc >= 450) Triple(tid, h.optString("topicUrl").ifBlank { null }, sc) else null
-        }.sortedByDescending { it.third }.take(3)
+            var sc = scoreTamilMvTopicMatch(title, year, raw, clean, candYear)
+            if (sc >= 450) {
+                val lowerRaw = raw.lowercase(Locale.US)
+                if (lowerRaw.contains("1080p") || lowerRaw.contains("web-dl") || lowerRaw.contains("webdl") || lowerRaw.contains("hdrip")) {
+                    sc += 120
+                }
+                val prev = bestByTopic[tid]
+                if (prev == null || sc > prev.third) {
+                    val tUrl = h.optString("topicUrl").ifBlank { prev?.second.orEmpty() }.ifBlank { null }
+                    bestByTopic[tid] = Triple(tid, tUrl, sc)
+                }
+            }
+        }
 
+        val rankedTopics = bestByTopic.values.sortedByDescending { it.third }.take(3)
         if (rankedTopics.isEmpty()) return emptyList<JSONObject>() to null
 
         val tasks = rankedTopics.map { (tid, tUrl, _) ->
             Callable<Pair<List<JSONObject>, String?>> { scrapeTamilMvTopic(tid, tUrl) }
         }
-        val futures = runCatching { pool.invokeAll(tasks, 11_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+        val futures = runCatching { pool.invokeAll(tasks, 12_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
         val merged = ArrayList<JSONObject>()
         val seenKeys = HashSet<String>()
         var foundImdb: String? = null

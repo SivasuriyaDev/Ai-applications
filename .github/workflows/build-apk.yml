@@ -158,6 +158,8 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXClone-debug.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXClone-release.apk
           "$BUILD_TOOLS/aapt2" dump badging build/outputs/apk-artifacts/MXClone-release.apk | grep -E "package:|sdkVersion:|targetSdkVersion:|native-code:"
+          unzip -l build/outputs/apk-artifacts/MXClone-release.apk | grep -E "assets/tamilMasterCatalog\.json" || (echo "ERROR: tamilMasterCatalog.json missing from APK assets!" && exit 1)
+          echo "Master catalog asset verified inside APK OK"
 
       - name: Upload Signed Release APK Artifact (Recommended for Samsung Galaxy M32)
         uses: actions/upload-artifact@v6

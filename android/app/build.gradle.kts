@@ -103,6 +103,12 @@ android {
         abortOnError = false
         checkReleaseBuilds = false
     }
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir("../../src/movies/data")
+        }
+    }
 }
 
 kotlin {
