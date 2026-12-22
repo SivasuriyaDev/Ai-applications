@@ -686,7 +686,7 @@ class MoviesService(private val context: Context) {
         }
 
         if (tasks.isNotEmpty()) {
-            val results = pool.invokeAll(tasks, 19_000L, TimeUnit.MILLISECONDS)
+            val results = pool.invokeAll(tasks, 28_000L, TimeUnit.MILLISECONDS)
             for (f in results) {
                 if (f.isDone && !f.isCancelled) {
                     val list = runCatching { f.get() }.getOrNull().orEmpty()
@@ -1024,69 +1024,76 @@ class MoviesService(private val context: Context) {
             }
         }
 
-        // 1. Fast YouTube InnerTube ANDROID_VR / ANDROID player API (returns progressive MP4 with audio+video)
-        val innertube = runCatching {
-            val payload = JSONObject().apply {
-                put("videoId", safeId)
-                put("context", JSONObject().apply {
-                    put("client", JSONObject().apply {
-                        put("clientName", "ANDROID_VR")
-                        put("clientVersion", "1.57.29")
-                        put("androidSdkVersion", 33)
-                        put("hl", "en")
-                        put("gl", "US")
+        // 1. Fast YouTube InnerTube client fallback chain (returns progressive MP4 with audio+video or HLS)
+        val innerTubeClients = listOf(
+            Triple("ANDROID_VR", "1.57.29", "com.google.android.apps.youtube.vr.oculus/1.57.29 (Linux; U; Android 13) gzip"),
+            Triple("IOS", "20.10.4", "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"),
+            Triple("ANDROID", "20.10.38", "com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip")
+        )
+        for ((cName, cVer, cUa) in innerTubeClients) {
+            val innertube = runCatching {
+                val payload = JSONObject().apply {
+                    put("videoId", safeId)
+                    put("context", JSONObject().apply {
+                        put("client", JSONObject().apply {
+                            put("clientName", cName)
+                            put("clientVersion", cVer)
+                            if (cName.startsWith("ANDROID")) put("androidSdkVersion", 34)
+                            put("hl", "en")
+                            put("gl", "US")
+                        })
                     })
-                })
-                put("contentCheckOk", true)
-                put("racyCheckOk", true)
-            }.toString()
-            val client = NetClient.apiClient.newBuilder()
-                .callTimeout(5_500L, TimeUnit.MILLISECONDS)
-                .build()
-            val req = Request.Builder()
-                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .header("User-Agent", "com.google.android.apps.youtube.vr.oculus/1.57.29 (Linux; U; Android 13) gzip")
-                .header("Accept", "application/json")
-                .header("Origin", "https://www.youtube.com")
-                .build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val body = resp.body?.string().orEmpty()
-                if (body.isBlank()) return@runCatching null
-                val root = JSONObject(body)
-                val title = root.optJSONObject("videoDetails")?.optString("title").orEmpty().ifBlank { "Official Trailer" }
-                val streamingData = root.optJSONObject("streamingData") ?: return@runCatching null
-                val formats = streamingData.optJSONArray("formats")
-                var bestUrl: String? = null
-                var bestScore = -1
-                if (formats != null) {
-                    for (i in 0 until formats.length()) {
-                        val fmt = formats.optJSONObject(i) ?: continue
-                        val u = fmt.optString("url").trim()
-                        if (!NetClient.isSafePublicHttpUrl(u)) continue
-                        val mime = fmt.optString("mimeType").lowercase(Locale.US)
-                        val height = fmt.optInt("height", 360)
-                        val score = (if (mime.contains("video/mp4")) 1000 else 0) + height
-                        if (score > bestScore) {
-                            bestScore = score
-                            bestUrl = u
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                }.toString()
+                val client = NetClient.apiClient.newBuilder()
+                    .callTimeout(5_000L, TimeUnit.MILLISECONDS)
+                    .build()
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                    .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .header("User-Agent", cUa)
+                    .header("Accept", "application/json")
+                    .header("Origin", "https://www.youtube.com")
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@runCatching null
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) return@runCatching null
+                    val root = JSONObject(body)
+                    val title = root.optJSONObject("videoDetails")?.optString("title").orEmpty().ifBlank { "Official Trailer" }
+                    val streamingData = root.optJSONObject("streamingData") ?: return@runCatching null
+                    val formats = streamingData.optJSONArray("formats")
+                    var bestUrl: String? = null
+                    var bestScore = -1
+                    if (formats != null) {
+                        for (i in 0 until formats.length()) {
+                            val fmt = formats.optJSONObject(i) ?: continue
+                            val u = fmt.optString("url").trim()
+                            if (!NetClient.isSafePublicHttpUrl(u)) continue
+                            val mime = fmt.optString("mimeType").lowercase(Locale.US)
+                            val height = fmt.optInt("height", 360)
+                            val score = (if (mime.contains("video/mp4")) 1000 else 0) + height
+                            if (score > bestScore) {
+                                bestScore = score
+                                bestUrl = u
+                            }
                         }
                     }
-                }
-                if (bestUrl == null) {
-                    val hls = streamingData.optString("hlsManifestUrl").trim()
-                    if (NetClient.isSafePublicHttpUrl(hls)) {
-                        bestUrl = hls
+                    if (bestUrl == null) {
+                        val hls = streamingData.optString("hlsManifestUrl").trim()
+                        if (NetClient.isSafePublicHttpUrl(hls)) {
+                            bestUrl = hls
+                        }
                     }
+                    bestUrl?.let { it to title }
                 }
-                bestUrl?.let { it to title }
-            }
-        }.getOrNull()
+            }.getOrNull()
 
-        if (innertube != null) {
-            trailerDirectStreamCache[safeId] = Triple(innertube.first, innertube.second, now)
-            return innertube
+            if (innertube != null) {
+                trailerDirectStreamCache[safeId] = Triple(innertube.first, innertube.second, now)
+                return innertube
+            }
         }
 
         // 2. Fallback: watch HTML regex scan
@@ -1804,7 +1811,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchTextWithMeta(
                         url = candidateUrl,
                         referer = "$origin/",
-                        timeoutMs = 7_500L,
+                        timeoutMs = 4_500L,
                         allowWebViewCfBypass = false,
                         requiredMarker = "cPost_contentWrap"
                     )
@@ -1820,7 +1827,7 @@ class MoviesService(private val context: Context) {
                 }
             })
         }
-        val raceDeadline = System.currentTimeMillis() + 8_200L
+        val raceDeadline = System.currentTimeMillis() + 5_000L
         for (i in submitted.indices) {
             val remMs = raceDeadline - System.currentTimeMillis()
             if (remMs <= 0L) break
@@ -1837,7 +1844,7 @@ class MoviesService(private val context: Context) {
         }
         for (s in submitted) s.cancel(true)
 
-        // Phase 2: fallback to WebView CF bypass on top 2 distinct mirrors if Phase 1 missed
+        // Phase 2: fallback directly to Chromium WebView on top 2 distinct mirrors (no wasted OkHttp retry)
         if (fetchedPages.isEmpty()) {
             val fallbackTargets = LinkedHashSet<String>()
             if (!cleanHint.isNullOrBlank()) fallbackTargets.add(cleanHint)
@@ -1847,7 +1854,7 @@ class MoviesService(private val context: Context) {
             for (m in mirrorOrder) {
                 fallbackTargets.add("$m/index.php?/forums/topic/$topicId-release/")
             }
-            val wvDeadline = System.currentTimeMillis() + 14_000L
+            val wvDeadline = System.currentTimeMillis() + 16_000L
             for (url in fallbackTargets.take(2)) {
                 val remBudget = wvDeadline - System.currentTimeMillis()
                 if (remBudget < 4_200L) break
@@ -1856,11 +1863,12 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchTextWithMeta(
                         url = url,
                         referer = "$origin/",
-                        timeoutMs = 5_500L,
+                        timeoutMs = 11_000L,
                         allowWebViewCfBypass = true,
                         context = context,
                         requiredMarker = "cPost_contentWrap",
-                        webViewTimeoutMs = remBudget.coerceAtMost(9_000L)
+                        webViewTimeoutMs = remBudget.coerceAtMost(11_000L),
+                        skipOkHttp = true
                     )
                 }.getOrNull() ?: continue
                 if (res.body.isNotBlank()) {
@@ -2065,7 +2073,7 @@ class MoviesService(private val context: Context) {
                     NetClient.fetchTextWithMeta(
                         url = "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                         referer = "$mirror/",
-                        timeoutMs = 7_500L,
+                        timeoutMs = 4_500L,
                         allowWebViewCfBypass = false,
                         requiredMarker = "/forums/topic/"
                     )
@@ -2076,7 +2084,7 @@ class MoviesService(private val context: Context) {
                 if (entries.isNotEmpty()) resolvedOrigin to entries else null
             })
         }
-        val deadline = System.currentTimeMillis() + 8_200L
+        val deadline = System.currentTimeMillis() + 5_000L
         repeat(submitted.size) {
             val remMs = deadline - System.currentTimeMillis()
             if (remMs <= 0L) return@repeat
@@ -2092,8 +2100,8 @@ class MoviesService(private val context: Context) {
         }
         for (s in submitted) s.cancel(true)
 
-        // 2. Fallback: WebView CF bypass across top 3 unique mirrors
-        val wvDeadline = System.currentTimeMillis() + 14_000L
+        // 2. Fallback: jump directly to Chromium WebView across top 3 unique mirrors (no wasted OkHttp retry)
+        val wvDeadline = System.currentTimeMillis() + 15_000L
         for (mirror in mirrors.take(3)) {
             val remBudget = wvDeadline - System.currentTimeMillis()
             if (remBudget < 4_200L) break
@@ -2101,11 +2109,12 @@ class MoviesService(private val context: Context) {
                 NetClient.fetchTextWithMeta(
                     url = "$mirror/index.php?/search/&q=$encoded&type=forums_topic&sortby=newest",
                     referer = "$mirror/",
-                    timeoutMs = 5_500L,
+                    timeoutMs = 10_500L,
                     allowWebViewCfBypass = true,
                     context = context,
                     requiredMarker = "/forums/topic/",
-                    webViewTimeoutMs = remBudget.coerceAtMost(8_500L)
+                    webViewTimeoutMs = remBudget.coerceAtMost(10_500L),
+                    skipOkHttp = true
                 )
             }.getOrNull() ?: continue
             val resolvedOrigin = canonicalOrigin(res.finalUrl, mirror)

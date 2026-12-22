@@ -71,13 +71,8 @@ object NetClient {
     )
 
     private fun pickBrowserProfile(seed: String = ""): BrowserProfile {
-        val normalizedSeed = if (seed.startsWith("http", ignoreCase = true)) {
-            runCatching { URI(seed).host?.lowercase(Locale.US)?.removePrefix("www.") }.getOrNull() ?: seed
-        } else {
-            seed
-        }
-        val idx = (normalizedSeed.hashCode() and Int.MAX_VALUE) % CHROME_PROFILES.size
-        return CHROME_PROFILES[idx]
+        // Always match the real Android device OS/platform so Cloudflare UA/TLS checks don't flag Windows/Linux mismatches
+        return CHROME_PROFILES[1]
     }
 
     fun chromeUserAgent(seed: String = ""): String = pickBrowserProfile(seed).userAgent
@@ -430,9 +425,23 @@ object NetClient {
         allowWebViewCfBypass: Boolean = true,
         context: Context? = null,
         requiredMarker: String? = null,
-        webViewTimeoutMs: Long = 10_000L
+        webViewTimeoutMs: Long = 10_000L,
+        skipOkHttp: Boolean = false
     ): FetchTextResult {
         if (!isSafePublicHttpUrl(url)) throw IOException("Unsafe URL")
+        if (skipOkHttp && allowWebViewCfBypass && context != null) {
+            val solved = solveCloudflareWithWebView(
+                context = context,
+                url = url,
+                requiredMarker = requiredMarker,
+                timeoutMs = webViewTimeoutMs,
+                skipCookieRetry = true
+            )
+            if (solved != null && solved.first.isNotBlank()) {
+                return FetchTextResult(solved.first, solved.second)
+            }
+            throw IOException("WebView fetch failed for $url")
+        }
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
         val cfSession = lookupCfSession(host)
         val profile = pickBrowserProfile(url)
@@ -832,8 +841,8 @@ object NetClient {
                         val w = attachedHost.width.takeIf { it > 0 } ?: 1080
                         val h = attachedHost.height.takeIf { it > 0 } ?: 1920
                         val container = FrameLayout(wvContext).apply {
-                            alpha = 0f
-                            translationX = -10000f
+                            alpha = 0.01f
+                            translationX = 0f
                             isClickable = false
                             isFocusable = false
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS

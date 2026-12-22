@@ -37,7 +37,7 @@ import {
   selectStrict1080pSeriesPlayTarget,
   type ContentPriorityCategory,
 } from './moviePlaybackUtils';
-import { isAndroidWebView, openAndroidTrailerPlayer } from '../utils/androidBridge';
+import { isAndroidWebView } from '../utils/androidBridge';
 
 export type DetailStreamFilter =
   | 'all'
@@ -326,12 +326,12 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
 
   // Safety timeout so loading overlay never stays stuck over iframe
   useEffect(() => {
-    if (!activeTrailer || iframeLoaded || directStreamUrl || inAndroidApp) return;
+    if (!activeTrailer || iframeLoaded || directStreamUrl) return;
     const timer = window.setTimeout(() => {
       setIframeLoaded(true);
     }, 1800);
     return () => window.clearTimeout(timer);
-  }, [activeTrailer, iframeLoaded, useNoCookie, directStreamUrl, inAndroidApp]);
+  }, [activeTrailer, iframeLoaded, useNoCookie, directStreamUrl]);
 
   // Listen for YouTube embed errors (101 / 150 / 153) & ready/playing telemetry
   useEffect(() => {
@@ -598,56 +598,66 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   </div>
                 </div>
               ) : activeTrailer && directStreamUrl ? (
-                <video
-                  ref={directVideoRef}
-                  key={`direct_${movie.id}_${activeTrailer.ytId}`}
-                  src={directStreamUrl}
-                  poster={activeTrailer.thumbnailUrl}
-                  controls
-                  autoPlay={autoplayTrailer}
-                  muted={trailerMuted}
-                  playsInline
-                  onError={() => {
-                    setDirectStreamUrl(null);
-                    setDirectStreamFailed(true);
-                  }}
-                  className="h-full w-full bg-black object-contain"
-                />
-              ) : activeTrailer && inAndroidApp ? (
-                <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden">
+                <>
+                  <video
+                    ref={directVideoRef}
+                    key={`direct_${movie.id}_${activeTrailer.ytId}`}
+                    src={directStreamUrl}
+                    poster={activeTrailer.thumbnailUrl}
+                    controls
+                    autoPlay={autoplayTrailer}
+                    muted={trailerMuted}
+                    playsInline
+                    onCanPlay={(e) => {
+                      if (autoplayTrailer) {
+                        const el = e.currentTarget;
+                        el.muted = trailerMuted;
+                        void el.play().catch(() => {});
+                      }
+                    }}
+                    onError={() => {
+                      setDirectStreamUrl(null);
+                      setDirectStreamFailed(true);
+                    }}
+                    className="h-full w-full bg-black object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleToggleTrailerMute}
+                    title={trailerMuted ? 'Unmute trailer sound' : 'Mute trailer sound'}
+                    className={`absolute right-3 top-3 z-20 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold shadow-lg transition-colors cursor-pointer ${
+                      trailerMuted
+                        ? 'border-amber-400/50 bg-black/80 text-amber-200 hover:bg-amber-500 hover:text-slate-950'
+                        : 'border-white/15 bg-black/70 text-slate-200 hover:bg-black/90'
+                    }`}
+                  >
+                    {trailerMuted ? (
+                      <>
+                        <VolumeX className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Tap for Sound</span>
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                        <span>Sound On</span>
+                      </>
+                    )}
+                  </button>
+                </>
+              ) : activeTrailer && inAndroidApp && directStreamLoading && !directStreamFailed ? (
+                <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden bg-black">
                   <img
                     src={activeTrailer.thumbnailUrl}
                     alt={activeTrailer.title}
                     referrerPolicy="no-referrer"
-                    className="absolute inset-0 h-full w-full object-cover opacity-80"
+                    className="absolute inset-0 h-full w-full object-cover opacity-55"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/30" />
-                  <div className="relative z-10 flex flex-col items-center gap-3 px-4 text-center">
-                    {directStreamLoading ? (
-                      <div className="flex items-center gap-2 rounded-full border border-white/15 bg-black/75 px-4 py-2 text-xs font-semibold text-white">
-                        <Loader2 className="h-4 w-4 animate-spin text-rose-400" />
-                        <span>Preparing HD Trailer...</span>
-                      </div>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openAndroidTrailerPlayer(
-                              activeTrailer.ytId,
-                              activeTrailer.title || `${movie.name} Trailer`
-                            )
-                          }
-                          className="inline-flex h-14 items-center gap-2.5 rounded-full bg-rose-600 px-6 text-sm font-extrabold text-white shadow-2xl shadow-rose-950/60 transition-transform hover:scale-105 hover:bg-rose-500 cursor-pointer"
-                        >
-                          <Play className="h-5 w-5 fill-white" />
-                          <span>Play Official Trailer HD</span>
-                        </button>
-                        <p className="max-w-xs truncate text-xs font-semibold text-slate-200 drop-shadow">
-                          {activeTrailer.title}
-                        </p>
-                      </>
-                    )}
+                  <div className="absolute inset-0 bg-black/45" />
+                  <div className="relative z-10 flex flex-col items-center gap-2 rounded-2xl border border-white/10 bg-black/75 px-5 py-3">
+                    <Loader2 className="h-7 w-7 animate-spin text-rose-500" />
+                    <span className="text-xs font-medium text-slate-200">
+                      Auto-playing HD trailer...
+                    </span>
                   </div>
                 </div>
               ) : activeTrailer && embedErrorCode === null ? (
@@ -730,23 +740,8 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
                       >
                         <Play className="h-3.5 w-3.5 fill-white" />
-                        <span>{directStreamLoading ? 'Resolving...' : 'Play Direct HD'}</span>
+                        <span>{directStreamLoading ? 'Resolving...' : 'Retry Inline HD'}</span>
                       </button>
-                      {inAndroidApp && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            openAndroidTrailerPlayer(
-                              activeTrailer.ytId,
-                              activeTrailer.title || `${movie.name} Trailer`
-                            )
-                          }
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-500 cursor-pointer"
-                        >
-                          <Play className="h-3.5 w-3.5 fill-white" />
-                          <span>Play Trailer HD</span>
-                        </button>
-                      )}
                       {trailers.length > 1 && (
                         <button
                           type="button"
@@ -820,21 +815,6 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {inAndroidApp && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openAndroidTrailerPlayer(
-                          activeTrailer.ytId,
-                          activeTrailer.title || `${movie.name} Trailer`
-                        )
-                      }
-                      className="flex items-center gap-1 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500 cursor-pointer"
-                    >
-                      <Play className="h-3 w-3 fill-white" />
-                      <span>Play HD</span>
-                    </button>
-                  )}
                   <button
                     type="button"
                     onClick={handleToggleTrailerMute}
