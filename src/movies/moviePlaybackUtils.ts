@@ -30,7 +30,12 @@ export function isNetMirrorStream(
   const src = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
   if (src.includes('netmirror')) return true;
   const urls = `${stream.pendingResolveUrl || ''} ${stream.directUrl || ''}`.toLowerCase();
-  return urls.includes('netmirror.movie') || urls.includes('aoneroom.com') || urls.includes('hakunaymatata.com');
+  return (
+    urls.includes('netmirror.film') ||
+    urls.includes('netmirror.movie') ||
+    urls.includes('aoneroom.com') ||
+    urls.includes('hakunaymatata.com')
+  );
 }
 
 export function is1TamilMvStream(

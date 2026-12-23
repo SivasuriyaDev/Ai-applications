@@ -8,6 +8,12 @@ import {
   stripTrackingParams,
 } from './stealthHttpClient.ts';
 import { isSafeExternalHttpUrl } from './videoExtractor.ts';
+import {
+  discoverActiveMirrorOrigin,
+  getCachedMirrorOrigin,
+  isAllowedMirrorOrigin,
+  recordDiscoveredMirror,
+} from '../movies/domainMirrorManager.ts';
 
 export interface ScraperSourceConfig {
   name?: string;
@@ -362,15 +368,30 @@ export async function scrapeListingPage(targetUrl?: string): Promise<ScrapedItem
     if (customItems.length > 0) return customItems;
   }
 
-  const sources =
+  const rawSources =
     config.sources && config.sources.length > 0
       ? config.sources
       : [
           {
             name: 'TamilMV Movies',
-            url: config.listing?.url || 'https://www.tamilmv.net/',
+            url: config.listing?.url || `${getCachedMirrorOrigin('tamilmv')}/`,
           },
         ];
+
+  const activeTmvOrigin = rawSources.some(
+    (s) => /tamilmv/i.test(s.name || '') || isAllowedMirrorOrigin('tamilmv', s.url)
+  )
+    ? await discoverActiveMirrorOrigin('tamilmv', { timeoutMs: 3600 }).catch(() =>
+        getCachedMirrorOrigin('tamilmv')
+      )
+    : getCachedMirrorOrigin('tamilmv');
+
+  const sources = rawSources.map((src) => {
+    if (/tamilmv/i.test(src.name || '') || isAllowedMirrorOrigin('tamilmv', src.url)) {
+      return { ...src, url: `${activeTmvOrigin}/` };
+    }
+    return src;
+  });
 
   const results = await Promise.allSettled(
     sources.map((src) =>
@@ -382,7 +403,12 @@ export async function scrapeListingPage(targetUrl?: string): Promise<ScrapedItem
         src.titleSelector,
         src.linkSelector,
         src.thumbnailSelector
-      )
+      ).then((items) => {
+        if (items.length > 0 && isAllowedMirrorOrigin('tamilmv', items[0].detailUrl)) {
+          void recordDiscoveredMirror('tamilmv', items[0].detailUrl, 'html');
+        }
+        return items;
+      })
     )
   );
 

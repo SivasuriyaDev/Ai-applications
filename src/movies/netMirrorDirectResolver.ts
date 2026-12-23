@@ -17,14 +17,25 @@ import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
 import {
   pickBrowserProfile,
   stealthFetchJson,
-  stealthFetchText,
+  stealthFetchTextWithMeta,
 } from '../utils/stealthHttpClient.ts';
 import {
   readJsonRecordEntry,
   writeJsonRecordEntry,
 } from '../utils/jsonStore.ts';
+import {
+  discoverActiveMirrorOrigin,
+  getCachedMirrorOrigin,
+  isAllowedMirrorOrigin,
+  markMirrorUnhealthyAndRotate,
+  recordDiscoveredMirror,
+  rewriteUrlToActiveMirror,
+} from './domainMirrorManager.ts';
 
-export const NETMIRROR_ORIGIN = 'https://netmirror.movie';
+export const NETMIRROR_ORIGIN = 'https://netmirror.film';
+export function getActiveNetMirrorOrigin(): string {
+  return getCachedMirrorOrigin('netmirror');
+}
 export const AONEROOM_DETAIL_API = 'https://h5-api.aoneroom.com/wefeed-h5api-bff/detail';
 export const NETMIRROR_CDN_REFERER = 'https://123movienow.cc/';
 export const NETMIRROR_CDN_ORIGIN = 'https://123movienow.cc';
@@ -178,14 +189,29 @@ export function isNetMirrorRelatedUrl(rawUrl?: string): boolean {
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
     const host = parsed.hostname.toLowerCase();
     return (
-      host === 'netmirror.movie' ||
-      host.endsWith('.netmirror.movie') ||
+      /^(?:[a-z0-9-]+\.)?netmirror\.[a-z]{2,10}$/i.test(host) ||
       host === 'h5-api.aoneroom.com' ||
       host === 'hakunaymatata.com' ||
       host.endsWith('.hakunaymatata.com')
     );
   } catch {
     return false;
+  }
+}
+
+export function normalizeNetMirrorOriginUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (/^(?:[a-z0-9-]+\.)?netmirror\.[a-z]{2,10}$/i.test(host)) {
+      const targetOrigin = new URL(getActiveNetMirrorOrigin());
+      parsed.protocol = targetOrigin.protocol;
+      parsed.hostname = targetOrigin.hostname;
+      parsed.port = targetOrigin.port;
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
   }
 }
 
@@ -236,7 +262,7 @@ export function parseNetMirrorSearchCardsHtml(html: string): NetMirrorCard[] {
     let watchUrl = '';
     let dp = '';
     try {
-      const parsed = new URL(href, NETMIRROR_ORIGIN);
+      const parsed = new URL(href, getActiveNetMirrorOrigin());
       watchUrl = parsed.toString();
       dp = (parsed.searchParams.get('dp') || '').trim();
       if (!dp) {
@@ -522,7 +548,7 @@ export function buildNetMirrorDownloadInfoUrl(
   episode = 0,
   preferredQuality?: string
 ): string {
-  const url = new URL(`${NETMIRROR_ORIGIN}/api/download-info`);
+  const url = new URL(`${getActiveNetMirrorOrigin()}/api/download-info`);
   url.searchParams.set('subjectId', subjectId);
   url.searchParams.set('dp', detailPath);
   url.searchParams.set('se', String(season));
@@ -667,9 +693,10 @@ export function netMirrorDetailToCatalogItem(
   }, 0);
   const qualityBadge = maxRes > 0 ? qualityNumToLabel(maxRes) : '1080p';
 
+  const activeOrigin = getActiveNetMirrorOrigin();
   return {
     id: `nm:${detail.detailPath}`,
-    topicUrl: `${NETMIRROR_ORIGIN}/watch/${detail.detailPath}?dp=${encodeURIComponent(detail.detailPath)}`,
+    topicUrl: `${activeOrigin}/watch/${detail.detailPath}?dp=${encodeURIComponent(detail.detailPath)}`,
     name: detail.title,
     posterUrl: detail.posterUrl || fallbackPoster,
     backgroundUrl: detail.posterUrl || fallbackPoster,
@@ -712,16 +739,45 @@ export async function fetchNetMirrorDetail(
   if (!(await assertSafeExternalUrlWithDns(url))) return null;
 
   const payload = await stealthFetchJson<unknown>(url, {
-    timeoutMs: 4500,
+    timeoutMs: 7000,
     kind: 'json',
-    referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 0,
+    referer: `${getActiveNetMirrorOrigin()}/`,
+    maxRetries: 1,
+    skipCache,
   });
   const parsed = parseNetMirrorDetailJson(payload, cleanDp);
   if (parsed) {
     writeJsonRecordEntry(NETMIRROR_CACHE_FILE, cacheKey, parsed, 180);
   }
   return parsed;
+}
+
+async function fetchNetMirrorHtmlAndLearn(
+  origin: string,
+  pathAndQuery: string,
+  timeoutMs: number,
+  skipCache: boolean
+): Promise<string> {
+  const url = `${origin}${pathAndQuery}`;
+  if (!(await assertSafeExternalUrlWithDns(url))) return '';
+  const res = await stealthFetchTextWithMeta(url, {
+    timeoutMs,
+    kind: 'html',
+    referer: `${origin}/`,
+    maxRetries: 1,
+    skipCache,
+  });
+  if (res.finalUrl && isAllowedMirrorOrigin('netmirror', res.finalUrl)) {
+    try {
+      const finOrigin = new URL(res.finalUrl).origin.toLowerCase();
+      if (finOrigin !== origin.toLowerCase()) {
+        await recordDiscoveredMirror('netmirror', finOrigin, 'redirect');
+      }
+    } catch {
+      // Ignore malformed redirect URL
+    }
+  }
+  return res.text;
 }
 
 export async function fetchNetMirrorSearchCards(
@@ -736,14 +792,20 @@ export async function fetchNetMirrorSearchCards(
     if (Array.isArray(cached) && cached.length > 0) return cached;
   }
 
-  const searchUrl = `${NETMIRROR_ORIGIN}/search?q=${encodeURIComponent(trimmed)}`;
-  if (!(await assertSafeExternalUrlWithDns(searchUrl))) return [];
-  const html = await stealthFetchText(searchUrl, {
-    timeoutMs: 4500,
-    kind: 'html',
-    referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 0,
-  });
+  let activeOrigin = await discoverActiveMirrorOrigin('netmirror', { timeoutMs: 3600 });
+  const searchPath = `/search?q=${encodeURIComponent(trimmed)}`;
+  let html = '';
+  try {
+    html = await fetchNetMirrorHtmlAndLearn(activeOrigin, searchPath, 7000, skipCache);
+  } catch {
+    const rotated = await markMirrorUnhealthyAndRotate('netmirror', activeOrigin, {
+      timeoutMs: 3600,
+    });
+    if (rotated && rotated !== activeOrigin) {
+      activeOrigin = rotated;
+      html = await fetchNetMirrorHtmlAndLearn(activeOrigin, searchPath, 7000, skipCache);
+    }
+  }
   const cards = parseNetMirrorSearchCardsHtml(html);
   if (cards.length > 0) {
     writeJsonRecordEntry(NETMIRROR_CACHE_FILE, cacheKey, cards, 120);
@@ -790,35 +852,38 @@ export async function fetchNetMirrorTamilCatalog(
     if (Array.isArray(cached) && cached.length > 0) return cached;
   }
 
-  const pageCards: NetMirrorCard[] = [];
-  const seenDp = new Set<string>();
+  let activeOrigin = await discoverActiveMirrorOrigin('netmirror', { timeoutMs: 3600 });
   const pageNumbers = Array.from({ length: maxPages }, (_, idx) => idx + 1);
-  const htmlList = await Promise.all(
-    pageNumbers.map(async (page) => {
-      const url =
-        page === 1
-          ? `${NETMIRROR_ORIGIN}/browse/tamil-movies/`
-          : `${NETMIRROR_ORIGIN}/browse/tamil-movies/?page=${page}`;
-      try {
-        if (!(await assertSafeExternalUrlWithDns(url))) return '';
-        return await stealthFetchText(url, {
-          timeoutMs: 9000,
-          kind: 'html',
-          referer: `${NETMIRROR_ORIGIN}/`,
-          maxRetries: 1,
-        });
-      } catch {
-        return '';
-      }
-    })
-  );
 
-  for (const html of htmlList) {
-    if (!html) continue;
-    for (const card of parseNetMirrorSearchCardsHtml(html)) {
-      if (seenDp.has(card.detailPath)) continue;
-      seenDp.add(card.detailPath);
-      pageCards.push(card);
+  const loadCards = async (origin: string): Promise<NetMirrorCard[]> => {
+    const htmlList = await Promise.all(
+      pageNumbers.map(async (page) => {
+        const pathPart =
+          page === 1 ? '/browse/tamil-movies/' : `/browse/tamil-movies/?page=${page}`;
+        return fetchNetMirrorHtmlAndLearn(origin, pathPart, 9000, skipCache).catch(() => '');
+      })
+    );
+    const out: NetMirrorCard[] = [];
+    const seenDp = new Set<string>();
+    for (const html of htmlList) {
+      if (!html) continue;
+      for (const card of parseNetMirrorSearchCardsHtml(html)) {
+        if (seenDp.has(card.detailPath)) continue;
+        seenDp.add(card.detailPath);
+        out.push(card);
+      }
+    }
+    return out;
+  };
+
+  let pageCards = await loadCards(activeOrigin);
+  if (pageCards.length === 0) {
+    const rotated = await markMirrorUnhealthyAndRotate('netmirror', activeOrigin, {
+      timeoutMs: 3600,
+    });
+    if (rotated && rotated !== activeOrigin) {
+      activeOrigin = rotated;
+      pageCards = await loadCards(activeOrigin);
     }
   }
 
@@ -848,11 +913,13 @@ export async function fetchNetMirrorDownloadInfo(
   if (!isNetMirrorRelatedUrl(downloadInfoUrl)) {
     throw new Error('Blocked non-NetMirror download info URL.');
   }
-  if (!(await assertSafeExternalUrlWithDns(downloadInfoUrl))) {
+  await discoverActiveMirrorOrigin('netmirror', { timeoutMs: 3400 });
+  const normalizedUrl = normalizeNetMirrorOriginUrl(downloadInfoUrl);
+  if (!(await assertSafeExternalUrlWithDns(normalizedUrl))) {
     throw new Error('Unsafe NetMirror download info host.');
   }
 
-  const cleanUrl = new URL(downloadInfoUrl);
+  const cleanUrl = new URL(normalizedUrl);
   cleanUrl.searchParams.delete('q');
   const cacheKey = `dlinfo::${cleanUrl.toString()}`;
   if (!skipCache) {
@@ -860,12 +927,31 @@ export async function fetchNetMirrorDownloadInfo(
     if (cached && cached.qualities.length > 0) return cached;
   }
 
-  const payload = await stealthFetchJson<unknown>(cleanUrl.toString(), {
-    timeoutMs: 4500,
-    kind: 'json',
-    referer: `${NETMIRROR_ORIGIN}/`,
-    maxRetries: 0,
-  });
+  let payload: unknown;
+  try {
+    payload = await stealthFetchJson<unknown>(cleanUrl.toString(), {
+      timeoutMs: 8000,
+      kind: 'json',
+      referer: `${cleanUrl.origin}/`,
+      maxRetries: 1,
+      skipCache,
+    });
+  } catch (err) {
+    const rotated = await markMirrorUnhealthyAndRotate('netmirror', cleanUrl.origin, {
+      timeoutMs: 3600,
+    });
+    const retriedUrl = rewriteUrlToActiveMirror('netmirror', cleanUrl.toString());
+    if (!rotated || retriedUrl === cleanUrl.toString()) {
+      throw err;
+    }
+    payload = await stealthFetchJson<unknown>(retriedUrl, {
+      timeoutMs: 8000,
+      kind: 'json',
+      referer: `${new URL(retriedUrl).origin}/`,
+      maxRetries: 0,
+      skipCache: true,
+    });
+  }
   const parsed = parseNetMirrorDownloadInfoJson(payload);
   if (parsed.qualities.length > 0) {
     writeJsonRecordEntry(NETMIRROR_CACHE_FILE, cacheKey, parsed, 80);
@@ -996,7 +1082,7 @@ export async function fetchNetMirrorStreamsForTarget(options: {
           needsResolve: true,
           isGoogleDrive: false,
           isMultiHopAdLink: false,
-          fallbackOpenUrl: `${NETMIRROR_ORIGIN}/watch/${detail.detailPath}?dp=${encodeURIComponent(
+          fallbackOpenUrl: `${getActiveNetMirrorOrigin()}/watch/${detail.detailPath}?dp=${encodeURIComponent(
             detail.detailPath
           )}`,
           filename: sanitizeMovieDownloadFilename(
@@ -1173,7 +1259,7 @@ export async function fetchNetMirrorSeriesEpisodes(options: {
         needsResolve: true,
         isGoogleDrive: false,
         isMultiHopAdLink: false,
-        fallbackOpenUrl: `${NETMIRROR_ORIGIN}/watch/${detail.detailPath}?dp=${encodeURIComponent(
+        fallbackOpenUrl: `${getActiveNetMirrorOrigin()}/watch/${detail.detailPath}?dp=${encodeURIComponent(
           detail.detailPath
         )}`,
         filename,
@@ -1237,11 +1323,80 @@ export async function resolveNetMirrorDownloadUrl(
   }
 
   try {
-    const parsedUrl = new URL(downloadInfoUrl);
+    const parsedUrl = new URL(normalizeNetMirrorOriginUrl(downloadInfoUrl));
     const qualityHint =
       options?.preferredQuality || parsedUrl.searchParams.get('q') || undefined;
+    const dp = (parsedUrl.searchParams.get('dp') || '').trim();
+    const curSubId = (parsedUrl.searchParams.get('subjectId') || '').trim();
+    const typeNum: 1 | 2 = parsedUrl.searchParams.get('type') === '2' ? 2 : 1;
+    const se = Number(parsedUrl.searchParams.get('se') || 0);
+    const ep = Number(parsedUrl.searchParams.get('ep') || 0);
 
-    const dlInfo = await fetchNetMirrorDownloadInfo(downloadInfoUrl, true);
+    let dlInfo = await fetchNetMirrorDownloadInfo(parsedUrl.toString(), true);
+
+    // Self-healing fallback 1: if this subjectId returned empty qualities, probe alternate Tamil/root tracks from detail API
+    if (dlInfo.qualities.length === 0 && dp) {
+      const detail = await fetchNetMirrorDetail(dp, true).catch(() => null);
+      if (detail) {
+        const audio = extractQualifiedNetMirrorAudioTracks(detail.dubs, {
+          subjectId: detail.subjectId,
+          detailPath: detail.detailPath,
+          title: detail.title,
+          countryName: detail.countryName,
+          genre: detail.genre,
+        });
+        const altPairs: Array<{ sid: string; dp: string }> = [];
+        if (audio) {
+          altPairs.push({ sid: audio.tamilTrack.subjectId, dp: audio.tamilTrack.detailPath });
+          for (const t of audio.tracks) {
+            altPairs.push({ sid: t.subjectId, dp: t.detailPath });
+          }
+        }
+        altPairs.push({ sid: detail.subjectId, dp: detail.detailPath });
+        const tried = new Set<string>([curSubId]);
+        for (const pair of altPairs) {
+          if (!pair.sid || tried.has(pair.sid)) continue;
+          tried.add(pair.sid);
+          const altUrl = buildNetMirrorDownloadInfoUrl(pair.sid, pair.dp, typeNum, se, ep);
+          const altInfo = await fetchNetMirrorDownloadInfo(altUrl, true).catch(() => null);
+          if (altInfo && altInfo.qualities.length > 0) {
+            dlInfo = altInfo;
+            break;
+          }
+        }
+      }
+    }
+
+    // Self-healing fallback 2: if NetMirror rotated the cached detailPath slug/subjectId, re-search by derived title
+    if (dlInfo.qualities.length === 0 && dp) {
+      const derivedTitle = dp
+        .replace(/-[a-z0-9]{8,}$/i, '')
+        .replace(/-(?:tamil|dub|hindi|telugu|malayalam|kannada|english)+$/gi, '')
+        .replace(/-/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (derivedTitle.length >= 2) {
+        const refreshed = await fetchNetMirrorStreamsForTarget({
+          title: derivedTitle,
+          mediaType: typeNum === 2 ? 'series' : 'movie',
+          season: typeNum === 2 ? Math.max(1, se) : undefined,
+          episode: typeNum === 2 ? Math.max(1, ep) : undefined,
+          skipCache: true,
+        }).catch(() => [] as MovieStreamOption[]);
+        const normHint = (qualityHint || '').trim().toLowerCase();
+        const picked =
+          (normHint ? refreshed.find((s) => s.qualityLabel.toLowerCase() === normHint) : undefined) ||
+          refreshed.find((s) => s.qualityLabel === '1080p') ||
+          refreshed[0];
+        if (picked?.pendingResolveUrl) {
+          const retriedInfo = await fetchNetMirrorDownloadInfo(picked.pendingResolveUrl, true).catch(() => null);
+          if (retriedInfo && retriedInfo.qualities.length > 0) {
+            dlInfo = retriedInfo;
+          }
+        }
+      }
+    }
+
     if (dlInfo.qualities.length === 0) {
       return {
         ok: false,
@@ -1274,8 +1429,6 @@ export async function resolveNetMirrorDownloadUrl(
       .replace(/-[a-z0-9]{8,}$/i, '')
       .replace(/[^a-z0-9_-]+/gi, '.')
       .replace(/^\.+|\.+$/g, '');
-    const se = Number(parsedUrl.searchParams.get('se') || 0);
-    const ep = Number(parsedUrl.searchParams.get('ep') || 0);
     const epSuffix =
       se > 0 && ep > 0
         ? `.S${String(se).padStart(2, '0')}E${String(ep).padStart(2, '0')}`

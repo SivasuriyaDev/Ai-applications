@@ -743,6 +743,45 @@ async function executeStealthRequest(
   throw lastError instanceof Error ? lastError : new Error('Upstream request failed');
 }
 
+export interface StealthTextMetaResult {
+  text: string;
+  finalUrl: string;
+  status: number;
+}
+
+export async function stealthFetchTextWithMeta(
+  url: string,
+  options: StealthFetchOptions = {}
+): Promise<StealthTextMetaResult> {
+  const kind = options.kind || 'html';
+  const cleanUrl = stripTrackingParams(url);
+  const key = options.coalesceKey ?? `meta:${kind}:${cleanUrl}`;
+  const ttlMs =
+    options.cacheTtlMs ?? (kind === 'json' ? JSON_CACHE_TTL_MS : HTML_CACHE_TTL_MS);
+
+  const existing = inFlightRequests.get(key) as Promise<StealthTextMetaResult> | undefined;
+  if (existing) return existing;
+
+  const task = executeStealthRequest(url, 'text', options)
+    .then((r) => {
+      const value = r.text ?? '';
+      const result: StealthTextMetaResult = {
+        text: value,
+        finalUrl: r.finalUrl || cleanUrl,
+        status: r.status,
+      };
+      if (!options.skipCache && value.length > 0 && value.length <= 1_500_000) {
+        setCachedText(`txt:${kind}:${cleanUrl}`, value, ttlMs);
+      }
+      return result;
+    })
+    .finally(() => {
+      inFlightRequests.delete(key);
+    });
+  inFlightRequests.set(key, task);
+  return task;
+}
+
 export async function stealthFetchText(
   url: string,
   options: StealthFetchOptions = {}

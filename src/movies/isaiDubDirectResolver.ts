@@ -14,6 +14,13 @@ import type {
   SeriesEpisodeOption,
   SeriesEpisodesResponse,
 } from './moviesTypes.ts';
+import {
+  discoverActiveMirrorOrigin,
+  isAllowedMirrorOrigin,
+  markMirrorUnhealthyAndRotate,
+  recordDiscoveredMirror,
+  rewriteUrlToActiveMirror,
+} from './domainMirrorManager.ts';
 
 export const ISAIDUB_ENTRY_URL = 'https://www.isaiidub.net/';
 export const DEFAULT_ISAIDUB_MIRROR = 'https://isaidubmovies.com';
@@ -770,8 +777,24 @@ export async function discoverIsaiDubMirrorOrigin(
     if (await verifySafeUrl(discovered)) {
       if (useDefaultFetcher) {
         cachedMirrorOrigin = { origin: discovered, fetchedAt: Date.now() };
+        if (isAllowedMirrorOrigin('isaidub', discovered)) {
+          await recordDiscoveredMirror('isaidub', discovered, 'html', {
+            dnsChecker: verifySafeUrl,
+          });
+        }
       }
       return discovered;
+    }
+  }
+
+  if (useDefaultFetcher) {
+    const probed = await discoverActiveMirrorOrigin('isaidub', {
+      timeoutMs: options.timeoutMs ?? 4000,
+      forceProbe: Boolean(options.skipCache),
+    });
+    if (probed) {
+      cachedMirrorOrigin = { origin: probed, fetchedAt: Date.now() };
+      return probed;
     }
   }
 
@@ -813,106 +836,126 @@ export async function searchIsaiDubDirectLinks(
     }
   }
 
-  const mirrorOrigin = await discoverIsaiDubMirrorOrigin({
+  let mirrorOrigin = await discoverIsaiDubMirrorOrigin({
     fetcher,
     dnsChecker: options.dnsChecker,
     timeoutMs: Math.min(3500, Math.max(1500, deadline - Date.now())),
     skipCache: options.skipCache,
   });
 
-  const slugUrls = buildIsaiDubSlugCandidates(
-    mirrorOrigin,
-    rawTitle,
-    options.year,
-    options.isSeries,
-    options.season
-  );
-
-  // Build targeted index pages to scan in parallel for fuzzy / missing-year / webseries matches
-  const indexUrls: string[] = [`${mirrorOrigin}/recent-updates/`];
-  if (options.isSeries) {
-    indexUrls.push(`${mirrorOrigin}/tamil-dubbed-web-series/`);
-    indexUrls.push(`${mirrorOrigin}/tamil-dubbed-web-series/?get-page=2`);
-    indexUrls.push(`${mirrorOrigin}/tamil-dubbed-web-series/?get-page=3`);
-  }
   const cleanYear = options.year?.match(/\b(201[89]|202[0-9])\b/)?.[1];
-  if (cleanYear) {
-    indexUrls.push(`${mirrorOrigin}/tamil-${cleanYear}-dubbed-movies/`);
-  }
   const firstLetter = normalizeMovieTitleForMatch(rawTitle).charAt(0);
-  if (/^[a-z]$/.test(firstLetter)) {
-    indexUrls.push(`${mirrorOrigin}/tamil-atoz-dubbed-movies/${firstLetter}`);
-  }
-
   const matchedMoviePages = new Map<
     string,
     { url: string; html?: string; score: number; isSeries: boolean }
   >();
 
-  // Phase 1: probe exact slugs + scan index pages concurrently
-  const probeLimit = options.isSeries ? 12 : 6;
-  const probeTasks = slugUrls.slice(0, probeLimit).map(async (u) => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 600) return;
-    const res = await fetchHtmlWithGuards(u, {
-      referer: `${mirrorOrigin}/`,
-      timeoutMs: Math.min(3800, remaining),
-      fetcher,
-      verifySafeUrl,
-      sessionProfile,
-    });
-    if (res.ok && res.html && /\/movie\/|\/download\/page\//i.test(res.html)) {
-      const score = scoreIsaiDubTitleMatch(
-        rawTitle,
-        options.year,
-        rawTitle,
-        res.finalUrl,
-        options.isSeries
-      );
-      matchedMoviePages.set(res.finalUrl, {
-        url: res.finalUrl,
-        html: res.html,
-        score: Math.max(score, 900),
-        isSeries: /web[\s._-]*series/i.test(res.finalUrl) || Boolean(options.isSeries),
-      });
+  const runDiscoveryOnOrigin = async (origin: string): Promise<boolean> => {
+    const slugUrls = buildIsaiDubSlugCandidates(
+      origin,
+      rawTitle,
+      options.year,
+      options.isSeries,
+      options.season
+    );
+    const indexUrls: string[] = [`${origin}/recent-updates/`];
+    if (options.isSeries) {
+      indexUrls.push(`${origin}/tamil-dubbed-web-series/`);
+      indexUrls.push(`${origin}/tamil-dubbed-web-series/?get-page=2`);
+      indexUrls.push(`${origin}/tamil-dubbed-web-series/?get-page=3`);
     }
-  });
+    if (cleanYear) {
+      indexUrls.push(`${origin}/tamil-${cleanYear}-dubbed-movies/`);
+    }
+    if (/^[a-z]$/.test(firstLetter)) {
+      indexUrls.push(`${origin}/tamil-atoz-dubbed-movies/${firstLetter}`);
+    }
 
-  const indexTasks = Array.from(new Set(indexUrls)).map(async (idxUrl) => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 600) return;
-    const res = await fetchHtmlWithGuards(idxUrl, {
-      referer: `${mirrorOrigin}/`,
-      timeoutMs: Math.min(3800, remaining),
-      fetcher,
-      verifySafeUrl,
-      sessionProfile,
+    let anyIndexOk = false;
+    const probeLimit = options.isSeries ? 12 : 6;
+    const probeTasks = slugUrls.slice(0, probeLimit).map(async (u) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 600) return;
+      const res = await fetchHtmlWithGuards(u, {
+        referer: `${origin}/`,
+        timeoutMs: Math.min(3800, remaining),
+        fetcher,
+        verifySafeUrl,
+        sessionProfile,
+      });
+      if (res.ok && res.html && /\/movie\/|\/download\/page\//i.test(res.html)) {
+        anyIndexOk = true;
+        const score = scoreIsaiDubTitleMatch(
+          rawTitle,
+          options.year,
+          rawTitle,
+          res.finalUrl,
+          options.isSeries
+        );
+        matchedMoviePages.set(res.finalUrl, {
+          url: res.finalUrl,
+          html: res.html,
+          score: Math.max(score, 900),
+          isSeries: /web[\s._-]*series/i.test(res.finalUrl) || Boolean(options.isSeries),
+        });
+      }
     });
-    if (!res.ok || !res.html) return;
-    const listings = extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl);
-    for (const item of listings) {
-      const score = scoreIsaiDubTitleMatch(
-        rawTitle,
-        options.year,
-        item.title,
-        item.url,
-        options.isSeries
-      );
-      if (score >= 520) {
-        const prev = matchedMoviePages.get(item.url);
-        if (!prev || score > prev.score) {
-          matchedMoviePages.set(item.url, {
-            url: item.url,
-            html: prev?.html,
-            score,
-            isSeries: item.isSeries,
-          });
+
+    const indexTasks = Array.from(new Set(indexUrls)).map(async (idxUrl) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 600) return;
+      const res = await fetchHtmlWithGuards(idxUrl, {
+        referer: `${origin}/`,
+        timeoutMs: Math.min(3800, remaining),
+        fetcher,
+        verifySafeUrl,
+        sessionProfile,
+      });
+      if (!res.ok || !res.html) return;
+      anyIndexOk = true;
+      if (useDefaultFetcher && isAllowedMirrorOrigin('isaidub', res.finalUrl)) {
+        void recordDiscoveredMirror('isaidub', res.finalUrl, 'redirect', {
+          dnsChecker: verifySafeUrl,
+        });
+      }
+      const listings = extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl);
+      for (const item of listings) {
+        const score = scoreIsaiDubTitleMatch(
+          rawTitle,
+          options.year,
+          item.title,
+          item.url,
+          options.isSeries
+        );
+        if (score >= 520) {
+          const prev = matchedMoviePages.get(item.url);
+          if (!prev || score > prev.score) {
+            matchedMoviePages.set(item.url, {
+              url: item.url,
+              html: prev?.html,
+              score,
+              isSeries: item.isSeries,
+            });
+          }
         }
       }
-    }
-  });
+    });
 
-  await Promise.all([...probeTasks, ...indexTasks]);
+    await Promise.all([...probeTasks, ...indexTasks]);
+    return anyIndexOk;
+  };
+
+  const hadOkResponse = await runDiscoveryOnOrigin(mirrorOrigin);
+  if (!hadOkResponse && matchedMoviePages.size === 0 && useDefaultFetcher && deadline - Date.now() > 2500) {
+    const rotated = await markMirrorUnhealthyAndRotate('isaidub', mirrorOrigin, {
+      timeoutMs: Math.min(3500, Math.max(1200, deadline - Date.now() - 800)),
+    });
+    if (rotated && rotated !== mirrorOrigin) {
+      mirrorOrigin = rotated;
+      cachedMirrorOrigin = { origin: mirrorOrigin, fetchedAt: Date.now() };
+      await runDiscoveryOnOrigin(mirrorOrigin);
+    }
+  }
 
   const topPages = Array.from(matchedMoviePages.values())
     .sort((a, b) => b.score - a.score)
@@ -1334,7 +1377,7 @@ export async function fetchIsaiDubTamilWebSeriesCatalog(options: {
   };
   const sessionProfile = pickBrowserProfile();
 
-  const mirrorOrigin = await discoverIsaiDubMirrorOrigin({
+  let mirrorOrigin = await discoverIsaiDubMirrorOrigin({
     fetcher,
     dnsChecker: options.dnsChecker,
     timeoutMs: 4500,
@@ -1342,25 +1385,44 @@ export async function fetchIsaiDubTamilWebSeriesCatalog(options: {
   });
 
   const maxPages = Math.max(1, Math.min(options.maxPages ?? 3, 5));
-  const pageUrls = Array.from({ length: maxPages }, (_, idx) =>
-    idx === 0
-      ? `${mirrorOrigin}/tamil-dubbed-web-series/`
-      : `${mirrorOrigin}/tamil-dubbed-web-series/?get-page=${idx + 1}`
-  );
+  const loadSeriesFromOrigin = async (origin: string) => {
+    const pageUrls = Array.from({ length: maxPages }, (_, idx) =>
+      idx === 0
+        ? `${origin}/tamil-dubbed-web-series/`
+        : `${origin}/tamil-dubbed-web-series/?get-page=${idx + 1}`
+    );
 
-  const pages = await Promise.all(
-    pageUrls.map(async (u) => {
-      const res = await fetchHtmlWithGuards(u, {
-        referer: `${mirrorOrigin}/`,
-        timeoutMs: 6500,
-        fetcher,
-        verifySafeUrl,
-        sessionProfile,
-      });
-      if (!res.ok || !res.html) return [];
-      return extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl);
-    })
-  );
+    return Promise.all(
+      pageUrls.map(async (u) => {
+        const res = await fetchHtmlWithGuards(u, {
+          referer: `${origin}/`,
+          timeoutMs: 6500,
+          fetcher,
+          verifySafeUrl,
+          sessionProfile,
+        });
+        if (!res.ok || !res.html) return [];
+        if (useDefaultFetcher && isAllowedMirrorOrigin('isaidub', res.finalUrl)) {
+          void recordDiscoveredMirror('isaidub', res.finalUrl, 'redirect', {
+            dnsChecker: verifySafeUrl,
+          });
+        }
+        return extractIsaiDubListingItemsFromHtml(res.html, res.finalUrl);
+      })
+    );
+  };
+
+  let pages = await loadSeriesFromOrigin(mirrorOrigin);
+  if (pages.every((list) => list.length === 0) && useDefaultFetcher) {
+    const rotated = await markMirrorUnhealthyAndRotate('isaidub', mirrorOrigin, {
+      timeoutMs: 4000,
+    });
+    if (rotated && rotated !== mirrorOrigin) {
+      mirrorOrigin = rotated;
+      cachedMirrorOrigin = { origin: mirrorOrigin, fetchedAt: Date.now() };
+      pages = await loadSeriesFromOrigin(mirrorOrigin);
+    }
+  }
 
   const merged = new Map<string, IsaiDubSeriesEntry>();
   for (const list of pages) {
@@ -1529,7 +1591,9 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
   const collected = new Map<string, IsaiDubDirectLinkCandidate>();
 
   // Strategy 1: If explicit isaiDub series URL or idb:<slug> provided, crawl that tree directly!
-  let directRootUrl = opts.url && isIsaiDubRelatedUrl(opts.url) ? opts.url : '';
+  let directRootUrl = opts.url && isIsaiDubRelatedUrl(opts.url)
+    ? (useDefaultFetcher ? rewriteUrlToActiveMirror('isaidub', opts.url) : opts.url)
+    : '';
   if (!directRootUrl && seriesId.startsWith('idb:')) {
     const slug = seriesId.slice(4).replace(/^\/+|\/+$/g, '');
     if (slug) directRootUrl = `${mirrorOrigin}/movie/${slug}/`;

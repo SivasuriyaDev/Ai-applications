@@ -10,9 +10,20 @@ import {
   type MockableFetchResponse,
   type MultiHopResolveResult,
 } from './tamilMvDirectResolver.ts';
+import {
+  discoverActiveMirrorOrigin,
+  getCachedMirrorOrigin,
+  isAllowedMirrorOrigin,
+  markMirrorUnhealthyAndRotate,
+  recordDiscoveredMirror,
+  rewriteUrlToActiveMirror,
+} from './domainMirrorManager.ts';
 
 export const MOVIESDA_BASE_URL = 'https://moviesda37.com';
 export const MOVIESDA_SERIES_INDEX_URL = `${MOVIESDA_BASE_URL}/tamil-web-series-download/`;
+export function getActiveMoviesdaBaseUrl(): string {
+  return getCachedMirrorOrigin('moviesda');
+}
 
 const MOVIESDA_HOST_REGEX =
   /(?:^|\.)(?:moviesda(?:movies|hd|web|tv|\d*)|moviespage|downloadpage|uptomkv|onestream|fastbytes)\.[a-z0-9-]+$/i;
@@ -349,6 +360,7 @@ async function fetchHtmlWithGuards(
     timeoutMs?: number;
     fetcher: HopFetcher;
     verifySafeUrl: (candidate: string) => Promise<boolean>;
+    learnRedirects?: boolean;
   }
 ): Promise<{ ok: boolean; status: number; finalUrl: string; html: string }> {
   const { fetcher, verifySafeUrl } = options;
@@ -356,6 +368,7 @@ async function fetchHtmlWithGuards(
   let currentUrl = encodeSpacesInUrl(url);
   let currentReferer = options.referer;
   const profile = pickBrowserProfile();
+  let redirected = false;
 
   for (let hop = 0; hop < 4; hop++) {
     if (!(await verifySafeUrl(currentUrl))) {
@@ -379,6 +392,7 @@ async function fetchHtmlWithGuards(
         const loc = res.headers.get('location');
         await res.body?.cancel?.().catch(() => {});
         if (!loc) return { ok: false, status: res.status, finalUrl: currentUrl, html: '' };
+        redirected = true;
         currentReferer = currentUrl;
         currentUrl = new URL(encodeSpacesInUrl(loc), currentUrl).toString();
         continue;
@@ -393,6 +407,11 @@ async function fetchHtmlWithGuards(
         return { ok: false, status: res.status, finalUrl: currentUrl, html: '' };
       }
       const html = (await res.text()).slice(0, MAX_HTML_BYTES);
+      if (options.learnRedirects && redirected && isAllowedMirrorOrigin('moviesda', currentUrl)) {
+        void recordDiscoveredMirror('moviesda', currentUrl, 'redirect', {
+          dnsChecker: verifySafeUrl,
+        });
+      }
       return { ok: true, status: res.status, finalUrl: currentUrl, html };
     } catch {
       return { ok: false, status: 0, finalUrl: currentUrl, html: '' };
@@ -422,33 +441,49 @@ export async function fetchMoviesdaTamilWebSeriesCatalog(
     return true;
   };
 
+  let activeBase = useDefaultFetcher
+    ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
+    : getActiveMoviesdaBaseUrl();
   const maxPages = Math.min(8, Math.max(1, options.maxPages ?? 4));
-  const pageUrls = Array.from({ length: maxPages }, (_, idx) =>
-    idx === 0
-      ? MOVIESDA_SERIES_INDEX_URL
-      : `${MOVIESDA_SERIES_INDEX_URL}?get-page=${idx + 1}`
-  );
 
-  const pageResults = await Promise.all(
-    pageUrls.map((u) =>
-      fetchHtmlWithGuards(u, {
-        referer: `${MOVIESDA_BASE_URL}/`,
-        timeoutMs: options.timeoutMs ?? 6000,
-        fetcher,
-        verifySafeUrl,
-      })
-    )
-  );
-
-  const seenSlugs = new Set<string>();
-  const merged: MoviesdaSeriesEntry[] = [];
-  for (const res of pageResults) {
-    if (!res.ok || !res.html) continue;
-    for (const item of extractMoviesdaSeriesFromIndexHtml(res.html, res.finalUrl)) {
-      if (!seenSlugs.has(item.slug)) {
-        seenSlugs.add(item.slug);
-        merged.push(item);
+  const fetchCatalogPages = async (base: string): Promise<MoviesdaSeriesEntry[]> => {
+    const indexUrl = `${base}/tamil-web-series-download/`;
+    const pageUrls = Array.from({ length: maxPages }, (_, idx) =>
+      idx === 0 ? indexUrl : `${indexUrl}?get-page=${idx + 1}`
+    );
+    const pageResults = await Promise.all(
+      pageUrls.map((u) =>
+        fetchHtmlWithGuards(u, {
+          referer: `${base}/`,
+          timeoutMs: options.timeoutMs ?? 6000,
+          fetcher,
+          verifySafeUrl,
+          learnRedirects: useDefaultFetcher,
+        })
+      )
+    );
+    const seenSlugs = new Set<string>();
+    const merged: MoviesdaSeriesEntry[] = [];
+    for (const res of pageResults) {
+      if (!res.ok || !res.html) continue;
+      for (const item of extractMoviesdaSeriesFromIndexHtml(res.html, res.finalUrl)) {
+        if (!seenSlugs.has(item.slug)) {
+          seenSlugs.add(item.slug);
+          merged.push(item);
+        }
       }
+    }
+    return merged;
+  };
+
+  let merged = await fetchCatalogPages(activeBase);
+  if (merged.length === 0 && useDefaultFetcher) {
+    const rotated = await markMirrorUnhealthyAndRotate('moviesda', activeBase, {
+      timeoutMs: 3600,
+    });
+    if (rotated && rotated !== activeBase) {
+      activeBase = rotated;
+      merged = await fetchCatalogPages(activeBase);
     }
   }
 
@@ -558,17 +593,20 @@ export async function searchMoviesdaTamilSeries(
 
   if (scored.length > 0) return scored;
 
-  // Fallback: direct slug probing on moviesda37.com
+  // Fallback: direct slug probing on active Moviesda mirror
   const slug = slugifyMoviesdaTitle(cleanQuery);
   if (slug.length < 2) return [];
   const yr = year ? YEAR_REGEX.exec(year)?.[1] : undefined;
+  const activeBase = useDefaultFetcher
+    ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
+    : getActiveMoviesdaBaseUrl();
   const probeUrls = Array.from(
     new Set(
       [
-        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-tamil-web-series/` : '',
-        `${MOVIESDA_BASE_URL}/${slug}-tamil-web-series/`,
-        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-tamil-movie/` : '',
-        `${MOVIESDA_BASE_URL}/${slug}-season-01-web-series/`,
+        yr ? `${activeBase}/${slug}-${yr}-tamil-web-series/` : '',
+        `${activeBase}/${slug}-tamil-web-series/`,
+        yr ? `${activeBase}/${slug}-${yr}-tamil-movie/` : '',
+        `${activeBase}/${slug}-season-01-web-series/`,
       ].filter(Boolean)
     )
   );
@@ -576,10 +614,11 @@ export async function searchMoviesdaTamilSeries(
   const probeHits = await Promise.all(
     probeUrls.map(async (u): Promise<MoviesdaSeriesEntry | null> => {
       const res = await fetchHtmlWithGuards(u, {
-        referer: `${MOVIESDA_BASE_URL}/`,
+        referer: `${activeBase}/`,
         timeoutMs: 4000,
         fetcher,
         verifySafeUrl,
+        learnRedirects: useDefaultFetcher,
       });
       if (!res.ok || !res.html) return null;
       if (!res.html.includes('/download/') && !res.html.includes('season-')) return null;
@@ -625,10 +664,15 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
     return true;
   };
 
-  let rootUrl = opts.url && isMoviesdaRelatedUrl(opts.url) ? opts.url : '';
+  const activeBase = useDefaultFetcher
+    ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
+    : getActiveMoviesdaBaseUrl();
+  let rootUrl = opts.url && isMoviesdaRelatedUrl(opts.url)
+    ? (useDefaultFetcher ? rewriteUrlToActiveMirror('moviesda', opts.url) : opts.url)
+    : '';
   if (!rootUrl && seriesId.startsWith('mda:')) {
     const slug = seriesId.slice(4).replace(/^\/+|\/+$/g, '');
-    if (slug) rootUrl = `${MOVIESDA_BASE_URL}/${slug}/`;
+    if (slug) rootUrl = `${activeBase}/${slug}/`;
   }
   if (!rootUrl && opts.title && opts.title.trim().length >= 2) {
     const matches = await searchMoviesdaTamilSeries(opts.title, opts.year, {
@@ -655,10 +699,11 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
         visited.add(node.url);
         pageBudget--;
         const res = await fetchHtmlWithGuards(node.url, {
-          referer: `${MOVIESDA_BASE_URL}/`,
+          referer: `${activeBase}/`,
           timeoutMs: 5500,
           fetcher,
           verifySafeUrl,
+          learnRedirects: useDefaultFetcher,
         });
         if (!res.ok || !res.html) return null;
         return { node, parsed: extractMoviesdaPageItems(res.html, res.finalUrl) };
@@ -816,31 +861,120 @@ export async function searchMoviesdaDirectMovies(opts: {
     return true;
   };
 
-  const probeUrls = Array.from(
-    new Set(
-      [
-        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-tamil-movie/` : '',
-        yr ? `${MOVIESDA_BASE_URL}/${slug}-tamil-${yr}-movie/` : '',
-        yr ? `${MOVIESDA_BASE_URL}/${slug}-${yr}-movie/` : '',
-        `${MOVIESDA_BASE_URL}/${slug}-tamil-movie/`,
-      ].filter(Boolean)
-    )
-  );
+  let activeBase = useDefaultFetcher
+    ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
+    : getActiveMoviesdaBaseUrl();
 
-  const probeRes = await Promise.all(
-    probeUrls.map((u) =>
-      fetchHtmlWithGuards(u, {
-        referer: `${MOVIESDA_BASE_URL}/`,
-        timeoutMs: Math.min(opts.timeoutMs ?? 4500, 4200),
+  const findMovieRoots = async (base: string) => {
+    const probeUrls = Array.from(
+      new Set(
+        [
+          yr ? `${base}/${slug}-${yr}-tamil-movie/` : '',
+          yr ? `${base}/${slug}-tamil-${yr}-movie/` : '',
+          yr ? `${base}/${slug}-${yr}-movie/` : '',
+          `${base}/${slug}-tamil-movie/`,
+          `${base}/${slug}-moviesda/`,
+          `${base}/${slug}-tamil-moviesda/`,
+        ].filter(Boolean)
+      )
+    );
+
+    const probeRes = await Promise.all(
+      probeUrls.map((u) =>
+        fetchHtmlWithGuards(u, {
+          referer: `${base}/`,
+          timeoutMs: Math.min(opts.timeoutMs ?? 4500, 4200),
+          fetcher,
+          verifySafeUrl,
+          learnRedirects: useDefaultFetcher,
+        })
+      )
+    );
+
+    const roots = probeRes.filter(
+      (r) => r.ok && r.html && !/not\s*found|404/i.test(r.html.slice(0, 600))
+    );
+    const anyReachable = probeRes.some((r) => r.status > 0 && r.status < 500 && r.status !== 403);
+    if (roots.length > 0 || !yr) {
+      return { roots, anyReachable };
+    }
+
+    // Fallback: scan /tamil-<year>-movies/ listing when slug naming differs
+    const yearIndexUrl = `${base}/tamil-${yr}-movies/`;
+    const indexRes = await fetchHtmlWithGuards(yearIndexUrl, {
+      referer: `${base}/`,
+      timeoutMs: Math.min(opts.timeoutMs ?? 4500, 4200),
+      fetcher,
+      verifySafeUrl,
+      learnRedirects: useDefaultFetcher,
+    });
+    if (!indexRes.ok || !indexRes.html) {
+      return { roots: [], anyReachable: anyReachable || (indexRes.status > 0 && indexRes.status < 500 && indexRes.status !== 403) };
+    }
+    const $idx = cheerio.load(indexRes.html);
+    const bestCandidates: Array<{ url: string; score: number }> = [];
+    $idx('.f a[href], main a[href], a[href]').each((_, el) => {
+      const $el = $idx(el);
+      if ($el.closest('header, footer, nav').length > 0) return;
+      const href = ($el.attr('href') || '').trim();
+      if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+      let abs = '';
+      try {
+        abs = new URL(href, indexRes.finalUrl).toString();
+      } catch {
+        return;
+      }
+      if (!isMoviesdaRelatedUrl(abs)) return;
+      let pathname = '';
+      try {
+        pathname = new URL(abs).pathname.toLowerCase();
+      } catch {
+        return;
+      }
+      if (
+        pathname === '/' ||
+        pathname.includes('/tamil-movies/') ||
+        pathname.includes('/tamil-web-series') ||
+        pathname.includes('/download/') ||
+        /tamil-\d{4}-movies/i.test(pathname) ||
+        /[?&]page=\d+/i.test(abs)
+      ) {
+        return;
+      }
+      const anchorText = $el.text().replace(/\s+/g, ' ').trim();
+      if (anchorText.length < 2) return;
+      const score = scoreSeriesTitleMatch(cleanTitle, yr, anchorText, abs);
+      if (score >= 650) {
+        bestCandidates.push({ url: abs, score });
+      }
+    });
+    bestCandidates.sort((a, b) => b.score - a.score);
+    if (bestCandidates[0]) {
+      const hitRes = await fetchHtmlWithGuards(bestCandidates[0].url, {
+        referer: yearIndexUrl,
+        timeoutMs: 3800,
         fetcher,
         verifySafeUrl,
-      })
-    )
-  );
+        learnRedirects: useDefaultFetcher,
+      });
+      if (hitRes.ok && hitRes.html && !/not\s*found|404/i.test(hitRes.html.slice(0, 600))) {
+        return { roots: [hitRes], anyReachable: true };
+      }
+    }
+    return { roots: [], anyReachable: true };
+  };
 
-  const matchedRoots = probeRes.filter(
-    (r) => r.ok && r.html && !/not\s*found|404/i.test(r.html.slice(0, 600))
-  );
+  let { roots: matchedRoots, anyReachable } = await findMovieRoots(activeBase);
+  if (matchedRoots.length === 0 && !anyReachable && useDefaultFetcher) {
+    const rotated = await markMirrorUnhealthyAndRotate('moviesda', activeBase, {
+      timeoutMs: 3600,
+    });
+    if (rotated && rotated !== activeBase) {
+      activeBase = rotated;
+      ({ roots: matchedRoots } = await findMovieRoots(activeBase));
+    }
+  }
+
   if (matchedRoots.length === 0) return [];
 
   const collected = new Map<string, MoviesdaMovieCandidate>();
@@ -863,10 +997,11 @@ export async function searchMoviesdaDirectMovies(opts: {
         let finalUrl = node.url;
         if (!html) {
           const res = await fetchHtmlWithGuards(node.url, {
-            referer: `${MOVIESDA_BASE_URL}/`,
+            referer: `${activeBase}/`,
             timeoutMs: 3600,
             fetcher,
             verifySafeUrl,
+            learnRedirects: useDefaultFetcher,
           });
           if (!res.ok || !res.html) return null;
           html = res.html;

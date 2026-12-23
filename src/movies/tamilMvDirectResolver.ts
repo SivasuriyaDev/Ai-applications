@@ -260,7 +260,7 @@ export const SERIES_TITLE_MARKER_REGEX =
   /\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+|all\s*episodes?|complete\s*series|web[\s._-]*series|mini[\s._-]*series)\b/i;
 
 export function isSeriesReleaseTitle(rawTitle: string): boolean {
-  return SERIES_TITLE_MARKER_REGEX.test(rawTitle || '');
+  return SERIES_TITLE_MARKER_REGEX.test((rawTitle || '').replace(/_/g, ' '));
 }
 
 /**
@@ -280,6 +280,7 @@ export function extractSequelNumber(normTitle: string): string | null {
 export function normalizeMovieTitleForMatch(rawTitle: string): string {
   return (rawTitle || '')
     .toLowerCase()
+    .replace(/_/g, ' ')
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
     .replace(/\bs\d{1,3}\s*(?:e(?:p)?\s*\(?\d+(?:\s*[-–]\s*\d+)?\)?)?/gi, ' ')
@@ -377,7 +378,8 @@ export function scoreTamilMvTopicMatch(
 const RELEASE_FILENAME_MARKER_RX =
   /\b(?:2160p|1080p|720p|576p|480p|360p|4k|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|s\d{1,3}e\d{1,3}|season[\s._-]*0?\d{1,2})\b/i;
 const VIDEO_EXT_RX = /\.(?:mkv|mp4|avi|mov|wmv|webm|ts|m4v)(?:$|\s|\]|\))/i;
-const SITE_PREFIX_RX = /^\s*(?:www\.[a-z0-9-]+\.[a-z]{2,12}\s*[-–—|:]\s*|\[[^\]]{2,40}\]\s*)+/i;
+const SITE_PREFIX_RX =
+  /^\s*(?:(?:https?:\/\/)?(?:www\.)?[a-z0-9-]+\.[a-z]{2,12}(?:\s*[-–—|:]\s*|\s+)|\[[^\]]{2,40}\]\s*(?:[-–—|:]\s*)?)+/i;
 const LEADING_TITLE_CUT_RX =
   /(?:\(\s*(?:19|20)\d{2}\s*\)|\[\s*(?:19|20)\d{2}\s*\]|\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|576p|480p|360p|4k)\b|\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+)\b|\b(?:web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|true|hq|uhd|hdr10?|x264|x265|hevc|ddp(?:\d\.\d)?|aac|esub|msub|tamil|telugu|hindi|malayalam|kannada|english|multi[\s._-]*audio|dual[\s._-]*audio)\b)/i;
 const GENERIC_LABEL_TOKENS = new Set([
@@ -407,8 +409,8 @@ export function matchesRequestedReleaseFilename(
     .filter(Boolean)
     .slice(0, 3);
   const candidateLine = lines.find((line) => {
-    const c = line.replace(SITE_PREFIX_RX, '').trim();
-    const sc = (c.match(/[._]/g) || []).length;
+    const c = line.replace(/_/g, ' ').replace(SITE_PREFIX_RX, '').trim();
+    const sc = (line.match(/[._]/g) || []).length;
     return (
       VIDEO_EXT_RX.test(c) ||
       RELEASE_FILENAME_MARKER_RX.test(c) ||
@@ -417,7 +419,7 @@ export function matchesRequestedReleaseFilename(
   });
   if (!candidateLine) return true;
 
-  const cleaned = candidateLine.replace(SITE_PREFIX_RX, '').trim();
+  const cleaned = candidateLine.replace(/_/g, ' ').replace(SITE_PREFIX_RX, '').trim();
   if (!cleaned) return true;
 
   // Never let an episodic web-series filename leak into a movie stream list
@@ -431,6 +433,9 @@ export function matchesRequestedReleaseFilename(
     .trim();
   const leadingNorm = normalizeMovieTitleForMatch(leadingSegment);
   if (!leadingNorm) return true;
+  if (!/^\d+$/.test(normTarget) && /^\d+$/.test(leadingNorm)) {
+    return true;
+  }
 
   const leadingTokens = leadingNorm.split(' ').filter(Boolean);
   if (leadingTokens.every((t) => GENERIC_LABEL_TOKENS.has(t))) {

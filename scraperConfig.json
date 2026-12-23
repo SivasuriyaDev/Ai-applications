@@ -8,9 +8,9 @@
     {
       "name": "TamilMV Movies",
       "url": "https://www.1tamilmv.de/",
-      "itemSelector": "article, .ipsDataItem, .cTopicList, .row, .item, li",
-      "titleSelector": "h3.ipsType_reset a, .ipsDataItem_title a, a[href*='topic'], h2, h3",
-      "linkSelector": "a",
+      "itemSelector": ".banger-row, .ipsDataItem, .cTopicList .ipsDataItem",
+      "titleSelector": "a[href*='/forums/topic/'], h3.ipsType_reset a, .ipsDataItem_title a",
+      "linkSelector": "a[href*='/forums/topic/']",
       "thumbnailSelector": "img"
     },
     {

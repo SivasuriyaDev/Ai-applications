@@ -124,8 +124,10 @@ test('parseNetMirrorDetailJson, download-info parsing, audio options, and URL al
   assert.equal(dl.qualities[0].qualityLabel, '1080p');
   assert.equal(dl.qualities[0].sizeLabel, '1.60 GB');
 
+  assert.equal(isNetMirrorRelatedUrl('https://netmirror.film/api/download-info?subjectId=1'), true);
   assert.equal(isNetMirrorRelatedUrl('https://netmirror.movie/api/download-info?subjectId=1'), true);
   assert.equal(isNetMirrorRelatedUrl('https://bcdnxw.hakunaymatata.com/a.mp4'), true);
+  assert.equal(isNetMirrorRelatedUrl('https://evil-netmirror.film.attacker.com/x'), false);
   assert.equal(isNetMirrorRelatedUrl('https://evil-netmirror.movie.attacker.com/x'), false);
   assert.equal(isNetMirrorRelatedUrl('http://127.0.0.1/api/download-info'), false);
 
@@ -135,9 +137,9 @@ test('parseNetMirrorDetailJson, download-info parsing, audio options, and URL al
     year: '2024',
     mediaType: 'movie',
     detailPath: 'maharaja-tamil',
-    watchUrl: 'https://netmirror.movie/watch/maharaja-tamil?dp=maharaja-tamil',
+    watchUrl: 'https://netmirror.film/watch/maharaja-tamil?dp=maharaja-tamil',
   });
   assert.ok(exactScore >= 1400);
   const urlStr = buildNetMirrorDownloadInfoUrl('1000', 'maharaja-ta', 1, 0, 0, '1080p');
-  assert.ok(urlStr.startsWith('https://netmirror.movie/api/download-info?'));
+  assert.ok(urlStr.startsWith('https://netmirror.film/api/download-info?'));
 });

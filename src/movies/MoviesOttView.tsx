@@ -1078,7 +1078,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
       const candidates = buildOrderedMovieFallbackCandidates(
         stream,
         overrideOpts?.fallbackStreams || [],
-        6,
+        10,
         { lock1080p: Boolean(overrideOpts?.lock1080p) }
       );
 
@@ -1180,7 +1180,7 @@ export const MoviesOttView: React.FC<MoviesOttViewProps> = ({
         if (activeStream.pendingResolveUrl) {
           const isNetMirror =
             activeStream.sourceAddon.includes('NetMirror') ||
-            /netmirror\.movie/i.test(activeStream.pendingResolveUrl);
+            /netmirror\.(?:movie|film)/i.test(activeStream.pendingResolveUrl);
           const isIsaiDub =
             activeStream.sourceAddon.includes('isaiDub') ||
             /isaiidub|isaidub|dubpage|dubmv|uptodub/i.test(activeStream.pendingResolveUrl);

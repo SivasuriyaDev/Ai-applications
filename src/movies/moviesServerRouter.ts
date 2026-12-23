@@ -102,8 +102,18 @@ import {
   pickBrowserProfile,
   stealthFetchBuffer,
   stealthFetchJson,
-  stealthFetchText,
+  stealthFetchTextWithMeta,
 } from '../utils/stealthHttpClient.ts';
+import {
+  discoverActiveMirrorOrigin,
+  getAllMirrorStatuses,
+  getCachedMirrorOrigin,
+  getOrderedMirrorCandidates,
+  isAllowedMirrorOrigin,
+  recordDiscoveredMirror,
+  refreshAllMirrors,
+  rewriteUrlToActiveMirror,
+} from './domainMirrorManager.ts';
 import {
   handleGetMovieTrailers,
   handleGetMovieTrailerStream,
@@ -146,13 +156,7 @@ const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
 const TORRENTSDB_BASE = 'https://torrentsdb.com';
 const TORRENTIO_BASE = 'https://torrentio.strem.fun';
 const COMET_BASE = 'https://comet.elfhosted.com';
-const TAMILMV_MIRRORS = [
-  'https://www.1tamilmv.de',
-  'https://www.1tamilmv.pizza',
-  'https://www.1tamilmv.fi',
-  'https://www.1tamilmv.io',
-];
-const TAMILMV_TRUSTED_ORIGINS = new Set(TAMILMV_MIRRORS.map((m) => new URL(m).origin));
+const getTamilMvMirrors = (): string[] => getOrderedMirrorCandidates('tamilmv');
 
 function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
   if (!raw || typeof raw !== 'string') return undefined;
@@ -161,11 +165,7 @@ function sanitizeTrustedTamilMvUrl(raw?: string): string | undefined {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return undefined;
-    const host = parsed.hostname.toLowerCase();
-    const isTrustedHost =
-      TAMILMV_TRUSTED_ORIGINS.has(parsed.origin) ||
-      /^(www\.)?1tamilmv\.[a-z]{2,6}$/i.test(host);
-    if (!isTrustedHost) return undefined;
+    if (!isAllowedMirrorOrigin('tamilmv', parsed.origin)) return undefined;
     const fullPath = `${parsed.pathname}${parsed.search}`;
     if (!fullPath.includes('/forums/topic/') && !fullPath.includes('attachment.php')) {
       return undefined;
@@ -269,12 +269,24 @@ async function fetchTextWithTimeout(
   referer?: string,
   maxRetries = 1
 ): Promise<string> {
-  return stealthFetchText(url, {
+  const res = await stealthFetchTextWithMeta(url, {
     timeoutMs,
     referer,
     kind: 'html',
     maxRetries,
   });
+  if (res.finalUrl && isAllowedMirrorOrigin('tamilmv', res.finalUrl)) {
+    try {
+      const reqOrigin = new URL(url).origin.toLowerCase();
+      const finOrigin = new URL(res.finalUrl).origin.toLowerCase();
+      if (finOrigin !== reqOrigin) {
+        await recordDiscoveredMirror('tamilmv', finOrigin, 'redirect');
+      }
+    } catch {
+      // Ignore malformed redirect URL
+    }
+  }
+  return res.text;
 }
 
 async function fetchJsonWithTimeout<T>(
@@ -751,9 +763,11 @@ async function fetchTamilMvForumEntries(
     i === 0 ? cleanBasePath : `${cleanBasePath}page/${i + 1}/`
   );
 
+  await discoverActiveMirrorOrigin('tamilmv', { timeoutMs: 3200 });
+  const mirrors = getTamilMvMirrors().slice(0, 6);
   const orderedMirrors = preferredMirror
-    ? [preferredMirror, ...TAMILMV_MIRRORS.filter((m) => m !== preferredMirror)]
-    : TAMILMV_MIRRORS;
+    ? [preferredMirror, ...mirrors.filter((m) => m !== preferredMirror)]
+    : mirrors;
 
   for (const base of orderedMirrors) {
     try {
@@ -776,6 +790,7 @@ async function fetchTamilMvForumEntries(
         }
       }
       if (merged.length > 0 || anyValidForumHtml) {
+        void recordDiscoveredMirror('tamilmv', base, 'probe');
         return { entries: merged, mirrorUsed: base };
       }
     } catch {
@@ -788,7 +803,9 @@ async function fetchTamilMvForumEntries(
 async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEntry[]> {
   const q = query.trim();
   if (q.length < 2) return [];
-  const searchMirrors = TAMILMV_MIRRORS.slice(0, 2);
+  await discoverActiveMirrorOrigin('tamilmv', { timeoutMs: 3200 });
+  const allMirrors = getTamilMvMirrors();
+  const searchMirrors = allMirrors.slice(0, 2);
   const raceSearch = async (mirrors: readonly string[]): Promise<TamilMvParsedEntry[]> => {
     try {
       return await Promise.any(
@@ -802,6 +819,7 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
           if (!html.includes('/forums/topic/')) throw new Error('No topic links');
           const entries = parseTopicsFromHtml(html, { allowSeries: true, requireTamil: false });
           if (entries.length === 0) throw new Error('Empty search results');
+          void recordDiscoveredMirror('tamilmv', base, 'probe');
           return entries;
         })
       );
@@ -811,8 +829,8 @@ async function fetchTamilMvSearchEntries(query: string): Promise<TamilMvParsedEn
   };
   const primary = await raceSearch(searchMirrors);
   if (primary.length > 0) return primary;
-  if (TAMILMV_MIRRORS.length > 2) {
-    return raceSearch(TAMILMV_MIRRORS.slice(2, 4));
+  if (allMirrors.length > 2) {
+    return raceSearch(allMirrors.slice(2, 5));
   }
   return [];
 }
@@ -824,7 +842,8 @@ async function fetchTamilMvHomeStructuredEntries(): Promise<{
   const cleanInlineText = (raw: string): string =>
     decodeHtmlEntities(raw).replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 
-  for (const base of TAMILMV_MIRRORS) {
+  await discoverActiveMirrorOrigin('tamilmv', { timeoutMs: 3200 });
+  for (const base of getTamilMvMirrors().slice(0, 6)) {
     try {
       const html = await fetchTextWithTimeout(`${base}/`, 8500);
       if (!html.includes('/forums/topic/')) continue;
@@ -984,7 +1003,14 @@ async function fetchTamilMvTopicStreamsAndPoster(
   const safePreferredUrl = sanitizeTrustedTamilMvUrl(preferredTopicUrl);
 
   let html: string | null = null;
-  let resolvedTopicUrl = safePreferredUrl || `${TAMILMV_MIRRORS[0]}/index.php?/forums/topic/${topicId}-release/`;
+  const activeMirror = getCachedMirrorOrigin('tamilmv');
+  const rewrittenPreferred = safePreferredUrl
+    ? rewriteUrlToActiveMirror('tamilmv', safePreferredUrl)
+    : undefined;
+  let resolvedTopicUrl =
+    rewrittenPreferred ||
+    safePreferredUrl ||
+    `${activeMirror}/index.php?/forums/topic/${topicId}-release/`;
   if (!forceRefresh) {
     const savedTopic = readJsonRecordEntry<{ html: string; topicUrl: string }>(
       TOPIC_PAGES_JSON_FILE,
@@ -997,10 +1023,15 @@ async function fetchTamilMvTopicStreamsAndPoster(
   }
 
   if (!html) {
-    const candidateUrls = [
-      ...(safePreferredUrl ? [safePreferredUrl] : []),
-      ...TAMILMV_MIRRORS.slice(0, 3).map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
-    ];
+    await discoverActiveMirrorOrigin('tamilmv', { timeoutMs: 3200 });
+    const liveMirrors = getTamilMvMirrors();
+    const candidateUrls = Array.from(
+      new Set([
+        ...(rewrittenPreferred ? [rewrittenPreferred] : []),
+        ...(safePreferredUrl ? [safePreferredUrl] : []),
+        ...liveMirrors.slice(0, 4).map((m) => `${m}/index.php?/forums/topic/${topicId}-release/`),
+      ])
+    );
     const hasPostContent = (resHtml: string) =>
       resHtml.includes('magnet:?xt=') ||
       resHtml.includes('cPost_contentWrap') ||
@@ -1154,9 +1185,15 @@ async function fetchTamilMvTopicStreamsAndPoster(
       ? '1TamilMV · Ad-Cross Direct'
       : '1TamilMV · Direct Link';
 
+    const inferredReleaseName = cand.contextText
+      ?.split(' · ')
+      .map((s) => s.trim())
+      .find((seg) => /\.(?:mkv|mp4|webm|avi|mov)$/i.test(seg) || /www\.1tamilmv/i.test(seg));
+
     const displayTitle =
       resolved?.filename ||
-      (cand.anchorText && cand.anchorText.length > 3
+      inferredReleaseName ||
+      (cand.anchorText && cand.anchorText.length > 3 && !/^direct\s*link$/i.test(cand.anchorText)
         ? cand.anchorText
         : `${providerName} (${qualityLabel})`);
 
@@ -1185,7 +1222,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
       needsRemux: resolved?.needsRemux,
       blockedByCaptcha: resolved?.blockedByCaptcha,
       fallbackOpenUrl: resolved?.fallbackOpenUrl || cand.url,
-      filename: resolved?.filename || `${topicId}.mp4`,
+      filename: resolved?.filename || inferredReleaseName || undefined,
       referer: resolvedTopicUrl,
       sourcesTrackers: [],
       fastPlayScore:
@@ -1216,7 +1253,7 @@ async function fetchTamilMvTopicStreamsAndPoster(
         if (torrentAttachmentUrlMap.size > 400) torrentAttachmentUrlMap.clear();
         torrentAttachmentUrlMap.set(infoHash, {
           attachmentUrl,
-          referer: safePreferredUrl || TAMILMV_MIRRORS[0],
+          referer: safePreferredUrl || getCachedMirrorOrigin('tamilmv'),
         });
       }
     }
@@ -3024,10 +3061,42 @@ export function registerMoviesRoutes(app: Express): void {
   ensureDatabaseInitialized();
   startRealtimeDailySyncScheduler();
 
-  // Background warm-up on server boot so first Movies page open is instant
+  // Background warm-up on server boot so first Movies page open and active mirrors are instant
   setTimeout(() => {
+    void refreshAllMirrors(false).catch(() => {});
     void getMoviesHomePayload(false).catch(() => {});
   }, 1500);
+
+  // Re-verify active website domains periodically so domain rotations configure automatically
+  setInterval(() => {
+    void refreshAllMirrors(false).catch(() => {});
+  }, 45 * 60 * 1000).unref();
+
+  // 0. Active Domain / Mirror Auto-Discovery Status & On-Demand Refresh
+  app.get('/api/movies/mirrors', async (req: Request, res: Response) => {
+    const force = String(req.query.refresh || '') === '1';
+    try {
+      const mirrors = force ? await refreshAllMirrors(true) : getAllMirrorStatuses();
+      res.json({ ok: true, mirrors });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to inspect movie source domains.'),
+      });
+    }
+  });
+
+  app.post('/api/movies/mirrors/refresh', async (_req: Request, res: Response) => {
+    try {
+      const mirrors = await refreshAllMirrors(true);
+      res.json({ ok: true, mirrors });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to refresh movie source domains.'),
+      });
+    }
+  });
 
   // 0a. Full 1980-2026 Master Database Query Endpoint (Tamil Movies, Web Series, Dubbed Movies, Dubbed Series)
   app.get('/api/movies/database', (req: Request, res: Response) => {
@@ -3321,7 +3390,7 @@ export function registerMoviesRoutes(app: Express): void {
     const forceRefresh = String(req.query.refresh || '') === '1';
     const streamsRecordKey = `${rawId}::${tamilOnly ? 'ta' : 'all'}::${
       hasEpisodeSpec ? `s${seasonNum}e${episodeNum}` : mediaType
-    }::hybrid_v11`;
+    }::hybrid_v13`;
 
     if (!forceRefresh) {
       const memStreams = streamsMemoryCache.get(streamsRecordKey);
@@ -3670,7 +3739,7 @@ export function registerMoviesRoutes(app: Express): void {
               title: titleHint,
               year: yearHint,
               maxResults: 6,
-              timeoutMs: 4200,
+              timeoutMs: 6000,
               skipCache: forceRefresh,
             })
               .then((cands) =>
@@ -3706,7 +3775,7 @@ export function registerMoviesRoutes(app: Express): void {
                 })
               )
               .catch(() => [] as MovieStreamOption[]),
-            4500,
+            6400,
             [] as MovieStreamOption[]
           )
         : Promise.resolve([]);
@@ -4016,7 +4085,7 @@ export function registerMoviesRoutes(app: Express): void {
     ).trim();
     const forceRefresh = String(req.query.refresh || '') === '1';
     const preferredQuality = '1080p';
-    const seriesRecordKey = `${rawId}::${requestedQuality.toLowerCase()}::nm_ep_v6`;
+    const seriesRecordKey = `${rawId}::${requestedQuality.toLowerCase()}::nm_ep_v7`;
 
     if (!forceRefresh) {
       const savedSeries = readJsonRecordEntry<SeriesEpisodesResponse>(
@@ -4390,10 +4459,14 @@ export function registerMoviesRoutes(app: Express): void {
             }
           }
           const safePref = sanitizeTrustedTamilMvUrl(preferredUrl);
-          const candidateUrls = [
-            ...(safePref ? [safePref] : []),
-            ...TAMILMV_MIRRORS.map((m) => `${m}/index.php?/forums/topic/${tId}-release/`),
-          ];
+          const rewrittenPref = safePref ? rewriteUrlToActiveMirror('tamilmv', safePref) : undefined;
+          const candidateUrls = Array.from(
+            new Set([
+              ...(rewrittenPref ? [rewrittenPref] : []),
+              ...(safePref ? [safePref] : []),
+              ...getTamilMvMirrors().slice(0, 4).map((m) => `${m}/index.php?/forums/topic/${tId}-release/`),
+            ])
+          );
           for (const u of candidateUrls) {
             try {
               const originReferer = `${new URL(u).origin}/`;
@@ -4498,7 +4571,7 @@ export function registerMoviesRoutes(app: Express): void {
             if (attachmentUrl) {
               torrentAttachmentUrlMap.set(infoHash, {
                 attachmentUrl,
-                referer: resolvedTopicRef || TAMILMV_MIRRORS[0],
+                referer: resolvedTopicRef || getCachedMirrorOrigin('tamilmv'),
               });
             }
 

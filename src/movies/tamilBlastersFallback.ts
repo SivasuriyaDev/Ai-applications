@@ -2,7 +2,15 @@ import crypto from 'crypto';
 import * as cheerio from 'cheerio';
 import { assertSafeExternalUrlWithDns } from '../utils/ssrfGuard.ts';
 import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
-import { stealthFetchText, throttledFetch } from '../utils/stealthHttpClient.ts';
+import { stealthFetchJson, stealthFetchTextWithMeta, throttledFetch } from '../utils/stealthHttpClient.ts';
+import {
+  discoverActiveMirrorOrigin,
+  getCachedMirrorOrigin,
+  isAllowedMirrorOrigin,
+  markMirrorUnhealthyAndRotate,
+  recordDiscoveredMirror,
+  rewriteUrlToActiveMirror,
+} from './domainMirrorManager.ts';
 import {
   registerDirectStreamSession,
   type MockableFetchResponse,
@@ -15,10 +23,9 @@ import type {
 } from './moviesTypes.ts';
 
 export const TAMILBLASTERS_BASE = 'https://www.1tamilblasters.shop';
-const TAMILBLASTERS_ALLOWED_HOSTS = new Set([
-  '1tamilblasters.shop',
-  'www.1tamilblasters.shop',
-]);
+export function getActiveTamilBlastersBase(): string {
+  return getCachedMirrorOrigin('tamilblasters');
+}
 
 const DEFAULT_BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -110,7 +117,7 @@ export function sanitizeTrustedTamilBlastersUrl(raw?: string): string | undefine
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return undefined;
-    if (!TAMILBLASTERS_ALLOWED_HOSTS.has(parsed.hostname.toLowerCase())) return undefined;
+    if (!isAllowedMirrorOrigin('tamilblasters', parsed.origin)) return undefined;
     return parsed.toString();
   } catch {
     return undefined;
@@ -124,10 +131,9 @@ export function isTamilBlastersRelatedUrl(raw?: string): boolean {
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.toLowerCase();
-    if (TAMILBLASTERS_ALLOWED_HOSTS.has(host)) return true;
+    if (isAllowedMirrorOrigin('tamilblasters', parsed.origin)) return true;
     const pathLower = `${parsed.pathname}${parsed.search}`.toLowerCase();
-    // Swissupload-style wrapper links referenced directly from 1tamilblasters.shop movie pages
+    // Swissupload-style wrapper links referenced directly from 1TamilBlasters movie pages
     return pathLower.includes('/files/') && pathLower.includes('1tamilblasters');
   } catch {
     return false;
@@ -289,34 +295,62 @@ async function fetchHtmlWithTimeout(url: string, timeoutMs = 8500): Promise<stri
   if (!isSafeExternalHttpUrl(url)) {
     throw new Error('Blocked unsafe URL');
   }
-  return stealthFetchText(url, {
+  const activeBase = getActiveTamilBlastersBase();
+  const res = await stealthFetchTextWithMeta(url, {
     timeoutMs,
-    referer: `${TAMILBLASTERS_BASE}/`,
+    referer: `${activeBase}/`,
     kind: 'html',
     maxRetries: 1,
   });
+  if (res.finalUrl && isAllowedMirrorOrigin('tamilblasters', res.finalUrl)) {
+    try {
+      const reqOrigin = new URL(url).origin.toLowerCase();
+      const finOrigin = new URL(res.finalUrl).origin.toLowerCase();
+      if (finOrigin !== reqOrigin) {
+        await recordDiscoveredMirror('tamilblasters', finOrigin, 'redirect');
+      }
+    } catch {
+      // Ignore invalid URL parse
+    }
+  }
+  return res.text;
 }
 
 export async function fetchTamilBlastersCatalogBundle(
   maxPages = 3
 ): Promise<TamilBlastersCatalogBundle | null> {
-  const pageUrls = Array.from({ length: Math.max(1, Math.min(maxPages, 4)) }, (_, idx) =>
-    idx === 0 ? `${TAMILBLASTERS_BASE}/` : `${TAMILBLASTERS_BASE}/page/${idx + 1}/`
-  );
+  const safeMaxPages = Math.max(1, Math.min(maxPages, 4));
+  let activeBase = await discoverActiveMirrorOrigin('tamilblasters', { timeoutMs: 3800 });
 
-  const htmls = await Promise.all(
-    pageUrls.map((url) => fetchHtmlWithTimeout(url, 8000).catch(() => ''))
-  );
-
-  const allEntries: TamilBlastersParsedEntry[] = [];
-  const seen = new Set<string>();
-  for (const html of htmls) {
-    if (!html || !html.includes('<article')) continue;
-    for (const entry of parseTamilBlastersCatalogHtml(html)) {
-      if (!seen.has(entry.slug)) {
-        seen.add(entry.slug);
-        allEntries.push(entry);
+  const loadPagesFromBase = async (base: string): Promise<TamilBlastersParsedEntry[]> => {
+    const pageUrls = Array.from({ length: safeMaxPages }, (_, idx) =>
+      idx === 0 ? `${base}/` : `${base}/page/${idx + 1}/`
+    );
+    const htmls = await Promise.all(
+      pageUrls.map((url) => fetchHtmlWithTimeout(url, 8000).catch(() => ''))
+    );
+    const allEntries: TamilBlastersParsedEntry[] = [];
+    const seen = new Set<string>();
+    for (const html of htmls) {
+      if (!html || !html.includes('<article')) continue;
+      for (const entry of parseTamilBlastersCatalogHtml(html)) {
+        if (!seen.has(entry.slug)) {
+          seen.add(entry.slug);
+          allEntries.push(entry);
+        }
       }
+    }
+    return allEntries;
+  };
+
+  let allEntries = await loadPagesFromBase(activeBase);
+  if (allEntries.length === 0) {
+    const rotatedBase = await markMirrorUnhealthyAndRotate('tamilblasters', activeBase, {
+      timeoutMs: 3800,
+    });
+    if (rotatedBase && rotatedBase !== activeBase) {
+      activeBase = rotatedBase;
+      allEntries = await loadPagesFromBase(activeBase);
     }
   }
 
@@ -416,7 +450,7 @@ export async function fetchTamilBlastersCatalogBundle(
     hollywood: hollywoodMovies,
     dubbed: dubbedMovies,
     sections,
-    mirrorUsed: TAMILBLASTERS_BASE,
+    mirrorUsed: activeBase,
   };
 }
 
@@ -514,7 +548,8 @@ async function getLatestTamilBlastersSitemapUrls(): Promise<string[]> {
 
   inFlightSitemapLoad = (async () => {
     try {
-      const indexXml = await fetchHtmlWithTimeout(`${TAMILBLASTERS_BASE}/sitemap_index.xml`, 6000);
+      const base = await discoverActiveMirrorOrigin('tamilblasters', { timeoutMs: 3600 });
+      const indexXml = await fetchHtmlWithTimeout(`${base}/sitemap_index.xml`, 6000);
       const postSitemaps = parseSitemapLocs(indexXml)
         .filter((u) => /post-sitemap\d*\.xml$/i.test(u) && sanitizeTrustedTamilBlastersUrl(u))
         .sort((a, b) => {
@@ -564,11 +599,40 @@ export async function searchTamilBlastersPagesByTitle(
 ): Promise<string[]> {
   const cleanTitle = title.trim();
   if (cleanTitle.length < 2) return [];
-  const urls = await getLatestTamilBlastersSitemapUrls();
-  if (urls.length === 0) return [];
+
+  const activeBase = await discoverActiveMirrorOrigin('tamilblasters', { timeoutMs: 3600 });
+  const wpSearchUrl = `${activeBase}/wp-json/wp/v2/posts?search=${encodeURIComponent(
+    cleanTitle
+  )}&per_page=8&_fields=link`;
+
+  const wpSearchPromise = (async (): Promise<string[]> => {
+    try {
+      if (!(await assertSafeExternalUrlWithDns(wpSearchUrl))) return [];
+      const posts = await stealthFetchJson<Array<{ link?: string }>>(wpSearchUrl, {
+        timeoutMs: 4200,
+        kind: 'json',
+        referer: `${activeBase}/`,
+        maxRetries: 0,
+      });
+      if (!Array.isArray(posts)) return [];
+      return posts
+        .map((p) => sanitizeTrustedTamilBlastersUrl(p?.link))
+        .filter((u): u is string => Boolean(u));
+    } catch {
+      return [];
+    }
+  })();
+
+  const [wpUrls, sitemapUrls] = await Promise.all([
+    wpSearchPromise,
+    getLatestTamilBlastersSitemapUrls(),
+  ]);
+
+  const candidatePool = Array.from(new Set([...wpUrls, ...sitemapUrls]));
+  if (candidatePool.length === 0) return [];
 
   const scored: Array<{ url: string; score: number }> = [];
-  for (const url of urls) {
+  for (const url of candidatePool) {
     const score = scoreTamilBlastersSlugMatch(cleanTitle, year, url);
     if (score >= 460) {
       scored.push({ url, score });
@@ -677,10 +741,23 @@ export async function fetchTamilBlastersPageStreams(
 ): Promise<MovieStreamOption[]> {
   const safeUrl = sanitizeTrustedTamilBlastersUrl(pageUrl);
   if (!safeUrl) return [];
+  const activeUrl = rewriteUrlToActiveMirror('tamilblasters', safeUrl);
   try {
-    const html = await fetchHtmlWithTimeout(safeUrl, 7000);
-    return parseTamilBlastersDetailStreamsHtml(html, safeUrl);
+    const html = await fetchHtmlWithTimeout(activeUrl, 7000);
+    return parseTamilBlastersDetailStreamsHtml(html, activeUrl);
   } catch {
+    try {
+      const rotated = await markMirrorUnhealthyAndRotate('tamilblasters', activeUrl, {
+        timeoutMs: 3600,
+      });
+      const retriedUrl = rewriteUrlToActiveMirror('tamilblasters', activeUrl);
+      if (rotated && retriedUrl !== activeUrl) {
+        const html = await fetchHtmlWithTimeout(retriedUrl, 7000);
+        return parseTamilBlastersDetailStreamsHtml(html, retriedUrl);
+      }
+    } catch {
+      // Ignore fallback rotation error
+    }
     return [];
   }
 }
@@ -775,7 +852,7 @@ export async function resolveTamilBlastersDownloadUrl(
     let referer =
       options?.referer && isSafeExternalHttpUrl(options.referer)
         ? options.referer
-        : `${TAMILBLASTERS_BASE}/`;
+        : `${getActiveTamilBlastersBase()}/`;
 
     for (let step = 0; step < 5; step++) {
       if (!(await checkSafe(currentUrl))) {

@@ -30,7 +30,24 @@ class MoviesService(private val context: Context) {
             "https://www.1tamilmv.pizza",
             "https://www.1tamilmv.fi",
             "https://www.1tamilmv.io",
+            "https://www.1tamilmv.yt",
+            "https://www.1tamilmv.fans",
+            "https://www.1tamilmv.nl",
+            "https://www.1tamilmv.vet",
+            "https://www.1tamilmv.cz",
+            "https://www.1tamilmv.wtf",
+            "https://www.1tamilmv.org",
             "https://1tamilmv.de"
+        )
+        private val TAMILBLASTERS_MIRRORS = listOf(
+            "https://www.1tamilblasters.shop",
+            "https://www.1tamilblasters.love",
+            "https://www.1tamilblasters.art",
+            "https://www.1tamilblasters.dad",
+            "https://www.1tamilblasters.click",
+            "https://www.1tamilblasters.bond",
+            "https://www.1tamilblasters.lol",
+            "https://www.1tamilblasters.top"
         )
         private const val TAMILBLASTERS_BASE = "https://www.1tamilblasters.shop"
         private const val CINEMETA_BASE = "https://v3-cinemeta.strem.io"
@@ -39,11 +56,26 @@ class MoviesService(private val context: Context) {
         private const val TORRENTIO_BASE = "https://torrentio.strem.fun"
         private const val COMET_BASE = "https://comet.elfhosted.com"
 
-        private const val NETMIRROR_ORIGIN = "https://netmirror.movie"
+        private val NETMIRROR_MIRRORS = listOf(
+            "https://netmirror.film",
+            "https://netmirror.movie",
+            "https://netmirror.app",
+            "https://netmirror.live",
+            "https://netmirror.tv",
+            "https://netmirror.cc",
+            "https://netmirror.me"
+        )
+        private const val NETMIRROR_ORIGIN = "https://netmirror.film"
         private const val AONEROOM_DETAIL_API = "https://h5-api.aoneroom.com/wefeed-h5api-bff/detail"
         private const val NETMIRROR_REFERER = "https://123movienow.cc/"
         private const val NETMIRROR_CA_ORIGIN = "https://123movienow.cc"
 
+        private val MOVIESDA_MIRRORS = (37..43).map { "https://moviesda$it.com" } + listOf(
+            "https://moviesda.com",
+            "https://moviesda.net",
+            "https://moviesda.org",
+            "https://moviesdamovies.com"
+        )
         private const val MOVIESDA_BASE = "https://moviesda37.com"
         private const val ISAIDUB_ENTRY = "https://www.isaiidub.net/"
         private const val ISAIDUB_DEFAULT_MIRROR = "https://isaidubmovies.com"
@@ -221,7 +253,62 @@ class MoviesService(private val context: Context) {
     private var activeTmvMirror: String = TAMILMV_MIRRORS.first()
 
     @Volatile
+    private var activeTbMirror: String = TAMILBLASTERS_BASE
+
+    @Volatile
+    private var activeNmMirror: String = NETMIRROR_ORIGIN
+
+    @Volatile
+    private var activeMoviesdaMirror: String = MOVIESDA_BASE
+
+    @Volatile
     private var cachedIsaiDubMirror: Pair<String, Long>? = null
+
+    private fun getActiveMirrorFor(source: String): String {
+        val mem = when (source) {
+            "tamilblasters" -> activeTbMirror
+            "netmirror" -> activeNmMirror
+            "moviesda" -> activeMoviesdaMirror
+            else -> activeTmvMirror
+        }
+        val persisted = cache.read("active_mirror_$source", 24 * 60 * 60_000L)
+        if (!persisted.isNullOrBlank() && NetClient.isSafePublicHttpUrl(persisted)) {
+            when (source) {
+                "tamilblasters" -> activeTbMirror = persisted
+                "netmirror" -> activeNmMirror = persisted
+                "moviesda" -> activeMoviesdaMirror = persisted
+                else -> activeTmvMirror = persisted
+            }
+            return persisted
+        }
+        return mem
+    }
+
+    private fun rotateMirrorFor(source: String, failedOrigin: String): String {
+        val (candidates, probePath, marker) = when (source) {
+            "tamilblasters" -> Triple(TAMILBLASTERS_MIRRORS, "/", "<article")
+            "netmirror" -> Triple(NETMIRROR_MIRRORS, "/browse/tamil-movies/", "/watch/")
+            "moviesda" -> Triple(MOVIESDA_MIRRORS, "/tamil-web-series-download/", "tamil-")
+            else -> Triple(TAMILMV_MIRRORS, "/", "/forums/topic/")
+        }
+        for (cand in candidates) {
+            if (cand.equals(failedOrigin, ignoreCase = true)) continue
+            val html = runCatching {
+                NetClient.fetchText("$cand$probePath", referer = "$cand/", timeoutMs = 4_000L, allowWebViewCfBypass = false)
+            }.getOrNull() ?: continue
+            if (html.contains(marker, ignoreCase = true)) {
+                cache.write("active_mirror_$source", cand)
+                when (source) {
+                    "tamilblasters" -> activeTbMirror = cand
+                    "netmirror" -> activeNmMirror = cand
+                    "moviesda" -> activeMoviesdaMirror = cand
+                    else -> activeTmvMirror = cand
+                }
+                return cand
+            }
+        }
+        return failedOrigin
+    }
 
     private val tmvSingleflightLock = Any()
 
@@ -2148,32 +2235,45 @@ class MoviesService(private val context: Context) {
 
     private fun fetchTamilBlastersCatalogBundle(maxPages: Int = 3): JSONObject? {
         val safePages = maxPages.coerceIn(1, 3)
-        val pageUrls = (1..safePages).map { p ->
-            if (p == 1) "$TAMILBLASTERS_BASE/" else "$TAMILBLASTERS_BASE/page/$p/"
-        }
-        val htmlTasks = pageUrls.map { u ->
-            Callable<String> {
-                runCatching {
-                    NetClient.fetchText(
-                        url = u,
-                        referer = "$TAMILBLASTERS_BASE/",
-                        timeoutMs = 6_500L,
-                        allowWebViewCfBypass = true,
-                        context = context,
-                        webViewTimeoutMs = 7_500L
-                    )
-                }.getOrDefault("")
+        var base = getActiveMirrorFor("tamilblasters")
+        fun loadFromBase(origin: String): List<TamilMvEntry> {
+            val pageUrls = (1..safePages).map { p ->
+                if (p == 1) "$origin/" else "$origin/page/$p/"
             }
+            val htmlTasks = pageUrls.map { u ->
+                Callable<String> {
+                    runCatching {
+                        NetClient.fetchText(
+                            url = u,
+                            referer = "$origin/",
+                            timeoutMs = 6_500L,
+                            allowWebViewCfBypass = true,
+                            context = context,
+                            webViewTimeoutMs = 7_500L
+                        )
+                    }.getOrDefault("")
+                }
+            }
+            val futures = runCatching { pool.invokeAll(htmlTasks, 10_000L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+            val list = ArrayList<TamilMvEntry>()
+            val seenSlugs = HashSet<String>()
+            for (f in futures) {
+                if (!f.isDone || f.isCancelled) continue
+                val html = runCatching { f.get() }.getOrDefault("")
+                if (!html.contains("<article", ignoreCase = true)) continue
+                for (e in parseTamilBlastersCatalogHtml(html)) {
+                    if (seenSlugs.add(e.topicId)) list.add(e)
+                }
+            }
+            return list
         }
-        val futures = runCatching { pool.invokeAll(htmlTasks, 10_000L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-        val entries = ArrayList<TamilMvEntry>()
-        val seenSlugs = HashSet<String>()
-        for (f in futures) {
-            if (!f.isDone || f.isCancelled) continue
-            val html = runCatching { f.get() }.getOrDefault("")
-            if (!html.contains("<article", ignoreCase = true)) continue
-            for (e in parseTamilBlastersCatalogHtml(html)) {
-                if (seenSlugs.add(e.topicId)) entries.add(e)
+
+        var entries = loadFromBase(base)
+        if (entries.isEmpty()) {
+            val rotated = rotateMirrorFor("tamilblasters", base)
+            if (rotated != base) {
+                base = rotated
+                entries = loadFromBase(base)
             }
         }
         if (entries.isEmpty()) return null
@@ -2208,7 +2308,7 @@ class MoviesService(private val context: Context) {
             put("sections", sections)
             put("signature", sigParts.joinToString(","))
             put("syncedAt", System.currentTimeMillis())
-            put("mirrorUsed", TAMILBLASTERS_BASE)
+            put("mirrorUsed", base)
         }
     }
 
@@ -2216,8 +2316,8 @@ class MoviesService(private val context: Context) {
 
     private fun parseTamilBlastersCatalogHtml(html: String): List<TamilMvEntry> {
         val articleRx = Regex("""<article\b[^>]*>([\s\S]*?)</article>""", RegexOption.IGNORE_CASE)
-        val headingAnchorRx = Regex("""<h[23][^>]*>[\s\S]*?<a[^>]+href=["'](https?://[^"']*1tamilblasters\.shop/[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
-        val imgAnchorRx = Regex("""<a[^>]+class=["'][^"']*post-card-image[^"']*["'][^>]+href=["'](https?://[^"']*1tamilblasters\.shop/[^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
+        val headingAnchorRx = Regex("""<h[23][^>]*>[\s\S]*?<a[^>]+href=["'](https?://[^"']*1tamilblasters\.[a-z]{2,10}/[^"']+)["'][^>]*>([\s\S]*?)</a>""", RegexOption.IGNORE_CASE)
+        val imgAnchorRx = Regex("""<a[^>]+class=["'][^"']*post-card-image[^"']*["'][^>]+href=["'](https?://[^"']*1tamilblasters\.[a-z]{2,10}/[^"']+)["'][^>]*>""", RegexOption.IGNORE_CASE)
         val imgSrcRx = Regex("""<img[^>]+(?:data-src|src)=["'](https://[^"']+)["']""", RegexOption.IGNORE_CASE)
 
         val out = ArrayList<TamilMvEntry>()
@@ -2281,13 +2381,15 @@ class MoviesService(private val context: Context) {
     }
 
     private fun scrapeTamilBlastersTopic(pageUrl: String): List<JSONObject> {
-        if (!NetClient.isSafePublicHttpUrl(pageUrl) || !pageUrl.contains("1tamilblasters.shop", true)) {
+        val tbHostRx = Regex("""^https?://(?:www\.)?1tamilblasters\.[a-z]{2,10}/""", RegexOption.IGNORE_CASE)
+        if (!NetClient.isSafePublicHttpUrl(pageUrl) || !tbHostRx.containsMatchIn(pageUrl)) {
             return emptyList()
         }
+        val activeTb = getActiveMirrorFor("tamilblasters")
         val html = runCatching {
             NetClient.fetchText(
                 url = pageUrl,
-                referer = "$TAMILBLASTERS_BASE/",
+                referer = "$activeTb/",
                 timeoutMs = 8_500L,
                 allowWebViewCfBypass = true,
                 context = context,
@@ -2759,27 +2861,39 @@ class MoviesService(private val context: Context) {
                 }
             }
         }
-        val urls = listOf(
-            "$NETMIRROR_ORIGIN/browse/tamil-movies/",
-            "$NETMIRROR_ORIGIN/browse/tamil-movies/?page=2"
-        )
-        val tasks = urls.map { url ->
-            Callable<List<NetMirrorCard>> {
-                val html = runCatching {
-                    NetClient.fetchText(url, referer = "$NETMIRROR_ORIGIN/", timeoutMs = 8_500L, allowWebViewCfBypass = false)
-                }.getOrNull() ?: return@Callable emptyList()
-                parseNetMirrorCardsHtml(html)
-            }
-        }
-        val out = ArrayList<JSONObject>()
-        val seen = HashSet<String>()
-        val futures = runCatching { pool.invokeAll(tasks, 9_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
-        for (f in futures) {
-            if (f.isDone && !f.isCancelled) {
-                for (card in runCatching { f.get() }.getOrNull().orEmpty()) {
-                    if (!seen.add(card.detailPath)) continue
-                    out.add(netMirrorCardToCatalogItem(card))
+        var nmOrigin = getActiveMirrorFor("netmirror")
+        fun fetchNmCatalogFrom(origin: String): List<JSONObject> {
+            val urls = listOf(
+                "$origin/browse/tamil-movies/",
+                "$origin/browse/tamil-movies/?page=2"
+            )
+            val tasks = urls.map { url ->
+                Callable<List<NetMirrorCard>> {
+                    val html = runCatching {
+                        NetClient.fetchText(url, referer = "$origin/", timeoutMs = 8_500L, allowWebViewCfBypass = false)
+                    }.getOrNull() ?: return@Callable emptyList()
+                    parseNetMirrorCardsHtml(html)
                 }
+            }
+            val list = ArrayList<JSONObject>()
+            val seen = HashSet<String>()
+            val futures = runCatching { pool.invokeAll(tasks, 9_500L, TimeUnit.MILLISECONDS) }.getOrNull().orEmpty()
+            for (f in futures) {
+                if (f.isDone && !f.isCancelled) {
+                    for (card in runCatching { f.get() }.getOrNull().orEmpty()) {
+                        if (!seen.add(card.detailPath)) continue
+                        list.add(netMirrorCardToCatalogItem(card))
+                    }
+                }
+            }
+            return list
+        }
+        var out = fetchNmCatalogFrom(nmOrigin)
+        if (out.isEmpty()) {
+            val rotated = rotateMirrorFor("netmirror", nmOrigin)
+            if (rotated != nmOrigin) {
+                nmOrigin = rotated
+                out = fetchNmCatalogFrom(nmOrigin)
             }
         }
         if (out.isNotEmpty()) {
@@ -2792,9 +2906,20 @@ class MoviesService(private val context: Context) {
         val cleaned = cleanTitleForSearch(query)
         if (cleaned.length < 2) return emptyList()
         val enc = URLEncoder.encode(cleaned, "UTF-8")
-        val html = runCatching {
-            NetClient.fetchText("$NETMIRROR_ORIGIN/search?q=$enc", referer = "$NETMIRROR_ORIGIN/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
-        }.getOrNull() ?: return emptyList()
+        var nmOrigin = getActiveMirrorFor("netmirror")
+        var html = runCatching {
+            NetClient.fetchText("$nmOrigin/search?q=$enc", referer = "$nmOrigin/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
+        }.getOrNull()
+        if (html.isNullOrBlank()) {
+            val rotated = rotateMirrorFor("netmirror", nmOrigin)
+            if (rotated != nmOrigin) {
+                nmOrigin = rotated
+                html = runCatching {
+                    NetClient.fetchText("$nmOrigin/search?q=$enc", referer = "$nmOrigin/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
+                }.getOrNull()
+            }
+        }
+        if (html.isNullOrBlank()) return emptyList()
         return parseNetMirrorCardsHtml(html).take(20).map { netMirrorCardToCatalogItem(it) }
     }
 
@@ -2812,7 +2937,8 @@ class MoviesService(private val context: Context) {
             put("audioBadge", "Tamil")
             put("hasTamilAudio", true)
             put("isSeries", c.isSeries)
-            put("topicUrl", "$NETMIRROR_ORIGIN/watch/${c.detailPath}?dp=${URLEncoder.encode(c.detailPath, "UTF-8")}")
+            val nmOrigin = getActiveMirrorFor("netmirror")
+            put("topicUrl", "$nmOrigin/watch/${c.detailPath}?dp=${URLEncoder.encode(c.detailPath, "UTF-8")}")
         }
     }
 
@@ -2874,7 +3000,8 @@ class MoviesService(private val context: Context) {
 
     private fun extractNetMirrorDpFromHref(href: String): String? {
         return try {
-            val full = if (href.startsWith("http", true)) href else "$NETMIRROR_ORIGIN/${href.trimStart('/')}"
+            val nmOrigin = getActiveMirrorFor("netmirror")
+            val full = if (href.startsWith("http", true)) href else "$nmOrigin/${href.trimStart('/')}"
             val uri = URI(full)
             val query = uri.rawQuery.orEmpty()
             val dpParam = Regex("""(?:^|&)dp=([^&]+)""").find(query)?.groupValues?.getOrNull(1)
@@ -2891,9 +3018,10 @@ class MoviesService(private val context: Context) {
     private fun fetchNetMirrorDetail(detailPath: String): JSONObject? {
         val cleanDp = detailPath.trim()
         if (cleanDp.isBlank()) return null
+        val nmOrigin = getActiveMirrorFor("netmirror")
         val url = "$AONEROOM_DETAIL_API?detailPath=${URLEncoder.encode(cleanDp, "UTF-8")}"
         val raw = runCatching {
-            NetClient.fetchJson(url, referer = "$NETMIRROR_ORIGIN/", timeoutMs = 7_000L)
+            NetClient.fetchJson(url, referer = "$nmOrigin/", timeoutMs = 7_000L)
         }.getOrNull() ?: return null
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val data = root.optJSONObject("data") ?: root
@@ -2942,9 +3070,20 @@ class MoviesService(private val context: Context) {
         val cleanQuery = cleanTitleForSearch(titleHint)
         if (cleanQuery.length < 2) return null
         val enc = URLEncoder.encode(cleanQuery, "UTF-8")
-        val html = runCatching {
-            NetClient.fetchText("$NETMIRROR_ORIGIN/search?q=$enc", referer = "$NETMIRROR_ORIGIN/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
-        }.getOrNull() ?: return null
+        var nmOrigin = getActiveMirrorFor("netmirror")
+        var html = runCatching {
+            NetClient.fetchText("$nmOrigin/search?q=$enc", referer = "$nmOrigin/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
+        }.getOrNull()
+        if (html.isNullOrBlank()) {
+            val rotated = rotateMirrorFor("netmirror", nmOrigin)
+            if (rotated != nmOrigin) {
+                nmOrigin = rotated
+                html = runCatching {
+                    NetClient.fetchText("$nmOrigin/search?q=$enc", referer = "$nmOrigin/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
+                }.getOrNull()
+            }
+        }
+        if (html.isNullOrBlank()) return null
         val cards = parseNetMirrorCardsHtml(html)
         if (cards.isEmpty()) return null
         val targetNorm = normalizeMovieTitleForMatch(cleanQuery)
@@ -3042,7 +3181,8 @@ class MoviesService(private val context: Context) {
         episode: Int,
         preferredQuality: String? = null
     ): String {
-        val sb = StringBuilder("$NETMIRROR_ORIGIN/api/download-info?")
+        val nmOrigin = getActiveMirrorFor("netmirror")
+        val sb = StringBuilder("$nmOrigin/api/download-info?")
         sb.append("subjectId=").append(URLEncoder.encode(subjectId, "UTF-8"))
         sb.append("&dp=").append(URLEncoder.encode(detailPath, "UTF-8"))
         sb.append("&se=").append(season)
@@ -3121,10 +3261,11 @@ class MoviesService(private val context: Context) {
         var activeDub = primary
         var qualitiesArr: JSONArray? = null
         val trackAttempts = (listOf(primary) + dubs.drop(1)).distinctBy { "${it.subjectId}:${it.detailPath}" }
+        val nmOrigin = getActiveMirrorFor("netmirror")
         for (candidateTrack in trackAttempts.take(2)) {
             val cleanDlInfoUrl = buildNetMirrorDownloadInfoUrl(candidateTrack.subjectId, candidateTrack.detailPath, typeNum, se, ep, null)
             val rawDl = runCatching {
-                NetClient.fetchJson(cleanDlInfoUrl, referer = "$NETMIRROR_ORIGIN/", timeoutMs = 7_500L)
+                NetClient.fetchJson(cleanDlInfoUrl, referer = "$nmOrigin/", timeoutMs = 7_500L)
             }.getOrNull() ?: continue
             val root = runCatching { JSONObject(rawDl) }.getOrNull()
             val arr = extractNetMirrorQualitiesArray(root)
@@ -3181,7 +3322,7 @@ class MoviesService(private val context: Context) {
                 needsResolve = true,
                 referer = NETMIRROR_REFERER,
                 directStreamToken = null,
-                fallbackOpenUrl = "$NETMIRROR_ORIGIN/watch/$detailPath?dp=${URLEncoder.encode(detailPath, "UTF-8")}",
+                fallbackOpenUrl = "$nmOrigin/watch/$detailPath?dp=${URLEncoder.encode(detailPath, "UTF-8")}",
                 isTamilOrDual = isTamil,
                 sizeLabel = sizeLabel,
                 fastPlayScore = when (qLabel) {
@@ -3239,6 +3380,7 @@ class MoviesService(private val context: Context) {
 
         val episodes = ArrayList<JSONObject>()
         val seasonsList = ArrayList<Int>()
+        val nmOrigin = getActiveMirrorFor("netmirror")
         for (i in 0 until seasonsArr.length()) {
             val so = seasonsArr.optJSONObject(i) ?: continue
             val se = so.optInt("se", 1).coerceAtLeast(1)
@@ -3269,7 +3411,7 @@ class MoviesService(private val context: Context) {
                     pendingResolveUrl = dlInfoUrl,
                     needsResolve = true,
                     referer = NETMIRROR_REFERER,
-                    fallbackOpenUrl = "$NETMIRROR_ORIGIN/watch/$detailPath?dp=${URLEncoder.encode(detailPath, "UTF-8")}",
+                    fallbackOpenUrl = "$nmOrigin/watch/$detailPath?dp=${URLEncoder.encode(detailPath, "UTF-8")}",
                     isTamilOrDual = dubs.any { it.language.equals("Tamil", true) },
                     fastPlayScore = 9500
                 )
@@ -3356,16 +3498,17 @@ class MoviesService(private val context: Context) {
                 }
             }
         }
+        val activeMda = getActiveMirrorFor("moviesda")
         val pageUrls = listOf(
-            "$MOVIESDA_BASE/tamil-web-series-download/",
-            "$MOVIESDA_BASE/tamil-web-series-download/?get-page=2",
-            "$MOVIESDA_BASE/tamil-web-series-download/?get-page=3",
-            "$MOVIESDA_BASE/tamil-web-series-download/?get-page=4"
+            "$activeMda/tamil-web-series-download/",
+            "$activeMda/tamil-web-series-download/?get-page=2",
+            "$activeMda/tamil-web-series-download/?get-page=3",
+            "$activeMda/tamil-web-series-download/?get-page=4"
         )
         val tasks = pageUrls.map { url ->
             Callable<List<JSONObject>> {
                 val html = runCatching {
-                    NetClient.fetchText(url, referer = "$MOVIESDA_BASE/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
+                    NetClient.fetchText(url, referer = "$activeMda/", timeoutMs = 7_500L, allowWebViewCfBypass = false)
                 }.getOrNull() ?: return@Callable emptyList()
                 val pageItems = ArrayList<JSONObject>()
                 val rx = Regex("""href=["']([^"']+)["'][^>]*>([\s\S]{2,260}?)</a>""", RegexOption.IGNORE_CASE)
@@ -3474,16 +3617,26 @@ class MoviesService(private val context: Context) {
         isSeries: Boolean,
         topicUrlHint: String
     ): List<String> {
+        val activeMoviesdaBase = getActiveMirrorFor("moviesda")
         val roots = LinkedHashSet<String>()
         if (topicUrlHint.contains("moviesda", true) && NetClient.isSafePublicHttpUrl(topicUrlHint)) {
-            roots.add(topicUrlHint)
+            val rewrittenTopic = runCatching {
+                val u = URI(topicUrlHint)
+                val activeUri = URI(activeMoviesdaBase)
+                if (!u.host.equals(activeUri.host, true)) {
+                    "$activeMoviesdaBase${u.rawPath ?: "/"}${if (!u.rawQuery.isNullOrBlank()) "?${u.rawQuery}" else ""}"
+                } else {
+                    topicUrlHint
+                }
+            }.getOrDefault(topicUrlHint)
+            roots.add(rewrittenTopic)
         }
         if (rawId.startsWith("mda:")) {
             val slug = runCatching { URLDecoder.decode(rawId.removePrefix("mda:"), "UTF-8") }.getOrDefault("").trim('/')
             if (slug.startsWith("http", true)) {
                 roots.add(slug)
             } else if (slug.isNotBlank()) {
-                roots.add("$MOVIESDA_BASE/$slug/")
+                roots.add("$activeMoviesdaBase/$slug/")
             }
         }
         if (roots.isEmpty() && titleHint.length >= 2) {
@@ -3492,24 +3645,25 @@ class MoviesService(private val context: Context) {
                     hit.optString("topicUrl").takeIf { NetClient.isSafePublicHttpUrl(it) }?.let { roots.add(it) }
                 }
             }
+            val latestMoviesdaBase = getActiveMirrorFor("moviesda")
             val cleanSlug = cleanTitleForSearch(titleHint).lowercase(Locale.US)
                 .replace(Regex("""[^a-z0-9]+"""), "-").trim('-')
             val yr = if (yearHint.matches(Regex("""\d{4}"""))) "-$yearHint" else ""
             if (cleanSlug.isNotBlank()) {
                 if (isSeries) {
                     if (yr.isNotBlank()) {
-                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-web-series/")
+                        roots.add("$latestMoviesdaBase/$cleanSlug$yr-tamil-web-series/")
                     }
-                    roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-web-series/")
-                    roots.add("$MOVIESDA_BASE/$cleanSlug-web-series/")
+                    roots.add("$latestMoviesdaBase/$cleanSlug-tamil-web-series/")
+                    roots.add("$latestMoviesdaBase/$cleanSlug-web-series/")
                 } else {
                     if (yr.isNotBlank()) {
-                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-movie/")
-                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-movie-download/")
-                        roots.add("$MOVIESDA_BASE/$cleanSlug-$yearHint/")
+                        roots.add("$latestMoviesdaBase/$cleanSlug$yr-tamil-movie/")
+                        roots.add("$latestMoviesdaBase/$cleanSlug$yr-movie-download/")
+                        roots.add("$latestMoviesdaBase/$cleanSlug-$yearHint/")
                     }
-                    roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-movie/")
-                    roots.add("$MOVIESDA_BASE/$cleanSlug-movie-download/")
+                    roots.add("$latestMoviesdaBase/$cleanSlug-tamil-movie/")
+                    roots.add("$latestMoviesdaBase/$cleanSlug-movie-download/")
                 }
             }
         }
@@ -3535,13 +3689,14 @@ class MoviesService(private val context: Context) {
         var budget = if (isSeries) 24 else 10
         val rx = Regex("""href=["']([^"']+)["'][^>]*>([\s\S]{1,240}?)</a>""", RegexOption.IGNORE_CASE)
 
+        val moviesdaReferer = "${getActiveMirrorFor("moviesda")}/"
         while (queue.isNotEmpty() && budget > 0 && System.currentTimeMillis() < deadline) {
             queue.sortByDescending { it.priority }
             val node = queue.removeAt(0)
             if (!visited.add(node.url)) continue
             budget--
             val html = runCatching {
-                NetClient.fetchText(node.url, referer = "$MOVIESDA_BASE/", timeoutMs = 5_500L, allowWebViewCfBypass = false)
+                NetClient.fetchText(node.url, referer = moviesdaReferer, timeoutMs = 5_500L, allowWebViewCfBypass = false)
             }.getOrNull() ?: continue
 
             for (m in rx.findAll(html)) {
@@ -3723,7 +3878,34 @@ class MoviesService(private val context: Context) {
             .findAll(html)
             .map { it.value.trimEnd('/') }
             .firstOrNull { !it.contains("isaiidub.net", true) }
-        val resolved = found ?: ISAIDUB_DEFAULT_MIRROR
+        if (!found.isNullOrBlank()) {
+            cache.write("active_mirror_isaidub", found)
+            cachedIsaiDubMirror = found to System.currentTimeMillis()
+            return found
+        }
+        val diskSaved = cache.read("active_mirror_isaidub", 24 * 60 * 60_000L)
+        if (!diskSaved.isNullOrBlank() && NetClient.isSafePublicHttpUrl(diskSaved)) {
+            cachedIsaiDubMirror = diskSaved to System.currentTimeMillis()
+            return diskSaved
+        }
+        for (cand in listOf(
+            ISAIDUB_DEFAULT_MIRROR,
+            "https://isaidub.cool",
+            "https://isaidub.net",
+            "https://isaidub.org",
+            "https://isaidub.love",
+            "https://isaidubhd.com"
+        )) {
+            val probe = runCatching {
+                NetClient.fetchText("$cand/tamil-dubbed-web-series/", referer = "$cand/", timeoutMs = 4_000L, allowWebViewCfBypass = false)
+            }.getOrNull().orEmpty()
+            if (probe.contains("tamil-dubbed-web-series", true) || probe.contains("/movie/", true)) {
+                cache.write("active_mirror_isaidub", cand)
+                cachedIsaiDubMirror = cand to System.currentTimeMillis()
+                return cand
+            }
+        }
+        val resolved = ISAIDUB_DEFAULT_MIRROR
         cachedIsaiDubMirror = resolved to System.currentTimeMillis()
         return resolved
     }
@@ -4134,10 +4316,11 @@ class MoviesService(private val context: Context) {
         val hops = JSONArray().put(cleanInitialUrl)
 
         // 1. NetMirror API (/api/download-info -> { qualities: [...] }), stripping &q= and dropping Origin on CDN GET
-        if (cleanInitialUrl.contains("netmirror.movie", true) ||
+        if (Regex("""netmirror\.[a-z]{2,10}""", RegexOption.IGNORE_CASE).containsMatchIn(cleanInitialUrl) ||
             cleanInitialUrl.contains("aoneroom.com", true) ||
             cleanInitialUrl.contains("hakunaymatata.com", true)
         ) {
+            val nmOrigin = getActiveMirrorFor("netmirror")
             val qFromUrl = Regex("""[?&]q=([^&]+)""", RegexOption.IGNORE_CASE)
                 .find(cleanInitialUrl)?.groupValues?.getOrNull(1)
                 ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }
@@ -4145,7 +4328,7 @@ class MoviesService(private val context: Context) {
             val apiUrl = stripNetMirrorQueryFlagQ(cleanInitialUrl)
 
             var arr = extractNetMirrorQualitiesArray(
-                runCatching { JSONObject(NetClient.fetchJson(apiUrl, referer = "$NETMIRROR_ORIGIN/", timeoutMs = 9_500L)) }.getOrNull()
+                runCatching { JSONObject(NetClient.fetchJson(apiUrl, referer = "$nmOrigin/", timeoutMs = 9_500L)) }.getOrNull()
             )
 
             // Fallback: if this track returned empty qualities, query detail API and probe alternate tracks / root subjectId
@@ -4168,7 +4351,7 @@ class MoviesService(private val context: Context) {
                         for ((altSub, altDp) in candidates.take(3)) {
                             val altUrl = buildNetMirrorDownloadInfoUrl(altSub, altDp, typeNum, seNum, epNum, null)
                             val altArr = extractNetMirrorQualitiesArray(
-                                runCatching { JSONObject(NetClient.fetchJson(altUrl, referer = "$NETMIRROR_ORIGIN/", timeoutMs = 8_000L)) }.getOrNull()
+                                runCatching { JSONObject(NetClient.fetchJson(altUrl, referer = "$nmOrigin/", timeoutMs = 8_000L)) }.getOrNull()
                             )
                             if (altArr != null && altArr.length() > 0) {
                                 arr = altArr

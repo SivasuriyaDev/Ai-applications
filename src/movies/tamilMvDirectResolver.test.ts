@@ -122,9 +122,27 @@ test('scoreTamilMvTopicMatch strictly rejects sequel mismatches, prefix traps, a
 });
 
 test('matchesRequestedReleaseFilename filters wrong movie/series filenames without dropping generic host labels', () => {
-  // Valid release filenames
+  // Valid release filenames (dots & underscores)
   assert.equal(
     matchesRequestedReleaseFilename('www.1TamilMV.de - Vikram.2022.Tamil.1080p.WEB-DL.DDP5.1.mkv', 'Vikram', '2022', false),
+    true
+  );
+  assert.equal(
+    matchesRequestedReleaseFilename(
+      'www.1TamilBlasters.Shop_Love_Bite_2026_Tamil_HQ_PreDVD_1080p_x264_HQ_Clean_AAC_2.8GB.mkv',
+      'Love Bite',
+      '2026',
+      false
+    ),
+    true
+  );
+  assert.equal(
+    matchesRequestedReleaseFilename(
+      'www.1TamilMV.de_-_Love_Bite_2026_Tamil_TRUE_WEB-DL_1080p_AVC_AAC_2.6GB.mkv',
+      'Love Bite',
+      '2026',
+      false
+    ),
     true
   );
   assert.equal(
@@ -138,7 +156,9 @@ test('matchesRequestedReleaseFilename filters wrong movie/series filenames witho
   // Wrong movie, sequel, year, or series MUST be rejected
   assert.equal(matchesRequestedReleaseFilename('Vikram.Vedha.2022.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
   assert.equal(matchesRequestedReleaseFilename('Vikram.1986.Tamil.1080p.HDRip.mkv', 'Vikram', '2022', false), false);
+  assert.equal(matchesRequestedReleaseFilename('www.1TamilMV.de_Vikram_1986_Tamil_1080p.mkv', 'Vikram', '2022', false), false);
   assert.equal(matchesRequestedReleaseFilename('Vikram.S01E01.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
+  assert.equal(matchesRequestedReleaseFilename('Vikram_S01E01_1080p_WEB-DL.mkv', 'Vikram', '2022', false), false);
   assert.equal(matchesRequestedReleaseFilename('Indian.2.2024.Tamil.1080p.mkv', 'Indian', '1996', false), false);
   assert.equal(matchesRequestedReleaseFilename('Leo.2023.Tamil.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
 });
