@@ -492,24 +492,26 @@ function scoreSeriesTitleMatch(
   );
   if (!normTarget) return 0;
 
+  const tSeq = /\b([2-9])\s*$/.exec(normTarget)?.[1] ?? null;
+  const cSeq = /\b([2-9])\s*$/.exec(normCand || normSlug)?.[1] ?? null;
+  if (tSeq !== cSeq) return 0;
+
   let score = 0;
   if (normTarget === normCand || normTarget === normSlug) {
     score += 1000;
   } else {
-    const tTokens = normTarget.split(' ').filter((t) => t.length >= 2);
-    const cTokens = (normCand || normSlug).split(' ').filter((t) => t.length >= 2);
-    if (tTokens.length > 0 && cTokens.length > 0) {
-      const cSet = new Set(cTokens);
-      const overlap = tTokens.filter((t) => cSet.has(t)).length;
-      const recall = overlap / tTokens.length;
-      const precision = overlap / cSet.size;
-      if (recall === 1 && precision >= 0.75) score += 880;
-      else if (recall === 1 && precision >= 0.5) score += 700;
-      else if (recall >= 0.8 && precision >= 0.6) score += 600;
-      else score += Math.round(recall * 300);
-    } else if (normCand.includes(normTarget) || normTarget.includes(normCand)) {
-      score += 560;
+    const tTokens = normTarget.split(' ').filter((t) => t.length >= 1);
+    const cTokens = (normCand || normSlug).split(' ').filter((t) => t.length >= 1);
+    if (tTokens.length <= 1 || cTokens.length <= 1) {
+      return 0;
     }
+    const cSet = new Set(cTokens);
+    const overlap = tTokens.filter((t) => cSet.has(t)).length;
+    const recall = overlap / tTokens.length;
+    const precision = overlap / cSet.size;
+    if (recall === 1 && precision >= 0.8) score += 880;
+    else if (recall >= 0.8 && precision >= 0.75) score += 680;
+    else return 0;
   }
 
   const tYr = targetYear ? Number(YEAR_REGEX.exec(targetYear)?.[1]) : undefined;
@@ -517,8 +519,8 @@ function scoreSeriesTitleMatch(
   if (tYr && cYr) {
     const diff = Math.abs(tYr - cYr);
     if (diff === 0) score += 260;
-    else if (diff === 1) score += 80;
-    else score -= 180;
+    else if (diff === 1) score += 60;
+    else score -= 600;
   }
   return score;
 }

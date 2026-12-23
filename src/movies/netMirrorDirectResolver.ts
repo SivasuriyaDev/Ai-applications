@@ -602,43 +602,44 @@ export function scoreNetMirrorSearchMatch(
   const cleanCand = normalizeMovieTitleForMatch(cand.title);
   if (!cleanTarget || !cleanCand) return 0;
 
+  if (targetMediaType !== (cand.mediaType === 'tv' ? 'series' : 'movie')) {
+    return 0;
+  }
+
+  const tSeq = /\b([2-9])\s*$/.exec(cleanTarget)?.[1] ?? null;
+  const cSeq = /\b([2-9])\s*$/.exec(cleanCand)?.[1] ?? null;
+  if (tSeq !== cSeq) return 0;
+
   let score = 0;
   if (cleanTarget === cleanCand) {
     score += 1000;
   } else {
-    const tTokens = cleanTarget.split(' ').filter((t) => t.length >= 2);
-    const cTokens = cleanCand.split(' ').filter((t) => t.length >= 2);
-    if (tTokens.length === 0 || cTokens.length === 0) {
-      if (cleanCand.includes(cleanTarget) || cleanTarget.includes(cleanCand)) {
-        score += 560;
-      }
-    } else {
-      const tSet = new Set(tTokens);
-      const cSet = new Set(cTokens);
-      let overlap = 0;
-      for (const tok of tSet) {
-        if (cSet.has(tok)) overlap++;
-      }
-      const recall = overlap / tSet.size;
-      const precision = overlap / cSet.size;
-      if (recall === 1 && precision >= 0.8) score += 860;
-      else if (recall >= 0.8 && precision >= 0.5) score += 660;
-      else if (cleanCand.startsWith(cleanTarget) || cleanTarget.startsWith(cleanCand)) score += 520;
-      else if (recall >= 0.65) score += Math.round(recall * 420);
-      else score += Math.round(recall * 180);
+    const tTokens = cleanTarget.split(' ').filter((t) => t.length >= 1);
+    const cTokens = cleanCand.split(' ').filter((t) => t.length >= 1);
+    if (tTokens.length <= 1 || cTokens.length <= 1) {
+      return 0;
     }
+    const tSet = new Set(tTokens);
+    const cSet = new Set(cTokens);
+    let overlap = 0;
+    for (const tok of tSet) {
+      if (cSet.has(tok)) overlap++;
+    }
+    const recall = overlap / tSet.size;
+    const precision = overlap / cSet.size;
+    if (recall === 1 && precision >= 0.8) score += 860;
+    else if (recall >= 0.8 && precision >= 0.75) score += 680;
+    else return 0;
   }
 
-  if (targetMediaType === 'series' && cand.mediaType === 'tv') score += 220;
-  else if (targetMediaType === 'movie' && cand.mediaType === 'movie') score += 180;
-  else score -= 350;
+  score += targetMediaType === 'series' ? 220 : 180;
 
   const cleanTargetYear = targetYear?.match(/\b((?:19|20)\d{2})\b/)?.[1];
   if (cleanTargetYear && cand.year) {
     const diff = Math.abs(Number(cleanTargetYear) - Number(cand.year));
     if (diff === 0) score += 300;
-    else if (diff === 1) score += 90;
-    else score -= 500;
+    else if (diff === 1) score += 60;
+    else score -= 900;
   }
 
   if (/tamil/i.test(cand.title) || /-tamil(?:-dub)?-/i.test(cand.detailPath)) {

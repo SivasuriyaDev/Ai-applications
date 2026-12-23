@@ -605,7 +605,7 @@ class MoviesService(private val context: Context) {
             }
             if (titleHint.length >= 2) {
                 tasks.add(Callable<List<JSONObject>> {
-                    val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint)
+                    val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint, isSeries)
                     val foundImdb = resPair.second
                     if (!foundImdb.isNullOrBlank()) {
                         resolvedImdbRef.compareAndSet("", foundImdb)
@@ -625,7 +625,7 @@ class MoviesService(private val context: Context) {
             })
         } else if (titleHint.length >= 2) {
             tasks.add(Callable<List<JSONObject>> {
-                val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint)
+                val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint, isSeries)
                 val foundImdb = resPair.second
                 if (!foundImdb.isNullOrBlank()) {
                     resolvedImdbRef.compareAndSet("", foundImdb)
@@ -702,11 +702,16 @@ class MoviesService(private val context: Context) {
         }
 
         val totalBefore = allStreams.size
-        val filtered = if (tamilOnly) {
-            val tamilHits = allStreams.filter { it.optBoolean("isTamilOrDual", true) }
-            if (tamilHits.isNotEmpty()) tamilHits else allStreams
+        val verifiedStreams = if (titleHint.length >= 2) {
+            allStreams.filter { matchesRequestedStreamFilename(it, titleHint, yearHint, isSeries) }
         } else {
             allStreams
+        }
+        val filtered = if (tamilOnly) {
+            val tamilHits = verifiedStreams.filter { it.optBoolean("isTamilOrDual", true) }
+            if (tamilHits.isNotEmpty()) tamilHits else verifiedStreams
+        } else {
+            verifiedStreams
         }
 
         val deduped = LinkedHashMap<String, JSONObject>()
@@ -2360,14 +2365,126 @@ class MoviesService(private val context: Context) {
         return out
     }
 
+    private val romanSequelMap = mapOf(
+        "ii" to "2",
+        "iii" to "3",
+        "iv" to "4",
+        "v" to "5",
+        "vi" to "6"
+    )
+    private val seriesTitleMarkerRx = Regex(
+        """\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+|all\s*episodes?|complete\s*series|web[\s._-]*series|mini[\s._-]*series)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val releaseFilenameMarkerRx = Regex(
+        """\b(?:2160p|1080p|720p|576p|480p|360p|4k|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|s\d{1,3}e\d{1,3}|season[\s._-]*0?\d{1,2})\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val videoFileExtRx = Regex("""\.(?:mkv|mp4|avi|mov|wmv|webm|ts|m4v)(?:$|\s|\]|\))""", RegexOption.IGNORE_CASE)
+    private val sitePrefixRx = Regex("""^\s*(?:www\.[a-z0-9-]+\.[a-z]{2,12}\s*[-–—|:]\s*|\[[^\]]{2,40}\]\s*)+""", RegexOption.IGNORE_CASE)
+    private val leadingTitleCutRx = Regex(
+        """(?:\(\s*(?:19|20)\d{2}\s*\)|\[\s*(?:19|20)\d{2}\s*\]|\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|576p|480p|360p|4k)\b|\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+)\b|\b(?:web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|true|hq|uhd|hdr10?|x264|x265|hevc|ddp(?:\d\.\d)?|aac|esub|msub|tamil|telugu|hindi|malayalam|kannada|english|multi[\s._-]*audio|dual[\s._-]*audio)\b)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val genericLabelTokens = setOf(
+        "download", "gdrive", "google", "drive", "direct", "mirror", "link", "links",
+        "fast", "stream", "server", "file", "video", "play", "watch", "full",
+        "original", "raw", "mp4", "mkv", "avi", "part", "hd", "hq", "open", "get"
+    )
+
+    private fun isSeriesReleaseTitle(rawTitle: String): Boolean =
+        seriesTitleMarkerRx.containsMatchIn(rawTitle)
+
+    private fun extractSequelNumber(normTitle: String): String? {
+        if (normTitle.isBlank()) return null
+        return Regex("""\b([2-9])\s*$""").find(normTitle.trim())?.groupValues?.getOrNull(1)
+    }
+
+    private fun matchesRequestedStreamFilename(
+        streamObj: JSONObject,
+        targetTitle: String,
+        targetYear: String,
+        expectedIsSeries: Boolean
+    ): Boolean {
+        val rawInput = streamObj.optString("filename").ifBlank { streamObj.optString("title") }.trim()
+        val normTarget = normalizeMovieTitleForMatch(targetTitle)
+        if (rawInput.isEmpty() || normTarget.length < 2) return true
+
+        val candidateLine = rawInput.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(3)
+            .firstOrNull { line ->
+                val c = line.replace(sitePrefixRx, "").trim()
+                val sc = c.count { it == '.' || it == '_' }
+                videoFileExtRx.containsMatchIn(c) ||
+                    releaseFilenameMarkerRx.containsMatchIn(c) ||
+                    (c.length >= 18 && sc >= 2)
+            } ?: return true
+
+        val cleaned = candidateLine.replace(sitePrefixRx, "").trim()
+        if (cleaned.isEmpty()) return true
+
+        if (!expectedIsSeries && isSeriesReleaseTitle(cleaned)) return false
+
+        val cutMatch = leadingTitleCutRx.find(cleaned)
+        val leadingSeg = when {
+            cutMatch == null -> cleaned
+            cutMatch.range.first > 0 -> cleaned.substring(0, cutMatch.range.first)
+            else -> ""
+        }.replace(Regex("""\.[a-z0-9]{2,4}$""", RegexOption.IGNORE_CASE), "").trim()
+        val leadingNorm = normalizeMovieTitleForMatch(leadingSeg)
+        if (leadingNorm.isEmpty()) return true
+
+        val leadingTokens = leadingNorm.split(' ').filter { it.isNotEmpty() }
+        if (leadingTokens.all { it in genericLabelTokens }) return true
+
+        val fnYear = Regex("""(?:^|[\s._\-\(\[])(19\d{2}|20\d{2})(?:$|[\s._\-\)\]])""")
+            .findAll(cleaned)
+            .mapNotNull { it.groupValues.getOrNull(1) }
+            .firstOrNull { it != targetTitle.trim() }
+            .orEmpty()
+
+        val targetSeq = extractSequelNumber(normTarget)
+        val candSeq = extractSequelNumber(leadingNorm)
+        if (targetSeq != candSeq) return false
+
+        val sc = scoreTamilMvTopicMatch(
+            targetTitle = targetTitle,
+            targetYear = targetYear,
+            candidateRawTitle = cleaned,
+            candidateCleanTitle = leadingNorm,
+            candidateYear = fnYear,
+            expectedIsSeries = if (expectedIsSeries) null else false
+        )
+        if (sc <= 0) return false
+        val tYr = YEAR_RX.find(targetYear)?.groupValues?.getOrNull(1)
+        if (tYr != null && fnYear.isNotBlank() && kotlin.math.abs(tYr.toInt() - fnYear.toInt()) >= 2) {
+            return false
+        }
+        return sc >= 650
+    }
+
     private fun normalizeMovieTitleForMatch(rawTitle: String): String {
-        return rawTitle.lowercase(Locale.US)
+        var s = rawTitle.lowercase(Locale.US)
             .replace(Regex("""\((?:19|20)\d{2}\)"""), " ")
             .replace(Regex("""\[[^\]]*]"""), " ")
+            .replace(Regex("""\bs\d{1,3}\s*(?:e(?:p)?\s*\(?\d+(?:\s*[-–]\s*\d+)?\)?)?"""), " ")
+            .replace(Regex("""\bseason[\s._-]*0?\d{1,2}\b"""), " ")
+            .replace(Regex("""\bep(?:isode)?[\s._-]*\(?\d+(?:\s*[-–]\s*\d+)?\)?"""), " ")
+        s = Regex("""\b(?:part|chapter|vol(?:ume)?)\s*([0-9]+|ii|iii|iv|v|vi)\b""").replace(s) { m ->
+            val k = m.groupValues[1].lowercase(Locale.US)
+            " ${romanSequelMap[k] ?: k} "
+        }
+        s = Regex("""\b(ii|iii|iv|v|vi)\b""").replace(s) { m ->
+            romanSequelMap[m.groupValues[1].lowercase(Locale.US)] ?: m.value
+        }
+        return s
             .replace(
-                Regex("""\b(?:tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|uhd|4k|2160p|1080p|720p|480p|esub|hc-esub|x264|x265|hevc)\b"""),
+                Regex("""\b(?:tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|hd|uhd|hdr10?|dv|dolby|atmos|ddp(?:\d\.\d)?|aac|eac3|ac3|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|4k|2160p|1080p|720p|576p|480p|360p|esub|msub|hc-esub|x264|x265|hevc|av1|10bit|extended|uncut|remastered|unrated|re[\s._-]*release|original|web[\s._-]*series|series|complete|movie|movies)\b"""),
                 " "
             )
+            .replace(Regex("""\b(?:19|20)\d{2}\b"""), " ")
             .replace(Regex("""[^a-z0-9\s]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
@@ -2378,59 +2495,70 @@ class MoviesService(private val context: Context) {
         targetYear: String,
         candidateRawTitle: String,
         candidateCleanTitle: String,
-        candidateYear: String
+        candidateYear: String,
+        expectedIsSeries: Boolean? = null
     ): Int {
         val normTarget = normalizeMovieTitleForMatch(targetTitle)
         val normCand = normalizeMovieTitleForMatch(candidateCleanTitle.ifBlank { candidateRawTitle })
         if (normTarget.isEmpty() || normCand.isEmpty()) return 0
 
+        // 1. Strict media-type guard (never mix web series links into movies)
+        val candIsSeries = isSeriesReleaseTitle(candidateRawTitle) || isSeriesReleaseTitle(candidateCleanTitle)
+        if (expectedIsSeries == false && candIsSeries) return 0
+
+        // 2. Strict sequel number guard ("Indian" vs "Indian 2", "Pushpa" vs "Pushpa 2")
+        val targetSeq = extractSequelNumber(normTarget)
+        val candSeq = extractSequelNumber(normCand)
+        if (targetSeq != candSeq) return 0
+
         var score = 0
         if (normTarget == normCand) {
             score += 1000
         } else {
-            val targetTokens = normTarget.split(' ').filter { it.length >= 2 }
-            val candTokens = normCand.split(' ').filter { it.length >= 2 }
-            if (targetTokens.isEmpty() || candTokens.isEmpty()) {
-                if (normCand.contains(normTarget) || normTarget.contains(normCand)) {
-                    score += 550
-                }
-            } else {
-                val candSet = candTokens.toHashSet()
-                val targetSet = targetTokens.toHashSet()
-                val overlap = targetSet.count { it in candSet }
-                val recall = overlap.toDouble() / targetSet.size
-                val precision = overlap.toDouble() / candSet.size
-                score += when {
-                    recall == 1.0 && precision >= 0.75 -> 850
-                    recall >= 0.8 && precision >= 0.5 -> 650
-                    normCand.startsWith(normTarget) || normTarget.startsWith(normCand) -> 540
-                    recall >= 0.6 -> (recall * 420).toInt()
-                    else -> (recall * 180).toInt()
-                }
+            val targetTokens = normTarget.split(' ').filter { it.isNotEmpty() }
+            val candTokens = normCand.split(' ').filter { it.isNotEmpty() }
+            // Single-word titles MUST match the exact normalized title (no prefix/extra-word false matches)
+            if (targetTokens.size <= 1 || candTokens.size <= 1) {
+                return 0
             }
+            val candSet = candTokens.toHashSet()
+            val targetSet = targetTokens.toHashSet()
+            val overlap = targetSet.count { it in candSet }
+            val recall = overlap.toDouble() / targetSet.size
+            val precision = overlap.toDouble() / candSet.size
+            score += when {
+                recall == 1.0 && precision >= 0.8 -> 880
+                recall == 1.0 && precision >= 0.75 -> 720
+                recall >= 0.8 && precision >= 0.75 -> 660
+                else -> return 0
+            }
+        }
+
+        if (expectedIsSeries == true && !candIsSeries) {
+            score -= 700
         }
 
         val cleanTargetYear = YEAR_RX.find(targetYear)?.groupValues?.getOrNull(1)
         val cleanCandYear = YEAR_RX.find(candidateYear)?.groupValues?.getOrNull(1)
-            ?: YEAR_RX.find(candidateRawTitle)?.groupValues?.getOrNull(1)
+            ?: Regex("""\((19\d{2}|20\d{2})\)""").find(candidateRawTitle)?.groupValues?.getOrNull(1)
         if (cleanTargetYear != null && cleanCandYear != null) {
             val diff = kotlin.math.abs(cleanTargetYear.toInt() - cleanCandYear.toInt())
             score += when {
                 diff == 0 -> 320
-                diff == 1 -> 80
-                else -> -600
+                diff == 1 -> 60
+                else -> -900
             }
         }
 
         val lowerRaw = candidateRawTitle.lowercase(Locale.US)
         val hasTamil = TAMIL_ONLY_RX.containsMatchIn(candidateRawTitle)
         if (hasTamil || lowerRaw.contains("multi") || lowerRaw.contains("dual")) {
-            score += 160
+            score += 120
         } else if (NON_TAMIL_ONLY_TITLE_RX.containsMatchIn(candidateRawTitle)) {
             score -= 450
         }
         if (lowerRaw.contains("collection") || lowerRaw.contains("all languages") || lowerRaw.contains("movies pack")) {
-            score -= 500
+            score -= 600
         }
         if (lowerRaw.contains("untouched") || lowerRaw.contains("remux")) {
             score -= 40
@@ -2438,7 +2566,11 @@ class MoviesService(private val context: Context) {
         return score
     }
 
-    private fun searchTamilMvStreamsByTitleWithImdb(title: String, year: String): Pair<List<JSONObject>, String?> {
+    private fun searchTamilMvStreamsByTitleWithImdb(
+        title: String,
+        year: String,
+        expectedIsSeries: Boolean? = null
+    ): Pair<List<JSONObject>, String?> {
         val normQuery = normalizeMovieTitleForMatch(title)
         val liveHits = ArrayList<JSONObject>()
         liveHits.addAll(searchTamilMv(title))
@@ -2474,8 +2606,8 @@ class MoviesService(private val context: Context) {
             val raw = h.optString("rawTitle").ifBlank { h.optString("name") }
             val clean = h.optString("name")
             val candYear = h.optString("releaseYear")
-            var sc = scoreTamilMvTopicMatch(title, year, raw, clean, candYear)
-            if (sc >= 450) {
+            var sc = scoreTamilMvTopicMatch(title, year, raw, clean, candYear, expectedIsSeries)
+            if (sc >= 680) {
                 val lowerRaw = raw.lowercase(Locale.US)
                 if (lowerRaw.contains("1080p") || lowerRaw.contains("web-dl") || lowerRaw.contains("webdl") || lowerRaw.contains("hdrip")) {
                     sc += 120
@@ -2517,8 +2649,12 @@ class MoviesService(private val context: Context) {
         return merged to foundImdb
     }
 
-    private fun searchTamilMvStreamsByTitle(title: String, year: String): List<JSONObject> =
-        searchTamilMvStreamsByTitleWithImdb(title, year).first
+    private fun searchTamilMvStreamsByTitle(
+        title: String,
+        year: String,
+        expectedIsSeries: Boolean? = null
+    ): List<JSONObject> =
+        searchTamilMvStreamsByTitleWithImdb(title, year, expectedIsSeries).first
 
     private fun fetch1TamilMvSeriesEpisodes(
         rawId: String,
@@ -2533,18 +2669,23 @@ class MoviesService(private val context: Context) {
             if (tid.isNotBlank()) candidateTopics[tid] = topicUrlHint.ifBlank { null }
         }
         if (candidateTopics.isEmpty() && titleHint.length >= 2) {
-            val normTarget = normalizeMatch(cleanTitleForSearch(titleHint))
-            if (normTarget.length >= 2) {
-                val hits = searchTamilMv(titleHint)
-                for (h in hits) {
-                    val tid = h.optString("id").removePrefix("tmv:").trim()
-                    if (tid.isBlank()) continue
-                    val n = normalizeMatch(cleanTitleForSearch(h.optString("name")))
-                    if (n == normTarget || n.contains(normTarget) || normTarget.contains(n)) {
-                        candidateTopics.putIfAbsent(tid, h.optString("topicUrl").ifBlank { null })
-                        if (candidateTopics.size >= 4) break
-                    }
-                }
+            val hits = searchTamilMv(titleHint)
+            val scored = hits.mapNotNull { h ->
+                val tid = h.optString("id").removePrefix("tmv:").trim()
+                if (tid.isBlank()) return@mapNotNull null
+                val raw = h.optString("rawTitle").ifBlank { h.optString("name") }
+                val sc = scoreTamilMvTopicMatch(
+                    targetTitle = titleHint,
+                    targetYear = yearHint,
+                    candidateRawTitle = raw,
+                    candidateCleanTitle = h.optString("name"),
+                    candidateYear = h.optString("releaseYear"),
+                    expectedIsSeries = true
+                )
+                if (sc >= 650) Triple(tid, h.optString("topicUrl").ifBlank { null }, sc) else null
+            }.sortedByDescending { it.third }.take(4)
+            for ((tid, tUrl, _) in scored) {
+                candidateTopics.putIfAbsent(tid, tUrl)
             }
         }
         if (candidateTopics.isEmpty()) return null
@@ -2806,29 +2947,43 @@ class MoviesService(private val context: Context) {
         }.getOrNull() ?: return null
         val cards = parseNetMirrorCardsHtml(html)
         if (cards.isEmpty()) return null
-        val targetNorm = normalizeMatch(cleanQuery)
-        val targetTokens = cleanQuery.lowercase(Locale.US).split(' ').filter { it.length >= 2 }
+        val targetNorm = normalizeMovieTitleForMatch(cleanQuery)
+        val targetSeq = extractSequelNumber(targetNorm)
+        val targetTokens = targetNorm.split(' ').filter { it.isNotEmpty() }
         val ranked = cards.mapNotNull { c ->
-            val cn = normalizeMatch(c.title)
+            if (c.isSeries != isSeries) return@mapNotNull null
+            val cn = normalizeMovieTitleForMatch(c.title)
             if (cn.isEmpty() || targetNorm.isEmpty()) return@mapNotNull null
+            if (extractSequelNumber(cn) != targetSeq) return@mapNotNull null
             var s = 0
             if (cn == targetNorm) {
                 s += 1000
-            } else if (cn.contains(targetNorm) || targetNorm.contains(cn)) {
-                val lenRatio = minOf(cn.length, targetNorm.length).toDouble() / maxOf(cn.length, targetNorm.length).coerceAtLeast(1)
-                if (lenRatio >= 0.55) s += 680
-            } else if (targetTokens.isNotEmpty()) {
-                val matchedCount = targetTokens.count { t -> c.title.lowercase(Locale.US).contains(t) }
-                val cov = matchedCount.toDouble() / targetTokens.size
-                if (cov >= 0.75) s += (cov * 540).toInt()
+            } else {
+                val candTokens = cn.split(' ').filter { it.isNotEmpty() }
+                if (targetTokens.size <= 1 || candTokens.size <= 1) return@mapNotNull null
+                val candSet = candTokens.toHashSet()
+                val targetSet = targetTokens.toHashSet()
+                val overlap = targetSet.count { it in candSet }
+                val recall = overlap.toDouble() / targetSet.size
+                val precision = overlap.toDouble() / candSet.size
+                if (recall >= 0.8 && precision >= 0.75) {
+                    s += if (recall == 1.0) 840 else 680
+                } else {
+                    return@mapNotNull null
+                }
             }
-            if (s < 520) return@mapNotNull null
-            if (yearHint.matches(Regex("""\d{4}""")) && c.year.isNotBlank()) {
-                if (c.year == yearHint) s += 160 else s -= 180
+            val tYr = YEAR_RX.find(yearHint)?.groupValues?.getOrNull(1)
+            val cYr = YEAR_RX.find(c.year)?.groupValues?.getOrNull(1)
+            if (tYr != null && cYr != null) {
+                val diff = kotlin.math.abs(tYr.toInt() - cYr.toInt())
+                s += when {
+                    diff == 0 -> 240
+                    diff == 1 -> 60
+                    else -> -900
+                }
             }
-            if (c.isSeries == isSeries) s += 160 else s -= 120
             if (c.title.contains("tamil", true) || c.detailPath.contains("tamil", true)) s += 80
-            if (s < 520) null else c to s
+            if (s < 680) null else c to s
         }.sortedByDescending { it.second }
 
         for ((c, _) in ranked.take(3)) {
@@ -3282,13 +3437,23 @@ class MoviesService(private val context: Context) {
         return out
     }
 
-    private fun searchMoviesdaSeries(query: String): List<JSONObject> {
-        val qNorm = normalizeMatch(cleanTitleForSearch(query))
-        if (qNorm.length < 2) return emptyList()
-        return fetchMoviesdaSeriesCatalog().filter {
-            val cn = normalizeMatch(cleanTitleForSearch(it.optString("name")))
-            cn == qNorm || cn.contains(qNorm) || qNorm.contains(cn)
-        }
+    private fun searchMoviesdaSeries(query: String, yearHint: String = ""): List<JSONObject> {
+        if (normalizeMovieTitleForMatch(query).length < 2) return emptyList()
+        return fetchMoviesdaSeriesCatalog()
+            .mapNotNull { item ->
+                val raw = item.optString("name")
+                val sc = scoreTamilMvTopicMatch(
+                    targetTitle = query,
+                    targetYear = yearHint,
+                    candidateRawTitle = "$raw ${item.optString("topicUrl")}",
+                    candidateCleanTitle = raw,
+                    candidateYear = item.optString("releaseYear"),
+                    expectedIsSeries = true
+                )
+                if (sc >= 650) item to sc else null
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 
     private data class CrawlCandidate(
@@ -3306,6 +3471,7 @@ class MoviesService(private val context: Context) {
         rawId: String,
         titleHint: String,
         yearHint: String,
+        isSeries: Boolean,
         topicUrlHint: String
     ): List<String> {
         val roots = LinkedHashSet<String>()
@@ -3321,24 +3487,30 @@ class MoviesService(private val context: Context) {
             }
         }
         if (roots.isEmpty() && titleHint.length >= 2) {
-            for (hit in searchMoviesdaSeries(titleHint).take(3)) {
-                hit.optString("topicUrl").takeIf { NetClient.isSafePublicHttpUrl(it) }?.let { roots.add(it) }
+            if (isSeries) {
+                for (hit in searchMoviesdaSeries(titleHint, yearHint).take(3)) {
+                    hit.optString("topicUrl").takeIf { NetClient.isSafePublicHttpUrl(it) }?.let { roots.add(it) }
+                }
             }
             val cleanSlug = cleanTitleForSearch(titleHint).lowercase(Locale.US)
                 .replace(Regex("""[^a-z0-9]+"""), "-").trim('-')
             val yr = if (yearHint.matches(Regex("""\d{4}"""))) "-$yearHint" else ""
             if (cleanSlug.isNotBlank()) {
-                roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-web-series/")
-                roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-web-series/")
-                roots.add("$MOVIESDA_BASE/$cleanSlug-web-series/")
-                if (yr.isNotBlank()) {
-                    roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-movie/")
-                    roots.add("$MOVIESDA_BASE/$cleanSlug$yr-movie-download/")
-                    roots.add("$MOVIESDA_BASE/$cleanSlug-$yearHint/")
+                if (isSeries) {
+                    if (yr.isNotBlank()) {
+                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-web-series/")
+                    }
+                    roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-web-series/")
+                    roots.add("$MOVIESDA_BASE/$cleanSlug-web-series/")
+                } else {
+                    if (yr.isNotBlank()) {
+                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-tamil-movie/")
+                        roots.add("$MOVIESDA_BASE/$cleanSlug$yr-movie-download/")
+                        roots.add("$MOVIESDA_BASE/$cleanSlug-$yearHint/")
+                    }
+                    roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-movie/")
+                    roots.add("$MOVIESDA_BASE/$cleanSlug-movie-download/")
                 }
-                roots.add("$MOVIESDA_BASE/$cleanSlug-tamil-movie/")
-                roots.add("$MOVIESDA_BASE/$cleanSlug-movie-download/")
-                roots.add("$MOVIESDA_BASE/$cleanSlug/")
             }
         }
         return roots.toList()
@@ -3449,7 +3621,7 @@ class MoviesService(private val context: Context) {
         season: Int? = null,
         episode: Int? = null
     ): List<JSONObject> {
-        val roots = resolveMoviesdaRootUrls(rawId, titleHint, yearHint, topicUrlHint)
+        val roots = resolveMoviesdaRootUrls(rawId, titleHint, yearHint, isSeries, topicUrlHint)
         val leaves = crawlMoviesdaDownloadCandidates(roots, isSeries, season, episode)
         val out = ArrayList<JSONObject>()
         for ((idx, c) in leaves.take(if (isSeries) 16 else 8).withIndex()) {
@@ -3480,7 +3652,7 @@ class MoviesService(private val context: Context) {
         topicUrlHint: String,
         preferredQuality: String
     ): SeriesBundle? {
-        val roots = resolveMoviesdaRootUrls(rawId, titleHint, yearHint, topicUrlHint)
+        val roots = resolveMoviesdaRootUrls(rawId, titleHint, yearHint, isSeries = true, topicUrlHint = topicUrlHint)
         val leaves = crawlMoviesdaDownloadCandidates(roots, isSeries = true)
         if (leaves.isEmpty()) return null
         val epMap = LinkedHashMap<String, JSONObject>()
@@ -3657,16 +3829,32 @@ class MoviesService(private val context: Context) {
         return parseIsaiDubListingHtml(html, mirror, "$mirror/recent-updates/", forceSeries = false)
     }
 
-    private fun searchIsaiDubCatalog(query: String): List<JSONObject> {
-        val qNorm = normalizeMatch(cleanTitleForSearch(query))
-        if (qNorm.length < 2) return emptyList()
+    private fun searchIsaiDubCatalog(
+        query: String,
+        yearHint: String = "",
+        isSeries: Boolean? = null
+    ): List<JSONObject> {
+        if (normalizeMovieTitleForMatch(query).length < 2) return emptyList()
         val combined = fetchIsaiDubSeriesCatalog() + fetchIsaiDubLatest()
         val seen = HashSet<String>()
-        return combined.filter { item ->
-            val id = item.optString("id")
-            val cn = normalizeMatch(cleanTitleForSearch(item.optString("name")))
-            (cn == qNorm || cn.contains(qNorm) || qNorm.contains(cn)) && seen.add(id)
-        }
+        return combined
+            .mapNotNull { item ->
+                val id = item.optString("id")
+                val candIsSeries = item.optBoolean("isSeries", false)
+                if (isSeries != null && candIsSeries != isSeries) return@mapNotNull null
+                val raw = item.optString("name")
+                val sc = scoreTamilMvTopicMatch(
+                    targetTitle = query,
+                    targetYear = yearHint,
+                    candidateRawTitle = "$raw ${item.optString("topicUrl")}",
+                    candidateCleanTitle = raw,
+                    candidateYear = item.optString("releaseYear"),
+                    expectedIsSeries = isSeries
+                )
+                if (sc >= 650 && seen.add(id)) item to sc else null
+            }
+            .sortedByDescending { it.second }
+            .map { it.first }
     }
 
     private fun buildIsaiDubSlugCandidates(titleHint: String, yearHint: String, mirror: String, isSeries: Boolean): List<String> {
@@ -3723,7 +3911,7 @@ class MoviesService(private val context: Context) {
             }
         }
         if (titleHint.length >= 2) {
-            for (hit in searchIsaiDubCatalog(titleHint).take(3)) {
+            for (hit in searchIsaiDubCatalog(titleHint, yearHint, isSeries).take(3)) {
                 hit.optString("topicUrl").takeIf { NetClient.isSafePublicHttpUrl(it) }?.let { roots.add(it) }
             }
             if (roots.isEmpty()) {

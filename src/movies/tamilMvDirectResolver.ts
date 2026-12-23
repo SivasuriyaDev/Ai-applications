@@ -247,69 +247,115 @@ export function registerDirectStreamSession(
   return session;
 }
 
+const ROMAN_SEQUEL_MAP: Record<string, string> = {
+  ii: '2',
+  iii: '3',
+  iv: '4',
+  v: '5',
+  vi: '6',
+};
+
+export const SERIES_TITLE_MARKER_REGEX =
+  /\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+|all\s*episodes?|complete\s*series|web[\s._-]*series|mini[\s._-]*series)\b/i;
+
+export function isSeriesReleaseTitle(rawTitle: string): boolean {
+  return SERIES_TITLE_MARKER_REGEX.test(rawTitle || '');
+}
+
 /**
- * Normalizes movie titles for accurate cross-source matching against 1TamilMV topics.
+ * Extracts explicit sequel/part number (e.g. "2", "3") from a normalized title.
+ * Ignores years and resolutions since normalizeMovieTitleForMatch strips them first.
+ */
+export function extractSequelNumber(normTitle: string): string | null {
+  if (!normTitle) return null;
+  const match = /\b([2-9])\s*$/.exec(normTitle.trim());
+  return match?.[1] ?? null;
+}
+
+/**
+ * Normalizes movie/series titles for accurate cross-source matching.
+ * Preserves sequel digits (2, 3, 4...) and normalizes Roman numeral sequels (II -> 2).
  */
 export function normalizeMovieTitleForMatch(rawTitle: string): string {
-  return rawTitle
+  return (rawTitle || '')
     .toLowerCase()
     .replace(/\((?:19|20)\d{2}\)/g, ' ')
     .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\bs\d{1,3}\s*(?:e(?:p)?\s*\(?\d+(?:\s*[-–]\s*\d+)?\)?)?/gi, ' ')
+    .replace(/\bseason[\s._-]*0?\d{1,2}\b/gi, ' ')
+    .replace(/\bep(?:isode)?[\s._-]*\(?\d+(?:\s*[-–]\s*\d+)?\)?/gi, ' ')
+    .replace(/\b(?:part|chapter|vol(?:ume)?)\s*([0-9]+|ii|iii|iv|v|vi)\b/gi, (_, num: string) => {
+      const k = num.toLowerCase();
+      return ` ${ROMAN_SEQUEL_MAP[k] ?? k} `;
+    })
+    .replace(/\b(ii|iii|iv|v|vi)\b/gi, (m) => ROMAN_SEQUEL_MAP[m.toLowerCase()] ?? m)
     .replace(
-      /\b(tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|uhd|4k|2160p|1080p|720p|480p|esub|hc-esub|x264|x265|hevc)\b/gi,
+      /\b(tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\s._-]*audio|dual[\s._-]*audio|true|hq|hd|uhd|hdr10?|dv|dolby|atmos|ddp(?:\d\.\d)?|aac|eac3|ac3|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|4k|2160p|1080p|720p|576p|480p|360p|esub|msub|hc-esub|x264|x265|hevc|av1|10bit|extended|uncut|remastered|unrated|re[\s._-]*release|original|web[\s._-]*series|series|complete|movie|movies)\b/gi,
       ' '
     )
+    .replace(/\b(?:19|20)\d{2}\b/g, ' ')
     .replace(/[^a-z0-9\s]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Scores how strongly a 1TamilMV topic matches a movie title + optional release year.
- * Returns >= 500 for confident matches, < 250 for weak/unrelated titles.
+ * Scores how strongly a 1TamilMV topic matches a movie/series title + optional release year.
+ * Strictly rejects sequel mismatches, single-word prefix traps ("Leo" vs "Leonardo",
+ * "Vikram" vs "Vikram Vedha"), large year gaps, and movie-vs-web-series cross-matches.
  */
 export function scoreTamilMvTopicMatch(
   targetTitle: string,
   targetYear: string | undefined,
   candidateRawTitle: string,
   candidateCleanTitle: string,
-  candidateYear: string | undefined
+  candidateYear: string | undefined,
+  expectedIsSeries?: boolean
 ): number {
   const normTarget = normalizeMovieTitleForMatch(targetTitle);
   const normCand = normalizeMovieTitleForMatch(candidateCleanTitle || candidateRawTitle);
   if (!normTarget || !normCand) return 0;
 
+  // 1. Strict media-type guard (never mix web series links into movies)
+  const candIsSeries = isSeriesReleaseTitle(candidateRawTitle) || isSeriesReleaseTitle(candidateCleanTitle);
+  if (expectedIsSeries === false && candIsSeries) return 0;
+
+  // 2. Strict sequel number guard ("Indian" vs "Indian 2", "Pushpa" vs "Pushpa 2")
+  const targetSeq = extractSequelNumber(normTarget);
+  const candSeq = extractSequelNumber(normCand);
+  if (targetSeq !== candSeq) return 0;
+
   let score = 0;
   if (normTarget === normCand) {
     score += 1000;
   } else {
-    const targetTokens = normTarget.split(' ').filter((t) => t.length >= 2);
-    const candTokens = normCand.split(' ').filter((t) => t.length >= 2);
-    if (targetTokens.length === 0 || candTokens.length === 0) {
-      if (normCand.includes(normTarget) || normTarget.includes(normCand)) {
-        score += 550;
-      }
-    } else {
-      const candSet = new Set(candTokens);
-      const targetSet = new Set(targetTokens);
-      let overlap = 0;
-      for (const tok of targetSet) {
-        if (candSet.has(tok)) overlap++;
-      }
-      const recall = overlap / targetSet.size;
-      const precision = overlap / candSet.size;
-      if (recall === 1 && precision >= 0.75) {
-        score += 850;
-      } else if (recall >= 0.8 && precision >= 0.5) {
-        score += 650;
-      } else if (normCand.startsWith(normTarget) || normTarget.startsWith(normCand)) {
-        score += 540;
-      } else if (recall >= 0.6) {
-        score += Math.round(recall * 420);
-      } else {
-        score += Math.round(recall * 180);
-      }
+    const targetTokens = normTarget.split(' ').filter((t) => t.length >= 1);
+    const candTokens = normCand.split(' ').filter((t) => t.length >= 1);
+    // Single-word titles MUST match the exact normalized title (no prefix/extra-word false matches)
+    if (targetTokens.length <= 1 || candTokens.length <= 1) {
+      return 0;
     }
+    const candSet = new Set(candTokens);
+    const targetSet = new Set(targetTokens);
+    let overlap = 0;
+    for (const tok of targetSet) {
+      if (candSet.has(tok)) overlap++;
+    }
+    const recall = overlap / targetSet.size;
+    const precision = overlap / candSet.size;
+    if (recall === 1 && precision >= 0.8) {
+      score += 880;
+    } else if (recall === 1 && precision >= 0.75) {
+      score += 720;
+    } else if (recall >= 0.8 && precision >= 0.75) {
+      score += 660;
+    } else {
+      return 0;
+    }
+  }
+
+  if (expectedIsSeries === true && !candIsSeries) {
+    score -= 700;
   }
 
   const cleanTargetYear = targetYear?.match(/(19\d{2}|20\d{2})/)?.[1];
@@ -320,11 +366,106 @@ export function scoreTamilMvTopicMatch(
   if (cleanTargetYear && cleanCandYear) {
     const diff = Math.abs(Number(cleanTargetYear) - Number(cleanCandYear));
     if (diff === 0) score += 320;
-    else if (diff === 1) score += 80;
-    else score -= 600;
+    else if (diff === 1) score += 60;
+    else score -= 900;
   }
 
   return score;
+}
+
+const RELEASE_FILENAME_MARKER_RX =
+  /\b(?:2160p|1080p|720p|576p|480p|360p|4k|web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|s\d{1,3}e\d{1,3}|season[\s._-]*0?\d{1,2})\b/i;
+const VIDEO_EXT_RX = /\.(?:mkv|mp4|avi|mov|wmv|webm|ts|m4v)(?:$|\s|\]|\))/i;
+const SITE_PREFIX_RX = /^\s*(?:www\.[a-z0-9-]+\.[a-z]{2,12}\s*[-–—|:]\s*|\[[^\]]{2,40}\]\s*)+/i;
+const LEADING_TITLE_CUT_RX =
+  /(?:\(\s*(?:19|20)\d{2}\s*\)|\[\s*(?:19|20)\d{2}\s*\]|\b(?:19|20)\d{2}\b|\b(?:2160p|1080p|720p|576p|480p|360p|4k)\b|\b(?:s\d{1,3}(?:\s*e(?:p)?\s*\d+)?|season[\s._-]*0?\d{1,2}|ep(?:isode)?[\s._-]*\(?\d+)\b|\b(?:web[\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|true|hq|uhd|hdr10?|x264|x265|hevc|ddp(?:\d\.\d)?|aac|esub|msub|tamil|telugu|hindi|malayalam|kannada|english|multi[\s._-]*audio|dual[\s._-]*audio)\b)/i;
+const GENERIC_LABEL_TOKENS = new Set([
+  'download', 'gdrive', 'google', 'drive', 'direct', 'mirror', 'link', 'links',
+  'fast', 'stream', 'server', 'file', 'video', 'play', 'watch', 'full',
+  'original', 'raw', 'mp4', 'mkv', 'avi', 'part', 'hd', 'hq', 'open', 'get',
+]);
+
+/**
+ * Sanity-checks a release filename (or first line of a torrent title) against the requested
+ * title, year, and movie-vs-series type. Generic host labels like "1080p GDrive Direct"
+ * are always kept.
+ */
+export function matchesRequestedReleaseFilename(
+  rawFilename: string | undefined,
+  targetTitle: string,
+  targetYear: string | undefined,
+  expectedIsSeries: boolean
+): boolean {
+  const rawInput = (rawFilename || '').trim();
+  const normTarget = normalizeMovieTitleForMatch(targetTitle);
+  if (!rawInput || normTarget.length < 2) return true;
+
+  const lines = rawInput
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 3);
+  const candidateLine = lines.find((line) => {
+    const c = line.replace(SITE_PREFIX_RX, '').trim();
+    const sc = (c.match(/[._]/g) || []).length;
+    return (
+      VIDEO_EXT_RX.test(c) ||
+      RELEASE_FILENAME_MARKER_RX.test(c) ||
+      (c.length >= 18 && sc >= 2)
+    );
+  });
+  if (!candidateLine) return true;
+
+  const cleaned = candidateLine.replace(SITE_PREFIX_RX, '').trim();
+  if (!cleaned) return true;
+
+  // Never let an episodic web-series filename leak into a movie stream list
+  if (!expectedIsSeries && isSeriesReleaseTitle(cleaned)) {
+    return false;
+  }
+
+  const cutIdx = cleaned.search(LEADING_TITLE_CUT_RX);
+  const leadingSegment = (cutIdx > 0 ? cleaned.slice(0, cutIdx) : cutIdx === 0 ? '' : cleaned)
+    .replace(/\.[a-z0-9]{2,4}$/i, '')
+    .trim();
+  const leadingNorm = normalizeMovieTitleForMatch(leadingSegment);
+  if (!leadingNorm) return true;
+
+  const leadingTokens = leadingNorm.split(' ').filter(Boolean);
+  if (leadingTokens.every((t) => GENERIC_LABEL_TOKENS.has(t))) {
+    return true;
+  }
+
+  const yearMatches = Array.from(cleaned.matchAll(/(?:^|[\s._\-(\[])(19\d{2}|20\d{2})(?:$|[\s._\-)\]])/g));
+  let fnYear: string | undefined;
+  for (const ym of yearMatches) {
+    if (ym[1] && ym[1] !== targetTitle.trim()) {
+      fnYear = ym[1];
+      break;
+    }
+  }
+
+  // Only enforce exact sequel & title match on the extracted leading filename title
+  const candSeq = extractSequelNumber(leadingNorm);
+  const targetSeq = extractSequelNumber(normTarget);
+  if (targetSeq !== candSeq) return false;
+
+  const score = scoreTamilMvTopicMatch(
+    targetTitle,
+    targetYear,
+    cleaned,
+    leadingNorm,
+    fnYear,
+    expectedIsSeries ? undefined : false
+  );
+  if (score <= 0) return false;
+  if (targetYear && fnYear) {
+    const tYr = targetYear.match(/(19\d{2}|20\d{2})/)?.[1];
+    if (tYr && Math.abs(Number(tYr) - Number(fnYear)) >= 2) {
+      return false;
+    }
+  }
+  return score >= 650;
 }
 
 export function extractGoogleDriveFileId(rawUrl: string): string | null {

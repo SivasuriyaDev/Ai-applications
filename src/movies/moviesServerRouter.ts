@@ -55,6 +55,7 @@ import {
   assertSafeExternalUrlWithDns,
   extractDirectLinksFromTopicHtml,
   getDirectStreamSession,
+  matchesRequestedReleaseFilename,
   normalizeMovieTitleForMatch,
   parseGoogleDriveConfirmHtml,
   resolveMultiHopDirectUrl,
@@ -3446,9 +3447,10 @@ export function registerMoviesRoutes(app: Express): void {
             yearHint,
             cand.rawTitle,
             cand.cleanName,
-            cand.year
+            cand.year,
+            isSeriesRequest
           );
-          if (score >= 480) {
+          if (score >= 680) {
             if (/\b(1080p|web[\s._-]*dl|hdrip)\b/i.test(cand.rawTitle)) {
               score += 120;
             }
@@ -3898,10 +3900,16 @@ export function registerMoviesRoutes(app: Express): void {
       return Array.from(deduped.values());
     };
 
-    let dedupedList = deduplicate(combined, tamilOnly);
+    const verifiedCombined = titleHint.length >= 2
+      ? combined.filter((s) =>
+          matchesRequestedReleaseFilename(s.filename || s.displayTitle, titleHint, yearHint, isSeriesRequest)
+        )
+      : combined;
+
+    let dedupedList = deduplicate(verifiedCombined, tamilOnly);
     // Automatic fallback: if Tamil filter left 0 streams while streams exist, surface all playable sources
-    if (dedupedList.length === 0 && tamilOnly && combined.length > 0) {
-      dedupedList = deduplicate(combined, false);
+    if (dedupedList.length === 0 && tamilOnly && verifiedCombined.length > 0) {
+      dedupedList = deduplicate(verifiedCombined, false);
     }
 
     const healthyOnly = dedupedList.filter(
@@ -4329,9 +4337,10 @@ export function registerMoviesRoutes(app: Express): void {
               resolvedSeriesYear,
               cand.rawTitle,
               cand.cleanName,
-              cand.year
+              cand.year,
+              true
             );
-            if (score < 440) continue;
+            if (score < 650) continue;
             if (
               SERIES_EPISODE_REGEX.test(cand.rawTitle) ||
               /\b(series|season|ep(?:isode)?)\b/i.test(cand.rawTitle)

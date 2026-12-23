@@ -4,6 +4,7 @@ import {
   assertSafeExternalUrlWithDns,
   extractDirectLinksFromTopicHtml,
   getDirectStreamSession,
+  matchesRequestedReleaseFilename,
   normalizeMovieTitleForMatch,
   parseGoogleDriveConfirmHtml,
   resolveMultiHopDirectUrl,
@@ -76,6 +77,70 @@ test('normalizeMovieTitleForMatch & scoreTamilMvTopicMatch accurately match cros
     '2023'
   );
   assert.ok(unrelated < 250);
+});
+
+test('scoreTamilMvTopicMatch strictly rejects sequel mismatches, prefix traps, and web-series links for movies', () => {
+  // Sequel mismatches
+  assert.equal(
+    scoreTamilMvTopicMatch('Indian', '1996', 'Indian 2 (2024) Tamil WEB-DL 1080p', 'Indian 2', '2024', false),
+    0
+  );
+  assert.equal(
+    scoreTamilMvTopicMatch('Pushpa', '2021', 'Pushpa 2 (2024) Tamil WEB-DL 1080p', 'Pushpa 2', '2024', false),
+    0
+  );
+  // Roman numeral sequel normalization
+  assert.ok(
+    scoreTamilMvTopicMatch('Pushpa Part II', '2024', 'Pushpa 2 (2024) Tamil 1080p', 'Pushpa 2', '2024', false) >= 1000
+  );
+
+  // Single-word prefix / extra-word traps
+  assert.equal(
+    scoreTamilMvTopicMatch('Leo', '2023', 'Leonardo (2023) Tamil WEB-DL', 'Leonardo', '2023', false),
+    0
+  );
+  assert.equal(
+    scoreTamilMvTopicMatch('Leo', '2023', 'Leo Das (2023) Tamil WEB-DL', 'Leo Das', '2023', false),
+    0
+  );
+  assert.equal(
+    scoreTamilMvTopicMatch('Vikram', '2022', 'Vikram Vedha (2022) Tamil WEB-DL', 'Vikram Vedha', '2022', false),
+    0
+  );
+
+  // Movie vs Web Series cross-matches
+  assert.equal(
+    scoreTamilMvTopicMatch('Vikram', '2022', 'Vikram (2022) S01 EP (01-08) Tamil WEB-DL', 'Vikram', '2022', false),
+    0
+  );
+  assert.ok(
+    scoreTamilMvTopicMatch('Suzhal', '2022', 'Suzhal (2022) S01 EP (01-08) Tamil WEB-DL', 'Suzhal', '2022', true) >= 1000
+  );
+  assert.ok(
+    scoreTamilMvTopicMatch('Suzhal', '2022', 'Suzhal (2022) Tamil WEB-DL 1080p', 'Suzhal', '2022', true) < 650
+  );
+});
+
+test('matchesRequestedReleaseFilename filters wrong movie/series filenames without dropping generic host labels', () => {
+  // Valid release filenames
+  assert.equal(
+    matchesRequestedReleaseFilename('www.1TamilMV.de - Vikram.2022.Tamil.1080p.WEB-DL.DDP5.1.mkv', 'Vikram', '2022', false),
+    true
+  );
+  assert.equal(
+    matchesRequestedReleaseFilename('Pushpa.2.2024.Tamil.1080p.WEB-DL.mp4', 'Pushpa Part II', '2024', false),
+    true
+  );
+  // Generic stream labels MUST stay
+  assert.equal(matchesRequestedReleaseFilename('1080p GDrive Direct', 'Vikram', '2022', false), true);
+  assert.equal(matchesRequestedReleaseFilename('Download 1080p GDrive', 'Vikram', '2022', false), true);
+  assert.equal(matchesRequestedReleaseFilename('Fast Stream MP4', 'Vikram', '2022', false), true);
+  // Wrong movie, sequel, year, or series MUST be rejected
+  assert.equal(matchesRequestedReleaseFilename('Vikram.Vedha.2022.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
+  assert.equal(matchesRequestedReleaseFilename('Vikram.1986.Tamil.1080p.HDRip.mkv', 'Vikram', '2022', false), false);
+  assert.equal(matchesRequestedReleaseFilename('Vikram.S01E01.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
+  assert.equal(matchesRequestedReleaseFilename('Indian.2.2024.Tamil.1080p.mkv', 'Indian', '1996', false), false);
+  assert.equal(matchesRequestedReleaseFilename('Leo.2023.Tamil.1080p.WEB-DL.mkv', 'Vikram', '2022', false), false);
 });
 
 test('extractDirectLinksFromTopicHtml scopes to topic post body and classifies GDrive, Pixeldrain, and ad-wrapped links', () => {

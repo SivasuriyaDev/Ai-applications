@@ -400,37 +400,40 @@ export function scoreIsaiDubTitleMatch(
   const normCand = normCandTitle || normCandSlug;
   if (!normTarget || !normCand) return 0;
 
-  let score = 0;
-  if (normTarget === normCandTitle || normTarget === normCandSlug) {
-    score += 1000;
-  } else {
-    const targetTokens = normTarget.split(' ').filter((t) => t.length >= 2);
-    const candTokens = normCand.split(' ').filter((t) => t.length >= 2);
-    if (targetTokens.length === 0 || candTokens.length === 0) {
-      if (normCand.includes(normTarget) || normTarget.includes(normCand)) {
-        score += 560;
-      }
-    } else {
-      const candSet = new Set(candTokens);
-      let overlap = 0;
-      for (const tok of new Set(targetTokens)) {
-        if (candSet.has(tok)) overlap++;
-      }
-      const uniqueTargetSize = new Set(targetTokens).size;
-      const recall = overlap / uniqueTargetSize;
-      const precision = overlap / new Set(candTokens).size;
-      if (recall === 1 && precision >= 0.75) score += 880;
-      else if (recall === 1 && precision >= 0.5) score += 700;
-      else if (recall >= 0.8 && precision >= 0.6) score += 620;
-      else if (normCand.startsWith(normTarget) && precision >= 0.5) score += 540;
-      else score += Math.round(recall * 280);
-    }
-  }
-
   const candIsSeries =
     /web[\s._-]*series/i.test(candidateUrl) ||
     /web[\s._-]*series/i.test(candidateTitle) ||
     /\bseason[\s._-]*0?\d{1,2}\b/i.test(`${candidateUrl} ${candidateTitle}`);
+
+  if (typeof isSeries === 'boolean' && isSeries !== candIsSeries) {
+    return 0;
+  }
+
+  const tSeq = /\b([2-9])\s*$/.exec(normTarget)?.[1] ?? null;
+  const cSeq = /\b([2-9])\s*$/.exec(normCand)?.[1] ?? null;
+  if (tSeq !== cSeq) return 0;
+
+  let score = 0;
+  if (normTarget === normCandTitle || normTarget === normCandSlug) {
+    score += 1000;
+  } else {
+    const targetTokens = normTarget.split(' ').filter((t) => t.length >= 1);
+    const candTokens = normCand.split(' ').filter((t) => t.length >= 1);
+    if (targetTokens.length <= 1 || candTokens.length <= 1) {
+      return 0;
+    }
+    const candSet = new Set(candTokens);
+    let overlap = 0;
+    for (const tok of new Set(targetTokens)) {
+      if (candSet.has(tok)) overlap++;
+    }
+    const uniqueTargetSize = new Set(targetTokens).size;
+    const recall = overlap / uniqueTargetSize;
+    const precision = overlap / new Set(candTokens).size;
+    if (recall === 1 && precision >= 0.8) score += 880;
+    else if (recall >= 0.8 && precision >= 0.75) score += 680;
+    else return 0;
+  }
 
   const targetYr = targetYear?.match(/\b(19\d{2}|20\d{2})\b/)?.[1];
   const candYr =
@@ -439,14 +442,13 @@ export function scoreIsaiDubTitleMatch(
   if (targetYr && candYr) {
     const diff = Math.abs(Number(targetYr) - Number(candYr));
     if (diff === 0) score += 320;
-    else if (diff === 1) score += 80;
-    else if (isSeries || candIsSeries) score -= 40;
-    else score -= 500;
+    else if (diff === 1) score += 60;
+    else if (isSeries || candIsSeries) score -= 240;
+    else score -= 900;
   }
 
-  if (typeof isSeries === 'boolean') {
-    if (isSeries === candIsSeries) score += 90;
-    else score -= 120;
+  if (typeof isSeries === 'boolean' && isSeries === candIsSeries) {
+    score += 90;
   }
 
   return score;
