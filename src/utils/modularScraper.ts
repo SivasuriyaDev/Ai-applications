@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import fs from 'fs';
 import path from 'path';
+import { fetchWithSniBypass } from './sniBypass.ts';
 import { assertSafeExternalUrlWithDns } from './ssrfGuard.ts';
 import {
   buildStealthHeaders,
@@ -194,7 +195,7 @@ async function fetchSafeWithRetry(
         throw new Error('Blocked unsafe destination URL.');
       }
 
-      const res = await fetch(currentUrl, {
+      const res = await fetchWithSniBypass(currentUrl, {
         method,
         redirect: 'manual',
         signal: controller.signal,

@@ -104,6 +104,7 @@ import {
   stealthFetchJson,
   stealthFetchTextWithMeta,
 } from '../utils/stealthHttpClient.ts';
+import { fetchWithSniBypass } from '../utils/sniBypass.ts';
 import {
   discoverActiveMirrorOrigin,
   getAllMirrorStatuses,
@@ -5914,7 +5915,7 @@ export function registerMoviesRoutes(app: Express): void {
           }
         }
 
-        const r = await fetch(currentUrl, {
+        const r = await fetchWithSniBypass(currentUrl, {
           headers,
           redirect: 'manual',
           signal: ac.signal,

@@ -1,5 +1,6 @@
 import dns from 'dns';
 import { fetch as undiciFetch, type Dispatcher } from 'undici';
+import { resolveHostViaDoh } from './sniBypass.ts';
 import { isPrivateOrReservedIp, isSafeExternalHttpUrl } from './videoExtractor.ts';
 
 const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
@@ -7,6 +8,7 @@ const dnsSafetyCache = new Map<string, { safe: boolean; expiresAt: number }>();
 /**
  * Validates URL syntax/protocol, credentials absence, IP literals, and resolves DNS
  * records to block loopback, RFC1918, link-local, cloud metadata, and CGNAT targets.
+ * Falls back to Cloudflare/Google DoH when local ISP DNS fails on blocked domains.
  */
 export async function assertSafeExternalUrlWithDns(rawUrl: string): Promise<boolean> {
   if (!isSafeExternalHttpUrl(rawUrl)) return false;
@@ -24,18 +26,21 @@ export async function assertSafeExternalUrlWithDns(rawUrl: string): Promise<bool
     return cached.safe;
   }
 
+  let safe = false;
   try {
     const records = await dns.promises.lookup(host, { all: true, verbatim: true });
-    const safe =
+    safe =
       records.length > 0 && records.every((rec) => !isPrivateOrReservedIp(rec.address));
-    if (dnsSafetyCache.size > 600) {
-      dnsSafetyCache.clear();
-    }
-    dnsSafetyCache.set(host, { safe, expiresAt: now + 60_000 });
-    return safe;
   } catch {
-    return false;
+    const dohIps = await resolveHostViaDoh(host, 2500).catch(() => []);
+    safe = dohIps.length > 0 && dohIps.every((ip) => !isPrivateOrReservedIp(ip));
   }
+
+  if (dnsSafetyCache.size > 600) {
+    dnsSafetyCache.clear();
+  }
+  dnsSafetyCache.set(host, { safe, expiresAt: now + 60_000 });
+  return safe;
 }
 
 /**

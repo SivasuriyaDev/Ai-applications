@@ -30,7 +30,12 @@ import java.lang.ref.WeakReference
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketAddress
 import java.net.URI
+import javax.net.SocketFactory
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.LinkedHashMap
@@ -95,6 +100,220 @@ object NetClient {
     private val cfSolveLocks = ConcurrentHashMap<String, Any>()
     private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     private val dnsPool = Executors.newCachedThreadPool()
+    private val sniRelayPool = Executors.newCachedThreadPool()
+
+    enum class SniBypassMode { TCP_SPLIT, TLS_RECORD }
+
+    private const val SNI_MODE_TTL_MS = 30 * 60_000L
+    private val sniBypassHostModes = ConcurrentHashMap<String, Pair<SniBypassMode, Long>>()
+
+    private val MOVIE_SOURCE_HOST_HINT_RX = Regex(
+        """(?:^|\.)(?:1tamilmv|1tamilblasters|netmirror|moviesda\d*|moviesdamovies|moviesdahd|moviesdaweb|isaiidub|isaidub[a-z0-9-]*|dubpage|dubmv|dubshare|uptodub|moviespage|downloadpage|uptomkv|fastbytes|onestream|aoneroom|hakunaymatata|123movienow|tamilrockers|tamilprint)\.[a-z0-9-]+$""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private fun isMovieSourceHostForSni(host: String): Boolean {
+        return host.isNotBlank() && MOVIE_SOURCE_HOST_HINT_RX.containsMatchIn(host.lowercase(Locale.US))
+    }
+
+    private fun rememberSniMode(host: String, mode: SniBypassMode) {
+        if (host.isBlank()) return
+        sniBypassHostModes[host.lowercase(Locale.US)] = mode to System.currentTimeMillis()
+    }
+
+    private fun lookupRememberedSniMode(host: String): SniBypassMode? {
+        if (host.isBlank()) return null
+        val key = host.lowercase(Locale.US)
+        val entry = sniBypassHostModes[key] ?: return null
+        if (System.currentTimeMillis() - entry.second > SNI_MODE_TTL_MS) {
+            sniBypassHostModes.remove(key)
+            return null
+        }
+        return entry.first
+    }
+
+    private class SniSplitSocket(private val mode: SniBypassMode) : Socket() {
+        private val upstream = Socket()
+
+        @Volatile
+        private var relayServer: ServerSocket? = null
+
+        @Volatile
+        private var localPeer: Socket? = null
+
+        private val closedFlag = AtomicBoolean(false)
+
+        override fun connect(endpoint: SocketAddress?) {
+            connect(endpoint, 0)
+        }
+
+        override fun connect(endpoint: SocketAddress?, timeout: Int) {
+            if (endpoint !is InetSocketAddress || endpoint.address?.isLoopbackAddress == true) {
+                super.connect(endpoint, timeout)
+                return
+            }
+            val connectTimeoutMs = if (timeout > 0) timeout else 12_000
+            upstream.tcpNoDelay = true
+            upstream.connect(endpoint, connectTimeoutMs)
+
+            val loopback = InetAddress.getByName("127.0.0.1")
+            val srv = ServerSocket(0, 1, loopback).apply { soTimeout = 5_000 }
+            relayServer = srv
+
+            sniRelayPool.execute {
+                try {
+                    val peer = srv.accept().apply { tcpNoDelay = true }
+                    localPeer = peer
+                    runCatching { srv.close() }
+                    relayServer = null
+
+                    // Downstream pump: remote -> local
+                    sniRelayPool.execute {
+                        try {
+                            val uIn = upstream.getInputStream()
+                            val pOut = peer.getOutputStream()
+                            val buf = ByteArray(8192)
+                            while (!closedFlag.get()) {
+                                val n = uIn.read(buf)
+                                if (n < 0) break
+                                pOut.write(buf, 0, n)
+                                pOut.flush()
+                            }
+                            runCatching { peer.shutdownOutput() }
+                        } catch (_: Throwable) {
+                        } finally {
+                            closeQuietly()
+                        }
+                    }
+
+                    // Upstream pump: local -> remote (fragments first TLS ClientHello packet)
+                    try {
+                        val pIn = peer.getInputStream()
+                        val uOut = upstream.getOutputStream()
+                        val buf = ByteArray(8192)
+                        var firstChunk = true
+                        while (!closedFlag.get()) {
+                            val n = pIn.read(buf)
+                            if (n < 0) break
+                            if (firstChunk) {
+                                firstChunk = false
+                                writeFirstChunkMaybeSniSplit(uOut, buf, n, mode)
+                            } else {
+                                uOut.write(buf, 0, n)
+                                uOut.flush()
+                            }
+                        }
+                        runCatching { upstream.shutdownOutput() }
+                    } catch (_: Throwable) {
+                    } finally {
+                        closeQuietly()
+                    }
+                } catch (_: Throwable) {
+                    closeQuietly()
+                }
+            }
+
+            try {
+                super.connect(InetSocketAddress(loopback, srv.localPort), connectTimeoutMs.coerceAtMost(5_000))
+            } catch (t: Throwable) {
+                closeQuietly()
+                throw t
+            }
+        }
+
+        private fun writeFirstChunkMaybeSniSplit(
+            out: java.io.OutputStream,
+            buf: ByteArray,
+            len: Int,
+            mode: SniBypassMode
+        ) {
+            val isClientHello = len >= 9 &&
+                buf[0] == 0x16.toByte() &&
+                buf[1] == 0x03.toByte() &&
+                (buf[2].toInt() and 0xFF) <= 4 &&
+                buf[5] == 0x01.toByte()
+
+            if (!isClientHello) {
+                out.write(buf, 0, len)
+                out.flush()
+                return
+            }
+
+            val declaredLen = ((buf[3].toInt() and 0xFF) shl 8) or (buf[4].toInt() and 0xFF)
+            if (mode == SniBypassMode.TLS_RECORD && len >= 40 && 5 + declaredLen == len) {
+                val verMajor = buf[1]
+                val verMinor = buf[2]
+                val step = 28
+                var offset = 5
+                var splits = 0
+                while (offset < len) {
+                    val sliceLen = minOf(step, len - offset)
+                    val record = ByteArray(5 + sliceLen)
+                    record[0] = 0x16.toByte()
+                    record[1] = verMajor
+                    record[2] = verMinor
+                    record[3] = ((sliceLen ushr 8) and 0xFF).toByte()
+                    record[4] = (sliceLen and 0xFF).toByte()
+                    System.arraycopy(buf, offset, record, 5, sliceLen)
+                    out.write(record)
+                    out.flush()
+                    offset += sliceLen
+                    splits++
+                    if (offset < len && splits <= 4) {
+                        runCatching { Thread.sleep(1L) }
+                    }
+                }
+                return
+            }
+
+            // Default TCP_SPLIT: fracture TLS ClientHello into small TCP segments across the SNI extension
+            val chunkSizes = intArrayOf(5, 16, 24, 32)
+            var offset = 0
+            var idx = 0
+            while (offset < len && idx < chunkSizes.size) {
+                val sliceLen = minOf(chunkSizes[idx], len - offset)
+                out.write(buf, offset, sliceLen)
+                out.flush()
+                offset += sliceLen
+                idx++
+                if (offset < len) {
+                    runCatching { Thread.sleep(1L) }
+                }
+            }
+            if (offset < len) {
+                out.write(buf, offset, len - offset)
+                out.flush()
+            }
+        }
+
+        private fun closeQuietly() {
+            closedFlag.set(true)
+            runCatching { localPeer?.close() }
+            runCatching { upstream.close() }
+            runCatching { relayServer?.close() }
+            runCatching { super.close() }
+        }
+
+        override fun close() {
+            closeQuietly()
+        }
+    }
+
+    private class SniBypassSocketFactory(private val mode: SniBypassMode) : SocketFactory() {
+        override fun createSocket(): Socket = SniSplitSocket(mode)
+
+        override fun createSocket(host: String?, port: Int): Socket =
+            SniSplitSocket(mode).apply { connect(InetSocketAddress(host, port), 12_000) }
+
+        override fun createSocket(host: String?, port: Int, localHost: InetAddress?, localPort: Int): Socket =
+            SniSplitSocket(mode).apply { connect(InetSocketAddress(host, port), 12_000) }
+
+        override fun createSocket(host: InetAddress?, port: Int): Socket =
+            SniSplitSocket(mode).apply { connect(InetSocketAddress(host, port), 12_000) }
+
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            SniSplitSocket(mode).apply { connect(InetSocketAddress(address, port), 12_000) }
+    }
 
     private class HostRateState(maxConcurrent: Int) {
         val semaphore = Semaphore(maxConcurrent, true)
@@ -247,7 +466,13 @@ object NetClient {
         private set
     lateinit var http1Client: OkHttpClient
         private set
+    lateinit var sniTcpClient: OkHttpClient
+        private set
+    lateinit var sniRecordClient: OkHttpClient
+        private set
     lateinit var playerClient: OkHttpClient
+        private set
+    lateinit var sniPlayerClient: OkHttpClient
         private set
 
     fun init(context: Context) {
@@ -393,6 +618,17 @@ object NetClient {
                 .protocols(listOf(Protocol.HTTP_1_1))
                 .build()
 
+            // SNI ClientHello fragmentation clients (TCP segment split + TLS record split) for ISP DPI bypass
+            sniTcpClient = apiClient.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .socketFactory(SniBypassSocketFactory(SniBypassMode.TCP_SPLIT))
+                .build()
+
+            sniRecordClient = apiClient.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .socketFactory(SniBypassSocketFactory(SniBypassMode.TLS_RECORD))
+                .build()
+
             playerClient = OkHttpClient.Builder()
                 .dns(multiDns)
                 .cookieJar(cookieJar)
@@ -400,6 +636,11 @@ object NetClient {
                 .followSslRedirects(true)
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(45, TimeUnit.SECONDS)
+                .build()
+
+            sniPlayerClient = playerClient.newBuilder()
+                .protocols(listOf(Protocol.HTTP_1_1))
+                .socketFactory(SniBypassSocketFactory(SniBypassMode.TCP_SPLIT))
                 .build()
 
             initialized = true
@@ -667,15 +908,22 @@ object NetClient {
                 val req = reqBuilder.build()
                 val deadline = System.currentTimeMillis() + timeoutMs
                 var lastErr: IOException? = null
-                val clients = if (timeoutMs >= 4_500L && !isJson) {
-                    listOf(apiClient, http1Client)
-                } else {
-                    listOf(apiClient)
+                val rememberedSni = lookupRememberedSniMode(host)
+                val clients = when {
+                    rememberedSni == SniBypassMode.TLS_RECORD ->
+                        listOf(sniRecordClient to SniBypassMode.TLS_RECORD, sniTcpClient to SniBypassMode.TCP_SPLIT)
+                    rememberedSni == SniBypassMode.TCP_SPLIT || isMovieSourceHostForSni(host) ->
+                        listOf(sniTcpClient to SniBypassMode.TCP_SPLIT, sniRecordClient to SniBypassMode.TLS_RECORD)
+                    timeoutMs >= 4_500L && !isJson ->
+                        listOf(apiClient to null, http1Client to null, sniTcpClient to SniBypassMode.TCP_SPLIT, sniRecordClient to SniBypassMode.TLS_RECORD)
+                    else ->
+                        listOf(apiClient to null, sniTcpClient to SniBypassMode.TCP_SPLIT)
                 }
 
-                for ((attemptIdx, baseClient) in clients.withIndex()) {
+                for ((attemptIdx, clientEntry) in clients.withIndex()) {
+                    val (baseClient, usedSniMode) = clientEntry
                     val remMs = (deadline - System.currentTimeMillis()).coerceAtLeast(2_000L)
-                    if (attemptIdx > 0 && deadline - System.currentTimeMillis() < 2_200L) break
+                    if (attemptIdx > 0 && deadline - System.currentTimeMillis() < 2_000L) break
                     val client = baseClient.newBuilder()
                         .callTimeout(remMs, TimeUnit.MILLISECONDS)
                         .build()
@@ -684,6 +932,13 @@ object NetClient {
                             val finalUrl = resp.request.url.toString()
                             val finalHost = runCatching { URI(finalUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
                             val bodyStr = resp.body?.string().orEmpty()
+                            if (usedSniMode != null && !looksLikeIspBlockPage(bodyStr)) {
+                                rememberSniMode(host, usedSniMode)
+                                if (finalHost.isNotEmpty() && finalHost != host) rememberSniMode(finalHost, usedSniMode)
+                            }
+                            if (usedSniMode == null && looksLikeIspBlockPage(bodyStr)) {
+                                throw IOException("ISP block page detected for $host")
+                            }
                             val isCf = looksLikeCloudflareChallenge(bodyStr)
                             val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
 
@@ -740,8 +995,8 @@ object NetClient {
                         if (looksLikeHttpOrUnsafe) {
                             throw io
                         }
-                        if (attemptIdx == 0 && clients.size > 1) {
-                            Log.w("MXNet", "HTTP/2 fetch failed for $host ($msg), retrying HTTP/1.1")
+                        if (attemptIdx + 1 < clients.size) {
+                            Log.w("MXNet", "Fetch attempt #$attemptIdx failed for $host ($msg), escalating SNI/transport")
                         }
                     }
                 }
@@ -824,7 +1079,13 @@ object NetClient {
         maxBytes: Int = 2 * 1024 * 1024
     ): ByteArray? {
         if (!isSafePublicHttpUrl(url)) return null
-        val client = apiClient.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+        val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+        val preferSni = lookupRememberedSniMode(host) != null || isMovieSourceHostForSni(host)
+        val candidateClients = if (preferSni) {
+            listOf(sniTcpClient, sniRecordClient, apiClient)
+        } else {
+            listOf(apiClient, sniTcpClient)
+        }
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", chromeUserAgent(url))
@@ -832,13 +1093,22 @@ object NetClient {
                 if (!referer.isNullOrBlank()) header("Referer", referer)
             }
             .build()
-        return runCatching {
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
-                val bytes = resp.body?.bytes() ?: return@use null
-                if (bytes.size > maxBytes) bytes.copyOf(maxBytes) else bytes
+        for (baseClient in candidateClients) {
+            val client = baseClient.newBuilder().callTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            val bytes = runCatching {
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val raw = resp.body?.bytes() ?: return@use null
+                    if (raw.size > maxBytes) raw.copyOf(maxBytes) else raw
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.isNotEmpty()) {
+                if (baseClient === sniTcpClient) rememberSniMode(host, SniBypassMode.TCP_SPLIT)
+                else if (baseClient === sniRecordClient) rememberSniMode(host, SniBypassMode.TLS_RECORD)
+                return bytes
             }
-        }.getOrNull()
+        }
+        return null
     }
 
     fun openCall(
@@ -901,19 +1171,42 @@ object NetClient {
         val h1Client = h2Client.newBuilder()
             .protocols(listOf(Protocol.HTTP_1_1))
             .build()
+        val sniCallClient = sniPlayerClient.newBuilder()
+            .connectTimeout(timeoutMs.coerceAtMost(15_000L), TimeUnit.MILLISECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .build()
 
-        val first = try {
-            h2Client.newCall(buildReq(true)).execute()
-        } catch (io: IOException) {
-            Log.w("MXNet", "openCall HTTP/2 failed for $host (${io.message}), retrying HTTP/1.1")
-            h1Client.newCall(buildReq(true)).execute()
+        val preferSni = lookupRememberedSniMode(host) != null || isMovieSourceHostForSni(host)
+        val first = if (preferSni) {
+            try {
+                sniCallClient.newCall(buildReq(true)).execute().also {
+                    rememberSniMode(host, SniBypassMode.TCP_SPLIT)
+                }
+            } catch (io: IOException) {
+                Log.w("MXNet", "openCall SNI failed for $host (${io.message}), retrying HTTP/1.1")
+                h1Client.newCall(buildReq(true)).execute()
+            }
+        } else {
+            try {
+                h2Client.newCall(buildReq(true)).execute()
+            } catch (io: IOException) {
+                Log.w("MXNet", "openCall HTTP/2 failed for $host (${io.message}), retrying SNI bypass")
+                try {
+                    sniCallClient.newCall(buildReq(true)).execute().also {
+                        rememberSniMode(host, SniBypassMode.TCP_SPLIT)
+                    }
+                } catch (_: IOException) {
+                    h1Client.newCall(buildReq(true)).execute()
+                }
+            }
         }
         if ((first.code == 401 || first.code == 403) && (!referer.isNullOrBlank() || !origin.isNullOrBlank())) {
             runCatching { first.close() }
+            val fallbackClient = if (preferSni) sniCallClient else h2Client
             return try {
-                h2Client.newCall(buildReq(false)).execute()
+                fallbackClient.newCall(buildReq(false)).execute()
             } catch (_: IOException) {
-                h1Client.newCall(buildReq(false)).execute()
+                sniCallClient.newCall(buildReq(false)).execute()
             }
         }
         return first

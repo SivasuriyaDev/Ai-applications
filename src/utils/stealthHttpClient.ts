@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { fetchWithSniBypass } from './sniBypass.ts';
 import { assertSafeExternalUrlWithDns } from './ssrfGuard.ts';
 import { isSafeExternalHttpUrl } from './videoExtractor.ts';
 
@@ -518,7 +519,7 @@ export async function throttledFetch(
 
   await acquireHostSlot(host, maxConcurrent, minSpacingMs, init.signal ?? undefined);
   try {
-    const res = await fetch(url, init);
+    const res = await fetchWithSniBypass(url, init);
     if (res.status === 429 || res.status === 503 || res.status === 502) {
       recordHostRateLimit(host, res.headers.get('retry-after'), res.status);
     } else if (res.ok) {
@@ -650,7 +651,7 @@ async function executeStealthRequest(
             reqHeaders.Cookie = cookieHeader;
           }
 
-          res = await fetch(currentUrl, {
+          res = await fetchWithSniBypass(currentUrl, {
             method: 'GET',
             redirect: 'manual',
             signal: controller.signal,
