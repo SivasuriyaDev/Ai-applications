@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
 import { assertSafeExternalUrlWithDns } from '../utils/ssrfGuard.ts';
-import { buildStealthHeaders, pickBrowserProfile } from '../utils/stealthHttpClient.ts';
+import { buildStealthHeaders, pickBrowserProfile, throttledFetch } from '../utils/stealthHttpClient.ts';
 import type { MovieCatalogItem, SeriesEpisodeOption, SeriesEpisodesResponse } from './moviesTypes.ts';
 import {
   normalizeMovieTitleForMatch,
@@ -59,7 +59,7 @@ const episodesCache = new Map<
 
 function getDefaultFetcher(): HopFetcher {
   return async (url, init) => {
-    const res = await fetch(url, {
+    const res = await throttledFetch(url, {
       method: init.method,
       headers: init.headers,
       body: init.body,
@@ -648,7 +648,7 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
   let pageBudget = 14;
 
   while (queue.length > 0 && pageBudget > 0) {
-    const batch = queue.splice(0, 4);
+    const batch = queue.splice(0, 2);
     const pages = await Promise.all(
       batch.map(async (node) => {
         if (visited.has(node.url) || pageBudget <= 0) return null;
@@ -853,7 +853,7 @@ export async function searchMoviesdaDirectMovies(opts: {
 
   let budget = 8;
   while (queue.length > 0 && budget > 0) {
-    const batch = queue.splice(0, 3);
+    const batch = queue.splice(0, 2);
     const pages = await Promise.all(
       batch.map(async (node) => {
         if (visited.has(node.url) || budget <= 0) return null;

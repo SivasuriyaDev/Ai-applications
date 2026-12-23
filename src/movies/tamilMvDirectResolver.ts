@@ -6,6 +6,7 @@ import {
   buildStealthHeaders,
   pickBrowserProfile,
   stripTrackingParams,
+  throttledFetch,
 } from '../utils/stealthHttpClient.ts';
 import {
   readJsonRecordMetaEntry,
@@ -952,7 +953,7 @@ async function defaultHopFetcher(
     signal?: AbortSignal;
   }
 ): Promise<MockableFetchResponse> {
-  const res = await fetch(url, {
+  const res = await throttledFetch(url, {
     method: init.method,
     headers: init.headers,
     body: init.body,

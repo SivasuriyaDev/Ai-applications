@@ -382,7 +382,7 @@ class LocalMediaService(private val context: Context) {
             return
         }
 
-        val totalLength = if (afd.length > 0L) afd.length else knownSize
+        var totalLength = if (afd.length > 0L) afd.length else knownSize
         val rangeHeader = req.header("range")
 
         if (totalLength <= 0L || rangeHeader.isNullOrBlank()) {
@@ -392,6 +392,10 @@ class LocalMediaService(private val context: Context) {
                 runCatching { afd.close() }
                 res.sendJson(500, """{"error":"Unable to open media stream"}""")
                 return
+            }
+            if (rawStream is FileInputStream && afd.startOffset == 0L) {
+                val chanSize = runCatching { rawStream.channel.size() }.getOrDefault(-1L)
+                if (chanSize > 0L) totalLength = chanSize
             }
             val wrapped = ClosingInputStream(rawStream, Long.MAX_VALUE, afd)
             res.sendStream(

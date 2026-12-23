@@ -829,10 +829,26 @@ class MainActivity : AppCompatActivity() {
         if (isImmersiveVideoFullscreen || fullscreenContainer != null) {
             applySystemBarMode(true)
         }
+        val nativeActive = MediaPlaybackService.isActivelyPlaying()
+        if (nativeActive) {
+            isBackgroundAudioActive = true
+        }
         if (::webView.isInitialized) {
             webView.keepAliveInBackground = isBackgroundAudioActive
             webView.onResume()
             webView.resumeTimers()
+            val latestState = MediaPlaybackService.getCurrentStateJson()
+            if (MediaPlaybackService.isServiceRunning && !latestState.isNullOrBlank()) {
+                val safePayload = JSONObject.quote(latestState)
+                mainHandler.post {
+                    if (::webView.isInitialized) {
+                        webView.evaluateJavascript(
+                            "window.__mxOnNativeAudioState && window.__mxOnNativeAudioState($safePayload);",
+                            null
+                        )
+                    }
+                }
+            }
         }
         trailerWebView?.onResume()
     }
@@ -846,9 +862,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         trailerWebView?.onPause()
+        val keepAlive = isBackgroundAudioActive || MediaPlaybackService.isActivelyPlaying()
+        isBackgroundAudioActive = keepAlive
         if (::webView.isInitialized) {
-            webView.keepAliveInBackground = isBackgroundAudioActive
-            if (!isBackgroundAudioActive) {
+            webView.keepAliveInBackground = keepAlive
+            if (!keepAlive) {
                 webView.onPause()
             } else {
                 webView.resumeTimers()
@@ -1021,29 +1039,65 @@ class MainActivity : AppCompatActivity() {
             return true
         }
 
+        private fun resolveBridgeMediaUrls(obj: JSONObject) {
+            if (serverBaseUrl.isBlank()) return
+            val rawUrl = obj.optString("url", "").trim()
+            if (rawUrl.startsWith("/")) {
+                obj.put("url", "$serverBaseUrl$rawUrl")
+            }
+            val rawArt = obj.optString("artworkUrl", "").trim()
+            if (rawArt.startsWith("/")) {
+                obj.put("artworkUrl", "$serverBaseUrl$rawArt")
+            }
+            val queueArr = obj.optJSONArray("queue")
+            if (queueArr != null) {
+                for (i in 0 until queueArr.length()) {
+                    val qObj = queueArr.optJSONObject(i) ?: continue
+                    val qUrl = qObj.optString("url", "").trim()
+                    if (qUrl.startsWith("/")) {
+                        qObj.put("url", "$serverBaseUrl$qUrl")
+                    }
+                    val qArt = qObj.optString("artworkUrl", "").trim()
+                    if (qArt.startsWith("/")) {
+                        qObj.put("artworkUrl", "$serverBaseUrl$qArt")
+                    }
+                }
+            }
+        }
+
         @JavascriptInterface
         fun playNativeAudio(payloadJson: String): Boolean {
             return try {
                 val obj = JSONObject(payloadJson)
                 val rawUrl = obj.optString("url", "").trim()
                 if (rawUrl.isEmpty()) return false
-                val finalUrl = if (rawUrl.startsWith("/") && serverBaseUrl.isNotBlank()) {
-                    "$serverBaseUrl$rawUrl"
-                } else rawUrl
-                obj.put("url", finalUrl)
-                val rawArt = obj.optString("artworkUrl", "").trim()
-                if (rawArt.startsWith("/") && serverBaseUrl.isNotBlank()) {
-                    obj.put("artworkUrl", "$serverBaseUrl$rawArt")
-                }
+                resolveBridgeMediaUrls(obj)
                 val playing = obj.optBoolean("isPlaying", true)
-                isBackgroundAudioActive = true
-                if (::webView.isInitialized) webView.keepAliveInBackground = true
+                isBackgroundAudioActive = playing || MediaPlaybackService.isActivelyPlaying()
+                if (::webView.isInitialized) webView.keepAliveInBackground = isBackgroundAudioActive
                 if (playing) ensureNotificationPermissionIfNeeded()
                 MediaPlaybackService.playNative(applicationContext, obj.toString())
                 true
             } catch (_: Throwable) {
                 false
             }
+        }
+
+        @JavascriptInterface
+        fun updateNativeAudioQueue(payloadJson: String): Boolean {
+            return try {
+                val obj = JSONObject(payloadJson)
+                resolveBridgeMediaUrls(obj)
+                MediaPlaybackService.updateQueue(applicationContext, obj.toString())
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+
+        @JavascriptInterface
+        fun getNativeAudioState(): String {
+            return MediaPlaybackService.getCurrentStateJson().orEmpty()
         }
 
         @JavascriptInterface

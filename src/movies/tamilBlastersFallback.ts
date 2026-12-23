@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import * as cheerio from 'cheerio';
 import { assertSafeExternalUrlWithDns } from '../utils/ssrfGuard.ts';
 import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
+import { stealthFetchText, throttledFetch } from '../utils/stealthHttpClient.ts';
 import {
   registerDirectStreamSession,
   type MockableFetchResponse,
@@ -288,19 +289,12 @@ async function fetchHtmlWithTimeout(url: string, timeoutMs = 8500): Promise<stri
   if (!isSafeExternalHttpUrl(url)) {
     throw new Error('Blocked unsafe URL');
   }
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': DEFAULT_BROWSER_UA,
-      Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      'Accept-Language': 'en-US,en;q=0.9',
-      Referer: `${TAMILBLASTERS_BASE}/`,
-    },
-    signal: AbortSignal.timeout(timeoutMs),
+  return stealthFetchText(url, {
+    timeoutMs,
+    referer: `${TAMILBLASTERS_BASE}/`,
+    kind: 'html',
+    maxRetries: 1,
   });
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status}`);
-  }
-  return res.text();
 }
 
 export async function fetchTamilBlastersCatalogBundle(
@@ -745,7 +739,7 @@ function inferFilenameFromUrl(url: string): string | undefined {
 }
 
 const defaultHopFetcher: TamilBlastersHopFetcher = async (url, init) => {
-  const res = await fetch(url, {
+  const res = await throttledFetch(url, {
     method: init.method,
     headers: init.headers,
     signal: init.signal,

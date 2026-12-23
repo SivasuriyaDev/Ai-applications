@@ -129,12 +129,14 @@ import {
   verifyVaultPinHash,
 } from './utils/vaultSecurity';
 import {
+  clearAndroidMediaPlayback,
   hasAndroidStoragePermission,
   isAndroidWebView,
   openAndroidAppStorageSettings,
   openInNativeAndroidPlayer,
   requestAndroidStoragePermission,
   scanAndroidDeviceMedia,
+  sendAndroidNativeAudioControl,
 } from './utils/androidBridge';
 import { popTabHistory, pushTabHistory } from './utils/appBackNavigation';
 
@@ -1718,6 +1720,9 @@ export default function App() {
       preserveShuffleDeck = false
     ) => {
       const playedAt = Date.now();
+      if (item.kind !== 'audio' && isAndroidWebView()) {
+        sendAndroidNativeAudioControl('stop');
+      }
       const resolvedItem: MediaItem = {
         ...item,
         lastPlayedAt: playedAt,
@@ -1787,13 +1792,16 @@ export default function App() {
 
   const handlePlayItemFromQueue = useCallback(
     (nextItem: MediaItem) => {
-      handlePlayItem(nextItem, undefined, undefined, true);
+      handlePlayItem(nextItem, nextItem.kind === 'audio' ? 0 : undefined, undefined, true);
     },
     [handlePlayItem]
   );
 
   const handlePlayLiveChannel = useCallback(
     (channel: LiveTvChannel, channelList: LiveTvChannel[]) => {
+      if (isAndroidWebView()) {
+        sendAndroidNativeAudioControl('stop');
+      }
       const convertedList = (channelList.length > 0 ? channelList : [channel]).map(channelToMediaItem);
       const selected =
         convertedList.find((entry) => entry.id === channel.id) ?? channelToMediaItem(channel);
@@ -1842,6 +1850,7 @@ export default function App() {
       setPlayHistoryIds([]);
 
       if (isAndroidWebView() && settings.movieNativePlayerDefault === true) {
+        clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(mediaItem, {
           audioTrackIndex: initialIdx,
         });
@@ -1853,6 +1862,9 @@ export default function App() {
         }
       }
 
+      if (isAndroidWebView()) {
+        sendAndroidNativeAudioControl('stop');
+      }
       setActivePlayerId(mediaItem.id);
       setActivePlayerFallback(mediaItem);
       setPlayerMinimized(false);
@@ -2170,13 +2182,19 @@ export default function App() {
     if (!nextItem) return;
 
     const playedAt = Date.now();
+    if (nextItem.kind !== 'audio' && isAndroidWebView()) {
+      sendAndroidNativeAudioControl('stop');
+    }
     if (nextItem.isLiveStream) {
       setRecentLiveChannelIds((prev) =>
         [nextItem.id, ...prev.filter((id) => id !== nextItem.id)].slice(0, 12)
       );
     } else {
+      // Reset target track's resumeSec in mediaList too, because activePlayerItem reads from allMediaForPlayer first.
       setMediaList((prev) =>
-        prev.map((m) => (m.id === nextItem.id ? { ...m, lastPlayedAt: playedAt } : m))
+        prev.map((m) =>
+          m.id === nextItem.id ? { ...m, resumeSec: 0, lastPlayedAt: playedAt } : m
+        )
       );
       if (!nextItem.isPrivate) {
         if (nextItem.kind === 'audio') {
@@ -2189,6 +2207,41 @@ export default function App() {
     setActivePlayerId(nextItem.id);
     setActivePlayerFallback({ ...nextItem, resumeSec: 0, lastPlayedAt: playedAt });
   };
+
+  const handleSyncNativeTrack = useCallback(
+    (trackId: string, positionSec: number, durationSec: number, _isPlaying: boolean) => {
+      if (!trackId) return;
+      const target = mediaListRef.current.find((m) => m.id === trackId);
+      if (!target) return;
+      const syncedAt = Date.now();
+      const safeDur = Number.isFinite(durationSec) && durationSec > 1 ? Math.round(durationSec) : target.durationSec;
+      const safePos = clampResumePosition(positionSec, safeDur);
+      setPlayHistoryIds((prev) => {
+        const curId = activePlayerId;
+        if (!curId || curId === trackId) return prev;
+        return [...prev.slice(-99), curId];
+      });
+      setMediaList((prev) =>
+        prev.map((m) =>
+          m.id === trackId
+            ? { ...m, durationSec: safeDur, resumeSec: safePos, lastPlayedAt: syncedAt }
+            : m
+        )
+      );
+      if (!target.isPrivate && target.kind === 'audio') {
+        setLastPlayedAudioId(trackId);
+      }
+      setActivePlayerId(trackId);
+      setActivePlayerFallback({
+        ...target,
+        durationSec: safeDur,
+        resumeSec: safePos,
+        forceResumeSec: safePos,
+        lastPlayedAt: syncedAt,
+      });
+    },
+    [activePlayerId]
+  );
 
   const handlePlayerProgressUpdate = useCallback(
     (itemId: string, currentSec: number, realDurationSec?: number) => {
@@ -2290,6 +2343,7 @@ export default function App() {
         }
       }
     }
+    clearAndroidMediaPlayback();
     setActivePlayerId(null);
     setActivePlayerFallback(null);
     setPlayerMinimized(false);
@@ -4467,6 +4521,7 @@ export default function App() {
               ? handleSwitchMovieSource
               : undefined
           }
+          onSyncNativeTrack={handleSyncNativeTrack}
           registerExitHandler={registerPlayerExitHandler}
           onClose={handleClosePlayer}
         />

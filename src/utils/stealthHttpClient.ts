@@ -181,7 +181,6 @@ export function buildStealthHeaders(options: {
           ? 'application/x-bittorrent,application/octet-stream,*/*;q=0.8'
           : profile.acceptHtml,
     'Accept-Language': profile.acceptLanguage,
-    'Cache-Control': 'no-cache',
   };
 
   if (profile.secChUa) {
@@ -322,46 +321,181 @@ interface HostLimiterState {
   active: number;
   lastRequestAt: number;
   cooldownUntil: number;
+  consecutiveRateLimits: number;
   queue: Array<() => void>;
 }
 
 const hostLimiterMap = new Map<string, HostLimiterState>();
 const inFlightRequests = new Map<string, Promise<unknown>>();
+const textResponseCache = new Map<string, { value: string; expiresAt: number }>();
+
+const TEXT_CACHE_MAX_ENTRIES = 150;
+const HTML_CACHE_TTL_MS = 90 * 1000;
+const JSON_CACHE_TTL_MS = 60 * 1000;
+const MIN_COOLDOWN_MS = 2_000;
+const MAX_COOLDOWN_MS = 120_000;
+const FAST_FAIL_COOLDOWN_THRESHOLD_MS = 2_500;
 
 function getHostLimiter(host: string): HostLimiterState {
   const key = host.toLowerCase();
   let state = hostLimiterMap.get(key);
   if (!state) {
     if (hostLimiterMap.size > 300) hostLimiterMap.clear();
-    state = { active: 0, lastRequestAt: 0, cooldownUntil: 0, queue: [] };
+    state = {
+      active: 0,
+      lastRequestAt: 0,
+      cooldownUntil: 0,
+      consecutiveRateLimits: 0,
+      queue: [],
+    };
     hostLimiterMap.set(key, state);
   }
   return state;
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+function getCachedText(key: string): string | null {
+  const entry = textResponseCache.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    textResponseCache.delete(key);
+    return null;
+  }
+  // Refresh insertion order for simple LRU eviction
+  textResponseCache.delete(key);
+  textResponseCache.set(key, entry);
+  return entry.value;
 }
 
-async function acquireHostSlot(host: string, maxConcurrent = 3, minSpacingMs = 90): Promise<void> {
+function setCachedText(key: string, value: string, ttlMs: number): void {
+  if (!value || ttlMs <= 0) return;
+  if (textResponseCache.size >= TEXT_CACHE_MAX_ENTRIES) {
+    const oldestKey = textResponseCache.keys().next().value;
+    if (oldestKey) textResponseCache.delete(oldestKey);
+  }
+  textResponseCache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason ?? new Error('Aborted'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export function parseRetryAfterMs(
+  retryAfterHeader: string | null,
+  status: number,
+  consecutiveHits = 1
+): number {
+  if (retryAfterHeader) {
+    const trimmed = retryAfterHeader.trim();
+    const numericSec = Number(trimmed);
+    if (Number.isFinite(numericSec) && numericSec > 0) {
+      return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, Math.round(numericSec * 1000)));
+    }
+    const parsedDate = Date.parse(trimmed);
+    if (Number.isFinite(parsedDate)) {
+      const deltaMs = parsedDate - Date.now();
+      if (deltaMs > 0) {
+        return Math.min(MAX_COOLDOWN_MS, Math.max(MIN_COOLDOWN_MS, deltaMs));
+      }
+    }
+  }
+  const exp = Math.min(5, Math.max(0, consecutiveHits - 1));
+  const baseMs = status === 429 ? 5_000 : status === 503 ? 3_000 : 1_500;
+  return Math.min(MAX_COOLDOWN_MS, baseMs * Math.pow(2, exp));
+}
+
+export function getHostCooldownRemainingMs(host: string): number {
+  const state = hostLimiterMap.get(host.toLowerCase());
+  if (!state) return 0;
+  return Math.max(0, state.cooldownUntil - Date.now());
+}
+
+export function recordHostRateLimit(
+  host: string,
+  retryAfterHeader: string | null,
+  status: number
+): number {
   const state = getHostLimiter(host);
+  state.consecutiveRateLimits = Math.min(8, state.consecutiveRateLimits + 1);
+  const backoffMs = parseRetryAfterMs(retryAfterHeader, status, state.consecutiveRateLimits);
+  state.cooldownUntil = Math.max(state.cooldownUntil, Date.now() + backoffMs);
+  return backoffMs;
+}
+
+function recordHostSuccess(host: string): void {
+  const state = hostLimiterMap.get(host.toLowerCase());
+  if (state) {
+    state.consecutiveRateLimits = 0;
+  }
+}
+
+async function acquireHostSlot(
+  host: string,
+  maxConcurrent = 2,
+  minSpacingMs = 350,
+  signal?: AbortSignal
+): Promise<void> {
+  const state = getHostLimiter(host);
+  const cooldownRem = state.cooldownUntil - Date.now();
+  if (cooldownRem > FAST_FAIL_COOLDOWN_THRESHOLD_MS) {
+    const secs = Math.max(1, Math.ceil(cooldownRem / 1000));
+    throw new Error(`HTTP 429 cooldown active for ${host} (retry in ${secs}s)`);
+  }
+
   if (state.active >= maxConcurrent) {
-    await new Promise<void>((resolve) => state.queue.push(resolve));
+    await new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('Aborted'));
+        return;
+      }
+      const onWake = () => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      };
+      const onAbort = () => {
+        const idx = state.queue.indexOf(onWake);
+        if (idx >= 0) state.queue.splice(idx, 1);
+        reject(signal?.reason ?? new Error('Aborted'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      state.queue.push(onWake);
+    });
   }
   state.active++;
 
-  const now = Date.now();
-  if (state.cooldownUntil > now) {
-    const waitMs = Math.min(4000, state.cooldownUntil - now);
-    await sleepMs(waitMs);
-  }
+  try {
+    const afterQueueCooldown = state.cooldownUntil - Date.now();
+    if (afterQueueCooldown > FAST_FAIL_COOLDOWN_THRESHOLD_MS) {
+      const secs = Math.max(1, Math.ceil(afterQueueCooldown / 1000));
+      throw new Error(`HTTP 429 cooldown active for ${host} (retry in ${secs}s)`);
+    }
+    if (afterQueueCooldown > 0) {
+      await sleepMs(afterQueueCooldown, signal);
+    }
 
-  const elapsed = Date.now() - state.lastRequestAt;
-  const jitter = minSpacingMs > 0 ? crypto.randomInt(30, minSpacingMs + 95) : 0;
-  if (elapsed < jitter) {
-    await sleepMs(jitter - elapsed);
+    const elapsed = Date.now() - state.lastRequestAt;
+    if (minSpacingMs > 0 && elapsed < minSpacingMs) {
+      await sleepMs(minSpacingMs - elapsed, signal);
+    }
+    state.lastRequestAt = Date.now();
+  } catch (err) {
+    releaseHostSlot(host);
+    throw err;
   }
-  state.lastRequestAt = Date.now();
 }
 
 function releaseHostSlot(host: string): void {
@@ -371,17 +505,36 @@ function releaseHostSlot(host: string): void {
   if (next) next();
 }
 
-function markHostRateLimited(host: string, retryAfterHeader: string | null, status: number): number {
-  const state = getHostLimiter(host);
-  const parsedSec = retryAfterHeader ? Number(retryAfterHeader) : NaN;
-  const backoffMs =
-    Number.isFinite(parsedSec) && parsedSec > 0
-      ? Math.min(8000, parsedSec * 1000)
-      : status === 429
-        ? 1800 + crypto.randomInt(200, 900)
-        : 900 + crypto.randomInt(150, 600);
-  state.cooldownUntil = Math.max(state.cooldownUntil, Date.now() + backoffMs);
-  return backoffMs;
+export async function throttledFetch(
+  url: string,
+  init: RequestInit = {},
+  opts?: { maxConcurrent?: number; minSpacingMs?: number }
+): Promise<Response> {
+  const parsed = new URL(url);
+  const host = parsed.hostname.toLowerCase();
+  const isFastCdn = FAST_CDN_HOSTS.has(host);
+  const maxConcurrent = opts?.maxConcurrent ?? (isFastCdn ? 12 : 2);
+  const minSpacingMs = opts?.minSpacingMs ?? (isFastCdn ? 0 : 350);
+
+  await acquireHostSlot(host, maxConcurrent, minSpacingMs, init.signal ?? undefined);
+  try {
+    const res = await fetch(url, init);
+    if (res.status === 429 || res.status === 503 || res.status === 502) {
+      recordHostRateLimit(host, res.headers.get('retry-after'), res.status);
+    } else if (res.ok) {
+      recordHostSuccess(host);
+    }
+    return res;
+  } finally {
+    releaseHostSlot(host);
+  }
+}
+
+export function clearStealthCachesForTests(): void {
+  hostLimiterMap.clear();
+  inFlightRequests.clear();
+  textResponseCache.clear();
+  hostProfileCache.clear();
 }
 
 export interface StealthFetchOptions {
@@ -393,6 +546,8 @@ export interface StealthFetchOptions {
   extraHeaders?: Record<string, string>;
   coalesceKey?: string;
   skipPacing?: boolean;
+  skipCache?: boolean;
+  cacheTtlMs?: number;
 }
 
 const FAST_CDN_HOSTS = new Set([
@@ -459,8 +614,7 @@ async function executeStealthRequest(
     let currentUrl = cleanInitialUrl;
     let currentReferer = options.referer;
     const parsedStart = new URL(currentUrl);
-    const profile =
-      attempt === 0 ? pickBrowserProfile(parsedStart.hostname) : pickBrowserProfile();
+    const profile = pickBrowserProfile(parsedStart.hostname);
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -476,8 +630,9 @@ async function executeStealthRequest(
         if (usePacing) {
           await acquireHostSlot(
             parsedHop.hostname,
-            isFastCdn ? 18 : kind === 'json' ? 10 : 4,
-            isFastCdn ? 0 : kind === 'json' ? 10 : 25
+            isFastCdn ? 12 : kind === 'json' ? 4 : 2,
+            isFastCdn ? 0 : kind === 'json' ? 150 : 350,
+            controller.signal
           );
         }
 
@@ -526,22 +681,28 @@ async function executeStealthRequest(
 
         if (res.status === 429 || res.status === 503 || res.status === 502 || res.status === 403) {
           await res.body?.cancel().catch(() => {});
-          const backoffMs = markHostRateLimited(
+          const backoffMs = recordHostRateLimit(
             parsedHop.hostname,
             res.headers.get('retry-after'),
             res.status
           );
-          if (attempt < maxRetries && res.status !== 403) {
-            await sleepMs(backoffMs);
-            break;
+          // Never immediately retry a 429 or 403: give the remote server its full cooldown window.
+          if (res.status === 429 || res.status === 403 || attempt >= maxRetries) {
+            throw new Error(`HTTP ${res.status}`);
           }
-          throw new Error(`HTTP ${res.status}`);
+          if (backoffMs > FAST_FAIL_COOLDOWN_THRESHOLD_MS) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          await sleepMs(backoffMs, controller.signal);
+          break;
         }
 
         if (!res.ok) {
           await res.body?.cancel().catch(() => {});
           throw new Error(`HTTP ${res.status}`);
         }
+
+        recordHostSuccess(parsedHop.hostname);
 
         if (responseMode === 'buffer') {
           const buffer = await readBoundedBody(res, MAX_STEALTH_BUFFER_BYTES);
@@ -565,11 +726,15 @@ async function executeStealthRequest(
       lastError = err;
       if (
         err instanceof Error &&
-        (err.message.includes('Blocked unsafe') || attempt >= maxRetries)
+        (err.message.includes('Blocked unsafe') ||
+          err.message.includes('cooldown active') ||
+          err.message === 'HTTP 429' ||
+          err.message === 'HTTP 403' ||
+          attempt >= maxRetries)
       ) {
         throw err;
       }
-      await sleepMs(250 + crypto.randomInt(80, 320));
+      await sleepMs(450 + crypto.randomInt(120, 450));
     } finally {
       clearTimeout(timer);
     }
@@ -582,12 +747,27 @@ export async function stealthFetchText(
   url: string,
   options: StealthFetchOptions = {}
 ): Promise<string> {
-  const key = options.coalesceKey ?? `txt:${options.kind || 'html'}:${stripTrackingParams(url)}`;
+  const kind = options.kind || 'html';
+  const key = options.coalesceKey ?? `txt:${kind}:${stripTrackingParams(url)}`;
+  if (!options.skipCache) {
+    const cached = getCachedText(key);
+    if (cached !== null) return cached;
+  }
+
   const existing = inFlightRequests.get(key) as Promise<string> | undefined;
   if (existing) return existing;
 
+  const ttlMs =
+    options.cacheTtlMs ?? (kind === 'json' ? JSON_CACHE_TTL_MS : HTML_CACHE_TTL_MS);
+
   const task = executeStealthRequest(url, 'text', options)
-    .then((r) => r.text ?? '')
+    .then((r) => {
+      const value = r.text ?? '';
+      if (!options.skipCache && value.length > 0 && value.length <= 1_500_000) {
+        setCachedText(key, value, ttlMs);
+      }
+      return value;
+    })
     .finally(() => {
       inFlightRequests.delete(key);
     });

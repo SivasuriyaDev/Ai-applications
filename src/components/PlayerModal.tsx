@@ -65,6 +65,8 @@ import {
   shouldOffloadToNativePlayer,
   startAndroidNativeAudio,
   syncAndroidMediaPlayback,
+  updateAndroidNativeAudioQueue,
+  type AndroidNativeAudioQueueItem,
 } from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
 import type { TranslationStrings } from '../i18n/translations';
@@ -190,6 +192,12 @@ interface PlayerModalProps {
   isSwitchingMovieSource?: boolean;
   activeTorrentInfoHash?: string;
   onSwitchMovieSource?: (autoFailover?: boolean) => Promise<boolean>;
+  onSyncNativeTrack?: (
+    trackId: string,
+    positionSec: number,
+    durationSec: number,
+    isPlaying: boolean
+  ) => void;
   registerExitHandler?: (handler: (() => void) | null) => void;
   onClose: (resumeSec: number, durationSec?: number) => void;
 }
@@ -240,6 +248,7 @@ export function PlayerModal({
   isSwitchingMovieSource = false,
   activeTorrentInfoHash,
   onSwitchMovieSource,
+  onSyncNativeTrack,
   registerExitHandler,
   onClose,
 }: PlayerModalProps) {
@@ -897,6 +906,8 @@ export function PlayerModal({
   const audioSyncOffsetMsRef = useRef(audioSyncOffsetMs);
   const activeDrawerRef = useRef(activeDrawer);
   const onSwitchMovieSourceRef = useRef(onSwitchMovieSource);
+  const onSyncNativeTrackRef = useRef(onSyncNativeTrack);
+  const endedFiredForTrackIdRef = useRef<string | null>(null);
 
   pointARef.current = pointASec;
   pointBRef.current = pointBSec;
@@ -910,6 +921,7 @@ export function PlayerModal({
   audioSyncOffsetMsRef.current = audioSyncOffsetMs;
   activeDrawerRef.current = activeDrawer;
   onSwitchMovieSourceRef.current = onSwitchMovieSource;
+  onSyncNativeTrackRef.current = onSyncNativeTrack;
   isPlayingRef.current = isPlaying;
   currentTimeRef.current = currentTimeSec;
   durationRef.current = durationSec;
@@ -1761,8 +1773,43 @@ export function PlayerModal({
     return () => window.clearTimeout(timer);
   }, [sleepRemainingSec, useNativeAndroidAudio]);
 
-  // Native Android ExoPlayer background audio engine (zero WebView throttling, real lock screen & notification)
+  // Build serializable playback queue in exact UI order (shuffle deck is already reflected in queueItems).
+  const nativeQueuePayload = useMemo<AndroidNativeAudioQueueItem[]>(() => {
+    if (!useNativeAndroidAudio) return [];
+    const seen = new Set<string>();
+    const out: AndroidNativeAudioQueueItem[] = [];
+    for (const qItem of queueItems) {
+      if (qItem.kind !== 'audio' || !qItem.sourceUrl || seen.has(qItem.id)) continue;
+      seen.add(qItem.id);
+      const qDisplay = resolveMusicTrackDisplay(qItem);
+      out.push({
+        id: qItem.id,
+        url: qItem.sourceUrl,
+        title: qDisplay.title || qItem.title,
+        artist: qDisplay.artist || qDisplay.subtitle || qItem.folder || 'MX Studio',
+        album: qItem.album || qItem.folder || 'MX Studio Music',
+        artworkUrl: qItem.id === item.id ? (effectiveAudioArtwork || qItem.thumbnailUrl || '') : (qItem.thumbnailUrl || ''),
+        durationSec: qItem.durationSec || 0,
+      });
+    }
+    if (!seen.has(item.id) && item.sourceUrl) {
+      const display = resolveMusicTrackDisplay(item);
+      out.unshift({
+        id: item.id,
+        url: item.sourceUrl,
+        title: display.title || item.title,
+        artist: display.artist || display.subtitle || item.folder || 'MX Studio',
+        album: item.album || item.folder || 'MX Studio Music',
+        artworkUrl: effectiveAudioArtwork || item.thumbnailUrl || '',
+        durationSec: item.durationSec || 0,
+      });
+    }
+    return out;
+  }, [useNativeAndroidAudio, queueItems, item, effectiveAudioArtwork]);
+
+  // Native Android ExoPlayer background audio engine (zero WebView throttling, native queue & lock screen)
   useEffect(() => {
+    endedFiredForTrackIdRef.current = null;
     if (!useNativeAndroidAudio || !item.sourceUrl) return;
     const resolvedTitle = musicDisplay?.title || trackMeta.primaryTitle;
     const resolvedArtist = musicDisplay?.artist || musicDisplay?.subtitle || item.folder || 'MX Studio';
@@ -1774,6 +1821,7 @@ export function PlayerModal({
     const nativeGain = isMuted ? 0 : Math.max(0, Math.min(2, volumePercent / 100));
 
     let lastSavedAt = 0;
+    let lastNoticeError = '';
     window.__mxOnNativeAudioState = (rawJson: string) => {
       try {
         const st = JSON.parse(rawJson) as {
@@ -1782,9 +1830,22 @@ export function PlayerModal({
           positionSec?: number;
           durationSec?: number;
           ended?: boolean;
+          trackChanged?: boolean;
           error?: string;
         };
-        if (st.trackId && st.trackId !== item.id) return;
+        if (st.error && st.error !== lastNoticeError) {
+          lastNoticeError = st.error;
+          showNotice(st.error);
+        }
+        if (st.trackId && st.trackId !== item.id) {
+          onSyncNativeTrackRef.current?.(
+            st.trackId,
+            typeof st.positionSec === 'number' && Number.isFinite(st.positionSec) ? st.positionSec : 0,
+            typeof st.durationSec === 'number' && Number.isFinite(st.durationSec) ? st.durationSec : 0,
+            st.isPlaying !== false
+          );
+          return;
+        }
         if (typeof st.durationSec === 'number' && Number.isFinite(st.durationSec) && st.durationSec > 0) {
           durationRef.current = st.durationSec;
           setDurationSec(st.durationSec);
@@ -1824,6 +1885,8 @@ export function PlayerModal({
       volume: nativeGain,
       canPrev: Boolean(onPrevTrackRef.current),
       canNext: Boolean(onNextTrackRef.current),
+      repeatMode,
+      queue: nativeQueuePayload,
     });
     if (started) {
       isPlayingRef.current = true;
@@ -1834,6 +1897,15 @@ export function PlayerModal({
       delete window.__mxOnNativeAudioState;
     };
   }, [useNativeAndroidAudio, item.id, item.sourceUrl]);
+
+  // Keep native Android queue & repeat mode in sync without interrupting active playback
+  useEffect(() => {
+    if (!useNativeAndroidAudio || nativeQueuePayload.length === 0) return;
+    updateAndroidNativeAudioQueue({
+      queue: nativeQueuePayload,
+      repeatMode,
+    });
+  }, [useNativeAndroidAudio, nativeQueuePayload, repeatMode]);
 
   // Real <video> (plus hls.js / dash.js / FFmpeg live-remux for Live TV) initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
@@ -2052,15 +2124,16 @@ export function PlayerModal({
         recentStallTimestamps = recentStallTimestamps.filter((ts) => now - ts < 16_000);
         recentStallTimestamps.push(now);
 
-        // Nudge across minor timestamp/mux holes inside buffered ranges
+        // Nudge across minor timestamp/mux holes inside buffered ranges (avoid skipping seconds of music audio)
+        const maxJumpSec = item.kind === 'audio' ? 0.5 : 6.0;
         const t = videoEl.currentTime;
         const buf = videoEl.buffered;
         for (let i = 0; i < buf.length; i++) {
           const start = buf.start(i);
           const end = buf.end(i);
-          if (start > t && start - t < 6.0 && end - start > 0.35) {
+          if (start > t && start - t < maxJumpSec && end - start > 0.35) {
             try {
-              videoEl.currentTime = start + 0.12;
+              videoEl.currentTime = start + 0.08;
             } catch {
               // Ignore seek errors
             }
@@ -2623,20 +2696,29 @@ export function PlayerModal({
   // Track-ended handler kept fresh via ref without scheduling passive effects per frame
   trackEndedRef.current = () => {
     if (repeatMode === 'one') {
+      endedFiredForTrackIdRef.current = null;
       demoTimeRef.current = 0;
       currentTimeRef.current = 0;
       setCurrentTimeSec(0);
-      if (videoRef.current) {
-        videoRef.current.currentTime = 0;
-        videoRef.current.play().catch(() => {});
-      }
-      if (externalAudioRef.current && usingExternalAudioFile) {
-        externalAudioRef.current.currentTime = 0;
-        externalAudioRef.current.play().catch(() => {});
+      if (useNativeAndroidAudio) {
+        sendAndroidNativeAudioControl('seek', 0);
+        sendAndroidNativeAudioControl('play');
+      } else {
+        if (videoRef.current) {
+          videoRef.current.currentTime = 0;
+          videoRef.current.play().catch(() => {});
+        }
+        if (externalAudioRef.current && usingExternalAudioFile) {
+          externalAudioRef.current.currentTime = 0;
+          externalAudioRef.current.play().catch(() => {});
+        }
       }
       setIsPlaying(true);
       return;
     }
+
+    if (endedFiredForTrackIdRef.current === item.id) return;
+    endedFiredForTrackIdRef.current = item.id;
 
     const hasMoreToPlay =
       queueItems.length > 1 || (queueItems.length === 1 && repeatMode === 'all');
@@ -2793,13 +2875,6 @@ export function PlayerModal({
     return () => {
       if (typeof window !== 'undefined') {
         delete window.__mxOnMediaControlAction;
-      }
-      try {
-        if ('mediaSession' in navigator) {
-          navigator.mediaSession.playbackState = 'none';
-        }
-      } catch {
-        // Ignore
       }
     };
   }, [
@@ -3101,10 +3176,11 @@ export function PlayerModal({
     backgroundPlayAllowed,
   ]);
 
-  // Cleanup URLs, timers, Android media notification, and AudioContext strictly on unmount
+  // Cleanup URLs, timers, and AudioContext strictly on unmount.
+  // Do NOT clear Android MediaPlaybackService here: track switches remount PlayerModal by key,
+  // and stopping the service during transition killed background playback between songs.
   useEffect(() => {
     return () => {
-      clearAndroidMediaPlayback();
       setLiveAnalyserNode(null);
       onAnalyserReadyRef.current?.(null);
       if (hudTimeoutRef.current) window.clearTimeout(hudTimeoutRef.current);

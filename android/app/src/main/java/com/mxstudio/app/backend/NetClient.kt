@@ -31,14 +31,24 @@ import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.text.SimpleDateFormat
+import java.util.Collections
+import java.util.LinkedHashMap
 import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.min
+import kotlin.math.pow
 
 object NetClient {
 
@@ -85,6 +95,139 @@ object NetClient {
     private val cfSolveLocks = ConcurrentHashMap<String, Any>()
     private val dnsCache = ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
     private val dnsPool = Executors.newCachedThreadPool()
+
+    private class HostRateState(maxConcurrent: Int) {
+        val semaphore = Semaphore(maxConcurrent, true)
+        val lastRequestAtMs = AtomicLong(0L)
+        val cooldownUntilMs = AtomicLong(0L)
+        val consecutiveRateLimits = AtomicInteger(0)
+        val paceLock = Any()
+    }
+
+    private data class CachedTextEntry(val result: FetchTextResult, val expiresAtMs: Long)
+
+    private val FAST_CDN_HOSTS = setOf(
+        "v3-cinemeta.strem.io",
+        "v3.sg.media-imdb.com",
+        "images.metahub.space",
+        "mediafusion.elfhosted.com",
+        "torrentsdb.com",
+        "torrentio.strem.fun",
+        "comet.elfhosted.com"
+    )
+    private val hostRateStates = ConcurrentHashMap<String, HostRateState>()
+    private val inFlightTextFetches = ConcurrentHashMap<String, CompletableFuture<FetchTextResult>>()
+    private val textResponseCache: MutableMap<String, CachedTextEntry> =
+        Collections.synchronizedMap(object : LinkedHashMap<String, CachedTextEntry>(100, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedTextEntry>?): Boolean {
+                return size > 80
+            }
+        })
+
+    private fun parseRetryAfterMs(headerVal: String?, statusCode: Int, consecutiveHits: Int): Long {
+        val minMs = 2_000L
+        val maxMs = 120_000L
+        if (!headerVal.isNullOrBlank()) {
+            val trimmed = headerVal.trim()
+            val sec = trimmed.toLongOrNull()
+            if (sec != null && sec > 0L) {
+                return (sec * 1_000L).coerceIn(minMs, maxMs)
+            }
+            val parsedMs = runCatching {
+                val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+                fmt.timeZone = TimeZone.getTimeZone("GMT")
+                fmt.parse(trimmed)?.time
+            }.getOrNull()
+            if (parsedMs != null) {
+                val delta = parsedMs - System.currentTimeMillis()
+                if (delta > 0L) return delta.coerceIn(minMs, maxMs)
+            }
+        }
+        val exp = (consecutiveHits - 1).coerceIn(0, 5)
+        val base = when (statusCode) {
+            429 -> 5_000L
+            503 -> 3_000L
+            else -> 1_500L
+        }
+        return min(maxMs, (base * 2.0.pow(exp.toDouble())).toLong())
+    }
+
+    private fun getHostRateState(host: String, isFastCdn: Boolean, isJson: Boolean): HostRateState {
+        val key = host.lowercase(Locale.US)
+        val maxConcurrent = when {
+            isFastCdn -> 10
+            isJson -> 4
+            else -> 2
+        }
+        return hostRateStates.computeIfAbsent(key) { HostRateState(maxConcurrent) }
+    }
+
+    private fun checkHostCooldown(host: String): Long {
+        val state = hostRateStates[host.lowercase(Locale.US)] ?: return 0L
+        val rem = state.cooldownUntilMs.get() - System.currentTimeMillis()
+        return if (rem > 0L) rem else 0L
+    }
+
+    private fun recordHostRateLimit(host: String, retryAfter: String?, statusCode: Int): Long {
+        val state = getHostRateState(host, FAST_CDN_HOSTS.contains(host.lowercase(Locale.US)), false)
+        val hits = state.consecutiveRateLimits.incrementAndGet().coerceAtMost(8)
+        val backoffMs = parseRetryAfterMs(retryAfter, statusCode, hits)
+        val targetUntil = System.currentTimeMillis() + backoffMs
+        state.cooldownUntilMs.accumulateAndGet(targetUntil) { prev, next -> maxOf(prev, next) }
+        return backoffMs
+    }
+
+    private fun recordHostSuccess(host: String) {
+        hostRateStates[host.lowercase(Locale.US)]?.consecutiveRateLimits?.set(0)
+    }
+
+    private fun <T> withHostRateLimit(
+        host: String,
+        isJson: Boolean,
+        timeoutMs: Long,
+        block: () -> T
+    ): T {
+        val lowerHost = host.lowercase(Locale.US)
+        val isFastCdn = FAST_CDN_HOSTS.contains(lowerHost)
+        val remBefore = checkHostCooldown(lowerHost)
+        if (remBefore > 2_500L) {
+            val secs = ((remBefore + 999L) / 1000L).coerceAtLeast(1L)
+            throw IOException("HTTP 429 cooldown active for $lowerHost (retry in ${secs}s)")
+        }
+        val state = getHostRateState(lowerHost, isFastCdn, isJson)
+        val acquireTimeout = timeoutMs.coerceIn(1_500L, 12_000L)
+        if (!state.semaphore.tryAcquire(acquireTimeout, TimeUnit.MILLISECONDS)) {
+            throw IOException("Rate limit queue timeout for $lowerHost")
+        }
+        try {
+            val remAfter = checkHostCooldown(lowerHost)
+            if (remAfter > 2_500L) {
+                val secs = ((remAfter + 999L) / 1000L).coerceAtLeast(1L)
+                throw IOException("HTTP 429 cooldown active for $lowerHost (retry in ${secs}s)")
+            }
+            if (remAfter > 0L) {
+                Thread.sleep(remAfter)
+            }
+            val minSpacingMs = when {
+                isFastCdn -> 0L
+                isJson -> 150L
+                else -> 350L
+            }
+            if (minSpacingMs > 0L) {
+                synchronized(state.paceLock) {
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - state.lastRequestAtMs.get()
+                    if (elapsed < minSpacingMs) {
+                        Thread.sleep(minSpacingMs - elapsed)
+                    }
+                    state.lastRequestAtMs.set(System.currentTimeMillis())
+                }
+            }
+            return block()
+        } finally {
+            state.semaphore.release()
+        }
+    }
 
     @Volatile
     private var webViewHostRef: WeakReference<ViewGroup>? = null
@@ -443,131 +586,198 @@ object NetClient {
             throw IOException("WebView fetch failed for $url")
         }
         val host = runCatching { URI(url).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-        val cfSession = lookupCfSession(host)
-        val profile = pickBrowserProfile(url)
-        val ua = extraHeaders["User-Agent"] ?: cfSession?.second ?: profile.userAgent
         val isJson = extraHeaders["Accept"]?.contains("json", true) == true
-        val secFetchSite = if (!referer.isNullOrBlank()) {
-            val refHost = runCatching { URI(referer).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-            if (refHost == host) "same-origin" else "cross-site"
-        } else {
-            "none"
-        }
-        val reqBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", ua)
-            .header(
-                "Accept",
-                if (isJson) "application/json, text/plain, */*"
-                else "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
-            )
-            .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
-            .header("Cache-Control", "no-cache")
-            .header("Sec-Fetch-Dest", if (isJson) "empty" else "document")
-            .header("Sec-Fetch-Mode", if (isJson) "cors" else "navigate")
-            .header("Sec-Fetch-Site", secFetchSite)
-        if (!extraHeaders.containsKey("User-Agent") && cfSession == null && profile.secChUa != null) {
-            reqBuilder.header("Sec-Ch-Ua", profile.secChUa)
-            reqBuilder.header("Sec-Ch-Ua-Mobile", profile.secChUaMobile)
-            reqBuilder.header("Sec-Ch-Ua-Platform", profile.secChUaPlatform)
-        }
-        if (!isJson) {
-            reqBuilder.header("Sec-Fetch-User", "?1")
-            reqBuilder.header("Upgrade-Insecure-Requests", "1")
-        }
+        val canUseCache = !extraHeaders.containsKey("Cookie") &&
+            !extraHeaders.containsKey("Authorization") &&
+            requiredMarker.isNullOrBlank()
+        val cacheKey = if (canUseCache) "${if (isJson) "json" else "html"}:$url" else ""
 
-        if (!referer.isNullOrBlank()) {
-            reqBuilder.header("Referer", referer)
-        }
-        val usedCfCookie = !extraHeaders.containsKey("Cookie") && cfSession != null
-        if (!extraHeaders.containsKey("Cookie")) {
-            val jarCk = cookiesFromStoreForUrl(url)
-            val webCk = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
-            val mergedCk = mergeCookieHeaders(cfSession?.first, jarCk, webCk)
-            if (!mergedCk.isNullOrBlank()) {
-                reqBuilder.header("Cookie", mergedCk)
+        if (canUseCache) {
+            val cached = textResponseCache[cacheKey]
+            if (cached != null && cached.expiresAtMs > System.currentTimeMillis()) {
+                return cached.result
+            } else if (cached != null) {
+                textResponseCache.remove(cacheKey)
+            }
+            val existingFuture = inFlightTextFetches[cacheKey]
+            if (existingFuture != null) {
+                return runCatching { existingFuture.get(timeoutMs + 2_000L, TimeUnit.MILLISECONDS) }
+                    .getOrElse { throw (it.cause as? IOException) ?: IOException(it.message ?: "Fetch failed") }
             }
         }
-        for ((k, v) in extraHeaders) {
-            reqBuilder.header(k, v)
+
+        val createdFuture = if (canUseCache) CompletableFuture<FetchTextResult>() else null
+        if (createdFuture != null) {
+            val racer = inFlightTextFetches.putIfAbsent(cacheKey, createdFuture)
+            if (racer != null) {
+                return runCatching { racer.get(timeoutMs + 2_000L, TimeUnit.MILLISECONDS) }
+                    .getOrElse { throw (it.cause as? IOException) ?: IOException(it.message ?: "Fetch failed") }
+            }
         }
 
-        val req = reqBuilder.build()
-        val deadline = System.currentTimeMillis() + timeoutMs
-        var lastErr: IOException? = null
-        val clients = if (timeoutMs >= 4_500L && !isJson) {
-            listOf(apiClient, http1Client)
-        } else {
-            listOf(apiClient)
-        }
+        try {
+            val result = withHostRateLimit(host, isJson, timeoutMs) {
+                val cfSession = lookupCfSession(host)
+                val profile = pickBrowserProfile(url)
+                val ua = extraHeaders["User-Agent"] ?: cfSession?.second ?: profile.userAgent
+                val secFetchSite = if (!referer.isNullOrBlank()) {
+                    val refHost = runCatching { URI(referer).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                    if (refHost == host) "same-origin" else "cross-site"
+                } else {
+                    "none"
+                }
+                val reqBuilder = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", ua)
+                    .header(
+                        "Accept",
+                        if (isJson) "application/json, text/plain, */*"
+                        else "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
+                    )
+                    .header("Accept-Language", "en-US,en;q=0.9,ta;q=0.8")
+                    .header("Sec-Fetch-Dest", if (isJson) "empty" else "document")
+                    .header("Sec-Fetch-Mode", if (isJson) "cors" else "navigate")
+                    .header("Sec-Fetch-Site", secFetchSite)
+                if (!extraHeaders.containsKey("User-Agent") && cfSession == null && profile.secChUa != null) {
+                    reqBuilder.header("Sec-Ch-Ua", profile.secChUa)
+                    reqBuilder.header("Sec-Ch-Ua-Mobile", profile.secChUaMobile)
+                    reqBuilder.header("Sec-Ch-Ua-Platform", profile.secChUaPlatform)
+                }
+                if (!isJson) {
+                    reqBuilder.header("Sec-Fetch-User", "?1")
+                    reqBuilder.header("Upgrade-Insecure-Requests", "1")
+                }
 
-        for ((attemptIdx, baseClient) in clients.withIndex()) {
-            val remMs = (deadline - System.currentTimeMillis()).coerceAtLeast(2_000L)
-            if (attemptIdx > 0 && deadline - System.currentTimeMillis() < 2_200L) break
-            val client = baseClient.newBuilder()
-                .callTimeout(remMs, TimeUnit.MILLISECONDS)
-                .build()
-            try {
-                client.newCall(req).execute().use { resp ->
-                    val finalUrl = resp.request.url.toString()
-                    val finalHost = runCatching { URI(finalUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
-                    val bodyStr = resp.body?.string().orEmpty()
-                    val isCf = looksLikeCloudflareChallenge(bodyStr)
-                    val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
-                    if (resp.isSuccessful && !isCf && markerOk) {
-                        return FetchTextResult(bodyStr, finalUrl)
+                if (!referer.isNullOrBlank()) {
+                    reqBuilder.header("Referer", referer)
+                }
+                val usedCfCookie = !extraHeaders.containsKey("Cookie") && cfSession != null
+                if (!extraHeaders.containsKey("Cookie")) {
+                    val jarCk = cookiesFromStoreForUrl(url)
+                    val webCk = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+                    val mergedCk = mergeCookieHeaders(cfSession?.first, jarCk, webCk)
+                    if (!mergedCk.isNullOrBlank()) {
+                        reqBuilder.header("Cookie", mergedCk)
                     }
-                    val needsWebView = resp.code == 403 || resp.code == 503 || isCf ||
-                        (!requiredMarker.isNullOrBlank() && !markerOk)
-                    if (needsWebView && usedCfCookie && (resp.code == 403 || resp.code == 503 || isCf)) {
-                        clearCfSession(host)
-                        if (finalHost.isNotEmpty() && finalHost != host) clearCfSession(finalHost)
-                    }
-                    if (needsWebView && allowWebViewCfBypass && context != null) {
-                        val solved = solveCloudflareWithWebView(
-                            context = context,
-                            url = finalUrl,
-                            requiredMarker = requiredMarker,
-                            timeoutMs = webViewTimeoutMs,
-                            skipCookieRetry = usedCfCookie
-                        )
-                        if (solved != null && solved.first.isNotBlank()) {
-                            return FetchTextResult(solved.first, solved.second)
+                }
+                for ((k, v) in extraHeaders) {
+                    reqBuilder.header(k, v)
+                }
+
+                val req = reqBuilder.build()
+                val deadline = System.currentTimeMillis() + timeoutMs
+                var lastErr: IOException? = null
+                val clients = if (timeoutMs >= 4_500L && !isJson) {
+                    listOf(apiClient, http1Client)
+                } else {
+                    listOf(apiClient)
+                }
+
+                for ((attemptIdx, baseClient) in clients.withIndex()) {
+                    val remMs = (deadline - System.currentTimeMillis()).coerceAtLeast(2_000L)
+                    if (attemptIdx > 0 && deadline - System.currentTimeMillis() < 2_200L) break
+                    val client = baseClient.newBuilder()
+                        .callTimeout(remMs, TimeUnit.MILLISECONDS)
+                        .build()
+                    try {
+                        client.newCall(req).execute().use { resp ->
+                            val finalUrl = resp.request.url.toString()
+                            val finalHost = runCatching { URI(finalUrl).host?.lowercase(Locale.US) }.getOrNull().orEmpty()
+                            val bodyStr = resp.body?.string().orEmpty()
+                            val isCf = looksLikeCloudflareChallenge(bodyStr)
+                            val markerOk = requiredMarker.isNullOrBlank() || bodyStr.contains(requiredMarker, ignoreCase = true)
+
+                            // Never retry or fall through to WebView on HTTP 429: honor Retry-After cooldown cleanly.
+                            if (resp.code == 429) {
+                                val backoffMs = recordHostRateLimit(
+                                    finalHost.ifBlank { host },
+                                    resp.header("Retry-After"),
+                                    429
+                                )
+                                val secs = ((backoffMs + 999L) / 1000L).coerceAtLeast(1L)
+                                throw IOException("HTTP 429 for $url (cooldown ${secs}s)")
+                            }
+
+                            if (resp.isSuccessful && !isCf && markerOk) {
+                                recordHostSuccess(finalHost.ifBlank { host })
+                                return@withHostRateLimit FetchTextResult(bodyStr, finalUrl)
+                            }
+                            if (resp.code == 503 && !isCf) {
+                                recordHostRateLimit(
+                                    finalHost.ifBlank { host },
+                                    resp.header("Retry-After"),
+                                    503
+                                )
+                            }
+                            val needsWebView = resp.code == 403 || (resp.code == 503 && isCf) || isCf ||
+                                (!requiredMarker.isNullOrBlank() && !markerOk)
+                            if (needsWebView && usedCfCookie && (resp.code == 403 || resp.code == 503 || isCf)) {
+                                clearCfSession(host)
+                                if (finalHost.isNotEmpty() && finalHost != host) clearCfSession(finalHost)
+                            }
+                            if (needsWebView && allowWebViewCfBypass && context != null) {
+                                val solved = solveCloudflareWithWebView(
+                                    context = context,
+                                    url = finalUrl,
+                                    requiredMarker = requiredMarker,
+                                    timeoutMs = webViewTimeoutMs,
+                                    skipCookieRetry = usedCfCookie
+                                )
+                                if (solved != null && solved.first.isNotBlank()) {
+                                    recordHostSuccess(finalHost.ifBlank { host })
+                                    return@withHostRateLimit FetchTextResult(solved.first, solved.second)
+                                }
+                            }
+                            if (!resp.isSuccessful) {
+                                throw IOException("HTTP ${resp.code} for $url")
+                            }
+                            return@withHostRateLimit FetchTextResult(bodyStr, finalUrl)
+                        }
+                    } catch (io: IOException) {
+                        lastErr = io
+                        val msg = io.message.orEmpty()
+                        val looksLikeHttpOrUnsafe = msg.startsWith("HTTP ") || msg == "Unsafe URL"
+                        if (looksLikeHttpOrUnsafe) {
+                            throw io
+                        }
+                        if (attemptIdx == 0 && clients.size > 1) {
+                            Log.w("MXNet", "HTTP/2 fetch failed for $host ($msg), retrying HTTP/1.1")
                         }
                     }
-                    if (!resp.isSuccessful) {
-                        throw IOException("HTTP ${resp.code} for $url")
-                    }
-                    return FetchTextResult(bodyStr, finalUrl)
                 }
-            } catch (io: IOException) {
-                lastErr = io
-                val msg = io.message.orEmpty()
-                val looksLikeHttpOrUnsafe = msg.startsWith("HTTP ") || msg == "Unsafe URL"
-                if (looksLikeHttpOrUnsafe) {
-                    throw io
-                }
-                if (attemptIdx == 0 && clients.size > 1) {
-                    Log.w("MXNet", "HTTP/2 fetch failed for $host ($msg), retrying HTTP/1.1")
-                }
-            }
-        }
 
-        // Last resort on network/TLS/SNI reset: try Chromium WebView stack directly when allowed
-        if (allowWebViewCfBypass && context != null) {
-            Log.w("MXNet", "OkHttp failed for $host (${lastErr?.message}), trying WebView fallback")
-            val solved = solveCloudflareWithWebView(
-                context = context,
-                url = url,
-                requiredMarker = requiredMarker,
-                timeoutMs = webViewTimeoutMs,
-                skipCookieRetry = true
-            )
-            if (solved != null && solved.first.isNotBlank()) {
-                return FetchTextResult(solved.first, solved.second)
+                // Last resort on network/TLS/SNI reset: try Chromium WebView stack directly when allowed
+                if (allowWebViewCfBypass && context != null) {
+                    Log.w("MXNet", "OkHttp failed for $host (${lastErr?.message}), trying WebView fallback")
+                    val solved = solveCloudflareWithWebView(
+                        context = context,
+                        url = url,
+                        requiredMarker = requiredMarker,
+                        timeoutMs = webViewTimeoutMs,
+                        skipCookieRetry = true
+                    )
+                    if (solved != null && solved.first.isNotBlank()) {
+                        recordHostSuccess(host)
+                        return@withHostRateLimit FetchTextResult(solved.first, solved.second)
+                    }
+                }
+                throw lastErr ?: IOException("Network fetch failed for $url")
+            }
+
+            if (canUseCache && result.body.isNotEmpty() && result.body.length <= 1_500_000) {
+                val ttlMs = if (isJson) 60_000L else 90_000L
+                textResponseCache[cacheKey] = CachedTextEntry(result, System.currentTimeMillis() + ttlMs)
+            }
+            createdFuture?.complete(result)
+            return result
+        } catch (t: Throwable) {
+            createdFuture?.completeExceptionally(t)
+            throw if (t is IOException) t else IOException(t.message ?: "Fetch failed", t)
+        } finally {
+            if (createdFuture != null) {
+                inFlightTextFetches.remove(cacheKey, createdFuture)
             }
         }
-        throw lastErr ?: IOException("Network fetch failed for $url")
     }
 
     fun fetchText(

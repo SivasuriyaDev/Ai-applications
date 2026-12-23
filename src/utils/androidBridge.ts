@@ -16,6 +16,8 @@ export interface AndroidNativeBridgeInterface {
   updateMediaPlayback?: (payloadJson: string) => boolean;
   clearMediaPlayback?: () => boolean;
   playNativeAudio?: (payloadJson: string) => boolean;
+  updateNativeAudioQueue?: (payloadJson: string) => boolean;
+  getNativeAudioState?: () => string;
   controlNativeAudio?: (action: string, value: number) => boolean;
 }
 
@@ -296,6 +298,26 @@ export function clearAndroidMediaPlayback(): boolean {
   }
 }
 
+export interface AndroidNativeAudioQueueItem {
+  id: string;
+  url: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  artworkUrl?: string;
+  durationSec?: number;
+}
+
+export interface AndroidNativeAudioStateSnapshot {
+  trackId?: string;
+  isPlaying?: boolean;
+  positionSec?: number;
+  durationSec?: number;
+  ended?: boolean;
+  trackChanged?: boolean;
+  error?: string;
+}
+
 export interface AndroidNativeAudioPayload {
   id: string;
   url: string;
@@ -310,6 +332,8 @@ export interface AndroidNativeAudioPayload {
   volume?: number;
   canPrev?: boolean;
   canNext?: boolean;
+  repeatMode?: 'off' | 'all' | 'one';
+  queue?: AndroidNativeAudioQueueItem[];
 }
 
 export function isNativeAndroidAudioAvailable(): boolean {
@@ -319,6 +343,26 @@ export function isNativeAndroidAudioAvailable(): boolean {
       typeof bridge.playNativeAudio === 'function' &&
       typeof bridge.controlNativeAudio === 'function'
   );
+}
+
+function normalizeQueueForBridge(
+  queue: AndroidNativeAudioQueueItem[] | undefined,
+  baseUrl: string
+): AndroidNativeAudioQueueItem[] | undefined {
+  if (!Array.isArray(queue) || queue.length === 0) return undefined;
+  const resolved: AndroidNativeAudioQueueItem[] = [];
+  for (const entry of queue) {
+    const resolvedUrl = resolveNativePlayableUrl(entry.url, baseUrl);
+    if (!entry.id || !resolvedUrl) continue;
+    resolved.push({
+      ...entry,
+      url: resolvedUrl,
+      artworkUrl: entry.artworkUrl
+        ? resolveNativePlayableUrl(entry.artworkUrl, baseUrl)
+        : '',
+    });
+  }
+  return resolved.length > 0 ? resolved : undefined;
 }
 
 export function startAndroidNativeAudio(payload: AndroidNativeAudioPayload): boolean {
@@ -333,11 +377,48 @@ export function startAndroidNativeAudio(payload: AndroidNativeAudioPayload): boo
         JSON.stringify({
           ...payload,
           url: resolvedUrl,
+          artworkUrl: payload.artworkUrl
+            ? resolveNativePlayableUrl(payload.artworkUrl, baseUrl)
+            : '',
+          queue: normalizeQueueForBridge(payload.queue, baseUrl),
         })
       )
     );
   } catch {
     return false;
+  }
+}
+
+export function updateAndroidNativeAudioQueue(payload: {
+  queue: AndroidNativeAudioQueueItem[];
+  repeatMode?: 'off' | 'all' | 'one';
+}): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.updateNativeAudioQueue !== 'function') return false;
+  const baseUrl = typeof bridge.getBaseUrl === 'function' ? bridge.getBaseUrl() : '';
+  try {
+    return Boolean(
+      bridge.updateNativeAudioQueue(
+        JSON.stringify({
+          queue: normalizeQueueForBridge(payload.queue, baseUrl) ?? [],
+          repeatMode: payload.repeatMode ?? 'off',
+        })
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function getAndroidNativeAudioState(): AndroidNativeAudioStateSnapshot | null {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.getNativeAudioState !== 'function') return null;
+  try {
+    const raw = bridge.getNativeAudioState();
+    if (!raw) return null;
+    return JSON.parse(raw) as AndroidNativeAudioStateSnapshot;
+  } catch {
+    return null;
   }
 }
 

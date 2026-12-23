@@ -1,7 +1,7 @@
 import * as cheerio from 'cheerio';
 import { isSafeExternalHttpUrl } from '../utils/videoExtractor.ts';
 import { assertSafeExternalUrlWithDns } from '../utils/ssrfGuard.ts';
-import { buildStealthHeaders, pickBrowserProfile } from '../utils/stealthHttpClient.ts';
+import { buildStealthHeaders, pickBrowserProfile, throttledFetch } from '../utils/stealthHttpClient.ts';
 import {
   normalizeMovieTitleForMatch,
   registerDirectStreamSession,
@@ -84,7 +84,7 @@ const searchCache = new Map<string, { items: IsaiDubDirectLinkCandidate[]; fetch
 
 function getDefaultFetcher(): HopFetcher {
   return async (url, init) => {
-    const res = await fetch(url, {
+    const res = await throttledFetch(url, {
       method: init.method,
       headers: init.headers,
       body: init.body,
@@ -1549,7 +1549,7 @@ export async function fetchIsaiDubSeriesEpisodes(opts: {
 
     while (queue.length > 0 && budget > 0 && Date.now() < deadline) {
       queue.sort((a, b) => b.priority - a.priority);
-      const batch = queue.splice(0, Math.min(5, queue.length));
+      const batch = queue.splice(0, Math.min(2, queue.length));
       const nodes = batch.filter((n) => !visited.has(n.url) && budget-- > 0);
       if (nodes.length === 0) break;
       for (const n of nodes) visited.add(n.url);
