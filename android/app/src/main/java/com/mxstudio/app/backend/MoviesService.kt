@@ -20,6 +20,8 @@ import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class MoviesService(private val context: Context) {
@@ -248,6 +250,18 @@ class MoviesService(private val context: Context) {
     private val masterDb = TamilMasterDbBridge(context)
     private val pool = Executors.newCachedThreadPool()
     private val directSessions = ConcurrentHashMap<String, DirectStreamSession>()
+    private val linkIndex = MovieLinkIndexStore(context) { rawUrl -> rewriteUrlToActiveMirror(rawUrl) }
+    private val indexerRunning = AtomicBoolean(false)
+    private val indexerCancel = AtomicBoolean(false)
+    private val indexerProcessed = AtomicInteger(0)
+    private val indexerTargetTotal = AtomicInteger(0)
+    private val indexerNewlyIndexed = AtomicInteger(0)
+    @Volatile private var indexerMode: String? = null
+    @Volatile private var indexerLastTitle: String = ""
+    @Volatile private var indexerLastError: String = ""
+    @Volatile private var indexerStartedAt: Long = 0L
+    @Volatile private var indexerFinishedAt: Long = 0L
+    private val indexerExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
     private var activeTmvMirror: String = TAMILMV_MIRRORS.first()
@@ -665,6 +679,35 @@ class MoviesService(private val context: Context) {
         val tamilOnly = tamilOnlyRaw != "0" && tamilOnlyRaw != "false"
         val force = req.queryParam("refresh") == "1"
 
+        val isSeriesHint = mediaType == "series" || (season != null && episode != null) || rawId.startsWith("mda:") || rawId.startsWith("idb:") || (dbRecord?.optBoolean("isSeries", false) == true)
+        var indexedTopicUrl = ""
+        if (!force && season == null && episode == null) {
+            val hit = linkIndex.lookup(
+                movieId = rawId,
+                imdbId = imdbHint.ifBlank { null },
+                title = titleHint.ifBlank { null },
+                year = yearHint.ifBlank { null },
+                isSeries = isSeriesHint
+            )
+            if (hit.found && !hit.isExpired && hit.entry != null) {
+                val savedStreams = hit.entry.optJSONArray("streams")
+                if (savedStreams != null && savedStreams.length() > 0) {
+                    val resp = JSONObject().apply {
+                        put("streams", savedStreams)
+                        put("totalBeforeTamilFilter", savedStreams.length())
+                        put("fetchedAt", hit.entry.optLong("verifiedAt", System.currentTimeMillis()))
+                        put("fromLinkIndex", true)
+                        put("indexSource", hit.entry.optString("source"))
+                        val tUrl = hit.entry.optString("topicUrl")
+                        if (tUrl.isNotBlank()) put("topicUrl", tUrl)
+                    }.toString()
+                    res.sendJson(200, resp)
+                    return
+                }
+                indexedTopicUrl = hit.entry.optString("topicUrl")
+            }
+        }
+
         val cacheKey = "streams_v4_${rawId}_${titleHint}_${yearHint}_${imdbHint}_${mediaType}_${season}_${episode}_$tamilOnly"
         if (!force) {
             cache.read(cacheKey, 10 * 60_000L)?.let {
@@ -700,16 +743,32 @@ class MoviesService(private val context: Context) {
                     resPair.first
                 })
             }
-        } else if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true)) {
-            val tid = rawId.removePrefix("tmv:")
-            tasks.add(Callable<List<JSONObject>> {
-                val resPair = scrapeTamilMvTopic(tid, topicUrlHint.ifBlank { null })
-                val foundImdb = resPair.second
-                if (!foundImdb.isNullOrBlank()) {
-                    resolvedImdbRef.compareAndSet("", foundImdb)
-                }
-                resPair.first
-            })
+        } else if (rawId.startsWith("tmv:") || topicUrlHint.contains("1tamilmv", true) || indexedTopicUrl.contains("1tamilmv", true)) {
+            val effectiveTopic = topicUrlHint.ifBlank { indexedTopicUrl }
+            val tid = if (rawId.startsWith("tmv:")) {
+                rawId.removePrefix("tmv:")
+            } else {
+                Regex("""/forums/topic/(\d+)-""", RegexOption.IGNORE_CASE).find(effectiveTopic)?.groupValues?.getOrNull(1).orEmpty()
+            }
+            if (tid.isNotBlank()) {
+                tasks.add(Callable<List<JSONObject>> {
+                    val resPair = scrapeTamilMvTopic(tid, effectiveTopic.ifBlank { null })
+                    val foundImdb = resPair.second
+                    if (!foundImdb.isNullOrBlank()) {
+                        resolvedImdbRef.compareAndSet("", foundImdb)
+                    }
+                    resPair.first
+                })
+            } else if (titleHint.length >= 2) {
+                tasks.add(Callable<List<JSONObject>> {
+                    val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint, isSeries)
+                    val foundImdb = resPair.second
+                    if (!foundImdb.isNullOrBlank()) {
+                        resolvedImdbRef.compareAndSet("", foundImdb)
+                    }
+                    resPair.first
+                })
+            }
         } else if (titleHint.length >= 2) {
             tasks.add(Callable<List<JSONObject>> {
                 val resPair = searchTamilMvStreamsByTitleWithImdb(titleHint, yearHint, isSeries)
@@ -822,7 +881,31 @@ class MoviesService(private val context: Context) {
             put("fetchedAt", System.currentTimeMillis())
         }.toString()
 
-        if (outArr.length() > 0) cache.write(cacheKey, respJson)
+        if (outArr.length() > 0) {
+            cache.write(cacheKey, respJson)
+            if (season == null && episode == null) {
+                val detectedTopic = topicUrlHint.ifBlank { indexedTopicUrl }.ifBlank { null }
+                val usedSources = ranked.map { it.optString("sourceAddon") }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .take(3)
+                    .joinToString("+")
+                    .ifBlank { "1TamilMV" }
+                runCatching {
+                    linkIndex.upsert(
+                        movieId = rawId,
+                        imdbId = resolvedImdbRef.get().ifBlank { null },
+                        title = titleHint.ifBlank { rawId },
+                        year = yearHint.ifBlank { null },
+                        isSeries = isSeries,
+                        topicUrl = detectedTopic,
+                        source = usedSources,
+                        streams = outArr,
+                        persist = true
+                    )
+                }
+            }
+        }
         res.sendJson(200, respJson)
     }
 
@@ -1045,8 +1128,16 @@ class MoviesService(private val context: Context) {
             return
         }
 
+        val movieIdHint = body.optString("movieId").ifBlank { req.queryParam("movieId").orEmpty() }.trim()
         val result = resolveDirectLinkChain(rawUrl, rawReferer.ifBlank { null }, rawQuality.ifBlank { null })
-        res.sendJson(if (result.optBoolean("ok", false)) 200 else 422, result.toString())
+        val ok = result.optBoolean("ok", false)
+        if (!ok && movieIdHint.isNotBlank()) {
+            val errMsg = result.optString("error")
+            if (Regex("""404|410|403|expired|not found|dead|deleted""", RegexOption.IGNORE_CASE).containsMatchIn(errMsg)) {
+                runCatching { linkIndex.markExpired(movieIdHint, reason = errMsg.ifBlank { "Link expired" }) }
+            }
+        }
+        res.sendJson(if (ok) 200 else 422, result.toString())
     }
 
     fun handleDirectStream(tokenParam: String, req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
@@ -5564,4 +5655,385 @@ class MoviesService(private val context: Context) {
     }
 
     private fun pad2(n: Int): String = if (n < 10) "0$n" else n.toString()
+
+    // --- Web Parity: Dynamic Mirror Auto-Discovery, Persistent Movie Link Index & Modular Scraper ---
+
+    private fun mirrorSourceForUrl(rawUrl: String): String? {
+        val lower = rawUrl.lowercase(Locale.US)
+        return when {
+            lower.contains("1tamilmv.") -> "tamilmv"
+            lower.contains("1tamilblasters.") -> "tamilblasters"
+            lower.contains("netmirror.") -> "netmirror"
+            lower.contains("moviesda") -> "moviesda"
+            lower.contains("isaidub") || lower.contains("isaiidub") -> "isaidub"
+            else -> null
+        }
+    }
+
+    private fun rewriteUrlToActiveMirror(rawUrl: String): String {
+        if (rawUrl.isBlank()) return rawUrl
+        val src = mirrorSourceForUrl(rawUrl) ?: return rawUrl
+        val active = when (src) {
+            "isaidub" -> cachedIsaiDubMirror?.first ?: ISAIDUB_DEFAULT_MIRROR
+            else -> getActiveMirrorFor(src)
+        }
+        return runCatching {
+            val orig = URI(rawUrl)
+            val target = URI(active)
+            val pathAndQuery = buildString {
+                append(orig.rawPath.orEmpty())
+                if (!orig.rawQuery.isNullOrBlank()) append("?${orig.rawQuery}")
+                if (!orig.rawFragment.isNullOrBlank()) append("#${orig.rawFragment}")
+            }
+            "${target.scheme}://${target.host}${if (target.port != -1) ":${target.port}" else ""}$pathAndQuery"
+        }.getOrDefault(rawUrl)
+    }
+
+    private fun buildMirrorsSnapshotJson(forceRefresh: Boolean): JSONObject {
+        val sources = listOf("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub")
+        val mirrorsObj = JSONObject()
+        for (src in sources) {
+            var activeOrigin = when (src) {
+                "isaidub" -> cachedIsaiDubMirror?.first ?: ISAIDUB_DEFAULT_MIRROR
+                else -> getActiveMirrorFor(src)
+            }
+            if (forceRefresh && src != "isaidub") {
+                val refreshed = runCatching { rotateMirrorFor(src, "") }.getOrNull()
+                if (!refreshed.isNullOrBlank()) activeOrigin = refreshed
+            }
+            mirrorsObj.put(src, JSONObject().apply {
+                put("source", src)
+                put("activeOrigin", activeOrigin)
+                put("healthy", activeOrigin.isNotBlank())
+                put("checkedAt", System.currentTimeMillis())
+            })
+        }
+        return JSONObject().apply {
+            put("ok", true)
+            put("mirrors", mirrorsObj)
+        }
+    }
+
+    fun handleGetMirrors(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val refresh = req.queryParam("refresh") == "1" || req.queryParam("refresh").equals("true", true)
+        res.sendJson(200, buildMirrorsSnapshotJson(refresh).toString())
+    }
+
+    fun handleRefreshMirrors(res: LocalWebBridgeServer.HttpResponder) {
+        res.sendJson(200, buildMirrorsSnapshotJson(true).toString())
+    }
+
+    private fun buildRunnerStateJson(): JSONObject = JSONObject().apply {
+        val status = when {
+            indexerRunning.get() -> "running"
+            indexerCancel.get() && indexerProcessed.get() > 0 -> "paused"
+            else -> "idle"
+        }
+        put("status", status)
+        put("mode", indexerMode ?: JSONObject.NULL)
+        put("processed", indexerProcessed.get())
+        put("targetTotal", indexerTargetTotal.get())
+        put("newlyIndexed", indexerNewlyIndexed.get())
+        put("forumMatchesAdded", 0)
+        put("rateLimitPauses", 0)
+        put("lastTitle", indexerLastTitle)
+        put("lastError", indexerLastError)
+        put("startedAt", indexerStartedAt)
+        put("finishedAt", indexerFinishedAt)
+    }
+
+    fun handleLinkIndexStats(res: LocalWebBridgeServer.HttpResponder) {
+        val stats = linkIndex.getStatsJson(masterDb.getTotalCount(), buildRunnerStateJson())
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("stats", stats)
+        }.toString())
+    }
+
+    fun handleLinkIndexLookup(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val movieId = req.queryParam("id").orEmpty().ifBlank { req.queryParam("movieId").orEmpty() }.trim()
+        val imdbId = req.queryParam("imdbId").orEmpty().trim()
+        val title = req.queryParam("title").orEmpty().trim()
+        val year = req.queryParam("year").orEmpty().trim().ifBlank { null }
+        val isSeries = req.queryParam("type").equals("series", true)
+        val hit = linkIndex.lookup(
+            movieId = movieId.ifBlank { null },
+            imdbId = imdbId.ifBlank { null },
+            title = title.ifBlank { null },
+            year = year,
+            isSeries = isSeries
+        )
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("found", hit.found)
+            put("isExpired", hit.isExpired)
+            if (hit.matchedBy != null) put("matchedBy", hit.matchedBy)
+            put("entry", hit.entry ?: JSONObject.NULL)
+        }.toString())
+    }
+
+    private fun refreshSingleCatalogRecord(rec: TamilMasterDbBridge.MasterRec): JSONObject? {
+        val isSeries = rec.cat == "ts" || rec.cat == "ds"
+        val yearStr = if (rec.year > 0) rec.year.toString() else ""
+        val existing = linkIndex.lookup(movieId = rec.id, title = rec.name, year = yearStr.ifBlank { null }, isSeries = isSeries)
+        val knownTopicUrl = existing.entry?.optString("topicUrl").orEmpty()
+        val knownTopicId = existing.entry?.optString("topicId").orEmpty().ifBlank {
+            Regex("""/forums/topic/(\d+)-""", RegexOption.IGNORE_CASE).find(knownTopicUrl)?.groupValues?.getOrNull(1).orEmpty()
+        }
+
+        val pair = if (knownTopicId.isNotBlank()) {
+            scrapeTamilMvTopic(knownTopicId, knownTopicUrl.ifBlank { null })
+        } else {
+            searchTamilMvStreamsByTitleWithImdb(rec.name, yearStr, isSeries)
+        }
+        val streams = ArrayList(pair.first)
+        var usedSource = "1TamilMV"
+        if (streams.isEmpty() && rec.id.startsWith("tt")) {
+            val stStreams = fetchAllStremioStreams(rec.id, null, null)
+                .filter { matchesRequestedStreamFilename(it, rec.name, yearStr, isSeries) }
+            if (stStreams.isNotEmpty()) {
+                streams.addAll(stStreams.take(20))
+                usedSource = if (knownTopicUrl.isNotBlank()) "1TamilMV+TorrentsDB" else "TorrentsDB"
+            }
+        }
+        if (streams.isEmpty() && knownTopicUrl.isBlank()) {
+            linkIndex.recordNotFound(rec.id, rec.name, yearStr.ifBlank { null }, isSeries, "No playable links found", persist = false)
+            return null
+        }
+        val arr = JSONArray()
+        for (st in streams.take(24)) arr.put(st)
+        return linkIndex.upsert(
+            movieId = rec.id,
+            imdbId = rec.id.takeIf { it.startsWith("tt") } ?: pair.second,
+            title = rec.name,
+            year = yearStr.ifBlank { null },
+            isSeries = isSeries,
+            topicUrl = knownTopicUrl.ifBlank { null },
+            topicId = knownTopicId.ifBlank { null },
+            source = usedSource,
+            streams = arr,
+            persist = false
+        )
+    }
+
+    fun handleLinkIndexStart(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        if (indexerRunning.get()) {
+            handleLinkIndexStats(res)
+            return
+        }
+        val body = req.bodyJson()
+        val mode = body.optString("mode", "search").trim().ifBlank { "search" }
+        val maxMovies = body.optInt("maxMovies", 40).coerceIn(1, 2000)
+        val delayMs = body.optLong("delayMs", 1500L).coerceIn(200L, 15_000L)
+        val yearFrom = body.optInt("yearFrom", 1980)
+        val moviesOnly = body.optBoolean("moviesOnly", false)
+        val includeExpired = body.optBoolean("includeExpired", true)
+
+        indexerCancel.set(false)
+        indexerRunning.set(true)
+        indexerMode = mode
+        indexerProcessed.set(0)
+        indexerNewlyIndexed.set(0)
+        indexerLastTitle = ""
+        indexerLastError = ""
+        indexerStartedAt = System.currentTimeMillis()
+        indexerFinishedAt = 0L
+
+        val queue = masterDb.getAllCompactRecords()
+            .filter { it.year >= yearFrom }
+            .filter { if (moviesOnly) it.cat == "tm" || it.cat == "dm" else true }
+            .filter { rec ->
+                val hit = linkIndex.lookup(movieId = rec.id)
+                val entry = hit.entry
+                when {
+                    !hit.found || entry == null -> true
+                    entry.optString("status") == "ready" &&
+                        (entry.optJSONArray("streams")?.length() ?: 0) > 0 &&
+                        !hit.isExpired -> false
+                    entry.optString("status") == "expired" -> includeExpired
+                    else -> hit.isExpired
+                }
+            }
+            .sortedWith(compareByDescending<TamilMasterDbBridge.MasterRec> { it.daily }
+                .thenByDescending { it.year }
+                .thenByDescending { it.rating?.toFloatOrNull() ?: 0f })
+            .take(maxMovies)
+
+        indexerTargetTotal.set(queue.size)
+        indexerExecutor.execute {
+            try {
+                for (i in queue.indices) {
+                    if (indexerCancel.get()) break
+                    val rec = queue[i]
+                    indexerLastTitle = "${rec.name} (${rec.year})"
+                    val updated = runCatching { refreshSingleCatalogRecord(rec) }
+                        .onFailure { indexerLastError = (it.message ?: "Index error").take(140) }
+                        .getOrNull()
+                    val count = indexerProcessed.incrementAndGet()
+                    if (updated != null) indexerNewlyIndexed.incrementAndGet()
+                    if (count % 15 == 0) linkIndex.flushToDiskNow()
+                    if (i + 1 < queue.size && !indexerCancel.get()) {
+                        runCatching { Thread.sleep(delayMs) }
+                    }
+                }
+                linkIndex.flushToDiskNow()
+            } finally {
+                indexerFinishedAt = System.currentTimeMillis()
+                indexerRunning.set(false)
+            }
+        }
+        handleLinkIndexStats(res)
+    }
+
+    fun handleLinkIndexPause(res: LocalWebBridgeServer.HttpResponder) {
+        indexerCancel.set(true)
+        linkIndex.flushToDiskNow()
+        handleLinkIndexStats(res)
+    }
+
+    fun handleLinkIndexExpire(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val body = req.bodyJson()
+        val movieId = body.optString("movieId").ifBlank { body.optString("id") }.trim()
+        val title = body.optString("title").trim()
+        val year = body.optString("year").trim().ifBlank { null }
+        val reason = body.optString("reason", "Marked expired by client").trim()
+        if (movieId.isBlank() && title.isBlank()) {
+            res.sendJson(400, """{"ok":false,"error":"movieId or title is required"}""")
+            return
+        }
+        val updated = linkIndex.markExpired(movieId.ifBlank { null }, title.ifBlank { null }, year, reason)
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("updated", updated != null)
+            put("entry", updated ?: JSONObject.NULL)
+        }.toString())
+    }
+
+    fun handleLinkIndexRefreshOne(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val body = req.bodyJson()
+        val movieId = body.optString("movieId").ifBlank { body.optString("id") }.trim()
+        if (movieId.isBlank()) {
+            res.sendJson(400, """{"ok":false,"error":"movieId is required"}""")
+            return
+        }
+        val rec = masterDb.getAllCompactRecords().firstOrNull { it.id == movieId }
+        if (rec == null) {
+            res.sendJson(404, """{"ok":false,"error":"Movie not found in catalog"}""")
+            return
+        }
+        linkIndex.markExpired(movieId, reason = "Manual single-movie refresh")
+        val updated = runCatching { refreshSingleCatalogRecord(rec) }.getOrNull()
+        linkIndex.flushToDiskNow()
+        res.sendJson(200, JSONObject().apply {
+            put("ok", updated != null)
+            put("entry", updated ?: JSONObject.NULL)
+            if (updated == null) put("error", "No fresh links found for this movie")
+        }.toString())
+    }
+
+    fun handleLinkIndexExport(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val limit = req.queryParam("limit")?.toIntOrNull() ?: 500
+        res.sendJson(200, linkIndex.exportSnapshotJson(limit).toString())
+    }
+
+    fun handleScraperConfig(res: LocalWebBridgeServer.HttpResponder) {
+        val sources = JSONArray()
+        for ((key, label) in listOf(
+            "tamilmv" to "1TamilMV",
+            "tamilblasters" to "1TamilBlasters",
+            "moviesda" to "Moviesda",
+            "isaidub" to "IsaiDub"
+        )) {
+            val baseUrl = when (key) {
+                "isaidub" -> cachedIsaiDubMirror?.first ?: ISAIDUB_DEFAULT_MIRROR
+                else -> getActiveMirrorFor(key)
+            }
+            sources.put(JSONObject().apply {
+                put("id", key)
+                put("label", label)
+                put("baseUrl", baseUrl)
+                put("enabled", true)
+            })
+        }
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("sources", sources)
+        }.toString())
+    }
+
+    fun handleScraperList(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val source = req.queryParam("source").orEmpty().trim().lowercase(Locale.US).ifBlank { "tamilmv" }
+        val baseUrl = when (source) {
+            "isaidub" -> cachedIsaiDubMirror?.first ?: ISAIDUB_DEFAULT_MIRROR
+            "tamilblasters", "moviesda", "tamilmv" -> getActiveMirrorFor(source)
+            else -> {
+                res.sendJson(400, """{"ok":false,"error":"Unsupported scraper source"}""")
+                return
+            }
+        }
+        val html = runCatching {
+            NetClient.fetchText("$baseUrl/", referer = "$baseUrl/", timeoutMs = 8_000L, allowWebViewCfBypass = true)
+        }.getOrNull().orEmpty()
+        val linkRx = Regex("""<a[^>]+href="([^"]+)"[^>]*>([^<]{4,140})</a>""", RegexOption.IGNORE_CASE)
+        val items = JSONArray()
+        val seen = HashSet<String>()
+        for (m in linkRx.findAll(html)) {
+            val href = m.groupValues[1].trim()
+            val title = m.groupValues[2].replace(Regex("""\s+"""), " ").trim()
+            if (href.startsWith("#") || href.startsWith("javascript:", true)) continue
+            val abs = runCatching { URI(baseUrl).resolve(href).toString() }.getOrNull() ?: continue
+            if (!NetClient.isSafePublicHttpUrl(abs) || !seen.add(abs)) continue
+            val looksUseful = abs.contains("/forums/topic/", true) ||
+                abs.contains("-tamil", true) ||
+                abs.contains("download", true)
+            if (!looksUseful) continue
+            items.put(JSONObject().apply {
+                put("title", title)
+                put("url", abs)
+                put("source", source)
+            })
+            if (items.length() >= 40) break
+        }
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("source", source)
+            put("baseUrl", baseUrl)
+            put("items", items)
+        }.toString())
+    }
+
+    fun handleScraperDetail(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val rawUrl = req.queryParam("url").orEmpty().trim()
+        val source = req.queryParam("source").orEmpty().trim().lowercase(Locale.US)
+        if (!NetClient.isSafePublicHttpUrl(rawUrl)) {
+            res.sendJson(400, """{"ok":false,"error":"Invalid URL"}""")
+            return
+        }
+        val streams = when {
+            source == "tamilblasters" || rawUrl.contains("1tamilblasters", true) -> scrapeTamilBlastersTopic(rawUrl)
+            source == "tamilmv" || rawUrl.contains("1tamilmv", true) -> {
+                val tid = Regex("""/forums/topic/(\d+)-""", RegexOption.IGNORE_CASE).find(rawUrl)?.groupValues?.getOrNull(1).orEmpty()
+                if (tid.isNotBlank()) scrapeTamilMvTopic(tid, rawUrl).first else emptyList()
+            }
+            else -> emptyList()
+        }
+        val arr = JSONArray()
+        for (st in streams) arr.put(st)
+        res.sendJson(200, JSONObject().apply {
+            put("ok", true)
+            put("url", rawUrl)
+            put("streams", arr)
+        }.toString())
+    }
+
+    fun handleScraperResolve(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val rawUrl = req.queryParam("url").orEmpty().trim()
+        val referer = req.queryParam("referer").orEmpty().trim()
+        if (!NetClient.isSafePublicHttpUrl(rawUrl)) {
+            res.sendJson(400, """{"ok":false,"error":"Invalid URL"}""")
+            return
+        }
+        val resolved = resolveDirectLinkChain(rawUrl, referer.ifBlank { null }, null)
+        res.sendJson(if (resolved.optBoolean("ok", false)) 200 else 422, resolved.toString())
+    }
 }

@@ -12,14 +12,51 @@ class LiveTvService(private val context: Context) {
 
     private val cache = DiskCache(context)
 
+    private val proxyCacheKey = "live_tv_proxy_config_v1"
+
     fun handleGetProxyConfig(res: LocalWebBridgeServer.HttpResponder) {
+        val saved = cache.read(proxyCacheKey, 365L * 24 * 60 * 60_000L)
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val mode = saved?.optString("mode").orEmpty().ifBlank { "doh-1.1.1.1" }
+        val hasCustomProxy = saved?.optString("upstreamProxy").orEmpty().isNotBlank()
         val json = JSONObject().apply {
             put("ok", true)
             put("enabled", true)
-            put("mode", "doh-1.1.1.1")
-            put("label", "Cloudflare 1.1.1.1 DoH Active")
+            put("mode", mode)
+            put("hasCustomProxy", hasCustomProxy)
+            put("label", if (hasCustomProxy) "Custom Proxy Configured ($mode)" else "Cloudflare 1.1.1.1 DoH Active")
         }
         res.sendJson(200, json.toString())
+    }
+
+    fun handleSaveProxyConfig(req: LocalWebBridgeServer.HttpRequest, res: LocalWebBridgeServer.HttpResponder) {
+        val body = req.bodyJson()
+        val rawMode = body.optString("mode", "doh-1.1.1.1").trim().lowercase(Locale.US)
+        val safeMode = when (rawMode) {
+            "off", "auto", "always", "doh-1.1.1.1" -> rawMode
+            else -> "doh-1.1.1.1"
+        }
+        val rawProxy = body.optString("upstreamProxy").trim()
+        if (rawProxy.isNotBlank() && !Regex("""^(?:https?|socks5h?)://""", RegexOption.IGNORE_CASE).containsMatchIn(rawProxy)) {
+            res.sendJson(400, """{"ok":false,"error":"Proxy URL must start with http://, https://, or socks5://"}""")
+            return
+        }
+        val saved = JSONObject().apply {
+            put("mode", safeMode)
+            put("upstreamProxy", rawProxy)
+            put("updatedAt", System.currentTimeMillis())
+        }
+        cache.write(proxyCacheKey, saved.toString())
+        handleGetProxyConfig(res)
+    }
+
+    fun handleDeleteProxyConfig(res: LocalWebBridgeServer.HttpResponder) {
+        cache.write(proxyCacheKey, JSONObject().apply {
+            put("mode", "doh-1.1.1.1")
+            put("upstreamProxy", "")
+            put("updatedAt", System.currentTimeMillis())
+        }.toString())
+        handleGetProxyConfig(res)
     }
 
     fun handleTestProxy(res: LocalWebBridgeServer.HttpResponder) {

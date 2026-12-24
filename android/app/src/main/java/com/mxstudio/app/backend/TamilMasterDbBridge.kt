@@ -487,6 +487,16 @@ class TamilMasterDbBridge(private val context: Context) {
         return map[id.trim()]?.let { recToJson(it) }
     }
 
+    fun getTotalCount(): Int {
+        ensureInitialized()
+        return map.size
+    }
+
+    fun getAllCompactRecords(): List<MasterRec> {
+        ensureInitialized()
+        return map.values.toList()
+    }
+
     fun ingestCatalogItems(items: List<JSONObject>, fallbackCat: String = "tm"): Int {
         ensureInitialized()
         var added = 0
