@@ -64,6 +64,7 @@ const TAMILMV_TLDS = [
 ];
 
 const TAMILBLASTERS_TLDS = [
+  'store',
   'shop',
   'love',
   'art',
@@ -79,7 +80,6 @@ const TAMILBLASTERS_TLDS = [
   'pm',
   'cx',
   'pro',
-  'icu',
   'sbs',
   'ws',
   'org',
@@ -121,13 +121,15 @@ const SOURCE_CONFIGS: Record<MovieMirrorSource, SourceConfig> = {
     },
   },
   tamilblasters: {
-    defaultOrigin: 'https://www.1tamilblasters.shop',
-    hostRegex: /^(?:www\.)?1tamilblasters\.[a-z]{2,10}$/i,
+    defaultOrigin: 'https://www.tamilblasters.store',
+    hostRegex: /^(?:www\.)?1?tamilblasters\.[a-z]{2,10}$/i,
     probePaths: ['/', '/wp-json/wp/v2/posts?per_page=1&_fields=link'],
-    validHtmlRegex: /<article\b|wp-content\/|post-card-image|"link"\s*:\s*"https?:\/\/[^"]*1tamilblasters/i,
+    validHtmlRegex:
+      /<article\b[^>]*class=["'][^"']*post-card|class=["']post-card-image["']|"guid"\s*:\s*\{\s*"rendered"|"link"\s*:\s*"https?:\/\/[^"]*1?tamilblasters\.[a-z]{2,10}\/[^"]+"|wp-content\/themes\//i,
     buildCandidates: (current) => {
       const list = [
         ...(current ? [current] : []),
+        'https://www.tamilblasters.store',
         ...TAMILBLASTERS_TLDS.map((tld) => `https://www.1tamilblasters.${tld}`),
       ];
       return Array.from(new Set(list));

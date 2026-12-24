@@ -739,10 +739,10 @@ export async function fetchNetMirrorDetail(
   if (!(await assertSafeExternalUrlWithDns(url))) return null;
 
   const payload = await stealthFetchJson<unknown>(url, {
-    timeoutMs: 7000,
+    timeoutMs: 4500,
     kind: 'json',
     referer: `${getActiveNetMirrorOrigin()}/`,
-    maxRetries: 1,
+    maxRetries: 0,
     skipCache,
   });
   const parsed = parseNetMirrorDetailJson(payload, cleanDp);

@@ -22,7 +22,7 @@ import type {
   MovieStreamOption,
 } from './moviesTypes.ts';
 
-export const TAMILBLASTERS_BASE = 'https://www.1tamilblasters.shop';
+export const TAMILBLASTERS_BASE = 'https://www.tamilblasters.store';
 export function getActiveTamilBlastersBase(): string {
   return getCachedMirrorOrigin('tamilblasters');
 }
@@ -600,46 +600,51 @@ export async function searchTamilBlastersPagesByTitle(
   const cleanTitle = title.trim();
   if (cleanTitle.length < 2) return [];
 
-  const activeBase = await discoverActiveMirrorOrigin('tamilblasters', { timeoutMs: 3600 });
+  const sitemapUrls = await getLatestTamilBlastersSitemapUrls();
+  const scorePool = (pool: string[]): string[] => {
+    const scored: Array<{ url: string; score: number }> = [];
+    for (const url of pool) {
+      const score = scoreTamilBlastersSlugMatch(cleanTitle, year, url);
+      if (score >= 460) {
+        scored.push({ url, score });
+      }
+    }
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, Math.max(1, maxMatches)).map((item) => item.url);
+  };
+
+  if (sitemapUrls.length > 0) {
+    const immediate = scorePool(sitemapUrls);
+    if (immediate.length > 0) return immediate;
+  }
+
+  const activeBase = await discoverActiveMirrorOrigin('tamilblasters', { timeoutMs: 3000 });
   const wpSearchUrl = `${activeBase}/wp-json/wp/v2/posts?search=${encodeURIComponent(
     cleanTitle
-  )}&per_page=8&_fields=link`;
+  )}&per_page=6&_fields=link`;
 
-  const wpSearchPromise = (async (): Promise<string[]> => {
-    try {
-      if (!(await assertSafeExternalUrlWithDns(wpSearchUrl))) return [];
+  let wpUrls: string[] = [];
+  try {
+    if (await assertSafeExternalUrlWithDns(wpSearchUrl)) {
       const posts = await stealthFetchJson<Array<{ link?: string }>>(wpSearchUrl, {
-        timeoutMs: 4200,
+        timeoutMs: 2200,
         kind: 'json',
         referer: `${activeBase}/`,
         maxRetries: 0,
       });
-      if (!Array.isArray(posts)) return [];
-      return posts
-        .map((p) => sanitizeTrustedTamilBlastersUrl(p?.link))
-        .filter((u): u is string => Boolean(u));
-    } catch {
-      return [];
+      if (Array.isArray(posts)) {
+        wpUrls = posts
+          .map((p) => sanitizeTrustedTamilBlastersUrl(p?.link))
+          .filter((u): u is string => Boolean(u));
+      }
     }
-  })();
-
-  const [wpUrls, sitemapUrls] = await Promise.all([
-    wpSearchPromise,
-    getLatestTamilBlastersSitemapUrls(),
-  ]);
+  } catch {
+    wpUrls = [];
+  }
 
   const candidatePool = Array.from(new Set([...wpUrls, ...sitemapUrls]));
   if (candidatePool.length === 0) return [];
-
-  const scored: Array<{ url: string; score: number }> = [];
-  for (const url of candidatePool) {
-    const score = scoreTamilBlastersSlugMatch(cleanTitle, year, url);
-    if (score >= 460) {
-      scored.push({ url, score });
-    }
-  }
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, Math.max(1, maxMatches)).map((item) => item.url);
+  return scorePool(candidatePool);
 }
 
 export function parseTamilBlastersDetailStreamsHtml(
@@ -768,18 +773,22 @@ export async function searchTamilBlastersDirectStreams(
   maxMatches = 2
 ): Promise<MovieStreamOption[]> {
   try {
+    const cleanTitle = title.trim();
+    if (cleanTitle.length < 2) return [];
+
+    // Fast path: check cached sitemap URLs first to avoid 4s+ WordPress SQL search when possible
+    const seenUrls = new Set<string>();
     const pageUrls = await searchTamilBlastersPagesByTitle(title, year, maxMatches);
     if (pageUrls.length === 0) return [];
     const results = await Promise.all(
       pageUrls.map((url) => fetchTamilBlastersPageStreams(url).catch(() => [] as MovieStreamOption[]))
     );
-    const seen = new Set<string>();
     const out: MovieStreamOption[] = [];
     for (const list of results) {
       for (const s of list) {
         const key = s.pendingResolveUrl || s.directUrl || s.id;
-        if (!seen.has(key)) {
-          seen.add(key);
+        if (!seenUrls.has(key)) {
+          seenUrls.add(key);
           out.push(s);
         }
       }

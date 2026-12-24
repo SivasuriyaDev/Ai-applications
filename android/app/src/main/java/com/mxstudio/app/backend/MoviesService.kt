@@ -5786,18 +5786,14 @@ class MoviesService(private val context: Context) {
         } else {
             searchTamilMvStreamsByTitleWithImdb(rec.name, yearStr, isSeries)
         }
-        val streams = ArrayList(pair.first)
-        var usedSource = "1TamilMV"
-        if (streams.isEmpty() && rec.id.startsWith("tt")) {
-            val stStreams = fetchAllStremioStreams(rec.id, null, null)
-                .filter { matchesRequestedStreamFilename(it, rec.name, yearStr, isSeries) }
-            if (stStreams.isNotEmpty()) {
-                streams.addAll(stStreams.take(20))
-                usedSource = if (knownTopicUrl.isNotBlank()) "1TamilMV+TorrentsDB" else "TorrentsDB"
-            }
-        }
+        val streams = ArrayList(pair.first.filter { st ->
+            st.optString("infoHash").isBlank() &&
+                "${st.optString("sourceAddon")} ${st.optString("providerName")}".contains("tamilmv", true) &&
+                !st.optString("pendingResolveUrl").startsWith("magnet:", true) &&
+                !st.optString("directUrl").startsWith("magnet:", true)
+        })
         if (streams.isEmpty() && knownTopicUrl.isBlank()) {
-            linkIndex.recordNotFound(rec.id, rec.name, yearStr.ifBlank { null }, isSeries, "No playable links found", persist = false)
+            linkIndex.recordNotFound(rec.id, rec.name, yearStr.ifBlank { null }, isSeries, "No 1TamilMV direct links found", persist = false)
             return null
         }
         val arr = JSONArray()
@@ -5810,7 +5806,7 @@ class MoviesService(private val context: Context) {
             isSeries = isSeries,
             topicUrl = knownTopicUrl.ifBlank { null },
             topicId = knownTopicId.ifBlank { null },
-            source = usedSource,
+            source = "1TamilMV",
             streams = arr,
             persist = false
         )

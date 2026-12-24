@@ -24,6 +24,13 @@ const MAX_INDEX_ENTRIES = 12_000;
 const DISK_FLUSH_DEBOUNCE_MS = 1200;
 
 export type IndexedLinkStatus = 'ready' | 'expired' | 'not_found';
+export type DirectIndexSourceKey =
+  | 'tamilmv'
+  | 'tamilblasters'
+  | 'netmirror'
+  | 'moviesda'
+  | 'isaidub';
+export type CatalogCategoryCode = 'tm' | 'dm' | 'ts' | 'ds';
 
 export interface IndexedMovieLinkEntry {
   movieId: string;
@@ -31,8 +38,10 @@ export interface IndexedMovieLinkEntry {
   title: string;
   year?: string;
   isSeries: boolean;
+  category?: CatalogCategoryCode;
   topicUrl?: string;
   topicId?: string;
+  sourceTopics?: Partial<Record<DirectIndexSourceKey, string>>;
   source: string;
   streams: MovieStreamOption[];
   indexedAt: number;
@@ -86,8 +95,10 @@ export interface LinkIndexerCallbacks {
     streams: MovieStreamOption[];
     topicUrl?: string;
     topicId?: string;
+    sourceTopics?: Partial<Record<DirectIndexSourceKey, string>>;
     source?: string;
     rateLimited?: boolean;
+    transientFailure?: boolean;
     error?: string;
   }>;
 }
@@ -96,11 +107,24 @@ export interface LinkIndexerStartOptions {
   mode?: 'forums' | 'search' | 'both';
   maxMovies?: number;
   delayMs?: number;
+  concurrency?: number;
   yearFrom?: number;
   includeExpired?: boolean;
+  retryNotFound?: boolean;
+  retryNoDirect?: boolean;
   moviesOnly?: boolean;
+  categories?: CatalogCategoryCode[];
+  enrichExisting?: boolean;
   forumPages?: number;
   persist?: boolean;
+}
+
+export interface SourceCountBreakdown {
+  tamilmv: number;
+  tamilblasters: number;
+  netmirror: number;
+  moviesda: number;
+  isaidub: number;
 }
 
 export interface LinkIndexStats {
@@ -108,19 +132,30 @@ export interface LinkIndexStats {
   indexedTotal: number;
   readyCount: number;
   readyWithStreamsCount: number;
+  totalStreamsSaved: number;
   topicOnlyCount: number;
   tamilMvMatchedCount: number;
+  sourceCounts: SourceCountBreakdown;
+  categoryCounts: {
+    tamilMovies: number;
+    dubbedMovies: number;
+    tamilSeries: number;
+    dubbedSeries: number;
+  };
   expiredCount: number;
   notFoundCount: number;
   pendingCount: number;
   runner: {
     status: 'idle' | 'running' | 'paused';
     mode: 'forums' | 'search' | 'both' | null;
+    concurrency: number;
     processed: number;
     targetTotal: number;
     newlyIndexed: number;
+    directStreamLinksAdded: number;
     forumMatchesAdded: number;
     rateLimitPauses: number;
+    bySource: SourceCountBreakdown;
     lastTitle: string;
     lastError: string;
     startedAt: number;
@@ -142,14 +177,41 @@ let diskDirty = false;
 let activeRunCancel = false;
 let activeRunPromise: Promise<LinkIndexStats> | null = null;
 
+const emptySourceCounts = (): SourceCountBreakdown => ({
+  tamilmv: 0,
+  tamilblasters: 0,
+  netmirror: 0,
+  moviesda: 0,
+  isaidub: 0,
+});
+
+const SOURCE_DISPLAY_LABEL: Record<DirectIndexSourceKey, string> = {
+  tamilmv: '1TamilMV',
+  tamilblasters: '1TamilBlasters',
+  netmirror: 'NetMirror',
+  moviesda: 'Moviesda',
+  isaidub: 'isaiDub',
+};
+
+const SOURCE_PRIORITY_ORDER: DirectIndexSourceKey[] = [
+  'tamilmv',
+  'netmirror',
+  'tamilblasters',
+  'moviesda',
+  'isaidub',
+];
+
 const runnerState: LinkIndexStats['runner'] = {
   status: 'idle',
   mode: null,
+  concurrency: 1,
   processed: 0,
   targetTotal: 0,
   newlyIndexed: 0,
+  directStreamLinksAdded: 0,
   forumMatchesAdded: 0,
   rateLimitPauses: 0,
+  bySource: emptySourceCounts(),
   lastTitle: '',
   lastError: '',
   startedAt: 0,
@@ -167,7 +229,7 @@ function mirrorSourceForUrl(rawUrl?: string): MovieMirrorSource | null {
   if (!rawUrl) return null;
   const lower = rawUrl.toLowerCase();
   if (lower.includes('1tamilmv.')) return 'tamilmv';
-  if (lower.includes('1tamilblasters.')) return 'tamilblasters';
+  if (lower.includes('1tamilblasters.') || lower.includes('tamilblasters.')) return 'tamilblasters';
   if (lower.includes('netmirror.')) return 'netmirror';
   if (lower.includes('moviesda')) return 'moviesda';
   if (lower.includes('isaidub') || lower.includes('isaiidub')) return 'isaidub';
@@ -181,21 +243,197 @@ export function rewriteUrlToLatestMirror(rawUrl?: string): string | undefined {
   return rewriteUrlToActiveMirror(src, rawUrl);
 }
 
+const MAX_STREAMS_PER_ENTRY = 1;
+const MAX_INDEX_STREAM_SIZE_GB = 5.0;
+const BLOCKED_TORRENT_SOURCE_RX =
+  /\b(torrentsdb|torrentio|mediafusion|comet|yts|tpb|piratebay|1337x|eztv|kickass|nyaa|knaben|bitsearch|torrentgalaxy)\b/i;
+const OTHER_RESOLUTION_RX = /^(?:4k|2160p|1440p|720p|576p|480p|360p)$/i;
+const REMUX_OR_DISC_RX = /\b(remux|bdremux|uhd[\s._-]?remux|raw[\s._-]?bluray|full[\s._-]?disc)\b/i;
+const STREAM_SIZE_RX = /(\d+(?:\.\d+)?)\s*(GB|GIB|MB|MIB)\b/i;
+
+export function extractStreamSizeGbForIndex(
+  st: MovieStreamOption | null | undefined
+): number | null {
+  if (!st || typeof st !== 'object') return null;
+  const candidates = [st.sizeLabel, st.displayTitle, st.title, st.filename];
+  for (const raw of candidates) {
+    if (typeof raw !== 'string' || !raw.trim()) continue;
+    const match = STREAM_SIZE_RX.exec(raw);
+    if (!match) continue;
+    const num = Number(match[1]);
+    if (!Number.isFinite(num) || num <= 0) continue;
+    return /M/i.test(match[2]) ? num / 1024 : num;
+  }
+  return null;
+}
+
+export function isLocked1080pUnder5GbStream(
+  st: MovieStreamOption | null | undefined
+): boolean {
+  if (!st || typeof st !== 'object') return false;
+  const text = `${st.displayTitle || ''} ${st.title || ''} ${st.filename || ''}`;
+  if (REMUX_OR_DISC_RX.test(text)) return false;
+
+  const q = (st.qualityLabel || '').trim();
+  if (OTHER_RESOLUTION_RX.test(q)) return false;
+  const has1080p =
+    /\b1080p\b/i.test(q) ||
+    (/\b1080p\b/i.test(text) && !/\b(?:2160p|4k|1440p|720p|576p|480p|360p)\b/i.test(text));
+  if (!has1080p) return false;
+
+  const sizeGb = extractStreamSizeGbForIndex(st);
+  if (sizeGb !== null && (sizeGb <= 0 || sizeGb > MAX_INDEX_STREAM_SIZE_GB)) {
+    return false;
+  }
+  return true;
+}
+
+function scoreLocked1080pStream(st: MovieStreamOption): number {
+  let score = 0;
+  if (st.directUrl && st.directUrl.trim().length > 0) score += 2000;
+  if (st.isGoogleDrive) score += 450;
+  const src = classifyStreamSource(st);
+  if (src === 'netmirror') score += 320;
+  else if (src === 'tamilmv') score += 280;
+  else if (src === 'tamilblasters') score += 240;
+  else if (src === 'moviesda' || src === 'isaidub') score += 260;
+
+  if (st.isPureTamil) score += 160;
+  else if (st.isTamilOrDual) score += 110;
+
+  const sizeGb = extractStreamSizeGbForIndex(st);
+  if (sizeGb !== null) {
+    if (sizeGb <= 3.5) score += 220;
+    else if (sizeGb <= MAX_INDEX_STREAM_SIZE_GB) score += 110;
+  }
+
+  const text = `${st.displayTitle || ''} ${st.title || ''} ${st.filename || ''}`;
+  if (/\b(?:x265|hevc|h\.?265|10[\s-]?bit)\b/i.test(text)) score += 70;
+  if (/\btrue[\s._-]*web[\s._-]*dl\b/i.test(text)) score += 60;
+  return score;
+}
+
+export function classifyTopicUrlSource(rawUrl?: string): DirectIndexSourceKey | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('1tamilmv.') && /\/forums\/topic\/\d+/i.test(lower)) return 'tamilmv';
+  if (lower.includes('1tamilblasters.') || lower.includes('tamilblasters.')) return 'tamilblasters';
+  if (lower.includes('netmirror.') || lower.includes('123movienow.')) return 'netmirror';
+  if (lower.includes('moviesda')) return 'moviesda';
+  if (lower.includes('isaidub') || lower.includes('isaiidub')) return 'isaidub';
+  return null;
+}
+
+export function isTamilMvTopicUrl(rawUrl?: string): boolean {
+  return classifyTopicUrlSource(rawUrl) === 'tamilmv';
+}
+
+export function isSourceAllowedForCategory(
+  src: DirectIndexSourceKey | null,
+  category?: CatalogCategoryCode
+): boolean {
+  if (!src) return false;
+  if (!category) return true;
+  if (category === 'ts') return src === 'moviesda';
+  if (category === 'ds') return src === 'isaidub';
+  return src === 'tamilmv' || src === 'tamilblasters' || src === 'netmirror';
+}
+
+export function isDirectTopicUrlAllowed(
+  rawUrl?: string,
+  category?: CatalogCategoryCode
+): boolean {
+  return isSourceAllowedForCategory(classifyTopicUrlSource(rawUrl), category);
+}
+
+export function classifyStreamSource(
+  st: MovieStreamOption | null | undefined
+): DirectIndexSourceKey | null {
+  if (!st || typeof st !== 'object') return null;
+  // Strictly exclude all torrent / magnet streams
+  if (st.infoHash && st.infoHash.trim().length > 0) return null;
+  const candidateUrls = [st.directUrl, st.pendingResolveUrl, st.fallbackOpenUrl].filter(
+    (u): u is string => typeof u === 'string' && u.trim().length > 0
+  );
+  if (candidateUrls.length === 0) return null;
+  if (candidateUrls.some((u) => u.trim().toLowerCase().startsWith('magnet:'))) return null;
+
+  const sourceText = `${st.sourceAddon || ''} ${st.providerName || ''}`.toLowerCase();
+  if (BLOCKED_TORRENT_SOURCE_RX.test(sourceText)) return null;
+
+  if (sourceText.includes('tamilblasters') || sourceText.includes('1tamilblasters')) {
+    return 'tamilblasters';
+  }
+  if (sourceText.includes('tamilmv') || sourceText.includes('1tamilmv')) {
+    return 'tamilmv';
+  }
+  if (sourceText.includes('netmirror')) {
+    return 'netmirror';
+  }
+  if (sourceText.includes('moviesda')) {
+    return 'moviesda';
+  }
+  if (sourceText.includes('isaidub') || sourceText.includes('isaiidub')) {
+    return 'isaidub';
+  }
+  return null;
+}
+
+export function isDirectNonTorrentStreamAllowed(
+  st: MovieStreamOption | null | undefined,
+  category?: CatalogCategoryCode
+): boolean {
+  return (
+    isSourceAllowedForCategory(classifyStreamSource(st), category) &&
+    isLocked1080pUnder5GbStream(st)
+  );
+}
+
 /**
- * Removes short-lived in-memory stream session tokens before persisting to disk
- * while preserving durable magnet hashes, topic URLs, and resolve-on-play page URLs.
+ * Only non-torrent, non-magnet 1TamilMV direct/resolve links pass this helper.
  */
-export function sanitizeStreamsForIndex(streams: MovieStreamOption[]): MovieStreamOption[] {
+export function isTamilMvOnlyStream(st: MovieStreamOption | null | undefined): boolean {
+  return classifyStreamSource(st) === 'tamilmv';
+}
+
+function buildSourceLabelFromKeys(keys: Iterable<DirectIndexSourceKey>): string {
+  const present = new Set<DirectIndexSourceKey>(keys);
+  const ordered = SOURCE_PRIORITY_ORDER.filter((k) => present.has(k)).map(
+    (k) => SOURCE_DISPLAY_LABEL[k]
+  );
+  return ordered.length > 0 ? ordered.join('+') : 'Unmatched';
+}
+
+function inferEntryCategory(
+  rawCat: unknown,
+  isSeries: boolean
+): CatalogCategoryCode {
+  if (rawCat === 'tm' || rawCat === 'dm' || rawCat === 'ts' || rawCat === 'ds') {
+    return rawCat;
+  }
+  return isSeries ? 'ts' : 'tm';
+}
+
+/**
+ * Removes short-lived in-memory stream session tokens before persisting to disk,
+ * rejects all torrent/magnet and disallowed sources for the item's category,
+ * and keeps only durable direct/resolve links from allowed sources:
+ * - Movies (tm/dm): 1TamilMV, 1TamilBlasters, NetMirror
+ * - Tamil Series (ts): Moviesda
+ * - Dubbed Series (ds): isaiDub
+ */
+export function sanitizeStreamsForIndex(
+  streams: MovieStreamOption[],
+  category?: CatalogCategoryCode
+): MovieStreamOption[] {
   const out: MovieStreamOption[] = [];
   const seen = new Set<string>();
   for (const st of streams) {
-    if (!st || typeof st !== 'object') continue;
-    const hasDurableRef = Boolean(st.pendingResolveUrl || st.infoHash || st.fallbackOpenUrl);
-    if (!hasDurableRef && !st.directUrl) continue;
+    if (!isDirectNonTorrentStreamAllowed(st, category)) continue;
 
-    const dedupeKey = st.infoHash
-      ? `ih:${st.infoHash.toLowerCase()}:${st.fileIdx ?? -1}`
-      : st.pendingResolveUrl
+    const dedupeKey = st.pendingResolveUrl
       ? `p:${st.pendingResolveUrl}`
       : st.directUrl
       ? `d:${st.directUrl}`
@@ -203,16 +441,22 @@ export function sanitizeStreamsForIndex(streams: MovieStreamOption[]): MovieStre
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
 
+    const rawDirectUrl = typeof st.directUrl === 'string' ? st.directUrl.trim() : '';
+    const persistedDirectUrl = /^https?:\/\//i.test(rawDirectUrl) ? rawDirectUrl : undefined;
     const clean: MovieStreamOption = {
       ...st,
+      directUrl: persistedDirectUrl,
       directStreamToken: undefined,
+      infoHash: undefined,
+      fileIdx: undefined,
       referer: rewriteUrlToLatestMirror(st.referer),
       pendingResolveUrl: rewriteUrlToLatestMirror(st.pendingResolveUrl),
       fallbackOpenUrl: rewriteUrlToLatestMirror(st.fallbackOpenUrl),
     };
     out.push(clean);
   }
-  return out.slice(0, 24);
+  out.sort((a, b) => scoreLocked1080pStream(b) - scoreLocked1080pStream(a));
+  return out.slice(0, MAX_STREAMS_PER_ENTRY);
 }
 
 export function rewriteIndexedStreamsToActiveMirrors(
@@ -269,24 +513,95 @@ function indexEntryRefs(entry: IndexedMovieLinkEntry): void {
   }
 }
 
+function collectEntrySourceKeys(
+  streams: MovieStreamOption[],
+  sourceTopics?: Partial<Record<DirectIndexSourceKey, string>>,
+  topicUrl?: string
+): Set<DirectIndexSourceKey> {
+  const keys = new Set<DirectIndexSourceKey>();
+  for (const st of streams) {
+    const s = classifyStreamSource(st);
+    if (s) keys.add(s);
+  }
+  if (sourceTopics) {
+    for (const [k, v] of Object.entries(sourceTopics)) {
+      if (v && classifyTopicUrlSource(v) === k) {
+        keys.add(k as DirectIndexSourceKey);
+      }
+    }
+  }
+  const tSrc = classifyTopicUrlSource(topicUrl);
+  if (tSrc) keys.add(tSrc);
+  return keys;
+}
+
 function hydrateIndexFromDisk(): void {
   if (hydrated) return;
   hydrated = true;
   const saved = readJsonFile<PersistedLinkIndexFile>(MOVIE_LINK_INDEX_FILE);
   if (!saved || !Array.isArray(saved.entries)) return;
   lastFileUpdatedAt = Number(saved.updatedAt) || 0;
+  let prunedOnHydrate = false;
   for (const raw of saved.entries) {
     if (!raw || typeof raw.movieId !== 'string' || !raw.movieId.trim()) continue;
-    const cleanStreams = Array.isArray(raw.streams) ? sanitizeStreamsForIndex(raw.streams) : [];
+    const isSeries = Boolean(raw.isSeries);
+    const category = inferEntryCategory(raw.category, isSeries);
+    const rawTopic = rewriteUrlToLatestMirror(raw.topicUrl);
+    const validTopic = isDirectTopicUrlAllowed(rawTopic, category) ? rawTopic : undefined;
+
+    const cleanSourceTopics: Partial<Record<DirectIndexSourceKey, string>> = {};
+    if (raw.sourceTopics && typeof raw.sourceTopics === 'object') {
+      for (const [k, val] of Object.entries(raw.sourceTopics)) {
+        if (typeof val !== 'string' || !val.trim()) continue;
+        const rewritten = rewriteUrlToLatestMirror(val);
+        const src = classifyTopicUrlSource(rewritten);
+        if (src && src === k && isSourceAllowedForCategory(src, category) && rewritten) {
+          cleanSourceTopics[src] = rewritten;
+        }
+      }
+    }
+    if (validTopic) {
+      const tSrc = classifyTopicUrlSource(validTopic);
+      if (tSrc && !cleanSourceTopics[tSrc]) {
+        cleanSourceTopics[tSrc] = validTopic;
+      }
+    }
+
+    const cleanStreams = Array.isArray(raw.streams)
+      ? sanitizeStreamsForIndex(raw.streams, category)
+      : [];
+    const primaryTopic =
+      validTopic ||
+      SOURCE_PRIORITY_ORDER.map((k) => cleanSourceTopics[k]).find((u): u is string => Boolean(u));
+
+    const hadInvalid =
+      (Array.isArray(raw.streams) && cleanStreams.length !== raw.streams.length) ||
+      Boolean(raw.topicUrl && !validTopic) ||
+      (raw.status === 'ready' && cleanStreams.length === 0 && !primaryTopic);
+    if (hadInvalid) prunedOnHydrate = true;
+
+    // Drop previously saved invalid ready entries (keep not_found records so indexer won't spam them)
+    if (raw.status === 'ready' && cleanStreams.length === 0 && !primaryTopic) {
+      continue;
+    }
+
+    const sourceKeys = collectEntrySourceKeys(cleanStreams, cleanSourceTopics, primaryTopic);
     const entry: IndexedMovieLinkEntry = {
       movieId: raw.movieId.trim(),
       imdbId: typeof raw.imdbId === 'string' && raw.imdbId.trim() ? raw.imdbId.trim() : undefined,
       title: String(raw.title || '').trim(),
       year: typeof raw.year === 'string' && raw.year.trim() ? raw.year.trim() : undefined,
-      isSeries: Boolean(raw.isSeries),
-      topicUrl: rewriteUrlToLatestMirror(raw.topicUrl),
-      topicId: typeof raw.topicId === 'string' && raw.topicId.trim() ? raw.topicId.trim() : undefined,
-      source: String(raw.source || 'Unknown').trim(),
+      isSeries,
+      category,
+      topicUrl: primaryTopic,
+      topicId:
+        cleanSourceTopics.tamilmv
+          ? typeof raw.topicId === 'string' && raw.topicId.trim()
+            ? raw.topicId.trim()
+            : /\/forums\/topic\/(\d+)-/i.exec(cleanSourceTopics.tamilmv)?.[1]
+          : undefined,
+      sourceTopics: Object.keys(cleanSourceTopics).length > 0 ? cleanSourceTopics : undefined,
+      source: buildSourceLabelFromKeys(sourceKeys),
       streams: cleanStreams,
       indexedAt: Number(raw.indexedAt) || Date.now(),
       verifiedAt: Number(raw.verifiedAt) || Number(raw.indexedAt) || Date.now(),
@@ -295,7 +610,7 @@ function hydrateIndexFromDisk(): void {
       status:
         raw.status === 'expired' || raw.status === 'not_found' || raw.status === 'ready'
           ? raw.status
-          : cleanStreams.length > 0 || raw.topicUrl
+          : cleanStreams.length > 0 || primaryTopic
           ? 'ready'
           : 'not_found',
       matchScore: typeof raw.matchScore === 'number' ? raw.matchScore : undefined,
@@ -304,6 +619,9 @@ function hydrateIndexFromDisk(): void {
     };
     byMovieId.set(entry.movieId, entry);
     indexEntryRefs(entry);
+  }
+  if (prunedOnHydrate) {
+    scheduleDiskFlush();
   }
 }
 
@@ -384,6 +702,14 @@ export function lookupIndexedMovieLink(query: LinkIndexLookupQuery): LinkIndexLo
     entry.lastHitAt = now;
   }
 
+  const rewrittenTopics: Partial<Record<DirectIndexSourceKey, string>> = {};
+  if (entry.sourceTopics) {
+    for (const [k, v] of Object.entries(entry.sourceTopics)) {
+      const rw = rewriteUrlToLatestMirror(v);
+      if (rw) rewrittenTopics[k as DirectIndexSourceKey] = rw;
+    }
+  }
+
   return {
     found: true,
     isExpired,
@@ -391,6 +717,7 @@ export function lookupIndexedMovieLink(query: LinkIndexLookupQuery): LinkIndexLo
     entry: {
       ...entry,
       topicUrl: rewriteUrlToLatestMirror(entry.topicUrl),
+      sourceTopics: Object.keys(rewrittenTopics).length > 0 ? rewrittenTopics : undefined,
       streams: rewriteIndexedStreamsToActiveMirrors(entry.streams),
     },
   };
@@ -403,11 +730,14 @@ export function upsertIndexedMovieLink(
     title: string;
     year?: string;
     isSeries: boolean;
+    category?: CatalogCategoryCode;
     topicUrl?: string;
     topicId?: string;
+    sourceTopics?: Partial<Record<DirectIndexSourceKey, string>>;
     source: string;
     streams: MovieStreamOption[];
     matchScore?: number;
+    lastError?: string;
   },
   options: { persist?: boolean } = {}
 ): IndexedMovieLinkEntry | null {
@@ -417,40 +747,66 @@ export function upsertIndexedMovieLink(
   if (!movieId || title.length < 1) return null;
 
   const prev = byMovieId.get(movieId);
-  if (prev) unindexEntry(prev);
-
   const now = Date.now();
-  const cleanStreams = sanitizeStreamsForIndex(input.streams || []);
-  const cleanTopicUrl = rewriteUrlToLatestMirror(input.topicUrl || prev?.topicUrl);
-  const cleanTopicId =
-    input.topicId ||
-    prev?.topicId ||
-    (cleanTopicUrl ? /\/forums\/topic\/(\d+)-/i.exec(cleanTopicUrl)?.[1] : undefined);
-  const hasAnyLink = cleanStreams.length > 0 || Boolean(cleanTopicUrl);
-  const status: IndexedLinkStatus = hasAnyLink ? 'ready' : 'not_found';
+  const category = inferEntryCategory(input.category || prev?.category, Boolean(input.isSeries));
 
-  // Preserve previously known good streams if a topic-only forum harvest runs for an already-indexed movie
-  const mergedStreams =
-    cleanStreams.length > 0
-      ? cleanStreams
-      : prev && prev.status === 'ready' && prev.streams.length > 0
-      ? prev.streams
-      : [];
+  const mergedSourceTopics: Partial<Record<DirectIndexSourceKey, string>> = {};
+  const addTopicIfValid = (raw?: string, expectedKey?: DirectIndexSourceKey) => {
+    if (!raw || typeof raw !== 'string') return;
+    const rewritten = rewriteUrlToLatestMirror(raw);
+    const src = classifyTopicUrlSource(rewritten);
+    if (!src || !rewritten) return;
+    if (expectedKey && src !== expectedKey) return;
+    if (!isSourceAllowedForCategory(src, category)) return;
+    mergedSourceTopics[src] = rewritten;
+  };
 
-  const sourceParts = new Set<string>();
-  for (const raw of [prev?.source, input.source]) {
-    if (!raw) continue;
-    for (const part of raw.split('+')) {
-      const trimmed = part.trim();
-      if (trimmed && trimmed !== 'Unmatched' && trimmed !== 'Unknown') {
-        sourceParts.add(trimmed);
-      }
+  if (prev?.sourceTopics) {
+    for (const [k, v] of Object.entries(prev.sourceTopics)) {
+      addTopicIfValid(v, k as DirectIndexSourceKey);
     }
   }
-  const mergedSource =
-    sourceParts.size > 0
-      ? Array.from(sourceParts).join('+')
-      : input.source || prev?.source || 'Unknown';
+  addTopicIfValid(prev?.topicUrl);
+  if (input.sourceTopics) {
+    for (const [k, v] of Object.entries(input.sourceTopics)) {
+      addTopicIfValid(v, k as DirectIndexSourceKey);
+    }
+  }
+  addTopicIfValid(input.topicUrl);
+
+  const incomingCleanStreams = sanitizeStreamsForIndex(input.streams || [], category);
+  const prevCleanStreams =
+    prev && prev.status === 'ready' && prev.expiresAt > now && prev.streams.length > 0
+      ? sanitizeStreamsForIndex(prev.streams, category)
+      : [];
+
+  // Lock 1 valid 1080p <= 5GB stream per title: once locked, keep it without accumulating extra links
+  const mergedStreams =
+    prevCleanStreams.length > 0
+      ? prevCleanStreams.slice(0, MAX_STREAMS_PER_ENTRY)
+      : incomingCleanStreams.slice(0, MAX_STREAMS_PER_ENTRY);
+
+  const cleanTopicUrl =
+    (isDirectTopicUrlAllowed(rewriteUrlToLatestMirror(input.topicUrl), category)
+      ? rewriteUrlToLatestMirror(input.topicUrl)
+      : undefined) ||
+    SOURCE_PRIORITY_ORDER.map((k) => mergedSourceTopics[k]).find((u): u is string => Boolean(u));
+
+  const cleanTopicId = mergedSourceTopics.tamilmv
+    ? (isTamilMvTopicUrl(input.topicUrl) ? input.topicId : undefined) ||
+      prev?.topicId ||
+      /\/forums\/topic\/(\d+)-/i.exec(mergedSourceTopics.tamilmv)?.[1]
+    : undefined;
+
+  // Strictly refuse to save torrent-only, non-1080p, >5GB, or disallowed-source results without a valid topic
+  if (mergedStreams.length === 0 && !cleanTopicUrl) {
+    return null;
+  }
+
+  if (prev) unindexEntry(prev);
+
+  const sourceKeys = collectEntrySourceKeys(mergedStreams, mergedSourceTopics, cleanTopicUrl);
+  const status: IndexedLinkStatus = 'ready';
 
   const entry: IndexedMovieLinkEntry = {
     movieId,
@@ -458,9 +814,11 @@ export function upsertIndexedMovieLink(
     title,
     year: input.year || prev?.year,
     isSeries: Boolean(input.isSeries),
+    category,
     topicUrl: cleanTopicUrl,
     topicId: cleanTopicId,
-    source: mergedSource,
+    sourceTopics: Object.keys(mergedSourceTopics).length > 0 ? mergedSourceTopics : undefined,
+    source: buildSourceLabelFromKeys(sourceKeys),
     streams: mergedStreams,
     indexedAt: prev?.indexedAt || now,
     verifiedAt: now,
@@ -469,7 +827,7 @@ export function upsertIndexedMovieLink(
     status,
     matchScore: input.matchScore ?? prev?.matchScore,
     failCount: 0,
-    lastError: undefined,
+    lastError: mergedStreams.length > 0 ? undefined : input.lastError,
   };
 
   byMovieId.set(movieId, entry);
@@ -578,6 +936,8 @@ export function matchTopicCandidatesToCatalog(
 
   for (const cand of candidates) {
     if (!cand.topicUrl || (!cand.cleanName && !cand.rawTitle)) continue;
+    const candSource = classifyTopicUrlSource(cand.topicUrl);
+    if (!candSource) continue;
     const candNorm = normalizeMovieTitleForMatch(cand.cleanName || cand.rawTitle);
     if (!candNorm) continue;
 
@@ -591,11 +951,17 @@ export function matchTopicCandidatesToCatalog(
     let bestScore = 0;
 
     for (const rec of poolMap.values()) {
+      // Strictly route: Movies -> 1TamilMV/1TamilBlasters/NetMirror, Tamil Series -> Moviesda, Dubbed Series -> isaiDub
+      if (!isSourceAllowedForCategory(candSource, rec.c)) continue;
       const recIsSeries = rec.c === 'ts' || rec.c === 'ds';
+      const scoreRawTitle =
+        cand.isSeries === true && !/\b(series|season|s\d{1,2})\b/i.test(cand.rawTitle)
+          ? `${cand.rawTitle} Web Series`
+          : cand.rawTitle;
       const score = scoreTamilMvTopicMatch(
         rec.n,
         rec.y ? String(rec.y) : undefined,
-        cand.rawTitle,
+        scoreRawTitle,
         cand.cleanName,
         cand.year,
         recIsSeries
@@ -609,19 +975,21 @@ export function matchTopicCandidatesToCatalog(
     if (!bestRec) continue;
 
     const existing = byMovieId.get(bestRec.i);
+    const rewrittenCandUrl = rewriteUrlToLatestMirror(cand.topicUrl);
     if (
       existing &&
       existing.status === 'ready' &&
-      existing.topicUrl === rewriteUrlToLatestMirror(cand.topicUrl) &&
+      existing.sourceTopics?.[candSource] === rewrittenCandUrl &&
       (existing.matchScore || 0) >= bestScore
     ) {
       continue;
     }
 
-    // Never downgrade a verified entry that already has a higher-scoring match and playable streams
+    // Never downgrade a verified entry that already has playable streams from this same source with higher score
     if (
       existing &&
       existing.status === 'ready' &&
+      existing.sourceTopics?.[candSource] &&
       existing.streams.length > 0 &&
       (existing.matchScore || 0) > bestScore
     ) {
@@ -636,9 +1004,11 @@ export function matchTopicCandidatesToCatalog(
         title: bestRec.n,
         year: bestRec.y ? String(bestRec.y) : undefined,
         isSeries: recIsSeries,
+        category: bestRec.c,
         topicUrl: cand.topicUrl,
-        topicId: cand.topicId,
-        source: cand.source || '1TamilMV',
+        topicId: candSource === 'tamilmv' ? cand.topicId : undefined,
+        sourceTopics: { [candSource]: cand.topicUrl },
+        source: SOURCE_DISPLAY_LABEL[candSource],
         streams: existing?.streams || [],
         matchScore: bestScore,
       },
@@ -662,10 +1032,17 @@ export function getLinkIndexStats(): LinkIndexStats {
   const catalog = getAllMasterCatalogRecords();
   let readyCount = 0;
   let readyWithStreamsCount = 0;
+  let totalStreamsSaved = 0;
   let topicOnlyCount = 0;
-  let tamilMvMatchedCount = 0;
   let expiredCount = 0;
   let notFoundCount = 0;
+  const sourceCounts = emptySourceCounts();
+  const categoryCounts = {
+    tamilMovies: 0,
+    dubbedMovies: 0,
+    tamilSeries: 0,
+    dubbedSeries: 0,
+  };
   const now = Date.now();
 
   for (const entry of byMovieId.values()) {
@@ -675,17 +1052,21 @@ export function getLinkIndexStats(): LinkIndexStats {
       notFoundCount++;
     } else if (entry.status === 'ready') {
       readyCount++;
+      totalStreamsSaved += entry.streams.length;
       if (entry.streams.length > 0) {
         readyWithStreamsCount++;
       } else if (entry.topicUrl) {
         topicOnlyCount++;
       }
-      if (
-        /tamilmv/i.test(entry.source) ||
-        Boolean(entry.topicId) ||
-        /1tamilmv\./i.test(entry.topicUrl || '')
-      ) {
-        tamilMvMatchedCount++;
+      const cat = inferEntryCategory(entry.category, entry.isSeries);
+      if (cat === 'tm') categoryCounts.tamilMovies++;
+      else if (cat === 'dm') categoryCounts.dubbedMovies++;
+      else if (cat === 'ts') categoryCounts.tamilSeries++;
+      else if (cat === 'ds') categoryCounts.dubbedSeries++;
+
+      const keys = collectEntrySourceKeys(entry.streams, entry.sourceTopics, entry.topicUrl);
+      for (const k of keys) {
+        sourceCounts[k]++;
       }
     }
   }
@@ -698,12 +1079,18 @@ export function getLinkIndexStats(): LinkIndexStats {
     indexedTotal: byMovieId.size,
     readyCount,
     readyWithStreamsCount,
+    totalStreamsSaved,
     topicOnlyCount,
-    tamilMvMatchedCount,
+    tamilMvMatchedCount: sourceCounts.tamilmv,
+    sourceCounts,
+    categoryCounts,
     expiredCount,
     notFoundCount,
     pendingCount: Math.max(0, totalCatalog - indexedReadyOrTried),
-    runner: { ...runnerState },
+    runner: {
+      ...runnerState,
+      bySource: { ...runnerState.bySource },
+    },
     updatedAt: lastFileUpdatedAt,
   };
 }
@@ -734,21 +1121,34 @@ export async function startBackgroundLinkIndexer(
   }
 
   const mode = options.mode || 'both';
-  const maxMovies = Math.max(1, Math.min(options.maxMovies ?? 40, 2000));
-  const delayMs = Math.max(0, Math.min(options.delayMs ?? 2200, 15_000));
+  const maxMovies = Math.max(1, Math.min(options.maxMovies ?? 40, 2500));
+  const delayMs = Math.max(0, Math.min(options.delayMs ?? 150, 15_000));
+  const concurrency = Math.max(1, Math.min(Math.floor(options.concurrency ?? 6), 12));
   const yearFrom = options.yearFrom ?? 1980;
   const includeExpired = options.includeExpired ?? true;
+  const retryNotFound = Boolean(options.retryNotFound);
+  const retryNoDirect = Boolean(options.retryNoDirect);
   const moviesOnly = Boolean(options.moviesOnly);
+  const enrichExisting = Boolean(options.enrichExisting);
+  const allowedCategories =
+    Array.isArray(options.categories) && options.categories.length > 0
+      ? new Set<CatalogCategoryCode>(options.categories)
+      : moviesOnly
+      ? new Set<CatalogCategoryCode>(['tm', 'dm'])
+      : null;
   const persist = options.persist !== false;
 
   activeRunCancel = false;
   runnerState.status = 'running';
   runnerState.mode = mode;
+  runnerState.concurrency = concurrency;
   runnerState.processed = 0;
   runnerState.targetTotal = 0;
   runnerState.newlyIndexed = 0;
+  runnerState.directStreamLinksAdded = 0;
   runnerState.forumMatchesAdded = 0;
   runnerState.rateLimitPauses = 0;
+  runnerState.bySource = emptySourceCounts();
   runnerState.lastTitle = '';
   runnerState.lastError = '';
   runnerState.startedAt = Date.now();
@@ -756,7 +1156,7 @@ export async function startBackgroundLinkIndexer(
 
   activeRunPromise = (async () => {
     try {
-      // Phase 1: Bulk forum harvest (hundreds of catalog matches in just a few requests!)
+      // Phase 1: Parallel bulk catalog harvest across 1TamilMV, 1TamilBlasters, Moviesda (ts), and isaiDub (ds)
       if ((mode === 'forums' || mode === 'both') && callbacks.harvestForums) {
         try {
           const candidates = await callbacks.harvestForums();
@@ -781,89 +1181,143 @@ export async function startBackgroundLinkIndexer(
         return getLinkIndexStats();
       }
 
-      // Phase 2: Gentle paced per-movie search (newest releases first!)
+      // Phase 2: Bounded parallel worker pool across movies (1TamilMV+NetMirror+1TamilBlasters), Tamil series (Moviesda), dubbed series (isaiDub)
       const now = Date.now();
       const queue = getAllMasterCatalogRecords()
         .filter((rec) => rec.y >= yearFrom)
-        .filter((rec) => (!moviesOnly ? true : rec.c === 'tm' || rec.c === 'dm'))
+        .filter((rec) => (!allowedCategories ? true : allowedCategories.has(rec.c)))
         .filter((rec) => {
           const existing = byMovieId.get(rec.i);
           if (!existing) return true;
+          // Once 1 locked 1080p <= 5GB link is saved for this title, skip it immediately and move to the next title
           if (existing.status === 'ready' && existing.streams.length > 0 && existing.expiresAt > now) {
             return false;
           }
           if (existing.status === 'ready' && existing.topicUrl && existing.streams.length === 0) {
-            // Prioritized: we already know the exact topicUrl — scrape its streams fast!
+            // Avoid re-scraping a topic that already returned 0 qualifying 1080p <= 5GB links within 24h
+            if (
+              !retryNoDirect &&
+              existing.lastError === 'no_1080p_direct' &&
+              now - existing.verifiedAt < NOT_FOUND_RETRY_TTL_MS
+            ) {
+              return false;
+            }
             return true;
           }
           if (existing.status === 'expired') return includeExpired;
-          if (existing.status === 'not_found') return existing.expiresAt <= now;
+          if (existing.status === 'not_found') return retryNotFound || existing.expiresAt <= now;
           return false;
         })
         .sort((a, b) => {
-          const aHasTopic = byMovieId.get(a.i)?.topicUrl ? 1 : 0;
-          const bHasTopic = byMovieId.get(b.i)?.topicUrl ? 1 : 0;
-          if (aHasTopic !== bHasTopic) return bHasTopic - aHasTopic;
+          const aEntry = byMovieId.get(a.i);
+          const bEntry = byMovieId.get(b.i);
+          const aNeedsStreams = aEntry?.topicUrl && (aEntry?.streams.length || 0) === 0 ? 1 : 0;
+          const bNeedsStreams = bEntry?.topicUrl && (bEntry?.streams.length || 0) === 0 ? 1 : 0;
+          if (aNeedsStreams !== bNeedsStreams) return bNeedsStreams - aNeedsStreams;
+          const aSeries = a.c === 'ts' || a.c === 'ds' ? 1 : 0;
+          const bSeries = b.c === 'ts' || b.c === 'ds' ? 1 : 0;
           const aDaily = a.daily ? 1 : 0;
           const bDaily = b.daily ? 1 : 0;
           if (aDaily !== bDaily) return bDaily - aDaily;
+          if (aSeries !== bSeries && !allowedCategories) {
+            return b.y - a.y || parseFloat(b.r || '0') - parseFloat(a.r || '0');
+          }
           return b.y - a.y || parseFloat(b.r || '0') - parseFloat(a.r || '0');
         })
         .slice(0, maxMovies);
 
+      void enrichExisting;
       runnerState.targetTotal = queue.length;
 
-      for (let i = 0; i < queue.length; i++) {
-        if (activeRunCancel) break;
-        const rec = queue[i];
-        runnerState.lastTitle = `${rec.n} (${rec.y})`;
-        try {
-          const res = await callbacks.indexSingleMovie(rec);
-          runnerState.processed++;
-          if (res.rateLimited) {
-            runnerState.rateLimitPauses++;
-            runnerState.lastError = 'Rate limited — paused to protect IP.';
-            activeRunCancel = true;
-            break;
+      let nextIndex = 0;
+      const runWorker = async () => {
+        while (!activeRunCancel) {
+          const idx = nextIndex++;
+          if (idx >= queue.length) break;
+          const rec = queue[idx];
+          runnerState.lastTitle = `${rec.n} (${rec.y})`;
+          try {
+            const res = await callbacks.indexSingleMovie!(rec);
+            runnerState.processed++;
+            if (res.rateLimited) {
+              runnerState.rateLimitPauses++;
+              runnerState.lastError = 'All sources rate limited — paused briefly to protect IP.';
+              activeRunCancel = true;
+              break;
+            }
+            const prevEntry = byMovieId.get(rec.i);
+            const prevStreamCount = prevEntry?.streams.length || 0;
+            const lockedStreams = sanitizeStreamsForIndex(res.streams || [], rec.c);
+            if (lockedStreams.length > 0) {
+              const saved = upsertIndexedMovieLink(
+                {
+                  movieId: rec.i,
+                  imdbId: /^tt\d{5,12}$/.test(rec.i) ? rec.i : undefined,
+                  title: rec.n,
+                  year: rec.y ? String(rec.y) : undefined,
+                  isSeries: rec.c === 'ts' || rec.c === 'ds',
+                  category: rec.c,
+                  topicUrl: res.topicUrl,
+                  topicId: res.topicId,
+                  sourceTopics: res.sourceTopics,
+                  source: res.source || '1TamilMV',
+                  streams: lockedStreams,
+                  matchScore: 1000,
+                },
+                { persist }
+              );
+              if (saved) {
+                runnerState.newlyIndexed++;
+                const addedStreams = Math.max(0, saved.streams.length - prevStreamCount);
+                runnerState.directStreamLinksAdded += addedStreams;
+                const sKeys = collectEntrySourceKeys(saved.streams, res.sourceTopics, res.topicUrl);
+                for (const k of sKeys) {
+                  runnerState.bySource[k]++;
+                }
+              }
+            } else if (res.topicUrl || (res.sourceTopics && Object.keys(res.sourceTopics).length > 0)) {
+              // Do not lock out topics for 24h if a wrapper hit a transient network/DB/cooldown error
+              upsertIndexedMovieLink(
+                {
+                  movieId: rec.i,
+                  imdbId: /^tt\d{5,12}$/.test(rec.i) ? rec.i : undefined,
+                  title: rec.n,
+                  year: rec.y ? String(rec.y) : undefined,
+                  isSeries: rec.c === 'ts' || rec.c === 'ds',
+                  category: rec.c,
+                  topicUrl: res.topicUrl,
+                  topicId: res.topicId,
+                  sourceTopics: res.sourceTopics,
+                  source: res.source || '1TamilMV',
+                  streams: [],
+                  matchScore: 1000,
+                  lastError: res.transientFailure ? 'transient_retry' : 'no_1080p_direct',
+                },
+                { persist }
+              );
+            } else if (!res.transientFailure) {
+              recordNotFoundInIndex(rec, res.error || 'No 1080p <= 5GB direct link found', { persist });
+            }
+          } catch (err) {
+            runnerState.processed++;
+            runnerState.lastError = err instanceof Error ? err.message.slice(0, 140) : 'Index error';
+            if (/429|cooldown/i.test(runnerState.lastError)) {
+              runnerState.rateLimitPauses++;
+            }
           }
-          if (res.streams.length > 0 || res.topicUrl) {
-            upsertIndexedMovieLink(
-              {
-                movieId: rec.i,
-                imdbId: /^tt\d{5,12}$/.test(rec.i) ? rec.i : undefined,
-                title: rec.n,
-                year: rec.y ? String(rec.y) : undefined,
-                isSeries: rec.c === 'ts' || rec.c === 'ds',
-                topicUrl: res.topicUrl,
-                topicId: res.topicId,
-                source: res.source || '1TamilMV',
-                streams: res.streams,
-                matchScore: 1000,
-              },
-              { persist }
-            );
-            runnerState.newlyIndexed++;
-          } else {
-            recordNotFoundInIndex(rec, res.error || 'No playable links found', { persist });
-          }
-        } catch (err) {
-          runnerState.processed++;
-          runnerState.lastError = err instanceof Error ? err.message.slice(0, 140) : 'Index error';
-          if (/429|cooldown/i.test(runnerState.lastError)) {
-            runnerState.rateLimitPauses++;
-            activeRunCancel = true;
-            break;
-          }
-        }
 
-        if (persist && diskDirty && runnerState.processed % 25 === 0) {
-          flushLinkIndexToDiskNow();
-        }
+          if (persist && diskDirty && runnerState.processed % 20 === 0) {
+            flushLinkIndexToDiskNow();
+          }
 
-        if (i + 1 < queue.length && !activeRunCancel && delayMs > 0) {
-          await sleep(delayMs);
+          if (nextIndex < queue.length && !activeRunCancel && delayMs > 0) {
+            await sleep(delayMs);
+          }
         }
-      }
+      };
+
+      const workerCount = Math.min(concurrency, Math.max(1, queue.length));
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
       if (persist && diskDirty) {
         flushLinkIndexToDiskNow();
@@ -955,11 +1409,14 @@ export function resetLinkIndexForTests(): void {
   lastFileUpdatedAt = 0;
   runnerState.status = 'idle';
   runnerState.mode = null;
+  runnerState.concurrency = 1;
   runnerState.processed = 0;
   runnerState.targetTotal = 0;
   runnerState.newlyIndexed = 0;
+  runnerState.directStreamLinksAdded = 0;
   runnerState.forumMatchesAdded = 0;
   runnerState.rateLimitPauses = 0;
+  runnerState.bySource = emptySourceCounts();
   runnerState.lastTitle = '';
   runnerState.lastError = '';
   runnerState.startedAt = 0;

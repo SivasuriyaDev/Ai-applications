@@ -132,6 +132,8 @@ export interface MovieStreamOption {
   needsRemux?: boolean;
   blockedByCaptcha?: boolean;
   fallbackOpenUrl?: string;
+  directResolvedAt?: number;
+  directUrlExpiresAt?: number;
 }
 
 export interface SeriesEpisodeOption {

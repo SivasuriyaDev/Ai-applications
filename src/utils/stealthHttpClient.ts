@@ -514,8 +514,8 @@ export async function throttledFetch(
   const parsed = new URL(url);
   const host = parsed.hostname.toLowerCase();
   const isFastCdn = FAST_CDN_HOSTS.has(host);
-  const maxConcurrent = opts?.maxConcurrent ?? (isFastCdn ? 12 : 2);
-  const minSpacingMs = opts?.minSpacingMs ?? (isFastCdn ? 0 : 350);
+  const maxConcurrent = opts?.maxConcurrent ?? (isFastCdn ? 14 : 4);
+  const minSpacingMs = opts?.minSpacingMs ?? (isFastCdn ? 0 : 150);
 
   await acquireHostSlot(host, maxConcurrent, minSpacingMs, init.signal ?? undefined);
   try {
@@ -631,8 +631,8 @@ async function executeStealthRequest(
         if (usePacing) {
           await acquireHostSlot(
             parsedHop.hostname,
-            isFastCdn ? 12 : kind === 'json' ? 4 : 2,
-            isFastCdn ? 0 : kind === 'json' ? 150 : 350,
+            isFastCdn ? 14 : kind === 'json' ? 6 : 4,
+            isFastCdn ? 0 : kind === 'json' ? 80 : 150,
             controller.signal
           );
         }

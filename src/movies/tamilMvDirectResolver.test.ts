@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   assertSafeExternalUrlWithDns,
   extractDirectLinksFromTopicHtml,
+  extractDirectUrlExpiryMs,
   getDirectStreamSession,
+  isDirectCandidate1080pUnder5Gb,
   matchesRequestedReleaseFilename,
   normalizeMovieTitleForMatch,
   parseGoogleDriveConfirmHtml,
@@ -469,5 +471,139 @@ test('sanitizeMovieDownloadFilename blocks path traversal, header injection, and
   assert.equal(
     sanitizeMovieDownloadFilename('payload.html', 'video/mp4'),
     'payload.mp4'
+  );
+});
+
+test('resolveMultiHopDirectUrl unwraps CyberLoom -> Continue -> MessyCloud [M1] DIRECT with transient DB error retry', async () => {
+  let outAttempts = 0;
+  const cyberFetcher: HopFetcher = async (url) => {
+    if (url === 'https://www.cyberloom.cloud/l/olzFmmEe') {
+      return mockResponse({
+        status: 302,
+        url,
+        headers: { location: 'https://www.stackmint.ink/go?t=abc123' },
+      });
+    }
+    if (url === 'https://www.stackmint.ink/go?t=abc123') {
+      return mockResponse({
+        status: 200,
+        url,
+        headers: { 'content-type': 'text/html; charset=UTF-8' },
+        body: `
+          <html><body>
+            <a id="continueBtn" href="https://www.cyberloom.cloud/out?t=xyz789">Continue</a>
+          </body></html>
+        `,
+      });
+    }
+    if (url === 'https://www.cyberloom.cloud/out?t=xyz789') {
+      outAttempts++;
+      if (outAttempts === 1) {
+        return mockResponse({
+          status: 200,
+          url,
+          headers: { 'content-type': 'text/html; charset=UTF-8' },
+          body: 'Database connection failed. Please check configuration.',
+        });
+      }
+      return mockResponse({
+        status: 302,
+        url,
+        headers: { location: 'https://www.messycloud.ink/JYjQ6fReDT6R' },
+      });
+    }
+    if (url === 'https://www.messycloud.ink/JYjQ6fReDT6R') {
+      return mockResponse({
+        status: 200,
+        url,
+        headers: { 'content-type': 'text/html; charset=UTF-8' },
+        body: `
+          <html><body>
+            <main>
+              <button onclick="copyLink()">Copy</button>
+              <a href="https://cdn.juicybits.site/files/Hail_Mary_2026_1080p_2.9GB.mkv?token=tok123&exp=1798141494" class="download-btn">[M1] DIRECT</a>
+              <a href="/">Back to Home</a>
+            </main>
+          </body></html>
+        `,
+      });
+    }
+    if (url.startsWith('https://cdn.juicybits.site/files/Hail_Mary_2026_1080p_2.9GB.mkv')) {
+      return mockResponse({
+        status: 200,
+        url,
+        headers: {
+          'content-type': 'application/octet-stream',
+          'content-length': '3113851289',
+        },
+      });
+    }
+    return mockResponse({ status: 404, url });
+  };
+
+  const result = await resolveMultiHopDirectUrl('https://www.cyberloom.cloud/l/olzFmmEe', {
+    referer: 'https://www.1tamilmv.de/',
+    fetcher: cyberFetcher,
+    skipCache: true,
+  });
+
+  assert.equal(outAttempts, 2);
+  assert.equal(result.ok, true);
+  assert.equal(
+    result.finalUrl,
+    'https://cdn.juicybits.site/files/Hail_Mary_2026_1080p_2.9GB.mkv?token=tok123&exp=1798141494'
+  );
+  assert.equal(result.filename, 'Hail_Mary_2026_1080p_2.9GB.mkv');
+  assert.ok(result.hops.includes('cyberloom.cloud'));
+  assert.ok(result.hops.includes('stackmint.ink'));
+  assert.ok(result.hops.includes('messycloud.ink'));
+  assert.equal(extractDirectUrlExpiryMs(result.finalUrl), 1798141494000);
+});
+
+test('isDirectCandidate1080pUnder5Gb keeps strictly 1080p <= 5GB non-REMUX candidates', () => {
+  assert.equal(
+    isDirectCandidate1080pUnder5Gb({
+      url: 'https://www.cyberloom.cloud/l/olzFmmEe',
+      anchorText: 'DIRECT',
+      contextText: 'Hail Mary 1080p 2.9GB',
+      qualityLabel: '1080p',
+      sizeLabel: '2.9GB',
+      audioLanguages: ['Tamil'],
+      isDirectMediaHost: false,
+      isGoogleDrive: false,
+      isMultiHopAdLink: true,
+      priorityScore: 520,
+    }),
+    true
+  );
+  assert.equal(
+    isDirectCandidate1080pUnder5Gb({
+      url: 'https://www.cyberloom.cloud/l/Ts0wVIoN',
+      anchorText: 'DIRECT',
+      contextText: 'Hail Mary 1080p 8.8GB',
+      qualityLabel: '1080p',
+      sizeLabel: '8.8GB',
+      audioLanguages: ['Tamil'],
+      isDirectMediaHost: false,
+      isGoogleDrive: false,
+      isMultiHopAdLink: true,
+      priorityScore: 520,
+    }),
+    false
+  );
+  assert.equal(
+    isDirectCandidate1080pUnder5Gb({
+      url: 'https://www.cyberloom.cloud/l/720',
+      anchorText: 'DIRECT',
+      contextText: 'Hail Mary 720p 1.4GB',
+      qualityLabel: '720p',
+      sizeLabel: '1.4GB',
+      audioLanguages: ['Tamil'],
+      isDirectMediaHost: false,
+      isGoogleDrive: false,
+      isMultiHopAdLink: true,
+      priorityScore: 420,
+    }),
+    false
   );
 });

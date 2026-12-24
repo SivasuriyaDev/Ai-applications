@@ -169,6 +169,7 @@ export interface MultiHopResolveResult {
   needsRemux: boolean;
   hops: string[];
   blockedByCaptcha?: boolean;
+  transientFailure?: boolean;
   fallbackOpenUrl?: string;
   error?: string;
 }
@@ -874,6 +875,52 @@ export function extractDirectLinksFromTopicHtml(
   return out.sort((a, b) => b.priorityScore - a.priorityScore);
 }
 
+const NON_1080P_RES_RX = /^(?:4k|2160p|1440p|720p|576p|480p|360p)$/i;
+const REMUX_CAND_RX = /\b(remux|bdremux|uhd[\s._-]?remux|raw[\s._-]?bluray|full[\s._-]?disc)\b/i;
+
+export function parseSizeLabelToGb(rawText?: string): number | null {
+  if (!rawText) return null;
+  const m = /(\d+(?:\.\d+)?)\s*(GB|GIB|MB|MIB)\b/i.exec(rawText);
+  if (!m) return null;
+  const val = Number(m[1]);
+  if (!Number.isFinite(val) || val <= 0) return null;
+  return /M/i.test(m[2]) ? val / 1024 : val;
+}
+
+export function isDirectCandidate1080pUnder5Gb(
+  cand: ExtractedTopicLinkCandidate,
+  maxSizeGb = 5.0
+): boolean {
+  const signal = `${cand.anchorText} ${cand.contextText}`;
+  if (REMUX_CAND_RX.test(signal)) return false;
+  const q = (cand.qualityLabel || '').trim();
+  if (NON_1080P_RES_RX.test(q)) return false;
+  const has1080 =
+    /\b1080p\b/i.test(q) ||
+    (/\b1080p\b/i.test(signal) && !/\b(?:2160p|4k|1440p|720p|576p|480p|360p)\b/i.test(signal));
+  if (!has1080) return false;
+  const sizeGb = parseSizeLabelToGb(cand.sizeLabel || cand.contextText);
+  if (sizeGb !== null && (sizeGb <= 0 || sizeGb > maxSizeGb)) return false;
+  return true;
+}
+
+export function extractDirectUrlExpiryMs(rawUrl?: string): number | undefined {
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return undefined;
+  try {
+    const u = new URL(rawUrl);
+    for (const key of ['exp', 'expires', 'expire']) {
+      const rawVal = u.searchParams.get(key);
+      if (!rawVal || !/^\d{9,13}$/.test(rawVal)) continue;
+      const num = Number(rawVal);
+      if (!Number.isFinite(num) || num <= 0) continue;
+      return num < 1e12 ? num * 1000 : num;
+    }
+  } catch {
+    // Ignore invalid URL
+  }
+  return undefined;
+}
+
 class SimpleCookieJar {
   private cookiesByHost = new Map<string, Map<string, string>>();
 
@@ -958,13 +1005,17 @@ async function defaultHopFetcher(
     signal?: AbortSignal;
   }
 ): Promise<MockableFetchResponse> {
-  const res = await throttledFetch(url, {
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-    redirect: 'manual',
-    signal: init.signal,
-  });
+  const res = await throttledFetch(
+    url,
+    {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+      redirect: 'manual',
+      signal: init.signal,
+    },
+    { maxConcurrent: 3, minSpacingMs: 220 }
+  );
   const hdrs = res.headers as Headers & { getSetCookie?: () => string[] };
   return {
     status: res.status,
@@ -1019,6 +1070,21 @@ function extractNextTargetFromInterstitialHtml(
     if (!isSafeExternalHttpUrl(abs) || abs === currentUrl) return;
     const lower = abs.toLowerCase();
     const txt = $el.text().replace(/\s+/g, ' ').trim().toLowerCase();
+    const classAttr = ($el.attr('class') || '').toLowerCase();
+    const isMessyDownloadBtn =
+      classAttr.includes('download-btn') || classAttr.includes('download-button');
+
+    // Ignore MessyCloud / wrapper UI chrome links
+    if (
+      txt === 'copy' ||
+      txt === 'qr' ||
+      txt === 'close' ||
+      txt === 'login' ||
+      txt === 'back to home' ||
+      /\/(?:login|register|signup|privacy|terms|contact|dmca)(?:[/?#]|$)/i.test(lower)
+    ) {
+      return;
+    }
 
     let score = 0;
     if (VIDEO_EXT_REGEX.test(lower)) score += 900;
@@ -1029,14 +1095,18 @@ function extractNextTargetFromInterstitialHtml(
     if (/\/(?:instant|zfile|wfile|fserver|ddl|download|out|go)(?:\/|\?|$)/i.test(lower)) score += 620;
     if (KNOWN_WRAPPER_OR_AD_HOSTS.some((h) => lower.includes(h))) score += 500;
     if (
-      /\b(get\s*link|continue(?:\s+to\s+destination)?|direct\s*download|instant\s*download|download\s*now|cloud\s*download|proceed|go\s*to\s*link|unlock\s*link|click\s*here)\b/i.test(
+      /\b(get\s*link|continue(?:\s+to\s+destination)?|direct\s*download|direct\s*link|instant\s*download|download\s*now|cloud\s*download|proceed|go\s*to\s*link|unlock\s*link|click\s*here)\b/i.test(
         txt
       ) ||
-      /\[m\d+\]\s*direct/i.test(txt)
+      /\[m\d+\]\s*direct/i.test(txt) ||
+      txt === 'direct' ||
+      isMessyDownloadBtn
     ) {
       score += 420;
     }
-    if ($el.attr('id')?.match(/getlink|download|continue|btn-main/i)) score += 260;
+    if ($el.attr('id')?.match(/getlink|download|continue|btn-main/i) || isMessyDownloadBtn) {
+      score += 260;
+    }
 
     if (score >= 420) {
       scoredLinks.push({ url: abs, score });
@@ -1387,6 +1457,8 @@ export async function resolveMultiHopDirectUrl(
     return result;
   };
 
+  let transientRetriesLeft = 2;
+
   for (let hop = 0; hop < maxHops; hop++) {
     if (Date.now() > deadline) {
       return {
@@ -1394,6 +1466,7 @@ export async function resolveMultiHopDirectUrl(
         usedGDrive,
         needsRemux: false,
         hops,
+        transientFailure: true,
         fallbackOpenUrl: currentUrl,
         error: 'Timed out while crossing intermediate link pages.',
       };
@@ -1473,8 +1546,9 @@ export async function resolveMultiHopDirectUrl(
 
     const remainingMs = Math.max(1500, deadline - Date.now());
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), Math.min(6000, remainingMs));
+    const timer = setTimeout(() => ctrl.abort(), Math.min(8000, remainingMs));
 
+    const prevPendingPost: { url: string; body: string } | null = pendingPost;
     let res: MockableFetchResponse;
     try {
       const reqHeaders = buildStealthHeaders({
@@ -1501,15 +1575,28 @@ export async function resolveMultiHopDirectUrl(
           signal: ctrl.signal,
         });
       }
-    } catch {
+    } catch (fetchErr) {
       clearTimeout(timer);
+      const errMsg = fetchErr instanceof Error ? fetchErr.message : '';
+      const isCooldownErr = /cooldown active/i.test(errMsg);
+      if (!isCooldownErr && transientRetriesLeft > 0 && deadline - Date.now() > 1800) {
+        transientRetriesLeft--;
+        visited.delete(visitKey);
+        if (prevPendingPost) pendingPost = prevPendingPost;
+        await new Promise((r) => setTimeout(r, 450));
+        hop--;
+        continue;
+      }
       return {
         ok: false,
         usedGDrive,
         needsRemux: false,
         hops,
+        transientFailure: true,
         fallbackOpenUrl: currentUrl,
-        error: `Failed to connect to ${hostLabel}.`,
+        error: isCooldownErr
+          ? `${hostLabel} temporarily rate limited.`
+          : `Failed to connect to ${hostLabel}.`,
       };
     } finally {
       clearTimeout(timer);
@@ -1554,17 +1641,45 @@ export async function resolveMultiHopDirectUrl(
 
     if (!res.ok && res.status >= 400) {
       await res.body?.cancel?.().catch(() => {});
+      if (
+        (res.status === 500 || res.status === 502 || res.status === 503) &&
+        transientRetriesLeft > 0 &&
+        deadline - Date.now() > 1500
+      ) {
+        transientRetriesLeft--;
+        visited.delete(visitKey);
+        if (prevPendingPost) pendingPost = prevPendingPost;
+        await new Promise((r) => setTimeout(r, 420));
+        hop--;
+        continue;
+      }
       return {
         ok: false,
         usedGDrive,
         needsRemux: false,
         hops,
+        transientFailure: res.status === 429 || res.status >= 500,
         fallbackOpenUrl: currentUrl,
         error: `${hostLabel} returned HTTP ${res.status}.`,
       };
     }
 
     const html = (await res.text()).slice(0, 750_000);
+
+    // CyberLoom / StackMint intermittently returns "Database connection failed. Please check configuration."
+    if (
+      html.length < 4000 &&
+      /database connection failed|too many requests|temporarily unavailable/i.test(html) &&
+      transientRetriesLeft > 0 &&
+      deadline - Date.now() > 1500
+    ) {
+      transientRetriesLeft--;
+      visited.delete(visitKey);
+      if (prevPendingPost) pendingPost = prevPendingPost;
+      await new Promise((r) => setTimeout(r, 480));
+      hop--;
+      continue;
+    }
 
     // Google Drive virus-scan confirmation HTML check
     if (

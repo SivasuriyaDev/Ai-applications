@@ -141,5 +141,5 @@ test('parseNetMirrorDetailJson, download-info parsing, audio options, and URL al
   });
   assert.ok(exactScore >= 1400);
   const urlStr = buildNetMirrorDownloadInfoUrl('1000', 'maharaja-ta', 1, 0, 0, '1080p');
-  assert.ok(urlStr.startsWith('https://netmirror.film/api/download-info?'));
+  assert.match(urlStr, /^https:\/\/netmirror\.[a-z0-9-]+\/api\/download-info\?/);
 });
