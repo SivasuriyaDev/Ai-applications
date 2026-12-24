@@ -57,6 +57,7 @@ import {
   type LiveTvChannel,
 } from './src/utils/liveTv.ts';
 import { registerMoviesRoutes } from './src/movies/moviesServerRouter.ts';
+import { registerTelegramBotRoutes } from './src/utils/telegramBotService.ts';
 import { readJsonRecordEntry, writeJsonRecordEntry } from './src/utils/jsonStore.ts';
 import {
   findFfmpegBin,
@@ -998,6 +999,10 @@ async function startServer() {
   app.use('/api/movies/resolve-direct', createRateLimiter(45, 60_000));
   app.use('/api/movies/direct-stream', createRateLimiter(240, 60_000));
   app.use('/api/scraper', createRateLimiter(45, 60_000));
+  app.use('/api/telegram/status', createRateLimiter(60, 60_000));
+  app.use('/api/telegram/webhook', createRateLimiter(120, 60_000));
+  app.use('/api/telegram/set-webhook', createRateLimiter(10, 60_000));
+  app.use('/api/telegram/notify', createRateLimiter(30, 60_000));
 
   // Inbuilt Video, YouTube, Multi-Site & Embedded Link Extractor
   app.post('/api/extract-video', async (req, res) => {
@@ -2960,7 +2965,8 @@ async function startServer() {
     });
   });
 
-  registerMoviesRoutes(app);
+  const moviesApi = registerMoviesRoutes(app);
+  registerTelegramBotRoutes(app, { onRefreshMovie: moviesApi.refreshMovieById });
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = process.env.MX_DIST_DIR

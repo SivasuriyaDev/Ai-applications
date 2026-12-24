@@ -595,6 +595,11 @@ export function getMasterRecordById(id: string): MovieCatalogItem | null {
   return rec ? compactRecordToCatalogItem(rec) : null;
 }
 
+export function getAllMasterCatalogRecords(): CompactMasterRecord[] {
+  ensureDatabaseInitialized();
+  return Array.from(masterMap.values());
+}
+
 export function getStructuredDatabaseHomeSections(): MovieCategorySection[] {
   ensureDatabaseInitialized();
   const allStats = getDatabaseStats();
