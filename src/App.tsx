@@ -137,7 +137,6 @@ import {
   requestAndroidStoragePermission,
   scanAndroidDeviceMedia,
   sendAndroidNativeAudioControl,
-  shouldOffloadToNativePlayer,
 } from './utils/androidBridge';
 import { popTabHistory, pushTabHistory } from './utils/appBackNavigation';
 
@@ -203,7 +202,7 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   autoScanStorage: true,
   resumePlayback: true,
   preferredAudioLanguage: 'Tamil',
-  movieNativePlayerDefault: true,
+  movieNativePlayerDefault: false,
 };
 
 const INITIAL_PLAYLISTS: MediaPlaylist[] = [
@@ -231,10 +230,10 @@ export default function App() {
       const saved = JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || 'null');
       if (!saved) return DEFAULT_SETTINGS;
       const merged: PlayerSettings = { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' };
-      // One-time migration: set native Android ExoPlayer + FFmpeg as the default for all videos
-      if (localStorage.getItem('mx_studio_native_video_default_v3') !== '1') {
-        merged.movieNativePlayerDefault = true;
-        localStorage.setItem('mx_studio_native_video_default_v3', '1');
+      // One-time migration: restore full-control MX Studio PlayerModal as default for all videos
+      if (localStorage.getItem('mx_studio_full_player_default_v4') !== '1') {
+        merged.movieNativePlayerDefault = false;
+        localStorage.setItem('mx_studio_full_player_default_v4', '1');
       }
       return merged;
     } catch {
@@ -1788,7 +1787,7 @@ export default function App() {
       if (
         isAndroidWebView() &&
         resolvedItem.kind === 'video' &&
-        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(resolvedItem))
+        settings.movieNativePlayerDefault === true
       ) {
         clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(resolvedItem, {
@@ -1835,7 +1834,7 @@ export default function App() {
 
       if (
         isAndroidWebView() &&
-        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(selected))
+        settings.movieNativePlayerDefault === true
       ) {
         clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(selected, {
@@ -1887,7 +1886,7 @@ export default function App() {
 
       if (
         isAndroidWebView() &&
-        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(mediaItem))
+        settings.movieNativePlayerDefault === true
       ) {
         clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(mediaItem, {

@@ -62,7 +62,6 @@ import {
   sendAndroidNativeAudioControl,
   setAndroidFullscreenUi,
   setAndroidScreenOrientation,
-  shouldOffloadToNativePlayer,
   startAndroidNativeAudio,
   syncAndroidMediaPlayback,
   updateAndroidNativeAudioQueue,
@@ -404,7 +403,8 @@ export function PlayerModal({
   const nativeOffloadedIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAndroidWebView()) return;
-    if (!shouldOffloadToNativePlayer(item) && settings.movieNativePlayerDefault === false) return;
+    const requiresClearKeyNativeDrm = Boolean(item.streamClearKey?.kid && item.streamClearKey?.key);
+    if (!requiresClearKeyNativeDrm && settings.movieNativePlayerDefault !== true) return;
     if (item.kind !== 'video' || !item.sourceUrl || item.sourceUrl.startsWith('blob:')) return;
     const key = `${item.id}|${item.sourceUrl || ''}`;
     if (nativeOffloadedIdRef.current === key) return;

@@ -270,27 +270,27 @@ export function SettingsView({
                     Default Video Player (All Videos, Movies &amp; Live TV)
                   </span>
                   <span className="block text-[11px] text-slate-500">
-                    Opens all videos in the native Android ExoPlayer + FFmpeg all-codec player by default
+                    Full MX Studio Player includes all controls (HW+/HW/SW, gestures, EQ/DSP, speed, zoom, subtitles, lock &amp; sleep timer). Native ExoPlayer stays available as fallback for unsupported codecs.
                   </span>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={settings.movieNativePlayerDefault !== false}
+                  aria-checked={settings.movieNativePlayerDefault !== true}
                   onClick={() =>
                     onUpdateSettings({
-                      movieNativePlayerDefault: settings.movieNativePlayerDefault === false,
+                      movieNativePlayerDefault: settings.movieNativePlayerDefault !== true,
                     })
                   }
                   className={`h-9 w-full shrink-0 rounded-xl px-3.5 text-xs font-bold transition-colors cursor-pointer sm:w-auto ${
-                    settings.movieNativePlayerDefault !== false
+                    settings.movieNativePlayerDefault !== true
                       ? 'bg-amber-400 text-slate-950'
                       : 'border border-white/10 bg-white/[0.04] text-slate-300'
                   }`}
                 >
-                  {settings.movieNativePlayerDefault !== false
-                    ? 'Native Video Player (Default)'
-                    : 'In-App Web Player'}
+                  {settings.movieNativePlayerDefault !== true
+                    ? 'Full MX Studio Player (Default)'
+                    : 'Basic Native ExoPlayer'}
                 </button>
               </div>
             </div>
