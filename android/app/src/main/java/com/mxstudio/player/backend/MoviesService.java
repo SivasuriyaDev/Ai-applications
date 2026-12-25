@@ -1083,7 +1083,7 @@ public final class MoviesService {
 
         try {
             List<Future<List<JSONObject>>> futures = POOL.invokeAll(tasks, 14, TimeUnit.SECONDS);
-            for (Future<List<JSONObject>>> f : futures) {
+            for (Future<List<JSONObject>> f : futures) {
                 try {
                     if (f.isDone() && !f.isCancelled()) {
                         List<JSONObject> chunk = f.get();
