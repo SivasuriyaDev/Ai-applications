@@ -723,6 +723,137 @@ export function createDefaultDspState(): DspEngineState {
   };
 }
 
+function safeFiniteNumber(value: unknown, fallback: number, min: number, max: number): number {
+  return typeof value === 'number' && Number.isFinite(value) ? clamp(value, min, max) : fallback;
+}
+
+function sanitizeTenBandTuple(
+  raw: unknown,
+  fallback: TenBandTuple,
+  min: number,
+  max: number
+): TenBandTuple {
+  if (!Array.isArray(raw)) return [...fallback] as TenBandTuple;
+  return Array.from({ length: 10 }, (_, idx) =>
+    safeFiniteNumber(raw[idx], fallback[idx], min, max)
+  ) as TenBandTuple;
+}
+
+function sanitizeEqShapes(raw: unknown, fallback: TenBandShapeTuple): TenBandShapeTuple {
+  if (!Array.isArray(raw)) return [...fallback] as TenBandShapeTuple;
+  return Array.from({ length: 10 }, (_, idx) => {
+    const val = raw[idx];
+    return val === 'peaking' || val === 'lowshelf' || val === 'highshelf' ? val : fallback[idx];
+  }) as TenBandShapeTuple;
+}
+
+export function sanitizeDspState(raw: unknown): DspEngineState {
+  const def = createDefaultDspState();
+  if (!raw || typeof raw !== 'object') return def;
+  const s = raw as Partial<DspEngineState>;
+
+  const validBassModes: BassMode[] = ['natural', 'deep', 'punch', 'warm', 'studio'];
+  const validTubeModes: TubeMode[] = ['warm', 'vintage', 'clean', 'rich', 'soft'];
+  const validSpatialModes: SpatialMode[] = ['wide', '3d', 'headphones', 'speaker', 'cinema'];
+  const validReverbPresets: ReverbPresetId[] = ['room', 'studio', 'hall', 'cathedral', 'stage', 'plate', 'custom'];
+  const validCompModes: CompressorMode[] = ['gentle', 'vocal', 'master', 'broadcast', 'night'];
+  const validTargets: Array<DspEngineState['outputTarget']> = ['auto', 'headphones', 'speakers'];
+
+  const sanitizedOrder = Array.isArray(s.moduleOrder)
+    ? DEFAULT_MODULE_ORDER.filter((id) => s.moduleOrder?.includes(id))
+    : [];
+  const moduleOrder =
+    sanitizedOrder.length === DEFAULT_MODULE_ORDER.length
+      ? (s.moduleOrder as DspModuleId[])
+      : def.moduleOrder;
+
+  return {
+    masterBypass: typeof s.masterBypass === 'boolean' ? s.masterBypass : def.masterBypass,
+    inputGainDb: safeFiniteNumber(s.inputGainDb, def.inputGainDb, -18, 18),
+    outputGainDb: safeFiniteNumber(s.outputGainDb, def.outputGainDb, -18, 18),
+    profileId: typeof s.profileId === 'string' && s.profileId.trim() ? s.profileId : def.profileId,
+    outputTarget: validTargets.includes(s.outputTarget as DspEngineState['outputTarget'])
+      ? (s.outputTarget as DspEngineState['outputTarget'])
+      : def.outputTarget,
+
+    adaptiveSoundEnabled:
+      typeof s.adaptiveSoundEnabled === 'boolean' ? s.adaptiveSoundEnabled : def.adaptiveSoundEnabled,
+    adaptiveSoundStrength: safeFiniteNumber(s.adaptiveSoundStrength, def.adaptiveSoundStrength, 0, 100),
+
+    eqEnabled: typeof s.eqEnabled === 'boolean' ? s.eqEnabled : def.eqEnabled,
+    eqGains: sanitizeTenBandTuple(s.eqGains, def.eqGains, -24, 24),
+    eqQ: sanitizeTenBandTuple(s.eqQ, def.eqQ, 0.25, 12),
+    eqShapes: sanitizeEqShapes(s.eqShapes, def.eqShapes),
+    eqHpfEnabled: typeof s.eqHpfEnabled === 'boolean' ? s.eqHpfEnabled : def.eqHpfEnabled,
+    eqHpfHz: safeFiniteNumber(s.eqHpfHz, def.eqHpfHz, 10, 2000),
+    eqLpfEnabled: typeof s.eqLpfEnabled === 'boolean' ? s.eqLpfEnabled : def.eqLpfEnabled,
+    eqLpfHz: safeFiniteNumber(s.eqLpfHz, def.eqLpfHz, 1000, 22000),
+
+    bassEnabled: typeof s.bassEnabled === 'boolean' ? s.bassEnabled : def.bassEnabled,
+    bassMode: validBassModes.includes(s.bassMode as BassMode) ? (s.bassMode as BassMode) : def.bassMode,
+    bassIntensity: safeFiniteNumber(s.bassIntensity, def.bassIntensity, 0, 100),
+    bassFreqHz: safeFiniteNumber(s.bassFreqHz, def.bassFreqHz, 30, 180),
+    bassHarmonics: safeFiniteNumber(s.bassHarmonics, def.bassHarmonics, 0, 100),
+    bassSaturation: safeFiniteNumber(s.bassSaturation, def.bassSaturation, 0, 100),
+    bassSubLevel: safeFiniteNumber(s.bassSubLevel, def.bassSubLevel, 0, 100),
+    bassBlend: safeFiniteNumber(s.bassBlend, def.bassBlend, 0, 100),
+
+    tubeEnabled: typeof s.tubeEnabled === 'boolean' ? s.tubeEnabled : def.tubeEnabled,
+    tubeMode: validTubeModes.includes(s.tubeMode as TubeMode) ? (s.tubeMode as TubeMode) : def.tubeMode,
+    tubeDrive: safeFiniteNumber(s.tubeDrive, def.tubeDrive, 0, 100),
+    tubeBias: safeFiniteNumber(s.tubeBias, def.tubeBias, -0.5, 0.5),
+    tubeOddEvenMix: safeFiniteNumber(s.tubeOddEvenMix, def.tubeOddEvenMix, 0, 100),
+    tubeHarmonics: safeFiniteNumber(s.tubeHarmonics, def.tubeHarmonics, 0, 100),
+    tubeOutputDb: safeFiniteNumber(s.tubeOutputDb, def.tubeOutputDb, -18, 12),
+    tubeBlend: safeFiniteNumber(s.tubeBlend, def.tubeBlend, 0, 100),
+
+    spatialEnabled: typeof s.spatialEnabled === 'boolean' ? s.spatialEnabled : def.spatialEnabled,
+    spatialMode: validSpatialModes.includes(s.spatialMode as SpatialMode)
+      ? (s.spatialMode as SpatialMode)
+      : def.spatialMode,
+    spatialWidth: safeFiniteNumber(s.spatialWidth, def.spatialWidth, 0, 100),
+    spatialDepth: safeFiniteNumber(s.spatialDepth, def.spatialDepth, 0, 100),
+    spatialCrossfeed: safeFiniteNumber(s.spatialCrossfeed, def.spatialCrossfeed, 0, 100),
+    spatialHeight: safeFiniteNumber(s.spatialHeight, def.spatialHeight, 0, 100),
+    spatialDialog: safeFiniteNumber(s.spatialDialog, def.spatialDialog, 0, 100),
+    spatialBlend: safeFiniteNumber(s.spatialBlend, def.spatialBlend, 0, 100),
+    theaterSubSeparation: safeFiniteNumber(s.theaterSubSeparation, def.theaterSubSeparation, 0, 100),
+    instrumentClarity: safeFiniteNumber(s.instrumentClarity, def.instrumentClarity, 0, 100),
+
+    reverbEnabled: typeof s.reverbEnabled === 'boolean' ? s.reverbEnabled : def.reverbEnabled,
+    reverbPreset: validReverbPresets.includes(s.reverbPreset as ReverbPresetId)
+      ? (s.reverbPreset as ReverbPresetId)
+      : def.reverbPreset,
+    reverbRoomSize: safeFiniteNumber(s.reverbRoomSize, def.reverbRoomSize, 0, 100),
+    reverbDecaySec: safeFiniteNumber(s.reverbDecaySec, def.reverbDecaySec, 0.2, 8.0),
+    reverbDamping: safeFiniteNumber(s.reverbDamping, def.reverbDamping, 0, 100),
+    reverbPreDelayMs: safeFiniteNumber(s.reverbPreDelayMs, def.reverbPreDelayMs, 0, 120),
+    reverbDiffusion: safeFiniteNumber(s.reverbDiffusion, def.reverbDiffusion, 0, 100),
+    reverbMix: safeFiniteNumber(s.reverbMix, def.reverbMix, 0, 100),
+
+    hearingEnabled: typeof s.hearingEnabled === 'boolean' ? s.hearingEnabled : def.hearingEnabled,
+    hearingLeftDb: sanitizeTenBandTuple(s.hearingLeftDb, def.hearingLeftDb, -24, 24),
+    hearingRightDb: sanitizeTenBandTuple(s.hearingRightDb, def.hearingRightDb, -24, 24),
+
+    compressorEnabled:
+      typeof s.compressorEnabled === 'boolean' ? s.compressorEnabled : def.compressorEnabled,
+    compressorMode: validCompModes.includes(s.compressorMode as CompressorMode)
+      ? (s.compressorMode as CompressorMode)
+      : def.compressorMode,
+    compThresholdDb: safeFiniteNumber(s.compThresholdDb, def.compThresholdDb, -40, 0),
+    compRatio: safeFiniteNumber(s.compRatio, def.compRatio, 1, 20),
+    compAttackMs: safeFiniteNumber(s.compAttackMs, def.compAttackMs, 0.5, 100),
+    compReleaseMs: safeFiniteNumber(s.compReleaseMs, def.compReleaseMs, 20, 1000),
+    compKneeDb: safeFiniteNumber(s.compKneeDb, def.compKneeDb, 0, 24),
+    compMakeupDb: safeFiniteNumber(s.compMakeupDb, def.compMakeupDb, -12, 18),
+    limiterEnabled: typeof s.limiterEnabled === 'boolean' ? s.limiterEnabled : def.limiterEnabled,
+    limiterCeilingDb: safeFiniteNumber(s.limiterCeilingDb, def.limiterCeilingDb, -12, -0.05),
+    limiterReleaseMs: safeFiniteNumber(s.limiterReleaseMs, def.limiterReleaseMs, 10, 400),
+
+    moduleOrder,
+  };
+}
+
 export function applyBassModePreset(state: DspEngineState, mode: BassMode): DspEngineState {
   const m = BASS_MODE_DEFAULTS[mode];
   return {

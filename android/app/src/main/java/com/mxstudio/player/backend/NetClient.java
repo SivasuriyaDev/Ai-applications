@@ -83,8 +83,9 @@ public final class NetClient {
             .header("Accept", "*/*");
         if (extraHeaders != null) {
             for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    rb.header(entry.getKey(), entry.getValue());
+                String val = sanitizeHeaderValue(entry.getValue());
+                if (entry.getKey() != null && !val.isEmpty()) {
+                    rb.header(entry.getKey().trim(), val);
                 }
             }
         }
@@ -113,8 +114,9 @@ public final class NetClient {
             .header("Accept", "application/json, */*");
         if (extraHeaders != null) {
             for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    rb.header(entry.getKey(), entry.getValue());
+                String val = sanitizeHeaderValue(entry.getValue());
+                if (entry.getKey() != null && !val.isEmpty()) {
+                    rb.header(entry.getKey().trim(), val);
                 }
             }
         }
@@ -138,8 +140,9 @@ public final class NetClient {
         }
         if (headers != null) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
-                    rb.header(entry.getKey(), entry.getValue());
+                String val = sanitizeHeaderValue(entry.getValue());
+                if (entry.getKey() != null && !val.isEmpty()) {
+                    rb.header(entry.getKey().trim(), val);
                 }
             }
         }
@@ -155,12 +158,25 @@ public final class NetClient {
         }
     }
 
+    public static String sanitizeHeaderValue(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= 0x20 && c <= 0x7e) || c == '\t') {
+                sb.append(c);
+            }
+        }
+        return sb.toString().trim();
+    }
+
     public static Headers buildHeaders(Map<String, String> map) {
         Headers.Builder b = new Headers.Builder();
         if (map != null) {
             for (Map.Entry<String, String> e : map.entrySet()) {
-                if (e.getKey() != null && e.getValue() != null) {
-                    b.add(e.getKey(), e.getValue());
+                String val = sanitizeHeaderValue(e.getValue());
+                if (e.getKey() != null && !val.isEmpty()) {
+                    b.add(e.getKey().trim(), val);
                 }
             }
         }

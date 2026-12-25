@@ -445,23 +445,30 @@ public final class LocalMediaService {
         }
 
         String spec = rangeHeader.substring("bytes=".length()).trim();
+        int commaIdx = spec.indexOf(',');
+        if (commaIdx >= 0) spec = spec.substring(0, commaIdx).trim();
         int dash = spec.indexOf('-');
         long start = 0;
         long end = totalSize - 1;
         if (dash >= 0) {
             String startStr = spec.substring(0, dash).trim();
             String endStr = spec.substring(dash + 1).trim();
-            if (!startStr.isEmpty()) {
-                start = Long.parseLong(startStr);
-                if (!endStr.isEmpty()) {
-                    end = Math.min(totalSize - 1, Long.parseLong(endStr));
+            try {
+                if (!startStr.isEmpty()) {
+                    start = Math.max(0, Long.parseLong(startStr));
+                    if (!endStr.isEmpty()) {
+                        end = Math.min(totalSize - 1, Long.parseLong(endStr));
+                    }
+                } else if (!endStr.isEmpty()) {
+                    long suffix = Math.max(0, Long.parseLong(endStr));
+                    start = Math.max(0, totalSize - suffix);
                 }
-            } else if (!endStr.isEmpty()) {
-                long suffix = Long.parseLong(endStr);
-                start = Math.max(0, totalSize - suffix);
+            } catch (NumberFormatException ignored) {
+                start = 0;
+                end = totalSize - 1;
             }
         }
-        if (start > end || start >= totalSize) {
+        if (start < 0 || start > end || start >= totalSize) {
             start = 0;
             end = totalSize - 1;
         }

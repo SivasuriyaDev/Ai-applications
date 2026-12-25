@@ -211,7 +211,11 @@ public class MediaPlaybackService extends MediaSessionService {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         super.onStartCommand(intent, flags, startId);
-        if (intent == null) return START_NOT_STICKY;
+        if (intent == null) {
+            ensureMinimalForeground();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         String action = intent.getAction();
         if (ACTION_PLAY_PAYLOAD.equals(action)) {
             clearWebSyncSession();
@@ -246,6 +250,26 @@ public class MediaPlaybackService extends MediaSessionService {
             stopForeground(STOP_FOREGROUND_REMOVE);
         }
         return START_STICKY;
+    }
+
+    private void ensureMinimalForeground() {
+        try {
+            Intent launch = new Intent(this, MainActivity.class);
+            launch.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            PendingIntent pi = PendingIntent.getActivity(
+                this, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+            );
+            Notification.Builder nb = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+            Notification n = nb.setSmallIcon(R.drawable.ic_mx_notif)
+                .setContentTitle("MX Studio")
+                .setContentText("Playback ready")
+                .setContentIntent(pi)
+                .setOngoing(false)
+                .build();
+            startForeground(NOTIF_ID, n);
+        } catch (Exception ignored) {}
     }
 
     private void attachVideoSessionInternal(@Nullable ExoPlayer vp) {
@@ -288,6 +312,8 @@ public class MediaPlaybackService extends MediaSessionService {
 
     private void handlePlayPayload(String jsonStr) {
         if (jsonStr == null || audioPlayer == null) {
+            ensureMinimalForeground();
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
             return;
         }
@@ -330,6 +356,8 @@ public class MediaPlaybackService extends MediaSessionService {
                 items.add(buildMediaItem(id, url, title, artist, album, artworkUrl));
             }
             if (items.isEmpty()) {
+                ensureMinimalForeground();
+                stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelf();
                 return;
             }
@@ -345,6 +373,8 @@ public class MediaPlaybackService extends MediaSessionService {
             triggerNotificationUpdate();
             fetchAndApplyArtworkForCurrent();
         } catch (Exception ignored) {
+            ensureMinimalForeground();
+            stopForeground(STOP_FOREGROUND_REMOVE);
             stopSelf();
         }
     }
@@ -450,19 +480,23 @@ public class MediaPlaybackService extends MediaSessionService {
         lastLoadedArtUrl = artUrl;
         final String mediaId = cur.mediaId;
 
-        artExecutor.execute(() -> {
-            byte[] bytes = downloadBytes(artUrl);
-            if (bytes == null || bytes.length == 0) return;
-            handler.post(() -> {
-                if (audioPlayer == null || idx < 0 || idx >= audioPlayer.getMediaItemCount()) return;
-                MediaItem target = audioPlayer.getMediaItemAt(idx);
-                if (!mediaId.equals(target.mediaId)) return;
-                androidx.media3.common.MediaMetadata updatedMeta = target.mediaMetadata.buildUpon()
-                    .setArtworkData(bytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-                    .build();
-                audioPlayer.replaceMediaItem(idx, target.buildUpon().setMediaMetadata(updatedMeta).build());
-            });
-        });
+        if (!artExecutor.isShutdown()) {
+            try {
+                artExecutor.execute(() -> {
+                    byte[] bytes = downloadBytes(artUrl);
+                    if (bytes == null || bytes.length == 0) return;
+                    handler.post(() -> {
+                        if (audioPlayer == null || idx < 0 || idx >= audioPlayer.getMediaItemCount()) return;
+                        MediaItem target = audioPlayer.getMediaItemAt(idx);
+                        if (!mediaId.equals(target.mediaId)) return;
+                        androidx.media3.common.MediaMetadata updatedMeta = target.mediaMetadata.buildUpon()
+                            .setArtworkData(bytes, androidx.media3.common.MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                            .build();
+                        audioPlayer.replaceMediaItem(idx, target.buildUpon().setMediaMetadata(updatedMeta).build());
+                    });
+                });
+            } catch (Exception ignored) {}
+        }
     }
 
     private static byte[] downloadBytes(String rawUrl) {
@@ -491,7 +525,14 @@ public class MediaPlaybackService extends MediaSessionService {
 
     // Platform MediaSession + MediaStyle Notification for WebView HTML5 Video background play & lockscreen controls
     private void handleWebSync(String jsonStr) {
-        if (jsonStr == null || (audioPlayer != null && audioPlayer.isPlaying()) || videoSession != null) return;
+        if ((audioPlayer != null && audioPlayer.isPlaying()) || videoSession != null) {
+            triggerNotificationUpdate();
+            return;
+        }
+        if (jsonStr == null || jsonStr.trim().isEmpty()) {
+            ensureMinimalForeground();
+            return;
+        }
         try {
             JSONObject obj = new JSONObject(jsonStr);
             String title = obj.optString("title", "MX Studio Player");
@@ -539,29 +580,35 @@ public class MediaPlaybackService extends MediaSessionService {
             Notification notif = buildWebMediaStyleNotification(title, artist, isPlaying, canPrev, canNext, null);
             startForeground(NOTIF_ID, notif);
 
-            if (!artworkUrl.isEmpty() && !artworkUrl.equals(lastLoadedArtUrl)) {
+            if (!artworkUrl.isEmpty() && !artworkUrl.equals(lastLoadedArtUrl) && !artExecutor.isShutdown()) {
                 lastLoadedArtUrl = artworkUrl;
-                artExecutor.execute(() -> {
-                    byte[] bytes = downloadBytes(artworkUrl);
-                    if (bytes == null) return;
-                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                    if (bmp == null) return;
-                    handler.post(() -> {
-                        if (!webSyncActive || webMediaSession == null) return;
-                        MediaMetadata.Builder mmArt = new MediaMetadata.Builder()
-                            .putString(MediaMetadata.METADATA_KEY_TITLE, title)
-                            .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
-                            .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
-                            .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp);
-                        if (durMs > 0) mmArt.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs);
-                        webMediaSession.setMetadata(mmArt.build());
-                        Notification updated = buildWebMediaStyleNotification(title, artist, isPlaying, canPrev, canNext, bmp);
-                        NotificationManager nm = getSystemService(NotificationManager.class);
-                        if (nm != null) nm.notify(NOTIF_ID, updated);
+                try {
+                    artExecutor.execute(() -> {
+                        byte[] bytes = downloadBytes(artworkUrl);
+                        if (bytes == null) return;
+                        Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                        if (bmp == null) return;
+                        handler.post(() -> {
+                            if (!webSyncActive || webMediaSession == null) return;
+                            try {
+                                MediaMetadata.Builder mmArt = new MediaMetadata.Builder()
+                                    .putString(MediaMetadata.METADATA_KEY_TITLE, title)
+                                    .putString(MediaMetadata.METADATA_KEY_ARTIST, artist)
+                                    .putString(MediaMetadata.METADATA_KEY_ALBUM, album)
+                                    .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, bmp);
+                                if (durMs > 0) mmArt.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs);
+                                webMediaSession.setMetadata(mmArt.build());
+                                Notification updated = buildWebMediaStyleNotification(title, artist, isPlaying, canPrev, canNext, bmp);
+                                NotificationManager nm = getSystemService(NotificationManager.class);
+                                if (nm != null) nm.notify(NOTIF_ID, updated);
+                            } catch (Exception ignored) {}
+                        });
                     });
-                });
+                } catch (Exception ignored) {}
             }
-        } catch (Exception ignored) {}
+        } catch (Exception ignored) {
+            ensureMinimalForeground();
+        }
     }
 
     private Notification buildWebMediaStyleNotification(

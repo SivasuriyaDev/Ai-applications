@@ -392,12 +392,16 @@ export function PlayerModal({
           ? resolveInitialResumeSec(item.resumeSec, item.durationSec, settings.resumePlayback)
           : null;
     // Reset per-song adaptive spectral gains cleanly on every track change
-    const ctx = audioCtxRef.current;
-    const now = ctx?.currentTime ?? 0;
-    adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.08);
-    adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.08);
-    adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
-    adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
+    try {
+      const ctx = audioCtxRef.current;
+      const now = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.08);
+      adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.08);
+      adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.08);
+      adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.08);
+    } catch {
+      // Ignore closed AudioContext state
+    }
   }, [item.id, item.sourceUrl, item.isLiveStream, item.streamReferer, item.streamUserAgent, item.streamCookie, item.streamOrigin]);
 
   const nativeOffloadedIdRef = useRef<string | null>(null);
@@ -1537,156 +1541,204 @@ export function PlayerModal({
 
   // Sync Dolby Atmos + Samsung Music SoundAlive + Unified DspEngineState parameters live
   useEffect(() => {
-    const ctx = audioCtxRef.current;
-    const now = ctx?.currentTime ?? 0;
-    const bypassed = Boolean(dspState?.masterBypass);
-    const deepCurve = computeHeadphoneDeepBassCurve(bypassed ? 0 : soundAlive.deepBass);
-    if (subRumbleFilterRef.current) {
-      subRumbleFilterRef.current.frequency.value = bypassed
-        ? 18
-        : dspState?.eqHpfEnabled
-        ? dspState.eqHpfHz
-        : atmosDsp.highPassHz;
-    }
-    if (lpfFilterRef.current) {
-      lpfFilterRef.current.frequency.value =
-        !bypassed && dspState?.eqLpfEnabled ? dspState.eqLpfHz : 20000;
-    }
-    if (subShelfFilterRef.current) {
-      subShelfFilterRef.current.gain.value = bypassed
-        ? 0
-        : deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0);
-    }
-    if (subBodyFilterRef.current) {
-      subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 82 : 46;
-      subBodyFilterRef.current.gain.value = bypassed
-        ? 0
-        : deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0);
-    }
-    if (mudTrimFilterRef.current) {
-      mudTrimFilterRef.current.gain.value = bypassed ? 0 : deepCurve.mudCutDb;
-    }
-    filtersRef.current.forEach((filter, idx) => {
-      if (dspState && (bypassed || !dspState.eqEnabled)) {
-        filter.gain.value = 0;
-      } else {
-        if (dspState) {
-          filter.Q.value = dspState.eqQ[idx] ?? 1.15;
-          filter.type = dspState.eqShapes[idx] ?? filter.type;
+    try {
+      const finiteNum = (v: unknown, fallback: number, min: number, max: number) =>
+        typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback;
+      const ctx = audioCtxRef.current;
+      const now = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const bypassed = Boolean(dspState?.masterBypass);
+      const deepCurve = computeHeadphoneDeepBassCurve(bypassed ? 0 : soundAlive.deepBass);
+      if (subRumbleFilterRef.current) {
+        subRumbleFilterRef.current.frequency.value = bypassed
+          ? 18
+          : dspState?.eqHpfEnabled
+          ? finiteNum(dspState.eqHpfHz, 20, 10, 2000)
+          : finiteNum(atmosDsp.highPassHz, 18, 10, 2000);
+      }
+      if (lpfFilterRef.current) {
+        lpfFilterRef.current.frequency.value =
+          !bypassed && dspState?.eqLpfEnabled ? finiteNum(dspState.eqLpfHz, 18500, 1000, 22000) : 20000;
+      }
+      if (subShelfFilterRef.current) {
+        subShelfFilterRef.current.gain.value = bypassed
+          ? 0
+          : finiteNum(
+              deepCurve.subShelfDb + (atmosDsp.resolvedTarget === 'headphones' ? atmosDsp.subWarmthDb : 0),
+              0,
+              -24,
+              24
+            );
+      }
+      if (subBodyFilterRef.current) {
+        subBodyFilterRef.current.frequency.value = atmosDsp.resolvedTarget === 'speakers' ? 82 : 46;
+        subBodyFilterRef.current.gain.value = bypassed
+          ? 0
+          : finiteNum(
+              deepCurve.subBodyDb + (atmosDsp.resolvedTarget === 'speakers' ? atmosDsp.subWarmthDb : 0),
+              0,
+              -24,
+              24
+            );
+      }
+      if (mudTrimFilterRef.current) {
+        mudTrimFilterRef.current.gain.value = bypassed ? 0 : finiteNum(deepCurve.mudCutDb, 0, -24, 24);
+      }
+      filtersRef.current.forEach((filter, idx) => {
+        if (dspState && (bypassed || !dspState.eqEnabled)) {
+          filter.gain.value = 0;
+        } else {
+          if (dspState) {
+            filter.Q.value = finiteNum(dspState.eqQ?.[idx], 1.15, 0.25, 12);
+            const nextShape = dspState.eqShapes?.[idx];
+            if (nextShape === 'peaking' || nextShape === 'lowshelf' || nextShape === 'highshelf') {
+              filter.type = nextShape;
+            }
+          }
+          filter.gain.value = finiteNum(effectiveEqGains[idx], 0, -24, 24);
         }
-        filter.gain.value = effectiveEqGains[idx] ?? 0;
+      });
+      hearingLeftFiltersRef.current.forEach((filter, idx) => {
+        filter.gain.value =
+          !bypassed && dspState?.hearingEnabled ? finiteNum(dspState.hearingLeftDb?.[idx], 0, -24, 24) : 0;
+      });
+      hearingRightFiltersRef.current.forEach((filter, idx) => {
+        filter.gain.value =
+          !bypassed && dspState?.hearingEnabled ? finiteNum(dspState.hearingRightDb?.[idx], 0, -24, 24) : 0;
+      });
+      if (tubeShaperRef.current) {
+        tubeShaperRef.current.curve = (dspState
+          ? createTubeModeCurve(
+              dspState.tubeMode || 'clean',
+              !bypassed && dspState.tubeEnabled ? finiteNum(dspState.tubeDrive, 0, 0, 100) : 0,
+              finiteNum(dspState.tubeBias, 0.08, -0.5, 0.5),
+              finiteNum(dspState.tubeOddEvenMix, 20, 0, 100)
+            )
+          : createTubeWarmthCurve(bypassed ? 0 : soundAlive.tubeWarmth)) as Float32Array<ArrayBuffer>;
       }
-    });
-    hearingLeftFiltersRef.current.forEach((filter, idx) => {
-      filter.gain.value =
-        !bypassed && dspState?.hearingEnabled ? (dspState.hearingLeftDb[idx] ?? 0) : 0;
-    });
-    hearingRightFiltersRef.current.forEach((filter, idx) => {
-      filter.gain.value =
-        !bypassed && dspState?.hearingEnabled ? (dspState.hearingRightDb[idx] ?? 0) : 0;
-    });
-    if (tubeShaperRef.current) {
-      tubeShaperRef.current.curve = (dspState
-        ? createTubeModeCurve(
-            dspState.tubeMode,
-            !bypassed && dspState.tubeEnabled ? dspState.tubeDrive : 0,
-            dspState.tubeBias,
-            dspState.tubeOddEvenMix
-          )
-        : createTubeWarmthCurve(bypassed ? 0 : soundAlive.tubeWarmth)) as Float32Array<ArrayBuffer>;
-    }
-    if (ctx && hallConvolverRef.current && dspState) {
-      const nextRevSig = `${dspState.reverbPreset}|${dspState.reverbRoomSize}|${dspState.reverbDecaySec}|${dspState.reverbDamping}|${dspState.reverbPreDelayMs}|${dspState.reverbDiffusion}`;
-      if (nextRevSig !== reverbSigRef.current) {
-        reverbSigRef.current = nextRevSig;
-        const ir = createReverbImpulseResponse(
-          ctx.sampleRate,
-          dspState.reverbPreset,
-          dspState.reverbRoomSize,
-          dspState.reverbDecaySec,
-          dspState.reverbDamping,
-          dspState.reverbPreDelayMs,
-          dspState.reverbDiffusion
+      if (ctx && hallConvolverRef.current && dspState) {
+        const roomSize = finiteNum(dspState.reverbRoomSize, 32, 0, 100);
+        const decaySec = finiteNum(dspState.reverbDecaySec, 0.65, 0.2, 8);
+        const damping = finiteNum(dspState.reverbDamping, 48, 0, 100);
+        const preDelayMs = finiteNum(dspState.reverbPreDelayMs, 8, 0, 120);
+        const diffusion = finiteNum(dspState.reverbDiffusion, 68, 0, 100);
+        const nextRevSig = `${dspState.reverbPreset}|${roomSize}|${decaySec}|${damping}|${preDelayMs}|${diffusion}`;
+        if (nextRevSig !== reverbSigRef.current) {
+          reverbSigRef.current = nextRevSig;
+          const ir = createReverbImpulseResponse(
+            ctx.sampleRate,
+            dspState.reverbPreset || 'room',
+            roomSize,
+            decaySec,
+            damping,
+            preDelayMs,
+            diffusion
+          );
+          if (ir.left.length > 0 && ir.right.length === ir.left.length) {
+            const buf = ctx.createBuffer(2, ir.left.length, ctx.sampleRate);
+            buf.getChannelData(0).set(ir.left);
+            buf.getChannelData(1).set(ir.right);
+            hallConvolverRef.current.buffer = buf;
+          }
+        }
+      }
+      // Effortless Theater Sub Isolation + Unity Center Vocals + Fatigue-Free Air sync
+      const subSepNorm = bypassed ? 0 : finiteNum(dspState?.theaterSubSeparation, 72, 0, 100) / 100;
+      const instClarityNorm = bypassed ? 0 : finiteNum(dspState?.instrumentClarity, 62, 0, 100) / 100;
+      const sideWidth = bypassed ? 1 : finiteNum(atmosDsp.sideWidth, 1, 0, 4) * (1 + instClarityNorm * 0.16);
+      const sideNorm = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1.25) * 0.25);
+      if (ctx) {
+        lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 2.65, now, 0.03);
+        sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 1.75, now, 0.03);
+        sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 2.8, now, 0.03);
+        atmosMidGainRef.current?.gain.setTargetAtTime(1.0, now, 0.03);
+        atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * sideNorm, now, 0.03);
+        atmosHrtfGainLRef.current?.gain.setTargetAtTime(
+          bypassed ? 0 : finiteNum(atmosDsp.crossfeedGain, 0, 0, 2),
+          now,
+          0.03
         );
-        const buf = ctx.createBuffer(2, ir.left.length, ctx.sampleRate);
-        buf.getChannelData(0).set(ir.left);
-        buf.getChannelData(1).set(ir.right);
-        hallConvolverRef.current.buffer = buf;
+        atmosHrtfGainRRef.current?.gain.setTargetAtTime(
+          bypassed ? 0 : finiteNum(atmosDsp.crossfeedGain, 0, 0, 2),
+          now,
+          0.03
+        );
+        atmosXtalkGainLRef.current?.gain.setTargetAtTime(
+          bypassed ? 0 : finiteNum(atmosDsp.crosstalkCancelGain, 0, 0, 2) * 0.72,
+          now,
+          0.03
+        );
+        atmosXtalkGainRRef.current?.gain.setTargetAtTime(
+          bypassed ? 0 : -finiteNum(atmosDsp.crosstalkCancelGain, 0, 0, 2) * 0.72,
+          now,
+          0.03
+        );
+        atmosVbGainRef.current?.gain.setTargetAtTime(
+          bypassed ? 0 : finiteNum(atmosDsp.virtualBassMix, 0, 0, 2),
+          now,
+          0.03
+        );
+        atmosLevelerMakeupRef.current?.gain.setTargetAtTime(
+          bypassed ? 1 : finiteNum(atmosDsp.levelerMakeupGain, 1, 0.1, 4),
+          now,
+          0.04
+        );
       }
-    }
-    // Effortless Theater Sub Isolation + Unity Center Vocals + Fatigue-Free Air sync
-    const subSepNorm = bypassed ? 0 : (dspState?.theaterSubSeparation ?? 72) / 100;
-    const instClarityNorm = bypassed ? 0 : (dspState?.instrumentClarity ?? 62) / 100;
-    const sideWidth = bypassed ? 1 : atmosDsp.sideWidth * (1 + instClarityNorm * 0.16);
-    const sideNorm = 1 / Math.max(1, 1 + Math.max(0, sideWidth - 1.25) * 0.25);
-    if (ctx) {
-      lfeSubShelfRef.current?.gain.setTargetAtTime(subSepNorm * 2.65, now, 0.03);
-      sepPocketFilterRef.current?.gain.setTargetAtTime(-subSepNorm * 1.75, now, 0.03);
-      sideClarityShelfRef.current?.gain.setTargetAtTime(instClarityNorm * 2.8, now, 0.03);
-      atmosMidGainRef.current?.gain.setTargetAtTime(1.0, now, 0.03);
-      atmosSideGainRef.current?.gain.setTargetAtTime(sideWidth * sideNorm, now, 0.03);
-      atmosHrtfGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
-      atmosHrtfGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crossfeedGain, now, 0.03);
-      atmosXtalkGainLRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.crosstalkCancelGain * 0.72, now, 0.03);
-      atmosXtalkGainRRef.current?.gain.setTargetAtTime(bypassed ? 0 : -atmosDsp.crosstalkCancelGain * 0.72, now, 0.03);
-      atmosVbGainRef.current?.gain.setTargetAtTime(bypassed ? 0 : atmosDsp.virtualBassMix, now, 0.03);
-      atmosLevelerMakeupRef.current?.gain.setTargetAtTime(
-        bypassed ? 1 : atmosDsp.levelerMakeupGain,
-        now,
-        0.04
-      );
-    }
-    if (atmosHrtfShadowLRef.current) {
-      atmosHrtfShadowLRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
-    }
-    if (atmosHrtfShadowRRef.current) {
-      atmosHrtfShadowRRef.current.frequency.value = atmosDsp.headShadowCutoffHz;
-    }
-    if (atmosHeightShelfRef.current) {
-      atmosHeightShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightAirDb;
-    }
-    if (atmosAirShelfRef.current) {
-      atmosAirShelfRef.current.gain.value = bypassed ? 0 : atmosDsp.heightUpperAirDb;
-    }
-    if (atmosDialogPeakRef.current) {
-      atmosDialogPeakRef.current.gain.value = bypassed ? 0 : atmosDsp.dialogBoostDb;
-    }
-    if (atmosVbShaperRef.current) {
-      atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(
-        bypassed ? 0 : atmosDsp.virtualBassDrive
-      ) as Float32Array<ArrayBuffer>;
-    }
-    if (atmosLevelerRef.current) {
-      atmosLevelerRef.current.threshold.value =
-        dspState && !bypassed && dspState.compressorEnabled
-          ? dspState.compThresholdDb
-          : atmosDsp.levelerThresholdDb;
-      atmosLevelerRef.current.ratio.value =
-        bypassed
-          ? 1
-          : dspState?.compressorEnabled
-          ? dspState.compRatio
-          : atmosDsp.levelerRatio;
-    }
-    if (hallWetGainRef.current && ctx) {
-      hallWetGainRef.current.gain.setTargetAtTime(
-        bypassed ? 0 : (soundAlive.concertHall / 100) * 0.28,
-        now,
-        0.04
-      );
-    }
-    if (wideWetGainRef.current && ctx) {
-      wideWetGainRef.current.gain.setTargetAtTime(
-        bypassed ? 0 : (soundAlive.stereoWidth / 100) * 0.14,
-        now,
-        0.04
-      );
-    }
-    if (compressorRef.current) {
-      const limOn = !bypassed && soundAlive.smartLimiter;
-      compressorRef.current.threshold.value = limOn ? (dspState?.limiterCeilingDb ?? -1.0) : 0;
-      compressorRef.current.knee.value = limOn ? 3 : 0;
-      compressorRef.current.ratio.value = limOn ? 10 : 1;
+      if (atmosHrtfShadowLRef.current) {
+        atmosHrtfShadowLRef.current.frequency.value = finiteNum(atmosDsp.headShadowCutoffHz, 4000, 300, 18000);
+      }
+      if (atmosHrtfShadowRRef.current) {
+        atmosHrtfShadowRRef.current.frequency.value = finiteNum(atmosDsp.headShadowCutoffHz, 4000, 300, 18000);
+      }
+      if (atmosHeightShelfRef.current) {
+        atmosHeightShelfRef.current.gain.value = bypassed ? 0 : finiteNum(atmosDsp.heightAirDb, 0, -18, 18);
+      }
+      if (atmosAirShelfRef.current) {
+        atmosAirShelfRef.current.gain.value = bypassed ? 0 : finiteNum(atmosDsp.heightUpperAirDb, 0, -18, 18);
+      }
+      if (atmosDialogPeakRef.current) {
+        atmosDialogPeakRef.current.gain.value = bypassed ? 0 : finiteNum(atmosDsp.dialogBoostDb, 0, -18, 18);
+      }
+      if (atmosVbShaperRef.current) {
+        atmosVbShaperRef.current.curve = createSpeakerVirtualBassCurve(
+          bypassed ? 0 : finiteNum(atmosDsp.virtualBassDrive, 0, 0, 100)
+        ) as Float32Array<ArrayBuffer>;
+      }
+      if (atmosLevelerRef.current) {
+        atmosLevelerRef.current.threshold.value =
+          dspState && !bypassed && dspState.compressorEnabled
+            ? finiteNum(dspState.compThresholdDb, -8, -40, 0)
+            : finiteNum(atmosDsp.levelerThresholdDb, -14, -40, 0);
+        atmosLevelerRef.current.ratio.value =
+          bypassed
+            ? 1
+            : dspState?.compressorEnabled
+            ? finiteNum(dspState.compRatio, 1.4, 1, 20)
+            : finiteNum(atmosDsp.levelerRatio, 1.4, 1, 20);
+      }
+      if (hallWetGainRef.current && ctx) {
+        hallWetGainRef.current.gain.setTargetAtTime(
+          bypassed ? 0 : (finiteNum(soundAlive.concertHall, 0, 0, 100) / 100) * 0.28,
+          now,
+          0.04
+        );
+      }
+      if (wideWetGainRef.current && ctx) {
+        wideWetGainRef.current.gain.setTargetAtTime(
+          bypassed ? 0 : (finiteNum(soundAlive.stereoWidth, 0, 0, 100) / 100) * 0.14,
+          now,
+          0.04
+        );
+      }
+      if (compressorRef.current) {
+        const limOn = !bypassed && soundAlive.smartLimiter;
+        compressorRef.current.threshold.value = limOn
+          ? finiteNum(dspState?.limiterCeilingDb, -1.0, -12, 0)
+          : 0;
+        compressorRef.current.knee.value = limOn ? 3 : 0;
+        compressorRef.current.ratio.value = limOn ? 10 : 1;
+      }
+    } catch (err) {
+      console.warn('Audio DSP sync skipped invalid parameter:', err);
     }
   }, [
     atmosDsp,
@@ -1708,34 +1760,42 @@ export function PlayerModal({
     const strength = dspState?.adaptiveSoundStrength ?? 72;
 
     if (!adaptiveActive) {
-      const ctx = audioCtxRef.current;
-      const now = ctx?.currentTime ?? 0;
-      adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.15);
-      adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.15);
-      adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.15);
-      adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      try {
+        const ctx = audioCtxRef.current;
+        const now = ctx && Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+        adaptiveBassRef.current?.gain.setTargetAtTime(0, now, 0.15);
+        adaptiveMudRef.current?.gain.setTargetAtTime(0, now, 0.15);
+        adaptiveVocalRef.current?.gain.setTargetAtTime(0, now, 0.15);
+        adaptiveAirRef.current?.gain.setTargetAtTime(0, now, 0.15);
+      } catch {
+        // Ignore
+      }
       return;
     }
 
     const timer = window.setInterval(() => {
-      const ctx = audioCtxRef.current;
-      const analyser = inputAnalyserRef.current;
-      const bins = inputAnalyserBinsRef.current;
-      if (!ctx || !analyser || !bins || !isPlayingRef.current || ctx.state !== 'running') return;
-      analyser.getByteFrequencyData(bins);
-      const bands = analyzeByteFftToFourBands(
-        bins,
-        ctx.sampleRate,
-        analyser.minDecibels,
-        analyser.maxDecibels
-      );
-      if (bands.totalDb < -54) return;
-      const adj = computeAdaptiveSpectralAdjustments(bands, strength);
-      const now = ctx.currentTime;
-      adaptiveBassRef.current?.gain.setTargetAtTime(adj.bassDb, now, 0.45);
-      adaptiveMudRef.current?.gain.setTargetAtTime(adj.mudDb, now, 0.45);
-      adaptiveVocalRef.current?.gain.setTargetAtTime(adj.vocalDb, now, 0.45);
-      adaptiveAirRef.current?.gain.setTargetAtTime(adj.airDb, now, 0.45);
+      try {
+        const ctx = audioCtxRef.current;
+        const analyser = inputAnalyserRef.current;
+        const bins = inputAnalyserBinsRef.current;
+        if (!ctx || !analyser || !bins || !isPlayingRef.current || ctx.state !== 'running') return;
+        analyser.getByteFrequencyData(bins);
+        const bands = analyzeByteFftToFourBands(
+          bins,
+          ctx.sampleRate,
+          analyser.minDecibels,
+          analyser.maxDecibels
+        );
+        if (!Number.isFinite(bands.totalDb) || bands.totalDb < -54) return;
+        const adj = computeAdaptiveSpectralAdjustments(bands, strength);
+        const now = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+        if (Number.isFinite(adj.bassDb)) adaptiveBassRef.current?.gain.setTargetAtTime(adj.bassDb, now, 0.45);
+        if (Number.isFinite(adj.mudDb)) adaptiveMudRef.current?.gain.setTargetAtTime(adj.mudDb, now, 0.45);
+        if (Number.isFinite(adj.vocalDb)) adaptiveVocalRef.current?.gain.setTargetAtTime(adj.vocalDb, now, 0.45);
+        if (Number.isFinite(adj.airDb)) adaptiveAirRef.current?.gain.setTargetAtTime(adj.airDb, now, 0.45);
+      } catch {
+        // Ignore transient WebAudio timing errors
+      }
     }, 250);
 
     return () => window.clearInterval(timer);
@@ -2223,14 +2283,29 @@ export function PlayerModal({
 
     const handleLoadedData = () => {
       if (item.kind === 'video' && !item.isLiveStream && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
+        if (
+          isAndroidWebView() &&
+          item.sourceUrl &&
+          !item.sourceUrl.startsWith('blob:') &&
+          openInNativeAndroidPlayer(item, {
+            preferSwDecoder: true,
+            audioTrackIndex: activeAudioTrackIndex,
+            backgroundPlay: videoBgPlay,
+          })
+        ) {
+          onCloseRef.current(currentTimeRef.current, durationRef.current);
+          return;
+        }
         // If audio played but video is black screen due to unsupported video codec (e.g. HEVC 10-bit), auto-fallback to SW!
-        const canUseSw = Boolean(
-          item.filePath ||
-            (item.sourceUrl &&
-              (item.sourceUrl.startsWith('http://') ||
-                item.sourceUrl.startsWith('https://') ||
-                item.sourceUrl.startsWith('/api/')))
-        );
+        const canUseSw =
+          !isAndroidWebView() &&
+          Boolean(
+            item.filePath ||
+              (item.sourceUrl &&
+                (item.sourceUrl.startsWith('http://') ||
+                  item.sourceUrl.startsWith('https://') ||
+                  item.sourceUrl.startsWith('/api/')))
+          );
         if (canUseSw && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
           showNotice('Video track incompatible with HW — activating SW (FFmpeg) decoder...');
           setDecoderMode('SW');
@@ -2299,7 +2374,7 @@ export function PlayerModal({
       }
 
       // Auto-fallback to SW (FFmpeg Compatibility Engine) if a codec or container issue occurred
-      if (isFormatOrCodecError && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
+      if (isFormatOrCodecError && !isAndroidWebView() && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
         const canUseSw = Boolean(
           item.filePath ||
             (item.sourceUrl &&
@@ -2387,8 +2462,8 @@ export function PlayerModal({
       }
 
       if (externalAudioRef.current && usingExternalAudioFileRef.current) {
-        const targetExt = Math.max(0, t + audioSyncOffsetMsRef.current / 1000);
-        if (Math.abs(externalAudioRef.current.currentTime - targetExt) > 0.45) {
+        const targetExt = Math.max(0, t + (Number.isFinite(audioSyncOffsetMsRef.current) ? audioSyncOffsetMsRef.current : 0) / 1000);
+        if (Number.isFinite(targetExt) && Math.abs(externalAudioRef.current.currentTime - targetExt) > 0.45) {
           externalAudioRef.current.currentTime = targetExt;
         }
       }
@@ -2444,222 +2519,262 @@ export function PlayerModal({
     videoEl.addEventListener('ended', handleEnded);
 
     if (useHlsJs && effectiveVideoSrc) {
-      hls = new Hls({
-        enableWorker: true,
-        // Disable LL-HLS aggressive edge chasing so standard 1080p IPTV segments buffer smoothly without stuttering
-        lowLatencyMode: false,
-        backBufferLength: item.isLiveStream ? 20 : 90,
-        maxBufferLength: item.isLiveStream ? 24 : 30,
-        maxMaxBufferLength: item.isLiveStream ? 48 : 60,
-        maxBufferSize: 80 * 1000 * 1000,
-        liveSyncDurationCount: 3,
-        liveMaxLatencyDurationCount: 10,
-        maxBufferHole: 0.6,
-        nudgeOffset: 0.2,
-        nudgeMaxRetry: 8,
-        startFragPrefetch: true,
-        abrEwmaDefaultEstimate:
-          item.isLiveStream && /1080|2160|4k|fhd/i.test(item.resolution) ? 5_000_000 : 2_500_000,
-        abrBandWidthFactor: 0.85,
-        abrBandWidthUpFactor: 0.65,
-        fragLoadingMaxRetry: 6,
-        fragLoadingRetryDelay: 500,
-        fragLoadingMaxRetryTimeout: 12000,
-        manifestLoadingMaxRetry: 4,
-        levelLoadingMaxRetry: 4,
-      });
-      hls.loadSource(effectiveVideoSrc);
-      hls.attachMedia(videoEl);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        setVideoPlaybackError(null);
-        startPlayback();
-      });
-      hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal) return;
+      try {
+        hls = new Hls({
+          enableWorker: true,
+          // Disable LL-HLS aggressive edge chasing so standard 1080p IPTV segments buffer smoothly without stuttering
+          lowLatencyMode: false,
+          backBufferLength: item.isLiveStream ? 20 : 90,
+          maxBufferLength: item.isLiveStream ? 24 : 30,
+          maxMaxBufferLength: item.isLiveStream ? 48 : 60,
+          maxBufferSize: 80 * 1000 * 1000,
+          liveSyncDurationCount: 3,
+          liveMaxLatencyDurationCount: 10,
+          maxBufferHole: 0.6,
+          nudgeOffset: 0.2,
+          nudgeMaxRetry: 8,
+          startFragPrefetch: true,
+          abrEwmaDefaultEstimate:
+            item.isLiveStream && /1080|2160|4k|fhd/i.test(item.resolution) ? 5_000_000 : 2_500_000,
+          abrBandWidthFactor: 0.85,
+          abrBandWidthUpFactor: 0.65,
+          fragLoadingMaxRetry: 6,
+          fragLoadingRetryDelay: 500,
+          fragLoadingMaxRetryTimeout: 12000,
+          manifestLoadingMaxRetry: 4,
+          levelLoadingMaxRetry: 4,
+        });
+        hls.loadSource(effectiveVideoSrc);
+        hls.attachMedia(videoEl);
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          setVideoPlaybackError(null);
+          startPlayback();
+        });
+        hls.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data.fatal) return;
 
-        const isHardCodecError =
-          data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
-          data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
+          const isHardCodecError =
+            data.details === Hls.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+            data.details === Hls.ErrorDetails.BUFFER_ADD_CODEC_ERROR;
 
-        const now = Date.now();
-        if (
-          data.type === Hls.ErrorTypes.MEDIA_ERROR &&
-          !isHardCodecError &&
-          now - lastHlsMediaRecoveryAt > 15_000
-        ) {
-          lastHlsMediaRecoveryAt = now;
-          hls?.recoverMediaError();
-          return;
-        }
-
-        const hlsHttpStatus =
-          typeof data.response?.code === 'number' && data.response.code >= 400
-            ? data.response.code
-            : undefined;
-        const isTerminalHttpStatus =
-          typeof hlsHttpStatus === 'number' &&
-          (hlsHttpStatus === 401 ||
-            hlsHttpStatus === 403 ||
-            hlsHttpStatus === 404 ||
-            hlsHttpStatus === 410 ||
-            hlsHttpStatus === 415 ||
-            hlsHttpStatus === 429 ||
-            hlsHttpStatus === 451 ||
-            hlsHttpStatus >= 500);
-
-        if (item.isLiveStream && videoLoadStage === 'proxy' && isTerminalHttpStatus && hlsHttpStatus) {
-          setLiveProbeHttpStatus(hlsHttpStatus);
-          reportLiveFailure(2, hlsHttpStatus);
-          return;
-        }
-
-        const isCodecOrManifestIssue =
-          isHardCodecError ||
-          data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR ||
-          data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
-          data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR;
-
-        const nextStage = item.isLiveStream
-          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isCodecOrManifestIssue)
-          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
-        if (nextStage) {
-          setVideoLoadStage(nextStage);
-          return;
-        }
-        const errCode =
-          data.type === Hls.ErrorTypes.NETWORK_ERROR && !isCodecOrManifestIssue ? 2 : 4;
-        if (item.isLiveStream) {
-          reportLiveFailure(errCode, hlsHttpStatus);
-        } else {
-          setVideoPlaybackError(
-            diagnoseVideoPlaybackError({
-              mediaErrorCode: errCode,
-              filename: item.filename || item.title,
-              sourceUrl: item.sourceUrl,
-              videoWidth: videoEl.videoWidth,
-              hasLoadedData: videoEl.readyState >= 2,
-              isLiveStream: false,
-            })
-          );
-        }
-      });
-    } else if (useDashJs && effectiveVideoSrc) {
-      dashPlayer = dashjs.MediaPlayer().create();
-      dashPlayer.updateSettings({
-        debug: { logLevel: dashjs.Debug.LOG_LEVEL_NONE },
-        streaming: {
-          buffer: {
-            fastSwitchEnabled: true,
-            bufferTimeAtTopQuality: 20,
-            bufferTimeAtTopQualityLongForm: 20,
-            bufferTimeDefault: 16,
-          },
-          delay: { liveDelay: 12 },
-          retryAttempts: { MPD: 2, MediaSegment: 3 },
-        },
-      });
-      dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
-        setVideoPlaybackError(null);
-        startPlayback();
-      });
-      dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (ev) => {
-        const dashErr = (
-          ev as {
-            error?: {
-              code?: number;
-              message?: string;
-              data?: { response?: { status?: number } };
-            };
-          }
-        )?.error;
-        const errCode = dashErr?.code;
-        const rawMsg = typeof dashErr?.message === 'string' ? dashErr.message : '';
-        const msgStatusMatch = rawMsg.match(/(?:status(?:\s+code)?|http)\s*[:=]?\s*(\d{3})\b/i);
-        const dashHttpStatus =
-          (typeof dashErr?.data?.response?.status === 'number' && dashErr.data.response.status >= 400
-            ? dashErr.data.response.status
-            : undefined) ??
-          (msgStatusMatch ? Number(msgStatusMatch[1]) : undefined);
-        const isTerminalHttpStatus =
-          typeof dashHttpStatus === 'number' &&
-          (dashHttpStatus === 401 ||
-            dashHttpStatus === 403 ||
-            dashHttpStatus === 404 ||
-            dashHttpStatus === 410 ||
-            dashHttpStatus === 415 ||
-            dashHttpStatus === 429 ||
-            dashHttpStatus === 451 ||
-            dashHttpStatus >= 500);
-
-        if (item.isLiveStream && videoLoadStage === 'proxy') {
-          if (isTerminalHttpStatus && dashHttpStatus) {
-            setLiveProbeHttpStatus(dashHttpStatus);
-            reportLiveFailure(2, dashHttpStatus);
+          const now = Date.now();
+          if (
+            data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+            !isHardCodecError &&
+            now - lastHlsMediaRecoveryAt > 15_000
+          ) {
+            lastHlsMediaRecoveryAt = now;
+            hls?.recoverMediaError();
             return;
           }
-          // Probe upstream before attempting FFmpeg remux so 451/403/5xx streams never masquerade as Codec Issues
-          if (item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
-            const params = new URLSearchParams({ url: item.sourceUrl });
-            if (item.streamReferer) params.set('referer', item.streamReferer);
-            if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
-            if (item.streamCookie) params.set('cookie', item.streamCookie);
-            if (item.streamOrigin) params.set('origin', item.streamOrigin);
-            fetch(`/api/live-tv/probe?${params.toString()}`)
-              .then((r) => r.json())
-              .then((probe: { ok?: boolean; status?: number }) => {
-                if (disposed) return;
-                if (!probe.ok && typeof probe.status === 'number') {
-                  setLiveProbeHttpStatus(probe.status);
-                  reportLiveFailure(2, probe.status);
-                } else if (item.streamClearKey) {
-                  // Unkeyed FFmpeg cannot decrypt ClearKey CENC segments; report accurate playback issue
-                  reportLiveFailure(4, dashHttpStatus);
-                } else {
-                  setVideoLoadStage('remux');
-                }
+
+          const hlsHttpStatus =
+            typeof data.response?.code === 'number' && data.response.code >= 400
+              ? data.response.code
+              : undefined;
+          const isTerminalHttpStatus =
+            typeof hlsHttpStatus === 'number' &&
+            (hlsHttpStatus === 401 ||
+              hlsHttpStatus === 403 ||
+              hlsHttpStatus === 404 ||
+              hlsHttpStatus === 410 ||
+              hlsHttpStatus === 415 ||
+              hlsHttpStatus === 429 ||
+              hlsHttpStatus === 451 ||
+              hlsHttpStatus >= 500);
+
+          if (item.isLiveStream && videoLoadStage === 'proxy' && isTerminalHttpStatus && hlsHttpStatus) {
+            setLiveProbeHttpStatus(hlsHttpStatus);
+            reportLiveFailure(2, hlsHttpStatus);
+            return;
+          }
+
+          const isCodecOrManifestIssue =
+            isHardCodecError ||
+            data.details === Hls.ErrorDetails.BUFFER_APPEND_ERROR ||
+            data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
+            data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR;
+
+          const nextStage = item.isLiveStream
+            ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isCodecOrManifestIssue)
+            : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+          if (nextStage) {
+            setVideoLoadStage(nextStage);
+            return;
+          }
+          const errCode =
+            data.type === Hls.ErrorTypes.NETWORK_ERROR && !isCodecOrManifestIssue ? 2 : 4;
+          if (item.isLiveStream) {
+            reportLiveFailure(errCode, hlsHttpStatus);
+          } else {
+            setVideoPlaybackError(
+              diagnoseVideoPlaybackError({
+                mediaErrorCode: errCode,
+                filename: item.filename || item.title,
+                sourceUrl: item.sourceUrl,
+                videoWidth: videoEl.videoWidth,
+                hasLoadedData: videoEl.readyState >= 2,
+                isLiveStream: false,
               })
-              .catch(() => {
-                if (!disposed) reportLiveFailure(2, dashHttpStatus);
-              });
-            return;
+            );
           }
-        }
-
-        const isMediaOrCodecErr = errCode === 20 || errCode === 22 || errCode === 10;
+        });
+      } catch {
         const nextStage = item.isLiveStream
-          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isMediaOrCodecErr)
-          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, true)
+          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, true);
         if (nextStage) {
           setVideoLoadStage(nextStage);
-          return;
-        }
-        if (item.isLiveStream) {
-          reportLiveFailure(isMediaOrCodecErr ? 4 : 2, dashHttpStatus);
         } else {
           setVideoPlaybackError(
             diagnoseVideoPlaybackError({
-              mediaErrorCode: isMediaOrCodecErr ? 4 : 2,
+              mediaErrorCode: 4,
               filename: item.filename || item.title,
               sourceUrl: item.sourceUrl,
               videoWidth: videoEl.videoWidth,
               hasLoadedData: videoEl.readyState >= 2,
-              isLiveStream: false,
+              isLiveStream: Boolean(item.isLiveStream),
             })
           );
         }
-      });
-      if (item.streamClearKey) {
-        const kidB64 = hexToBase64Url(item.streamClearKey.kid);
-        const keyB64 = hexToBase64Url(item.streamClearKey.key);
-        dashPlayer.setProtectionData({
-          'org.w3.clearkey': {
-            clearkeys: {
-              [kidB64]: keyB64,
+      }
+    } else if (useDashJs && effectiveVideoSrc) {
+      try {
+        dashPlayer = dashjs.MediaPlayer().create();
+        dashPlayer.updateSettings({
+          debug: { logLevel: dashjs.Debug.LOG_LEVEL_NONE },
+          streaming: {
+            buffer: {
+              fastSwitchEnabled: true,
+              bufferTimeAtTopQuality: 20,
+              bufferTimeAtTopQualityLongForm: 20,
+              bufferTimeDefault: 16,
             },
+            delay: { liveDelay: 12 },
+            retryAttempts: { MPD: 2, MediaSegment: 3 },
           },
         });
+        dashPlayer.on(dashjs.MediaPlayer.events.STREAM_INITIALIZED, () => {
+          setVideoPlaybackError(null);
+          startPlayback();
+        });
+        dashPlayer.on(dashjs.MediaPlayer.events.ERROR, (ev) => {
+          const dashErr = (
+            ev as {
+              error?: {
+                code?: number;
+                message?: string;
+                data?: { response?: { status?: number } };
+              };
+            }
+          )?.error;
+          const errCode = dashErr?.code;
+          const rawMsg = typeof dashErr?.message === 'string' ? dashErr.message : '';
+          const msgStatusMatch = rawMsg.match(/(?:status(?:\s+code)?|http)\s*[:=]?\s*(\d{3})\b/i);
+          const dashHttpStatus =
+            (typeof dashErr?.data?.response?.status === 'number' && dashErr.data.response.status >= 400
+              ? dashErr.data.response.status
+              : undefined) ??
+            (msgStatusMatch ? Number(msgStatusMatch[1]) : undefined);
+          const isTerminalHttpStatus =
+            typeof dashHttpStatus === 'number' &&
+            (dashHttpStatus === 401 ||
+              dashHttpStatus === 403 ||
+              dashHttpStatus === 404 ||
+              dashHttpStatus === 410 ||
+              dashHttpStatus === 415 ||
+              dashHttpStatus === 429 ||
+              dashHttpStatus === 451 ||
+              dashHttpStatus >= 500);
+
+          if (item.isLiveStream && videoLoadStage === 'proxy') {
+            if (isTerminalHttpStatus && dashHttpStatus) {
+              setLiveProbeHttpStatus(dashHttpStatus);
+              reportLiveFailure(2, dashHttpStatus);
+              return;
+            }
+            // Probe upstream before attempting FFmpeg remux so 451/403/5xx streams never masquerade as Codec Issues
+            if (item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
+              const params = new URLSearchParams({ url: item.sourceUrl });
+              if (item.streamReferer) params.set('referer', item.streamReferer);
+              if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
+              if (item.streamCookie) params.set('cookie', item.streamCookie);
+              if (item.streamOrigin) params.set('origin', item.streamOrigin);
+              fetch(`/api/live-tv/probe?${params.toString()}`)
+                .then((r) => r.json())
+                .then((probe: { ok?: boolean; status?: number }) => {
+                  if (disposed) return;
+                  if (!probe.ok && typeof probe.status === 'number') {
+                    setLiveProbeHttpStatus(probe.status);
+                    reportLiveFailure(2, probe.status);
+                  } else if (item.streamClearKey) {
+                    // Unkeyed FFmpeg cannot decrypt ClearKey CENC segments; report accurate playback issue
+                    reportLiveFailure(4, dashHttpStatus);
+                  } else {
+                    setVideoLoadStage('remux');
+                  }
+                })
+                .catch(() => {
+                  if (!disposed) reportLiveFailure(2, dashHttpStatus);
+                });
+              return;
+            }
+          }
+
+          const isMediaOrCodecErr = errCode === 20 || errCode === 22 || errCode === 10;
+          const nextStage = item.isLiveStream
+            ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isMediaOrCodecErr)
+            : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
+          if (nextStage) {
+            setVideoLoadStage(nextStage);
+            return;
+          }
+          if (item.isLiveStream) {
+            reportLiveFailure(isMediaOrCodecErr ? 4 : 2, dashHttpStatus);
+          } else {
+            setVideoPlaybackError(
+              diagnoseVideoPlaybackError({
+                mediaErrorCode: isMediaOrCodecErr ? 4 : 2,
+                filename: item.filename || item.title,
+                sourceUrl: item.sourceUrl,
+                videoWidth: videoEl.videoWidth,
+                hasLoadedData: videoEl.readyState >= 2,
+                isLiveStream: false,
+              })
+            );
+          }
+        });
+        if (item.streamClearKey?.kid && item.streamClearKey?.key) {
+          const kidB64 = hexToBase64Url(item.streamClearKey.kid);
+          const keyB64 = hexToBase64Url(item.streamClearKey.key);
+          dashPlayer.setProtectionData({
+            'org.w3.clearkey': {
+              clearkeys: {
+                [kidB64]: keyB64,
+              },
+            },
+          });
+        }
+        dashPlayer.initialize(videoEl, effectiveVideoSrc, isPlayingRef.current);
+      } catch {
+        const nextStage = item.isLiveStream
+          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, true)
+          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, true);
+        if (nextStage) {
+          setVideoLoadStage(nextStage);
+        } else {
+          setVideoPlaybackError(
+            diagnoseVideoPlaybackError({
+              mediaErrorCode: 4,
+              filename: item.filename || item.title,
+              sourceUrl: item.sourceUrl,
+              videoWidth: videoEl.videoWidth,
+              hasLoadedData: videoEl.readyState >= 2,
+              isLiveStream: Boolean(item.isLiveStream),
+            })
+          );
+        }
       }
-      dashPlayer.initialize(videoEl, effectiveVideoSrc, isPlayingRef.current);
     } else if (videoEl.readyState >= 1) {
       // Handle already-ready media element (e.g. cached blob URL)
       applyPendingResumeSeek();

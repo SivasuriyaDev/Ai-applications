@@ -169,6 +169,7 @@ public final class LocalWebBridgeServer {
                 if (ms.totalSize > 0) {
                     if (ms.isPartial) {
                         outH.put("Content-Range", "bytes " + ms.rangeStart + "-" + ms.rangeEnd + "/" + ms.totalSize);
+                        outH.put("Content-Length", String.valueOf((ms.rangeEnd - ms.rangeStart) + 1));
                         return new WebResourceResponse(ms.mimeType, null, 206, "Partial Content", outH, ms.stream);
                     }
                     outH.put("Content-Length", String.valueOf(ms.totalSize));

@@ -2142,26 +2142,44 @@ async function getOrStartTorrent(
     lastTouchedAt: Date.now(),
     fileProbeMap: new Map(),
     initPromise: new Promise<TorrentStreamFile>((resolve, reject) => {
+      let settled = false;
       const timeout = setTimeout(() => {
-        if (!entry.ready) {
+        if (!settled && !entry.ready) {
+          settled = true;
           reject(new Error('Timed out waiting for torrent metadata/peers'));
         }
       }, 18_000);
 
+      engine.on('error', (err: Error) => {
+        clearTimeout(timeout);
+        if (!settled && !entry.ready) {
+          settled = true;
+          reject(err instanceof Error ? err : new Error('Torrent stream engine error'));
+        } else {
+          console.warn(`Torrent engine warning (${infoHash}):`, err instanceof Error ? err.message : err);
+        }
+      });
+
       engine.on('ready', () => {
         clearTimeout(timeout);
+        if (settled) return;
         const chosen = selectBestVideoFile(engine.files, opts.fileIdx);
         if (!chosen) {
+          settled = true;
           reject(new Error('No video files found inside torrent'));
           return;
         }
         applySequentialAndMetadataPriorities(engine, chosen);
         entry.selectedFile = chosen;
         entry.ready = true;
+        settled = true;
         resolve(chosen);
       });
     }),
   };
+
+  // Prevent unhandled rejection crashes when engine prewarms asynchronously
+  entry.initPromise.catch(() => {});
 
   attachBalancedUploadLimiter(entry);
   activeTorrents.set(infoHash, entry);
@@ -6372,6 +6390,7 @@ export function registerMoviesRoutes(app: Express) {
 
     req.on('close', cleanup);
     res.on('close', cleanup);
+    res.on('error', cleanup);
 
     stream.on('data', (chunk: Buffer) => {
       if (settled) return;
@@ -6543,15 +6562,24 @@ export function registerMoviesRoutes(app: Express) {
 
     const ff = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let headersSent = false;
+    ff.stderr.resume();
+    ff.stderr.on('error', () => {});
+
     const cleanup = () => {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
-      if (!ff.killed) ff.kill('SIGKILL');
+      if (!ff.killed) {
+        try {
+          ff.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
+      }
     };
     const startupTimer = setTimeout(() => {
       if (headersSent) return;
       cleanup();
-      if (!res.writableEnded) {
+      if (!res.headersSent && !res.writableEnded) {
         res.status(504).json({
           error: 'Movie stream timed out waiting for P2P peers. Switching to another source.',
         });
@@ -6560,16 +6588,20 @@ export function registerMoviesRoutes(app: Express) {
 
     req.on('close', cleanup);
     res.on('close', cleanup);
+    res.on('error', cleanup);
+    ff.stdout.on('error', cleanup);
     ff.on('error', () => {
       cleanup();
-      if (!res.writableEnded && !headersSent) {
+      if (!res.writableEnded && !headersSent && !res.headersSent) {
         res.status(500).json({ error: 'Transcoder unavailable.' });
+      } else if (!res.writableEnded) {
+        res.end();
       }
     });
 
     ff.stdout.on('data', (chunk: Buffer) => {
       entry.lastTouchedAt = Date.now();
-      if (!headersSent) {
+      if (!headersSent && !res.headersSent) {
         headersSent = true;
         clearTimeout(startupTimer);
         res.status(200);
@@ -6594,7 +6626,7 @@ export function registerMoviesRoutes(app: Express) {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
       if (!res.writableEnded) {
-        if (!headersSent) res.status(502);
+        if (!headersSent && !res.headersSent) res.status(502);
         res.end();
       }
     });
@@ -6835,30 +6867,43 @@ export function registerMoviesRoutes(app: Express) {
 
       const ff = spawn(ffmpegBin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
       let headersSent = false;
+      ff.stderr.resume();
+      ff.stderr.on('error', () => {});
+
       const cleanup = () => {
         clearTimeout(startupTimer);
         releaseTranscodeSlot();
-        if (!ff.killed) ff.kill('SIGKILL');
+        if (!ff.killed) {
+          try {
+            ff.kill('SIGKILL');
+          } catch {
+            // Ignore
+          }
+        }
       };
       const startupTimer = setTimeout(() => {
         if (headersSent) return;
         cleanup();
-        if (!res.writableEnded) {
+        if (!res.headersSent && !res.writableEnded) {
           res.status(504).json({ error: 'Direct stream remux timed out.' });
         }
       }, 14_000);
 
       req.on('close', cleanup);
       res.on('close', cleanup);
+      res.on('error', cleanup);
+      ff.stdout.on('error', cleanup);
       ff.on('error', () => {
         cleanup();
-        if (!res.writableEnded && !headersSent) {
+        if (!res.writableEnded && !headersSent && !res.headersSent) {
           res.status(500).json({ error: 'Transcoder unavailable.' });
+        } else if (!res.writableEnded) {
+          res.end();
         }
       });
 
       ff.stdout.on('data', (chunk: Buffer) => {
-        if (!headersSent) {
+        if (!headersSent && !res.headersSent) {
           headersSent = true;
           clearTimeout(startupTimer);
           res.status(200);
@@ -6885,7 +6930,7 @@ export function registerMoviesRoutes(app: Express) {
         clearTimeout(startupTimer);
         releaseTranscodeSlot();
         if (!res.writableEnded) {
-          if (!headersSent) res.status(502);
+          if (!headersSent && !res.headersSent) res.status(502);
           res.end();
         }
       });

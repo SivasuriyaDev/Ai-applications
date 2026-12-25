@@ -241,14 +241,19 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
             titleView.setText(subtitle.isEmpty() ? title : (title + " · " + subtitle));
 
+            String safeReferer = sanitizeHeaderValue(referer);
+            String safeCookie = sanitizeHeaderValue(cookie);
+            String safeOrigin = sanitizeHeaderValue(origin);
+            String safeUa = sanitizeHeaderValue(userAgent);
+
             Map<String, String> headers = new HashMap<>();
-            if (!referer.isEmpty()) headers.put("Referer", referer);
-            if (!cookie.isEmpty()) headers.put("Cookie", cookie);
-            if (!origin.isEmpty()) headers.put("Origin", origin);
+            if (!safeReferer.isEmpty()) headers.put("Referer", safeReferer);
+            if (!safeCookie.isEmpty()) headers.put("Cookie", safeCookie);
+            if (!safeOrigin.isEmpty()) headers.put("Origin", safeOrigin);
 
             OkHttpClient client = NetClient.streamClient();
             OkHttpDataSource.Factory dsFactory = new OkHttpDataSource.Factory(client)
-                .setUserAgent(!userAgent.isEmpty() ? userAgent : NetClient.BROWSER_UA)
+                .setUserAgent(!safeUa.isEmpty() ? safeUa : NetClient.BROWSER_UA)
                 .setDefaultRequestProperties(headers);
 
             DefaultMediaSourceFactory msFactory = new DefaultMediaSourceFactory(this)
@@ -383,10 +388,12 @@ public class NativePlayerActivity extends AppCompatActivity {
 
     private void enterPip() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PictureInPictureParams params = new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(16, 9))
-                .build();
-            enterPictureInPictureMode(params);
+            try {
+                PictureInPictureParams params = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(16, 9))
+                    .build();
+                enterPictureInPictureMode(params);
+            } catch (Exception ignored) {}
         }
     }
 
@@ -394,11 +401,23 @@ public class NativePlayerActivity extends AppCompatActivity {
     public void onPictureInPictureModeChanged(boolean isInPictureInPictureMode, Configuration newConfig) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig);
         if (isInPictureInPictureMode) {
-            playerView.hideController();
-            topBar.setVisibility(View.GONE);
+            if (playerView != null) playerView.hideController();
+            if (topBar != null) topBar.setVisibility(View.GONE);
         } else {
-            playerView.showController();
+            if (playerView != null) playerView.showController();
         }
+    }
+
+    private static String sanitizeHeaderValue(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if ((c >= 0x20 && c <= 0x7e) || c == '\t') {
+                sb.append(c);
+            }
+        }
+        return sb.toString().trim();
     }
 
     private static String buildClearKeyJson(String kidHexOrB64, String keyHexOrB64) {
@@ -408,6 +427,7 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     private static String toBase64Url(String raw) {
+        if (raw == null) return "";
         String cleaned = raw.replace("-", "").trim();
         byte[] bytes;
         if (cleaned.matches("^[0-9a-fA-F]{32}$")) {
@@ -417,7 +437,7 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
             return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
         }
-        return raw;
+        return raw.trim();
     }
 
     private void hideSystemBars() {

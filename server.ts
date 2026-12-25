@@ -692,24 +692,46 @@ function runFfmpegToResponse(
     return;
   }
 
-  const ff = spawn('ffmpeg', args);
+  const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stderrTail = '';
   let committedHeaders = false;
+
+  const stopFf = () => {
+    releaseTranscodeSlot();
+    if (!ff.killed) {
+      try {
+        ff.kill('SIGKILL');
+      } catch {
+        // Ignore already-exited child
+      }
+    }
+  };
 
   ff.stderr.on('data', (chunk) => {
     stderrTail = (stderrTail + chunk.toString()).slice(-800);
   });
+  ff.stderr.on('error', () => {});
+  ff.stdout.on('error', () => {
+    stopFf();
+  });
 
+  req.on('close', () => {
+    if (!res.writableFinished) stopFf();
+  });
   res.on('close', () => {
-    releaseTranscodeSlot();
-    if (!res.writableFinished && !ff.killed) ff.kill('SIGTERM');
+    if (!res.writableFinished) stopFf();
+  });
+  res.on('error', () => {
+    stopFf();
   });
 
   ff.stdout.on('data', (chunk: Buffer) => {
     if (!committedHeaders) {
       committedHeaders = true;
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      if (!res.headersSent) {
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      }
     }
     if (!res.writableEnded) {
       const canContinue = res.write(chunk);
@@ -732,14 +754,16 @@ function runFfmpegToResponse(
 
   ff.on('error', () => {
     releaseTranscodeSlot();
-    if (!res.headersSent && !committedHeaders) {
+    if (!res.headersSent && !committedHeaders && !res.writableEnded) {
       res.status(500).json({ error: 'FFmpeg binary unavailable on server.' });
+    } else if (!res.writableEnded) {
+      res.end();
     }
   });
 
   ff.on('close', (code) => {
     releaseTranscodeSlot();
-    if (!committedHeaders && !res.headersSent) {
+    if (!committedHeaders && !res.headersSent && !res.writableEnded) {
       const drmHint = /drm|widevine|sample-aes|401|403/i.test(stderrTail)
         ? ' Stream returned HTTP 401/403 or uses DRM encryption; try Optional Session Auth cookies.'
         : code !== 0
@@ -2683,28 +2707,38 @@ async function startServer() {
     let sentHeaders = false;
     let firstBytesSeen = false;
 
+    child.stderr.resume();
+    child.stderr.on('error', () => {});
+
     const killChild = () => {
+      clearTimeout(startupTimer);
       releaseTranscodeSlot();
       if (!child.killed) {
-        child.kill('SIGKILL');
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
       }
     };
-    req.on('close', killChild);
-    res.on('close', killChild);
-
     const startupTimer = setTimeout(() => {
       if (!firstBytesSeen) {
         killChild();
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.writableEnded) {
           res.status(504).end();
         }
       }
     }, 15_000);
 
+    req.on('close', killChild);
+    res.on('close', killChild);
+    res.on('error', killChild);
+    child.stdout.on('error', killChild);
+
     child.stdout.on('data', (chunk: Buffer) => {
       firstBytesSeen = true;
       clearTimeout(startupTimer);
-      if (!sentHeaders) {
+      if (!sentHeaders && !res.headersSent) {
         sentHeaders = true;
         res.status(200);
         res.setHeader('Content-Type', 'video/mp4');
@@ -2736,7 +2770,7 @@ async function startServer() {
     child.on('error', () => {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded) {
         res.status(501).json({ error: 'FFmpeg transcoder unavailable' });
       } else if (!res.writableEnded) {
         res.end();
@@ -2746,7 +2780,7 @@ async function startServer() {
     child.on('close', () => {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded) {
         res.status(502).end();
       } else if (!res.writableEnded) {
         res.end();
@@ -2947,28 +2981,38 @@ async function startServer() {
     let sentHeaders = false;
     let firstBytesSeen = false;
 
+    child.stderr.resume();
+    child.stderr.on('error', () => {});
+
     const killChild = () => {
+      clearTimeout(startupTimer);
       releaseTranscodeSlot();
       if (!child.killed) {
-        child.kill('SIGKILL');
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // Ignore
+        }
       }
     };
-    req.on('close', killChild);
-    res.on('close', killChild);
-
     const startupTimer = setTimeout(() => {
       if (!firstBytesSeen) {
         killChild();
-        if (!res.headersSent) {
+        if (!res.headersSent && !res.writableEnded) {
           res.status(504).json({ error: 'Transcoder timed out waiting for input frames.' });
         }
       }
     }, 15_000);
 
+    req.on('close', killChild);
+    res.on('close', killChild);
+    res.on('error', killChild);
+    child.stdout.on('error', killChild);
+
     child.stdout.on('data', (chunk: Buffer) => {
       firstBytesSeen = true;
       clearTimeout(startupTimer);
-      if (!sentHeaders) {
+      if (!sentHeaders && !res.headersSent) {
         sentHeaders = true;
         res.status(200);
         res.setHeader('Content-Type', 'video/mp4');
@@ -3000,7 +3044,7 @@ async function startServer() {
     child.on('error', () => {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded) {
         res.status(501).json({ error: 'FFmpeg transcoder unavailable on this system.' });
       } else if (!res.writableEnded) {
         res.end();
@@ -3010,7 +3054,7 @@ async function startServer() {
     child.on('close', () => {
       clearTimeout(startupTimer);
       releaseTranscodeSlot();
-      if (!res.headersSent) {
+      if (!res.headersSent && !res.writableEnded) {
         res.status(502).end();
       } else if (!res.writableEnded) {
         res.end();
@@ -3074,5 +3118,9 @@ async function startServer() {
     });
   }
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled async rejection (guarded):', reason instanceof Error ? reason.message : reason);
+});
 
 startServer();

@@ -315,8 +315,10 @@ public class MainActivity extends BridgeActivity {
                 req.setTitle(safeName);
                 req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
                 req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "MXStudio/" + safeName);
-                if (referer != null && !referer.isEmpty()) req.addRequestHeader("Referer", referer);
-                if (userAgent != null && !userAgent.isEmpty()) req.addRequestHeader("User-Agent", userAgent);
+                String safeReferer = referer != null ? referer.replaceAll("[\\r\\n\\u0000]", "").trim() : "";
+                String safeUa = userAgent != null ? userAgent.replaceAll("[\\r\\n\\u0000]", "").trim() : "";
+                if (!safeReferer.isEmpty()) req.addRequestHeader("Referer", safeReferer);
+                if (!safeUa.isEmpty()) req.addRequestHeader("User-Agent", safeUa);
                 dm.enqueue(req);
             } catch (Exception ignored) {}
         }
@@ -426,6 +428,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean updateMediaPlayback(String payloadJson) {
+            if (payloadJson == null || payloadJson.trim().isEmpty()) return false;
             try {
                 Intent i = new Intent(MainActivity.this, MediaPlaybackService.class);
                 i.setAction(MediaPlaybackService.ACTION_WEB_SYNC);
@@ -455,6 +458,7 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean playNativeAudio(String payloadJson) {
+            if (payloadJson == null || payloadJson.trim().isEmpty()) return false;
             try {
                 Intent i = new Intent(MainActivity.this, MediaPlaybackService.class);
                 i.setAction(MediaPlaybackService.ACTION_PLAY_PAYLOAD);

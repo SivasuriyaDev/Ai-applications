@@ -97,6 +97,7 @@ import { FileEditModal } from './components/FileEditModal';
 import { MediaCard } from './components/MediaCard';
 import { MediaInfoModal } from './components/MediaInfoModal';
 import { PlayerModal } from './components/PlayerModal';
+import { PlayerErrorBoundary } from './components/PlayerErrorBoundary';
 import { QuickCommandBar } from './components/QuickCommandBar';
 import { VaultGate } from './components/VaultGate';
 import { SettingsView } from './components/SettingsView';
@@ -115,7 +116,7 @@ import type {
   MovieTorrentPlaybackSession,
 } from './movies/moviesTypes';
 import { AudioStudioModal } from './components/audio/AudioStudioModal';
-import { createDefaultDspState, type DspEngineState } from './utils/dspEngine';
+import { createDefaultDspState, sanitizeDspState, type DspEngineState } from './utils/dspEngine';
 import { channelToMediaItem, type LiveTvChannel } from './utils/liveTv';
 import {
   computeLibraryOverviewStats,
@@ -244,8 +245,8 @@ export default function App() {
   const [dspState, setDspState] = useState<DspEngineState>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(STORAGE_DSP_STATE_KEY) || 'null');
-      if (saved && Array.isArray(saved.eqGains) && saved.eqGains.length === 10) {
-        return { ...createDefaultDspState(), ...saved };
+      if (saved && typeof saved === 'object') {
+        return sanitizeDspState(saved);
       }
     } catch {
       // Ignore corrupt DSP storage
@@ -4497,73 +4498,78 @@ export default function App() {
 
       {/* Full Theater / Background Mini Audio & Floating PiP Video Player */}
       {activePlayerItem && (
-        <PlayerModal
-          key={activePlayerItem.id}
-          item={activePlayerItem}
-          settings={settings}
-          strings={strings}
-          minimized={playerMinimized}
-          allMediaItems={allMediaForPlayer}
-          queueIds={
-            shuffleEnabled && shuffledQueueIds.length > 0 ? shuffledQueueIds : queueIds
-          }
-          shuffleEnabled={shuffleEnabled}
-          repeatMode={repeatMode}
-          videoBgPlay={videoBgPlay}
-          onMinimizeChange={setPlayerMinimized}
-          onToggleShuffle={handleToggleShuffle}
-          onCycleRepeat={() => setRepeatMode((prev) => cycleRepeatMode(prev))}
-          onToggleVideoBgPlay={() => setVideoBgPlay((prev) => !prev)}
-          onPrevTrack={(currentSec) => handleSwitchTrack('prev', false, currentSec)}
-          onNextTrack={(currentSec, isAuto) => handleSwitchTrack('next', isAuto, currentSec)}
-          onPlayItemFromQueue={handlePlayItemFromQueue}
-          onMoveQueueItem={handleMoveQueueItem}
-          onRemoveFromQueue={handleRemoveFromQueue}
-          onClearQueue={() => {
-            setQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
-            setShuffledQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
-          }}
-          onAddBookmark={handleAddBookmark}
-          onRemoveBookmark={handleRemoveBookmark}
-          onToggleFavorite={handleToggleFavoriteById}
-          onProgressUpdate={handlePlayerProgressUpdate}
-          dspState={dspState}
-          onDspStateChange={setDspState}
-          onOpenAudioStudio={() => setShowAudioStudio(true)}
-          onAnalyserReady={setPlaybackAnalyser}
-          activeAudioTrackIndex={
-            activePlayerId?.startsWith('movie:') ? activeMovieAudioIdx : undefined
-          }
-          onSwitchBuiltInAudioTrack={
-            activePlayerId?.startsWith('movie:') ? handleSwitchMovieAudioTrack : undefined
-          }
-          movieSourceLabel={
-            activePlayerId?.startsWith('movie:') && activeMovieCandidates[activeMovieCandidateIdx]
-              ? formatMovieSourceShortLabel(
-                  activeMovieCandidates[activeMovieCandidateIdx],
-                  activeMovieCandidateIdx,
-                  activeMovieCandidates.length
-                )
-              : undefined
-          }
-          movieSourceCount={
-            activePlayerId?.startsWith('movie:') ? activeMovieCandidates.length : undefined
-          }
-          isSwitchingMovieSource={
-            activePlayerId?.startsWith('movie:') ? isSwitchingMovieSource : false
-          }
-          activeTorrentInfoHash={
-            activePlayerId?.startsWith('movie:') ? activeMovieTorrentHash ?? undefined : undefined
-          }
-          onSwitchMovieSource={
-            activePlayerId?.startsWith('movie:') && activeMovieCandidates.length > 1
-              ? handleSwitchMovieSource
-              : undefined
-          }
-          onSyncNativeTrack={handleSyncNativeTrack}
-          registerExitHandler={registerPlayerExitHandler}
-          onClose={handleClosePlayer}
-        />
+        <PlayerErrorBoundary
+          resetKey={activePlayerItem.id}
+          onClose={() => handleClosePlayer(activePlayerItem.resumeSec || 0, activePlayerItem.durationSec)}
+        >
+          <PlayerModal
+            key={activePlayerItem.id}
+            item={activePlayerItem}
+            settings={settings}
+            strings={strings}
+            minimized={playerMinimized}
+            allMediaItems={allMediaForPlayer}
+            queueIds={
+              shuffleEnabled && shuffledQueueIds.length > 0 ? shuffledQueueIds : queueIds
+            }
+            shuffleEnabled={shuffleEnabled}
+            repeatMode={repeatMode}
+            videoBgPlay={videoBgPlay}
+            onMinimizeChange={setPlayerMinimized}
+            onToggleShuffle={handleToggleShuffle}
+            onCycleRepeat={() => setRepeatMode((prev) => cycleRepeatMode(prev))}
+            onToggleVideoBgPlay={() => setVideoBgPlay((prev) => !prev)}
+            onPrevTrack={(currentSec) => handleSwitchTrack('prev', false, currentSec)}
+            onNextTrack={(currentSec, isAuto) => handleSwitchTrack('next', isAuto, currentSec)}
+            onPlayItemFromQueue={handlePlayItemFromQueue}
+            onMoveQueueItem={handleMoveQueueItem}
+            onRemoveFromQueue={handleRemoveFromQueue}
+            onClearQueue={() => {
+              setQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
+              setShuffledQueueIds((prev) => clearUpcomingQueue(prev, activePlayerId ?? undefined));
+            }}
+            onAddBookmark={handleAddBookmark}
+            onRemoveBookmark={handleRemoveBookmark}
+            onToggleFavorite={handleToggleFavoriteById}
+            onProgressUpdate={handlePlayerProgressUpdate}
+            dspState={dspState}
+            onDspStateChange={setDspState}
+            onOpenAudioStudio={() => setShowAudioStudio(true)}
+            onAnalyserReady={setPlaybackAnalyser}
+            activeAudioTrackIndex={
+              activePlayerId?.startsWith('movie:') ? activeMovieAudioIdx : undefined
+            }
+            onSwitchBuiltInAudioTrack={
+              activePlayerId?.startsWith('movie:') ? handleSwitchMovieAudioTrack : undefined
+            }
+            movieSourceLabel={
+              activePlayerId?.startsWith('movie:') && activeMovieCandidates[activeMovieCandidateIdx]
+                ? formatMovieSourceShortLabel(
+                    activeMovieCandidates[activeMovieCandidateIdx],
+                    activeMovieCandidateIdx,
+                    activeMovieCandidates.length
+                  )
+                : undefined
+            }
+            movieSourceCount={
+              activePlayerId?.startsWith('movie:') ? activeMovieCandidates.length : undefined
+            }
+            isSwitchingMovieSource={
+              activePlayerId?.startsWith('movie:') ? isSwitchingMovieSource : false
+            }
+            activeTorrentInfoHash={
+              activePlayerId?.startsWith('movie:') ? activeMovieTorrentHash ?? undefined : undefined
+            }
+            onSwitchMovieSource={
+              activePlayerId?.startsWith('movie:') && activeMovieCandidates.length > 1
+                ? handleSwitchMovieSource
+                : undefined
+            }
+            onSyncNativeTrack={handleSyncNativeTrack}
+            registerExitHandler={registerPlayerExitHandler}
+            onClose={handleClosePlayer}
+          />
+        </PlayerErrorBoundary>
       )}
 
       {/* Full Audio DSP Mastering Studio */}
