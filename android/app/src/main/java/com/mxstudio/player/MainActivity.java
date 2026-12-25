@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
@@ -35,6 +36,7 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
+import androidx.core.splashscreen.SplashScreen;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import android.widget.FrameLayout;
@@ -56,6 +58,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         activeInstance = new WeakReference<>(this);
 
         // Initialize connectivity diagnostics & DNS preferences before bridge requests
@@ -73,10 +76,13 @@ public class MainActivity extends BridgeActivity {
         preload.start();
 
         super.onCreate(savedInstanceState);
+        setTheme(R.style.AppTheme_NoActionBar);
 
         Window window = getWindow();
         if (window != null) {
             int oledBg = Color.parseColor("#050608");
+            window.setBackgroundDrawable(new ColorDrawable(oledBg));
+            window.getDecorView().setBackgroundColor(oledBg);
             window.setStatusBarColor(oledBg);
             window.setNavigationBarColor(oledBg);
         }

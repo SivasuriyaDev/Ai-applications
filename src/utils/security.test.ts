@@ -98,6 +98,21 @@ test('Android Capacitor MainActivity and Manifest enforce FileProvider scoping a
   );
   assert.match(mainActivityJava, /extends BridgeActivity/);
   assert.match(mainActivityJava, /__mxHandleAndroidBack/);
+  assert.match(mainActivityJava, /SplashScreen\.installSplashScreen\(this\)/);
   assert.match(manifestXml, /android:name="androidx\.core\.content\.FileProvider"[\s\S]*?android:exported="false"/);
   assert.match(manifestXml, /android:grantUriPermissions="true"/);
+});
+
+test('Android launch theme and embedded PlayerView keep video surface unobstructed by splash drawable', () => {
+  const stylesXml = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'res', 'values', 'styles.xml'),
+    'utf8'
+  );
+  const embeddedLayoutXml = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'res', 'layout', 'view_embedded_player.xml'),
+    'utf8'
+  );
+  assert.equal(stylesXml.includes('@drawable/splash'), false);
+  assert.match(stylesXml, /postSplashScreenTheme">@style\/AppTheme\.NoActionBar/);
+  assert.match(embeddedLayoutXml, /<androidx\.media3\.ui\.PlayerView[\s\S]*?android:background="@android:color\/transparent"/);
 });

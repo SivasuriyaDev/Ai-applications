@@ -11,6 +11,7 @@
         android:id="@+id/mx_embedded_player_view"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
+        android:background="@android:color/transparent"
         app:resize_mode="fit"
         app:shutter_background_color="#FF000000"
         app:surface_type="texture_view"

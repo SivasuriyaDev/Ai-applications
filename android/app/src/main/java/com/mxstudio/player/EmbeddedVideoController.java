@@ -12,9 +12,11 @@ import android.util.Base64;
 import android.view.Gravity;
 import android.view.TextureView;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.OptIn;
@@ -167,6 +169,18 @@ public final class EmbeddedVideoController {
         this.playerView.setClickable(false);
         this.playerView.setFocusable(false);
         this.playerView.setOnTouchListener((v, ev) -> false);
+        this.playerView.setBackgroundColor(Color.TRANSPARENT);
+        this.playerView.setShutterBackgroundColor(Color.BLACK);
+        for (int i = 0; i < this.playerView.getChildCount(); i++) {
+            View child = this.playerView.getChildAt(i);
+            if (child instanceof ViewGroup || child instanceof ImageView) {
+                child.setBackground(null);
+            }
+        }
+        FrameLayout overlayFrame = this.playerView.getOverlayFrameLayout();
+        if (overlayFrame != null) {
+            overlayFrame.setBackground(null);
+        }
         this.container.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
             int newW = right - left;
             int newH = bottom - top;
