@@ -203,7 +203,7 @@ const DEFAULT_SETTINGS: PlayerSettings = {
   autoScanStorage: true,
   resumePlayback: true,
   preferredAudioLanguage: 'Tamil',
-  movieNativePlayerDefault: false,
+  movieNativePlayerDefault: true,
 };
 
 const INITIAL_PLAYLISTS: MediaPlaylist[] = [
@@ -231,10 +231,10 @@ export default function App() {
       const saved = JSON.parse(localStorage.getItem(STORAGE_SETTINGS_KEY) || 'null');
       if (!saved) return DEFAULT_SETTINGS;
       const merged: PlayerSettings = { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' };
-      // One-time migration: ensure the feature-rich in-app local video player is the default for all videos
-      if (localStorage.getItem('mx_studio_inapp_player_default_v2') !== '1') {
-        merged.movieNativePlayerDefault = false;
-        localStorage.setItem('mx_studio_inapp_player_default_v2', '1');
+      // One-time migration: set native Android ExoPlayer + FFmpeg as the default for all videos
+      if (localStorage.getItem('mx_studio_native_video_default_v3') !== '1') {
+        merged.movieNativePlayerDefault = true;
+        localStorage.setItem('mx_studio_native_video_default_v3', '1');
       }
       return merged;
     } catch {
@@ -1784,11 +1784,29 @@ export default function App() {
       }
 
       setPlayHistoryIds([]);
+
+      if (
+        isAndroidWebView() &&
+        resolvedItem.kind === 'video' &&
+        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(resolvedItem))
+      ) {
+        clearAndroidMediaPlayback();
+        const launched = openInNativeAndroidPlayer(resolvedItem, {
+          backgroundPlay: videoBgPlay,
+        });
+        if (launched) {
+          setActivePlayerId(null);
+          setActivePlayerFallback(null);
+          setPlayerMinimized(false);
+          return;
+        }
+      }
+
       setActivePlayerId(item.id);
       setActivePlayerFallback(resolvedItem);
       setPlayerMinimized(false);
     },
-    []
+    [settings.movieNativePlayerDefault, videoBgPlay]
   );
 
   const handlePlayItemFromQueue = useCallback(
@@ -1814,11 +1832,28 @@ export default function App() {
         setShuffledQueueIds(buildShuffledQueueOrder(liveQueueIds, selected.id));
       }
       setPlayHistoryIds([]);
+
+      if (
+        isAndroidWebView() &&
+        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(selected))
+      ) {
+        clearAndroidMediaPlayback();
+        const launched = openInNativeAndroidPlayer(selected, {
+          backgroundPlay: videoBgPlay,
+        });
+        if (launched) {
+          setActivePlayerId(null);
+          setActivePlayerFallback(null);
+          setPlayerMinimized(false);
+          return;
+        }
+      }
+
       setActivePlayerId(selected.id);
       setActivePlayerFallback(selected);
       setPlayerMinimized(false);
     },
-    []
+    [settings.movieNativePlayerDefault, videoBgPlay]
   );
 
   const handlePlayMovieOtt = useCallback(
@@ -1852,7 +1887,7 @@ export default function App() {
 
       if (
         isAndroidWebView() &&
-        (settings.movieNativePlayerDefault === true || shouldOffloadToNativePlayer(mediaItem))
+        (settings.movieNativePlayerDefault !== false || shouldOffloadToNativePlayer(mediaItem))
       ) {
         clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(mediaItem, {

@@ -167,9 +167,12 @@ export function DesktopSidebar({
         {/* Clean Brand Wordmark */}
         <div className="flex items-center justify-between px-2">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-rose-500/35 bg-gradient-to-br from-rose-500/25 via-amber-500/15 to-black text-white shadow-lg shadow-rose-950/30">
-              <Play className="ml-0.5 h-4 w-4 fill-amber-400 text-amber-400" aria-hidden="true" />
-            </div>
+            <img
+              src="/icons/icon-192.png"
+              alt="MX Studio"
+              referrerPolicy="no-referrer"
+              className="h-10 w-10 shrink-0 rounded-xl border border-amber-400/25 object-cover shadow-lg shadow-black/60"
+            />
             <div>
               <div className="font-display text-base font-extrabold tracking-tight text-white">
                 MX Studio

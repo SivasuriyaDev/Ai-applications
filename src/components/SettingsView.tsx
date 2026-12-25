@@ -264,33 +264,33 @@ export function SettingsView({
             </div>
 
             <div className="border-t border-white/[0.07] pt-3">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <span className="block text-xs font-medium text-slate-300">
-                    Default Video Player (All Videos &amp; Movies)
+                    Default Video Player (All Videos, Movies &amp; Live TV)
                   </span>
                   <span className="block text-[11px] text-slate-500">
-                    Play all videos in the full-featured Local Video Player (DSP, EQ, Atmos, Gestures, A-B Loop, Subtitles)
+                    Opens all videos in the native Android ExoPlayer + FFmpeg all-codec player by default
                   </span>
                 </div>
                 <button
                   type="button"
                   role="switch"
-                  aria-checked={settings.movieNativePlayerDefault !== true}
+                  aria-checked={settings.movieNativePlayerDefault !== false}
                   onClick={() =>
                     onUpdateSettings({
-                      movieNativePlayerDefault: !settings.movieNativePlayerDefault,
+                      movieNativePlayerDefault: settings.movieNativePlayerDefault === false,
                     })
                   }
-                  className={`h-9 shrink-0 rounded-xl px-3 text-xs font-bold transition-colors cursor-pointer ${
-                    settings.movieNativePlayerDefault !== true
-                      ? 'bg-emerald-400 text-slate-950'
+                  className={`h-9 w-full shrink-0 rounded-xl px-3.5 text-xs font-bold transition-colors cursor-pointer sm:w-auto ${
+                    settings.movieNativePlayerDefault !== false
+                      ? 'bg-amber-400 text-slate-950'
                       : 'border border-white/10 bg-white/[0.04] text-slate-300'
                   }`}
                 >
-                  {settings.movieNativePlayerDefault !== true
-                    ? 'Local Video Player (Default)'
-                    : 'External ExoPlayer'}
+                  {settings.movieNativePlayerDefault !== false
+                    ? 'Native Video Player (Default)'
+                    : 'In-App Web Player'}
                 </button>
               </div>
             </div>

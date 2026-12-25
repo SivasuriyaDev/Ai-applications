@@ -404,7 +404,7 @@ export function PlayerModal({
   const nativeOffloadedIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAndroidWebView()) return;
-    if (!shouldOffloadToNativePlayer(item) && settings.movieNativePlayerDefault !== true) return;
+    if (!shouldOffloadToNativePlayer(item) && settings.movieNativePlayerDefault === false) return;
     if (item.kind !== 'video' || !item.sourceUrl || item.sourceUrl.startsWith('blob:')) return;
     const key = `${item.id}|${item.sourceUrl || ''}`;
     if (nativeOffloadedIdRef.current === key) return;
