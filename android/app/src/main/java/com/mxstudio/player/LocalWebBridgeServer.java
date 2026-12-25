@@ -197,8 +197,8 @@ public final class LocalWebBridgeServer {
                     qParams.get("origin"),
                     normHeaders.get("range")
                 );
-                Map<String, String> outH = corsHeaders();
-                outH.putAll(pr.headers);
+                Map<String, String> outH = new HashMap<>(pr.headers);
+                outH.putAll(corsHeaders());
                 if (pr.inlineBytes != null) {
                     return new WebResourceResponse(pr.contentType, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
                 }
@@ -217,15 +217,23 @@ public final class LocalWebBridgeServer {
                 LiveTvService.ProxyResult pr = LiveTvService.proxyStream(
                     session.finalUrl, session.referer, session.userAgent, session.cookie, null, normHeaders.get("range")
                 );
-                Map<String, String> outH = corsHeaders();
-                outH.putAll(pr.headers);
+                String ct = pr.contentType;
+                if (ct == null || ct.trim().isEmpty() || ct.toLowerCase(Locale.US).contains("octet-stream")) {
+                    String fnLower = ((session.filename != null ? session.filename : "") + " " + session.finalUrl).toLowerCase(Locale.US);
+                    if (fnLower.contains(".mp4") || fnLower.contains(".m4v")) ct = "video/mp4";
+                    else if (fnLower.contains(".webm")) ct = "video/webm";
+                    else if (fnLower.contains(".mov")) ct = "video/quicktime";
+                    else if (fnLower.contains(".mkv")) ct = "video/x-matroska";
+                }
+                Map<String, String> outH = new HashMap<>(pr.headers);
+                outH.putAll(corsHeaders());
                 if (pr.inlineBytes != null) {
-                    return new WebResourceResponse(pr.contentType, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
+                    return new WebResourceResponse(ct, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
                 }
                 InputStream bodyStream = pr.upstreamResponse != null && pr.upstreamResponse.body() != null
                     ? pr.upstreamResponse.body().byteStream()
                     : new ByteArrayInputStream(new byte[0]);
-                return new WebResourceResponse(pr.contentType, null, pr.status, pr.status == 206 ? "Partial Content" : "OK", outH, bodyStream);
+                return new WebResourceResponse(ct, null, pr.status, pr.status == 206 ? "Partial Content" : "OK", outH, bodyStream);
             }
 
             if (path.startsWith("/api/movies/torrent-stream/") || path.startsWith("/api/movies/torrent-remux/")) {

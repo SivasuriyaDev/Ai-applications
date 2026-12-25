@@ -407,8 +407,7 @@ export function PlayerModal({
   const nativeOffloadedIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAndroidWebView()) return;
-    const requiresClearKeyNativeDrm = Boolean(item.streamClearKey?.kid && item.streamClearKey?.key);
-    if (!requiresClearKeyNativeDrm && settings.movieNativePlayerDefault !== true) return;
+    if (settings.movieNativePlayerDefault !== true) return;
     if (item.kind !== 'video' || !item.sourceUrl || item.sourceUrl.startsWith('blob:')) return;
     const key = `${item.id}|${item.sourceUrl || ''}`;
     if (nativeOffloadedIdRef.current === key) return;
@@ -486,7 +485,8 @@ export function PlayerModal({
 
   const effectiveVideoSrc = useMemo(() => {
     if ((!item.sourceUrl && !item.filePath) || needsLiveFormatProbe) return undefined;
-    if (videoLoadStage === 'remux' && item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
+    const runningOnAndroid = isAndroidWebView();
+    if (!runningOnAndroid && videoLoadStage === 'remux' && item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl)) {
       const params = new URLSearchParams({ url: item.sourceUrl });
       if (item.streamReferer) params.set('referer', item.streamReferer);
       if (item.streamUserAgent) params.set('ua', item.streamUserAgent);
@@ -494,7 +494,7 @@ export function PlayerModal({
       if (item.streamOrigin) params.set('origin', item.streamOrigin);
       return `/api/live-remux?${params.toString()}`;
     }
-    if (videoLoadStage === 'sw-remux' || decoderMode === 'SW') {
+    if (!runningOnAndroid && (videoLoadStage === 'sw-remux' || decoderMode === 'SW')) {
       // 1. Movie Torrent Stream
       if (item.sourceUrl && item.sourceUrl.includes('/api/movies/torrent-stream/')) {
         const hashMatch = item.sourceUrl.match(/\/api\/movies\/torrent-stream\/([a-f0-9]+)/i);
@@ -2281,45 +2281,44 @@ export function PlayerModal({
       startPlayback();
     };
 
+    let zeroWidthVerifyTimer: number | null = null;
+    const clearZeroWidthTimer = () => {
+      if (zeroWidthVerifyTimer !== null) {
+        window.clearTimeout(zeroWidthVerifyTimer);
+        zeroWidthVerifyTimer = null;
+      }
+    };
+
     const handleLoadedData = () => {
+      clearZeroWidthTimer();
       if (item.kind === 'video' && !item.isLiveStream && videoEl.videoWidth === 0 && videoEl.readyState >= 2) {
-        if (
-          isAndroidWebView() &&
-          item.sourceUrl &&
-          !item.sourceUrl.startsWith('blob:') &&
-          openInNativeAndroidPlayer(item, {
-            preferSwDecoder: true,
-            audioTrackIndex: activeAudioTrackIndex,
-            backgroundPlay: videoBgPlay,
-          })
-        ) {
-          onCloseRef.current(currentTimeRef.current, durationRef.current);
-          return;
-        }
-        // If audio played but video is black screen due to unsupported video codec (e.g. HEVC 10-bit), auto-fallback to SW!
-        const canUseSw =
-          !isAndroidWebView() &&
-          Boolean(
-            item.filePath ||
-              (item.sourceUrl &&
-                (item.sourceUrl.startsWith('http://') ||
-                  item.sourceUrl.startsWith('https://') ||
-                  item.sourceUrl.startsWith('/api/')))
+        zeroWidthVerifyTimer = window.setTimeout(() => {
+          if (disposed || videoEl.videoWidth > 0 || videoEl.readyState < 2) return;
+          // If audio played but video is black screen due to unsupported video codec (e.g. HEVC 10-bit), auto-fallback to SW on desktop!
+          const canUseSw =
+            !isAndroidWebView() &&
+            Boolean(
+              item.filePath ||
+                (item.sourceUrl &&
+                  (item.sourceUrl.startsWith('http://') ||
+                    item.sourceUrl.startsWith('https://') ||
+                    item.sourceUrl.startsWith('/api/')))
+            );
+          if (canUseSw && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
+            showNotice('Video track incompatible with HW — activating SW (FFmpeg) decoder...');
+            setDecoderMode('SW');
+            setVideoLoadStage('sw-remux');
+            return;
+          }
+          setVideoPlaybackError(
+            diagnoseVideoPlaybackError({
+              filename: item.filename || item.title,
+              sourceUrl: item.sourceUrl,
+              videoWidth: videoEl.videoWidth,
+              hasLoadedData: true,
+            })
           );
-        if (canUseSw && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
-          showNotice('Video track incompatible with HW — activating SW (FFmpeg) decoder...');
-          setDecoderMode('SW');
-          setVideoLoadStage('sw-remux');
-          return;
-        }
-        setVideoPlaybackError(
-          diagnoseVideoPlaybackError({
-            filename: item.filename || item.title,
-            sourceUrl: item.sourceUrl,
-            videoWidth: videoEl.videoWidth,
-            hasLoadedData: true,
-          })
-        );
+        }, 350);
       } else {
         setVideoPlaybackError(null);
       }
@@ -2335,15 +2334,17 @@ export function PlayerModal({
 
     const handleVideoError = () => {
       clearStallWatch();
+      clearZeroWidthTimer();
+      const runningOnAndroid = isAndroidWebView();
       if (item.isLiveStream) {
         const errCode = videoEl.error?.code;
-        const preferRemux = errCode === 4 || errCode === 3;
+        const preferRemux = !runningOnAndroid && (errCode === 4 || errCode === 3);
         const nextLiveStage = resolveNextLiveTvFallbackStage(
           videoLoadStage,
           item.sourceUrl,
           preferRemux
         );
-        if (nextLiveStage) {
+        if (nextLiveStage && (!runningOnAndroid || nextLiveStage !== 'remux')) {
           setVideoLoadStage(nextLiveStage);
           return;
         }
@@ -2352,29 +2353,25 @@ export function PlayerModal({
       }
 
       const errCode = videoEl.error?.code;
-      const isFormatOrCodecError =
-        errCode === 4 ||
-        errCode === 3 ||
-        (item.kind === 'video' && videoEl.readyState >= 2 && videoEl.videoWidth === 0);
+      const isAudioOnlyNoVideo =
+        item.kind === 'video' && videoEl.readyState >= 2 && videoEl.videoWidth === 0;
+      const isCodecOrDecodeError = errCode === 3 || isAudioOnlyNoVideo;
+      const isFormatOrCodecError = errCode === 4 || isCodecOrDecodeError;
 
+      // For external URLs failing at direct-cors or proxy (often due to CORS missing on errCode 4),
+      // ALWAYS cascade through proxy -> direct-nocors before treating as a hard codec error.
+      const shouldCascadeDirectFirst =
+        (videoLoadStage === 'direct-cors' || videoLoadStage === 'proxy') &&
+        Boolean(item.sourceUrl && /^https?:\/\//i.test(item.sourceUrl.trim()));
+
+      // Auto-fallback to SW (FFmpeg Compatibility Engine) on desktop only when codec failed after direct stages
       if (
+        !runningOnAndroid &&
+        !shouldCascadeDirectFirst &&
         isFormatOrCodecError &&
-        isAndroidWebView() &&
-        item.kind === 'video' &&
-        item.sourceUrl &&
-        !item.sourceUrl.startsWith('blob:') &&
-        openInNativeAndroidPlayer(item, {
-          preferSwDecoder: true,
-          audioTrackIndex: activeAudioTrackIndex,
-          backgroundPlay: videoBgPlay,
-        })
+        videoLoadStage !== 'sw-remux' &&
+        decoderMode !== 'SW'
       ) {
-        onCloseRef.current(currentTimeRef.current, durationRef.current);
-        return;
-      }
-
-      // Auto-fallback to SW (FFmpeg Compatibility Engine) if a codec or container issue occurred
-      if (isFormatOrCodecError && !isAndroidWebView() && videoLoadStage !== 'sw-remux' && decoderMode !== 'SW') {
         const canUseSw = Boolean(
           item.filePath ||
             (item.sourceUrl &&
@@ -2394,9 +2391,9 @@ export function PlayerModal({
       const nextStage = resolveNextVideoFallbackStage(
         videoLoadStage,
         item.sourceUrl,
-        isFormatOrCodecError
+        !shouldCascadeDirectFirst && !runningOnAndroid && isFormatOrCodecError
       );
-      if (nextStage) {
+      if (nextStage && (!runningOnAndroid || nextStage !== 'sw-remux')) {
         setVideoLoadStage(nextStage);
         return;
       }
@@ -2595,10 +2592,15 @@ export function PlayerModal({
             data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
             data.details === Hls.ErrorDetails.LEVEL_PARSING_ERROR;
 
+          const runningOnAndroid = isAndroidWebView();
           const nextStage = item.isLiveStream
-            ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isCodecOrManifestIssue)
+            ? resolveNextLiveTvFallbackStage(
+                videoLoadStage,
+                item.sourceUrl,
+                !runningOnAndroid && isCodecOrManifestIssue
+              )
             : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
-          if (nextStage) {
+          if (nextStage && (!runningOnAndroid || (nextStage !== 'remux' && nextStage !== 'sw-remux'))) {
             setVideoLoadStage(nextStage);
             return;
           }
@@ -2620,10 +2622,11 @@ export function PlayerModal({
           }
         });
       } catch {
+        const runningOnAndroid = isAndroidWebView();
         const nextStage = item.isLiveStream
-          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, true)
-          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, true);
-        if (nextStage) {
+          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, !runningOnAndroid)
+          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, !runningOnAndroid);
+        if (nextStage && (!runningOnAndroid || (nextStage !== 'remux' && nextStage !== 'sw-remux'))) {
           setVideoLoadStage(nextStage);
         } else {
           setVideoPlaybackError(
@@ -2721,11 +2724,16 @@ export function PlayerModal({
             }
           }
 
+          const runningOnAndroid = isAndroidWebView();
           const isMediaOrCodecErr = errCode === 20 || errCode === 22 || errCode === 10;
           const nextStage = item.isLiveStream
-            ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, isMediaOrCodecErr)
+            ? resolveNextLiveTvFallbackStage(
+                videoLoadStage,
+                item.sourceUrl,
+                !runningOnAndroid && isMediaOrCodecErr
+              )
             : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl);
-          if (nextStage) {
+          if (nextStage && (!runningOnAndroid || (nextStage !== 'remux' && nextStage !== 'sw-remux'))) {
             setVideoLoadStage(nextStage);
             return;
           }
@@ -2757,10 +2765,11 @@ export function PlayerModal({
         }
         dashPlayer.initialize(videoEl, effectiveVideoSrc, isPlayingRef.current);
       } catch {
+        const runningOnAndroid = isAndroidWebView();
         const nextStage = item.isLiveStream
-          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, true)
-          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, true);
-        if (nextStage) {
+          ? resolveNextLiveTvFallbackStage(videoLoadStage, item.sourceUrl, !runningOnAndroid)
+          : resolveNextVideoFallbackStage(videoLoadStage, item.sourceUrl, !runningOnAndroid);
+        if (nextStage && (!runningOnAndroid || (nextStage !== 'remux' && nextStage !== 'sw-remux'))) {
           setVideoLoadStage(nextStage);
         } else {
           setVideoPlaybackError(
@@ -2783,6 +2792,7 @@ export function PlayerModal({
 
     return () => {
       disposed = true;
+      clearZeroWidthTimer();
       clearStallWatch();
       clearPrebufferTimer();
       setIsMovieBuffering(false);
@@ -4140,7 +4150,7 @@ export function PlayerModal({
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       Retry
                     </button>
-                    {videoPlaybackError.canRetryRemux && videoLoadStage !== 'remux' && (
+                    {!isAndroidWebView() && videoPlaybackError.canRetryRemux && videoLoadStage !== 'remux' && (
                       <button
                         type="button"
                         onClick={() => {
@@ -4176,7 +4186,7 @@ export function PlayerModal({
                         Direct Mode
                       </button>
                     )}
-                    {videoPlaybackError.canRetrySw && (
+                    {!isAndroidWebView() && videoPlaybackError.canRetrySw && (
                       <button
                         type="button"
                         onClick={() => {
@@ -6503,8 +6513,12 @@ export function PlayerModal({
                       const next = cycleDecoderMode(decoderMode);
                       setDecoderMode(next);
                       if (next === 'SW') {
-                        setVideoLoadStage('sw-remux');
-                        showTempHud('Decoder', 'SW (FFmpeg Engine)');
+                        if (isAndroidWebView()) {
+                          showTempHud('Decoder', 'SW (200% Boost)');
+                        } else {
+                          setVideoLoadStage('sw-remux');
+                          showTempHud('Decoder', 'SW (FFmpeg Engine)');
+                        }
                       } else {
                         if (videoLoadStage === 'sw-remux') {
                           setVideoLoadStage(resolveInitialVideoLoadStage(item.sourceUrl));

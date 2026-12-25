@@ -232,9 +232,9 @@ export default function App() {
       if (!saved) return DEFAULT_SETTINGS;
       const merged: PlayerSettings = { ...DEFAULT_SETTINGS, ...saved, theme: 'dark' };
       // One-time migration: restore full-control MX Studio PlayerModal as default for all videos
-      if (localStorage.getItem('mx_studio_full_player_default_v4') !== '1') {
+      if (localStorage.getItem('mx_studio_full_player_default_v5') !== '1') {
         merged.movieNativePlayerDefault = false;
-        localStorage.setItem('mx_studio_full_player_default_v4', '1');
+        localStorage.setItem('mx_studio_full_player_default_v5', '1');
       }
       return merged;
     } catch {

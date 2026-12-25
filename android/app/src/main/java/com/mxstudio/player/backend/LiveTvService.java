@@ -562,6 +562,16 @@ public final class LiveTvService {
             }
         }
 
+        if ((lowerCt.isEmpty() || lowerCt.contains("octet-stream")) && !isM3u8) {
+            if (lowerUrl.matches(".*\\.(mp4|m4v)(?:\\?.*)?$")) ct = "video/mp4";
+            else if (lowerUrl.matches(".*\\.webm(?:\\?.*)?$")) ct = "video/webm";
+            else if (lowerUrl.matches(".*\\.mov(?:\\?.*)?$")) ct = "video/quicktime";
+            else if (lowerUrl.matches(".*\\.mkv(?:\\?.*)?$")) ct = "video/x-matroska";
+            else if (lowerUrl.matches(".*\\.mpd(?:\\?.*)?$")) ct = "application/dash+xml";
+            else if (lowerUrl.matches(".*\\.mp3(?:\\?.*)?$")) ct = "audio/mpeg";
+            else if (lowerUrl.matches(".*\\.(m4a|aac)(?:\\?.*)?$")) ct = "audio/mp4";
+        }
+
         Map<String, String> outH = new HashMap<>();
         String acceptRanges = resp.header("Accept-Ranges");
         if (acceptRanges != null) outH.put("Accept-Ranges", acceptRanges);

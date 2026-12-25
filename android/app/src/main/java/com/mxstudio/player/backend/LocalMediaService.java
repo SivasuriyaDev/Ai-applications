@@ -424,6 +424,9 @@ public final class LocalMediaService {
         } catch (Exception ignored) {}
 
         if (raw == null) {
+            if (afd != null) {
+                try { afd.close(); } catch (Exception ignored) {}
+            }
             String path = queryDataPathFromMediaStore(cr, uri);
             if (!isEmpty(path)) {
                 File f = new File(path);
@@ -438,6 +441,12 @@ public final class LocalMediaService {
         }
         if (totalSize < 0) {
             totalSize = querySizeFromMediaStore(cr, uri);
+        }
+        if (mimeType == null || mimeType.trim().isEmpty() || "application/octet-stream".equalsIgnoreCase(mimeType.trim())) {
+            String inferred = inferMediaMimeType(cr, uri, type);
+            if (inferred != null && !inferred.isEmpty()) {
+                mimeType = inferred;
+            }
         }
 
         if (totalSize <= 0 || rangeHeader == null || !rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
@@ -552,6 +561,62 @@ public final class LocalMediaService {
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    private static String inferMediaMimeType(ContentResolver cr, Uri uri, String type) {
+        String nameOrPath = null;
+        try (Cursor c = cr.query(uri, new String[] { MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATA }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String dn = c.getString(0);
+                String dp = c.getString(1);
+                nameOrPath = !isEmpty(dn) ? dn : dp;
+            }
+        } catch (Exception ignored) {}
+        if (!isEmpty(nameOrPath)) {
+            String ext = extractExt(nameOrPath).toLowerCase(Locale.US);
+            switch (ext) {
+                case "mp4":
+                case "m4v":
+                    return "video/mp4";
+                case "webm":
+                    return "video/webm";
+                case "mov":
+                    return "video/quicktime";
+                case "mkv":
+                    return "video/x-matroska";
+                case "avi":
+                    return "video/x-msvideo";
+                case "ts":
+                case "m2ts":
+                case "mts":
+                    return "video/mp2t";
+                case "flv":
+                    return "video/x-flv";
+                case "wmv":
+                    return "video/x-ms-wmv";
+                case "3gp":
+                case "3g2":
+                    return "video/3gpp";
+                case "ogv":
+                    return "video/ogg";
+                case "mp3":
+                    return "audio/mpeg";
+                case "m4a":
+                case "aac":
+                    return "audio/mp4";
+                case "flac":
+                    return "audio/flac";
+                case "wav":
+                    return "audio/wav";
+                case "ogg":
+                case "oga":
+                case "opus":
+                    return "audio/ogg";
+                default:
+                    break;
+            }
+        }
+        return "audio".equalsIgnoreCase(type) ? "audio/mpeg" : "video/mp4";
     }
 
     private static String safeStr(String s, String fallback) {
