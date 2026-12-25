@@ -222,7 +222,7 @@ interface StoredCookie {
   expiresAt?: number;
 }
 
-class DomainCookieJar {
+export class DomainCookieJar {
   private readonly store = new Map<string, Map<string, StoredCookie>>();
 
   ingest(headers: Headers, requestUrl: string): void {

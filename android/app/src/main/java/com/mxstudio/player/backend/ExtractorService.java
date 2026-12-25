@@ -316,63 +316,100 @@ public final class ExtractorService {
         return out;
     }
 
-    private static JSONObject extractYouTubeStream(String ytId) {
+    public static JSONObject extractYouTubeTrailerStream(String ytId) {
+        JSONObject out = new JSONObject();
         try {
-            JSONObject payload = new JSONObject();
-            payload.put("videoId", ytId);
-            JSONObject ctx = new JSONObject();
-            JSONObject client = new JSONObject();
-            client.put("clientName", "ANDROID");
-            client.put("clientVersion", "19.29.37");
-            client.put("androidSdkVersion", 34);
-            ctx.put("client", client);
-            payload.put("context", ctx);
-
-            String resp = NetClient.postJson(
-                "https://www.youtube.com/youtubei/v1/player",
-                payload.toString(),
-                Collections.singletonMap("User-Agent", "com.google.android.youtube/19.29.37 (Linux; U; Android 14)"),
-                10_000
-            );
-            JSONObject json = new JSONObject(resp);
-            JSONObject streaming = json.optJSONObject("streamingData");
-            JSONObject details = json.optJSONObject("videoDetails");
-            String title = details != null ? details.optString("title", "YouTube Video") : "YouTube Video";
-            if (streaming != null) {
-                String hls = streaming.optString("hlsManifestUrl", "");
-                if (!hls.isEmpty()) {
-                    JSONObject out = new JSONObject();
-                    out.put("ok", true);
-                    out.put("streamUrl", hls);
-                    out.put("title", title);
-                    out.put("isHls", true);
-                    return out;
+            if (ytId == null || !ytId.trim().matches("^[A-Za-z0-9_-]{11}$")) {
+                out.put("ok", false);
+                out.put("error", "Valid YouTube video ID is required.");
+                return out;
+            }
+            String safeId = ytId.trim();
+            JSONObject resolved = extractYouTubeStream(safeId);
+            if (resolved != null && resolved.optBoolean("ok", false)) {
+                resolved.put("ytId", safeId);
+                if (!resolved.has("mimeType")) {
+                    resolved.put("mimeType", resolved.optBoolean("isHls", false) ? "application/x-mpegURL" : "video/mp4");
                 }
-                JSONArray formats = streaming.optJSONArray("formats");
-                if (formats != null && formats.length() > 0) {
-                    String bestUrl = null;
-                    int bestHeight = 0;
-                    for (int i = 0; i < formats.length(); i++) {
-                        JSONObject f = formats.optJSONObject(i);
-                        if (f == null) continue;
-                        String u = f.optString("url", "");
-                        int h = f.optInt("height", 360);
-                        if (!u.isEmpty() && h >= bestHeight) {
-                            bestHeight = h;
-                            bestUrl = u;
+                return resolved;
+            }
+            out.put("ok", false);
+            out.put("ytId", safeId);
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONObject extractYouTubeStream(String ytId) {
+        String[][] clients = new String[][] {
+            { "ANDROID", "19.29.37", "com.google.android.youtube/19.29.37 (Linux; U; Android 14)", "34" },
+            { "IOS", "19.29.1", "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)", "" }
+        };
+        for (String[] cSpec : clients) {
+            try {
+                JSONObject payload = new JSONObject();
+                payload.put("videoId", ytId);
+                JSONObject ctx = new JSONObject();
+                JSONObject client = new JSONObject();
+                client.put("clientName", cSpec[0]);
+                client.put("clientVersion", cSpec[1]);
+                if (!cSpec[3].isEmpty()) {
+                    client.put("androidSdkVersion", Integer.parseInt(cSpec[3]));
+                }
+                ctx.put("client", client);
+                payload.put("context", ctx);
+
+                String resp = NetClient.postJson(
+                    "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+                    payload.toString(),
+                    Collections.singletonMap("User-Agent", cSpec[2]),
+                    9_000
+                );
+                JSONObject json = new JSONObject(resp);
+                JSONObject streaming = json.optJSONObject("streamingData");
+                JSONObject details = json.optJSONObject("videoDetails");
+                String title = details != null ? details.optString("title", "Trailer") : "Trailer";
+                if (streaming != null) {
+                    JSONArray formats = streaming.optJSONArray("formats");
+                    if (formats != null && formats.length() > 0) {
+                        String bestUrl = null;
+                        int bestHeight = 0;
+                        String bestMime = "video/mp4";
+                        for (int i = 0; i < formats.length(); i++) {
+                            JSONObject f = formats.optJSONObject(i);
+                            if (f == null) continue;
+                            String u = f.optString("url", "");
+                            int h = f.optInt("height", 360);
+                            if (!u.isEmpty() && h >= bestHeight) {
+                                bestHeight = h;
+                                bestUrl = u;
+                                if (!f.optString("mimeType").isEmpty()) {
+                                    bestMime = f.optString("mimeType");
+                                }
+                            }
+                        }
+                        if (bestUrl != null) {
+                            JSONObject out = new JSONObject();
+                            out.put("ok", true);
+                            out.put("streamUrl", bestUrl);
+                            out.put("title", title);
+                            out.put("mimeType", bestMime);
+                            out.put("isHls", false);
+                            return out;
                         }
                     }
-                    if (bestUrl != null) {
+                    String hls = streaming.optString("hlsManifestUrl", "");
+                    if (!hls.isEmpty()) {
                         JSONObject out = new JSONObject();
                         out.put("ok", true);
-                        out.put("streamUrl", bestUrl);
+                        out.put("streamUrl", hls);
                         out.put("title", title);
-                        out.put("isHls", false);
+                        out.put("mimeType", "application/x-mpegURL");
+                        out.put("isHls", true);
                         return out;
                     }
                 }
-            }
-        } catch (Exception ignored) {}
+            } catch (Exception ignored) {}
+        }
         return null;
     }
 }

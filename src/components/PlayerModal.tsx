@@ -404,15 +404,20 @@ export function PlayerModal({
   const nativeOffloadedIdRef = useRef<string | null>(null);
   useEffect(() => {
     if (!isAndroidWebView()) return;
-    if (settings.movieNativePlayerDefault !== true) return;
-    if (!shouldOffloadToNativePlayer(item)) return;
+    if (!shouldOffloadToNativePlayer(item) && settings.movieNativePlayerDefault !== true) return;
+    if (item.kind !== 'video' || !item.sourceUrl || item.sourceUrl.startsWith('blob:')) return;
     const key = `${item.id}|${item.sourceUrl || ''}`;
     if (nativeOffloadedIdRef.current === key) return;
     nativeOffloadedIdRef.current = key;
-    if (openInNativeAndroidPlayer(item, { audioTrackIndex: activeAudioTrackIndex })) {
+    if (
+      openInNativeAndroidPlayer(item, {
+        audioTrackIndex: activeAudioTrackIndex,
+        backgroundPlay: videoBgPlay,
+      })
+    ) {
       onCloseRef.current(item.resumeSec, item.durationSec);
     }
-  }, [item, activeAudioTrackIndex, settings.movieNativePlayerDefault]);
+  }, [item, activeAudioTrackIndex, settings.movieNativePlayerDefault, videoBgPlay]);
 
   // Probe extensionless / unknown-container Live TV URLs so HLS/DASH/TS streams route to the right engine immediately
   useEffect(() => {
@@ -2280,10 +2285,13 @@ export function PlayerModal({
       if (
         isFormatOrCodecError &&
         isAndroidWebView() &&
-        settings.movieNativePlayerDefault === true &&
+        item.kind === 'video' &&
+        item.sourceUrl &&
+        !item.sourceUrl.startsWith('blob:') &&
         openInNativeAndroidPlayer(item, {
           preferSwDecoder: true,
           audioTrackIndex: activeAudioTrackIndex,
+          backgroundPlay: videoBgPlay,
         })
       ) {
         onCloseRef.current(currentTimeRef.current, durationRef.current);

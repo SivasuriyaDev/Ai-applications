@@ -23,10 +23,13 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.annotation.NonNull;
 import androidx.annotation.OptIn;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -44,13 +47,13 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import androidx.media3.ui.PlayerView;
 import com.mxstudio.player.backend.NetClient;
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import okhttp3.OkHttpClient;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
 @OptIn(markerClass = UnstableApi.class)
@@ -64,9 +67,12 @@ public class NativePlayerActivity extends AppCompatActivity {
     private TextView titleView;
     private TextView aspectBtn;
     private TextView audioTrackBtn;
+    private TextView bgPlayBtn;
     private String mediaId = "";
     private boolean isLiveStream = false;
+    private boolean bgPlayEnabled = true;
     private int resizeModeIndex = 0;
+    private int pendingInitialAudioTrackIndex = -1;
     private final int[] resizeModes = new int[] {
         AspectRatioFrameLayout.RESIZE_MODE_FIT,
         AspectRatioFrameLayout.RESIZE_MODE_ZOOM,
@@ -106,7 +112,7 @@ public class NativePlayerActivity extends AppCompatActivity {
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(32, 24, 32, 20);
+        topBar.setPadding(28, 20, 28, 18);
         topBar.setBackgroundColor(0x99050608);
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
@@ -125,10 +131,14 @@ public class NativePlayerActivity extends AppCompatActivity {
 
         titleView = new TextView(this);
         titleView.setTextColor(Color.WHITE);
-        titleView.setTextSize(16f);
+        titleView.setTextSize(15f);
         titleView.setSingleLine(true);
         LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         topBar.addView(titleView, titleLp);
+
+        bgPlayBtn = makePillButton("BG PLAY: ON");
+        bgPlayBtn.setOnClickListener(v -> toggleBgPlay());
+        topBar.addView(bgPlayBtn);
 
         audioTrackBtn = makePillButton("AUDIO");
         audioTrackBtn.setOnClickListener(v -> cycleAudioTrack());
@@ -154,20 +164,49 @@ public class NativePlayerActivity extends AppCompatActivity {
         initPlayerFromIntent(getIntent());
     }
 
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String newPayload = intent != null ? intent.getStringExtra(EXTRA_PAYLOAD_JSON) : null;
+        if (newPayload != null && !newPayload.trim().isEmpty()) {
+            if (player != null) {
+                MediaPlaybackService.detachVideoPlayer(this, player);
+                playerView.setPlayer(null);
+                player.release();
+                player = null;
+            }
+            initPlayerFromIntent(intent);
+        }
+    }
+
     private TextView makePillButton(String text) {
         TextView tv = new TextView(this);
         tv.setText(text);
         tv.setTextColor(Color.WHITE);
-        tv.setTextSize(12f);
-        tv.setPadding(24, 12, 24, 12);
+        tv.setTextSize(11f);
+        tv.setPadding(20, 10, 20, 10);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         );
-        lp.leftMargin = 16;
+        lp.leftMargin = 12;
         tv.setLayoutParams(lp);
         tv.setBackgroundColor(0x55FFFFFF);
         return tv;
+    }
+
+    private void toggleBgPlay() {
+        bgPlayEnabled = !bgPlayEnabled;
+        bgPlayBtn.setText(bgPlayEnabled ? "BG PLAY: ON" : "BG PLAY: OFF");
+        bgPlayBtn.setBackgroundColor(bgPlayEnabled ? 0xAA10B981 : 0x55FFFFFF);
+        Toast.makeText(
+            this,
+            bgPlayEnabled
+                ? "Background Play ON — audio & lockscreen controls stay active when minimized"
+                : "Background Play OFF",
+            Toast.LENGTH_SHORT
+        ).show();
     }
 
     private void initPlayerFromIntent(Intent intent) {
@@ -191,6 +230,10 @@ public class NativePlayerActivity extends AppCompatActivity {
             double resumeSec = payload.optDouble("resumeSec", 0);
             isLiveStream = payload.optBoolean("isLiveStream", false);
             boolean preferSw = payload.optBoolean("preferSwDecoder", false);
+            pendingInitialAudioTrackIndex = payload.optInt("audioTrackIndex", -1);
+            bgPlayEnabled = payload.optBoolean("backgroundPlay", true);
+            bgPlayBtn.setText(bgPlayEnabled ? "BG PLAY: ON" : "BG PLAY: OFF");
+            bgPlayBtn.setBackgroundColor(bgPlayEnabled ? 0xAA10B981 : 0x55FFFFFF);
 
             if (url.isEmpty()) {
                 finish();
@@ -221,17 +264,36 @@ public class NativePlayerActivity extends AppCompatActivity {
                 } catch (Exception ignored) {}
             }
 
-            DefaultRenderersFactory renderersFactory = new DefaultRenderersFactory(this)
-                .setExtensionRendererMode(preferSw
-                    ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
-                    : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-                .setEnableDecoderFallback(true);
+            // NextLib FFmpeg + MediaCodec RenderersFactory supports ALL video & audio formats (HEVC, MKV, AVI, FLV, WMV, TS, AC3, E-AC3, DTS, TrueHD, FLAC, ALAC, APE, WMA)
+            NextRenderersFactory renderersFactory = new NextRenderersFactory(this);
+            renderersFactory.setExtensionRendererMode(preferSw
+                ? DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+                : DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON);
+            renderersFactory.setEnableDecoderFallback(true);
+
+            AudioAttributes audioAttrs = new AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build();
 
             player = new ExoPlayer.Builder(this, renderersFactory)
                 .setMediaSourceFactory(msFactory)
+                .setAudioAttributes(audioAttrs, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
                 .build();
 
-            MediaItem.Builder itemBuilder = new MediaItem.Builder().setUri(Uri.parse(url));
+            MediaMetadata mediaMeta = new MediaMetadata.Builder()
+                .setTitle(title)
+                .setArtist(subtitle.isEmpty() ? "MX Studio Video" : subtitle)
+                .setAlbumTitle("MX Studio")
+                .build();
+
+            MediaItem.Builder itemBuilder = new MediaItem.Builder()
+                .setMediaId(mediaId)
+                .setUri(Uri.parse(url))
+                .setMediaMetadata(mediaMeta);
+
             String lower = url.toLowerCase();
             if (lower.contains(".m3u8")) {
                 itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8);
@@ -245,7 +307,29 @@ public class NativePlayerActivity extends AppCompatActivity {
             }
             player.addListener(new Player.Listener() {
                 @Override
-                public void onPlayerError(PlaybackException error) {
+                public void onTracksChanged(@NonNull Tracks tracks) {
+                    if (pendingInitialAudioTrackIndex >= 0 && player != null) {
+                        List<Tracks.Group> audioGroups = new ArrayList<>();
+                        for (Tracks.Group g : tracks.getGroups()) {
+                            if (g.getType() == C.TRACK_TYPE_AUDIO && g.isSupported()) {
+                                audioGroups.add(g);
+                            }
+                        }
+                        if (pendingInitialAudioTrackIndex < audioGroups.size()) {
+                            TrackGroup tg = audioGroups.get(pendingInitialAudioTrackIndex).getMediaTrackGroup();
+                            player.setTrackSelectionParameters(
+                                player.getTrackSelectionParameters()
+                                    .buildUpon()
+                                    .setOverrideForType(new TrackSelectionOverride(tg, 0))
+                                    .build()
+                            );
+                        }
+                        pendingInitialAudioTrackIndex = -1;
+                    }
+                }
+
+                @Override
+                public void onPlayerError(@NonNull PlaybackException error) {
                     Toast.makeText(NativePlayerActivity.this,
                         "Playback error: " + (error.getMessage() != null ? error.getMessage() : "Unable to play stream"),
                         Toast.LENGTH_LONG).show();
@@ -254,6 +338,8 @@ public class NativePlayerActivity extends AppCompatActivity {
             player.prepare();
             player.setPlayWhenReady(true);
             playerView.setPlayer(player);
+            // Attach to MediaSessionService so Android Notification Bar & Lockscreen controls work seamlessly!
+            MediaPlaybackService.attachVideoPlayer(this, player);
             progressHandler.postDelayed(progressTicker, 3000);
         } catch (Exception e) {
             Toast.makeText(this, "Unable to open native player", Toast.LENGTH_SHORT).show();
@@ -360,13 +446,37 @@ public class NativePlayerActivity extends AppCompatActivity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (player != null && playerView != null && playerView.getPlayer() == null) {
+            playerView.setPlayer(player);
+        }
+    }
+
+    @Override
     protected void onPause() {
         super.onPause();
         reportProgress();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode()) {
             return;
         }
-        if (player != null) player.pause();
+        if (!bgPlayEnabled && player != null) {
+            player.pause();
+        }
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode()) {
+            return;
+        }
+        // Detach surface so background video audio keeps decoding safely without VideoCodec surface errors while screen is off!
+        if (bgPlayEnabled && player != null && playerView != null) {
+            playerView.setPlayer(null);
+        } else if (player != null) {
+            player.pause();
+        }
     }
 
     @Override
@@ -374,6 +484,8 @@ public class NativePlayerActivity extends AppCompatActivity {
         progressHandler.removeCallbacks(progressTicker);
         reportProgress();
         if (player != null) {
+            MediaPlaybackService.detachVideoPlayer(this, player);
+            if (playerView != null) playerView.setPlayer(null);
             player.release();
             player = null;
         }

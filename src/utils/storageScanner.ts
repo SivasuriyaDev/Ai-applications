@@ -31,6 +31,12 @@ export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
   'mpg',
   'mpeg',
   'ogv',
+  'rmvb',
+  'rm',
+  'divx',
+  'asf',
+  'wtv',
+  'f4v',
 ]);
 
 export const SUPPORTED_AUDIO_EXTENSIONS = new Set([

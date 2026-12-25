@@ -4,8 +4,10 @@ import android.app.DownloadManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -16,7 +18,12 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.SslErrorHandler;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -27,6 +34,7 @@ import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import com.mxstudio.player.backend.ConnectivityService;
 import com.mxstudio.player.backend.LocalMediaService;
 import com.mxstudio.player.backend.MoviesService;
 import java.lang.ref.WeakReference;
@@ -43,6 +51,9 @@ public class MainActivity extends BridgeActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         activeInstance = new WeakReference<>(this);
+
+        // Initialize connectivity diagnostics & DNS preferences before bridge requests
+        ConnectivityService.init(getApplicationContext());
 
         // Start embedded HTTP server BEFORE Capacitor initializes WebView so getBaseUrl() is immediately ready
         bridgeServer = new LocalWebBridgeServer(this);
@@ -100,12 +111,34 @@ public class MainActivity extends BridgeActivity {
         if (preWebView != null) {
             preWebView.setBackgroundColor(Color.parseColor("#050608"));
             WebSettings settings = preWebView.getSettings();
+            settings.setJavaScriptEnabled(true);
             settings.setMediaPlaybackRequiresUserGesture(false);
             settings.setAllowFileAccess(true);
             settings.setAllowContentAccess(true);
             settings.setDomStorageEnabled(true);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setDatabaseEnabled(true);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                settings.setSafeBrowsingEnabled(true);
+            }
+
+            CookieManager cm = CookieManager.getInstance();
+            cm.setAcceptCookie(true);
+            cm.setAcceptThirdPartyCookies(preWebView, true);
+
+            // WebView remote debugging allowed ONLY in Android debug builds when enabled by admin settings
+            boolean isAppDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            boolean wantDebugging = ConnectivityService.getSettings(this).optBoolean("webViewDebugging", false);
+            WebView.setWebContentsDebuggingEnabled(isAppDebuggable && wantDebugging);
+
             preWebView.addJavascriptInterface(new NativeBridgeJsInterface(), "AndroidNativeBridge");
+            preWebView.setWebChromeClient(new WebChromeClient() {
+                @Override
+                public void onProgressChanged(WebView view, int newProgress) {
+                    super.onProgressChanged(view, newProgress);
+                    evalJs("window.__mxOnWebViewProgress && window.__mxOnWebViewProgress(" + newProgress + ");");
+                }
+            });
         }
 
         super.load();
@@ -129,8 +162,64 @@ public class MainActivity extends BridgeActivity {
                     }
                     return super.shouldInterceptRequest(view, request);
                 }
+
+                @Override
+                public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                    // STRICT SECURITY POLICY: Never bypass or proceed past SSL certificate failures
+                    handler.cancel();
+                    String failedUrl = error != null && error.getUrl() != null ? error.getUrl() : "";
+                    String msg = "SSL/TLS certificate verification failed in WebView (code "
+                        + (error != null ? error.getPrimaryError() : -1) + ").";
+                    ConnectivityService.addLog("error", "webview", failedUrl, "ssl_error", msg);
+                    notifyWebViewDiagnosticError(failedUrl, "ssl_error", msg);
+                }
+
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    super.onReceivedError(view, request, error);
+                    if (request != null && request.isForMainFrame()) {
+                        String failedUrl = request.getUrl() != null ? request.getUrl().toString() : "";
+                        int code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null ? error.getErrorCode() : -1;
+                        String reason = (!ConnectivityService.isNetworkAvailable(MainActivity.this))
+                            ? "network_unavailable"
+                            : (code == ERROR_TIMEOUT ? "timeout" : (code == ERROR_HOST_LOOKUP ? "dns_error" : "webview_incompat"));
+                        String msg = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && error != null && error.getDescription() != null
+                            ? error.getDescription().toString()
+                            : "WebView page load failed.";
+                        ConnectivityService.addLog("warn", "webview", failedUrl, reason, msg);
+                        notifyWebViewDiagnosticError(failedUrl, reason, msg);
+                    }
+                }
+
+                @Override
+                public void onReceivedHttpError(WebView view, WebResourceRequest request, WebResourceResponse errorResponse) {
+                    super.onReceivedHttpError(view, request, errorResponse);
+                    if (request != null && request.isForMainFrame() && errorResponse != null) {
+                        String failedUrl = request.getUrl() != null ? request.getUrl().toString() : "";
+                        int status = errorResponse.getStatusCode();
+                        if (status >= 500) {
+                            String msg = "Server returned HTTP " + status + " during WebView load.";
+                            ConnectivityService.addLog("warn", "webview", failedUrl, "server_unavailable", msg);
+                            notifyWebViewDiagnosticError(failedUrl, "server_unavailable", msg);
+                        }
+                    }
+                }
+
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    ConnectivityService.addLog("error", "webview", null, "webview_incompat", "WebView renderer process terminated unexpectedly.");
+                    notifyWebViewDiagnosticError("", "webview_incompat", "WebView renderer restarted cleanly.");
+                    return true;
+                }
             });
         }
+    }
+
+    private void notifyWebViewDiagnosticError(String url, String reason, String message) {
+        String payload = JSONObject.quote(url != null ? url : "") + ","
+            + JSONObject.quote(reason != null ? reason : "webview_incompat") + ","
+            + JSONObject.quote(message != null ? message : "WebView loading issue.");
+        evalJs("window.__mxOnWebViewNetworkError && window.__mxOnWebViewNetworkError(" + payload + ");");
     }
 
     @Override
@@ -162,6 +251,13 @@ public class MainActivity extends BridgeActivity {
         if (act == null) return;
         String quoted = JSONObject.quote(snapshotJson != null ? snapshotJson : "{}");
         act.evalJs("window.__mxOnNativeAudioState && window.__mxOnNativeAudioState(" + quoted + ");");
+    }
+
+    public static void notifyMediaControlAction(String action, double seekSec) {
+        MainActivity act = activeInstance.get();
+        if (act == null) return;
+        String safeAct = JSONObject.quote(action != null ? action : "");
+        act.evalJs("window.__mxOnMediaControlAction && window.__mxOnMediaControlAction(" + safeAct + "," + seekSec + ");");
     }
 
     private void evalJs(String js) {
@@ -232,6 +328,23 @@ public class MainActivity extends BridgeActivity {
                 Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
                 startActivity(intent);
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public boolean openInExternalBrowserSafe(String url) {
+            try {
+                if (!ConnectivityService.isSafePublicHttpUrlSyntax(url)) return false;
+                Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+                startActivity(intent);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean isNetworkOnline() {
+            return ConnectivityService.isNetworkAvailable(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -313,12 +426,31 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public boolean updateMediaPlayback(String payloadJson) {
-            return true;
+            try {
+                Intent i = new Intent(MainActivity.this, MediaPlaybackService.class);
+                i.setAction(MediaPlaybackService.ACTION_WEB_SYNC);
+                i.putExtra(MediaPlaybackService.EXTRA_JSON, payloadJson);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(i);
+                } else {
+                    startService(i);
+                }
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface
         public boolean clearMediaPlayback() {
-            return controlNativeAudio("stop", 0);
+            try {
+                Intent i = new Intent(MainActivity.this, MediaPlaybackService.class);
+                i.setAction(MediaPlaybackService.ACTION_WEB_CLEAR);
+                startService(i);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface

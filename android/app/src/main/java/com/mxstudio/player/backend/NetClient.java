@@ -22,10 +22,18 @@ public final class NetClient {
 
     private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
 
+    private static final okhttp3.Dns CONNECTIVITY_DNS = hostname -> {
+        if ("127.0.0.1".equals(hostname) || "localhost".equalsIgnoreCase(hostname) || "::1".equals(hostname)) {
+            return okhttp3.Dns.SYSTEM.lookup(hostname);
+        }
+        return ConnectivityService.resolveForOkHttp(hostname);
+    };
+
     private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .dns(CONNECTIVITY_DNS)
         .followRedirects(true)
         .followSslRedirects(true)
         .connectionSpecs(java.util.Arrays.asList(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))

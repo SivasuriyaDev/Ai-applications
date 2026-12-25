@@ -20,6 +20,7 @@ import type {
 } from '../types/media';
 import { ALL_AUDIO_FORMATS_LABEL } from '../utils/storageScanner';
 import { ApkBuildPanel } from './ApkBuildPanel';
+import { ConnectivityPanel } from './ConnectivityPanel';
 
 interface SettingsViewProps {
   settings: PlayerSettings;
@@ -359,6 +360,8 @@ export function SettingsView({
           </section>
         </div>
       </div>
+
+      <ConnectivityPanel />
 
       <ApkBuildPanel />
     </div>

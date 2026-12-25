@@ -58,6 +58,7 @@ import {
 } from './src/utils/liveTv.ts';
 import { registerMoviesRoutes } from './src/movies/moviesServerRouter.ts';
 import { registerTelegramBotRoutes } from './src/utils/telegramBotService.ts';
+import { registerConnectivityRoutes } from './src/connectivity/connectivityRouter.ts';
 import { readJsonRecordEntry, writeJsonRecordEntry } from './src/utils/jsonStore.ts';
 import {
   findFfmpegBin,
@@ -3019,6 +3020,7 @@ async function startServer() {
 
   const moviesApi = registerMoviesRoutes(app);
   registerTelegramBotRoutes(app, { onRefreshMovie: moviesApi.refreshMovieById });
+  registerConnectivityRoutes(app);
 
   if (process.env.NODE_ENV === 'production') {
     const distPath = process.env.MX_DIST_DIR

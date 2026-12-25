@@ -19,3 +19,10 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+-keep class org.libtorrent4j.** { *; }
+-keep class org.libtorrent4j.swig.** { *; }
+-keep class io.github.anilbeesetti.nextlib.** { *; }
+-keepclassmembers class com.mxstudio.player.MainActivity$NativeBridgeJsInterface {
+    public *;
+}

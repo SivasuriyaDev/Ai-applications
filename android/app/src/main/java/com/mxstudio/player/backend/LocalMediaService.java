@@ -14,18 +14,32 @@ import android.os.Build;
 import android.provider.MediaStore;
 import android.util.Size;
 import androidx.core.content.ContextCompat;
-import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class LocalMediaService {
+
+    private static final Set<String> EXTRA_VIDEO_EXTS = new HashSet<>(Arrays.asList(
+        "mp4", "mkv", "avi", "mov", "webm", "flv", "wmv", "m4v", "ts", "m2ts",
+        "mts", "vob", "mpg", "mpeg", "3gp", "3g2", "divx", "rmvb", "asf", "ogv", "f4v"
+    ));
+
+    private static final Set<String> EXTRA_AUDIO_EXTS = new HashSet<>(Arrays.asList(
+        "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma", "alac", "aiff",
+        "aif", "ac3", "eac3", "dts", "dtshd", "truehd", "mlp", "ape", "wv", "mka",
+        "dsf", "dff", "amr", "awb", "caf", "mp2"
+    ));
 
     private LocalMediaService() {}
 
@@ -74,11 +88,15 @@ public final class LocalMediaService {
             root.put("hasAudioPermission", audioOk);
 
             JSONArray items = new JSONArray();
+            Set<String> seenPaths = new HashSet<>();
             if (videoOk) {
-                scanVideos(context, items);
+                scanVideos(context, items, seenPaths);
             }
             if (audioOk) {
-                scanAudio(context, items);
+                scanAudio(context, items, seenPaths);
+            }
+            if (anyOk) {
+                scanExtraMediaFiles(context, items, seenPaths, videoOk, audioOk);
             }
             root.put("items", items);
         } catch (Exception e) {
@@ -92,7 +110,7 @@ public final class LocalMediaService {
         return root;
     }
 
-    private static void scanVideos(Context context, JSONArray out) {
+    private static void scanVideos(Context context, JSONArray out, Set<String> seenPaths) {
         ContentResolver cr = context.getContentResolver();
         String[] proj = new String[] {
             MediaStore.Video.Media._ID,
@@ -142,6 +160,9 @@ public final class LocalMediaService {
                 String mime = mimeCol >= 0 ? safeStr(c.getString(mimeCol), "video/mp4") : "video/mp4";
                 String filePath = dataCol >= 0 ? c.getString(dataCol) : null;
 
+                if (!isEmpty(filePath)) seenPaths.add(filePath.toLowerCase(Locale.US));
+                seenPaths.add("vid:" + id);
+
                 String ext = extractExt(filename);
                 if (ext.isEmpty()) ext = mime.contains("x-matroska") ? "MKV" : "MP4";
                 String resolution = (w > 0 && h > 0) ? (w + "x" + h) : "Device Video";
@@ -173,7 +194,7 @@ public final class LocalMediaService {
         } catch (Exception ignored) {}
     }
 
-    private static void scanAudio(Context context, JSONArray out) {
+    private static void scanAudio(Context context, JSONArray out, Set<String> seenPaths) {
         ContentResolver cr = context.getContentResolver();
         String[] proj = new String[] {
             MediaStore.Audio.Media._ID,
@@ -224,6 +245,9 @@ public final class LocalMediaService {
                 String mime = mimeCol >= 0 ? safeStr(c.getString(mimeCol), "audio/mpeg") : "audio/mpeg";
                 String filePath = dataCol >= 0 ? c.getString(dataCol) : null;
 
+                if (!isEmpty(filePath)) seenPaths.add(filePath.toLowerCase(Locale.US));
+                seenPaths.add("aud:" + id);
+
                 String folder = "Music";
                 if (!isEmpty(filePath)) {
                     File parent = new File(filePath).getParentFile();
@@ -266,6 +290,94 @@ public final class LocalMediaService {
         } catch (Exception ignored) {}
     }
 
+    /**
+     * Queries MediaStore.Files for containers/codecs (MKV, AVI, TS, M2TS, FLV, WMV, VOB, AC3, EAC3, DTS, TrueHD, APE, WMA, DSF, etc.)
+     * that Android sometimes omits from standard MediaStore.Video / MediaStore.Audio tables.
+     */
+    private static void scanExtraMediaFiles(Context context, JSONArray out, Set<String> seenPaths, boolean videoOk, boolean audioOk) {
+        ContentResolver cr = context.getContentResolver();
+        Uri filesUri = MediaStore.Files.getContentUri("external");
+        String[] proj = new String[] {
+            MediaStore.Files.FileColumns._ID,
+            MediaStore.Files.FileColumns.DISPLAY_NAME,
+            MediaStore.Files.FileColumns.TITLE,
+            MediaStore.Files.FileColumns.SIZE,
+            MediaStore.Files.FileColumns.DATE_ADDED,
+            MediaStore.Files.FileColumns.DATA
+        };
+        SimpleDateFormat df = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        try (Cursor c = cr.query(
+            filesUri,
+            proj,
+            MediaStore.Files.FileColumns.SIZE + " > 0",
+            null,
+            MediaStore.Files.FileColumns.DATE_ADDED + " DESC"
+        )) {
+            if (c == null) return;
+            int idCol = c.getColumnIndexOrThrow(MediaStore.Files.FileColumns._ID);
+            int nameCol = c.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME);
+            int titleCol = c.getColumnIndex(MediaStore.Files.FileColumns.TITLE);
+            int sizeCol = c.getColumnIndex(MediaStore.Files.FileColumns.SIZE);
+            int dateCol = c.getColumnIndex(MediaStore.Files.FileColumns.DATE_ADDED);
+            int dataCol = c.getColumnIndex(MediaStore.Files.FileColumns.DATA);
+
+            while (c.moveToNext()) {
+                long id = c.getLong(idCol);
+                String filePath = dataCol >= 0 ? c.getString(dataCol) : null;
+                String filename = nameCol >= 0 ? c.getString(nameCol) : null;
+                if (isEmpty(filename) && !isEmpty(filePath)) {
+                    filename = new File(filePath).getName();
+                }
+                if (isEmpty(filename)) continue;
+
+                String extLow = extractExt(filename).toLowerCase(Locale.US);
+                boolean isVid = videoOk && EXTRA_VIDEO_EXTS.contains(extLow);
+                boolean isAud = audioOk && EXTRA_AUDIO_EXTS.contains(extLow);
+                if (!isVid && !isAud) continue;
+
+                if (!isEmpty(filePath) && seenPaths.contains(filePath.toLowerCase(Locale.US))) continue;
+                if (seenPaths.contains((isAud ? "aud:" : "vid:") + id)) continue;
+                if (!isEmpty(filePath)) seenPaths.add(filePath.toLowerCase(Locale.US));
+
+                String rawTitle = titleCol >= 0 ? c.getString(titleCol) : null;
+                String title = !isEmpty(rawTitle) ? rawTitle : stripExt(filename);
+                long sizeBytes = sizeCol >= 0 ? c.getLong(sizeCol) : 0L;
+                long dateSec = dateCol >= 0 ? c.getLong(dateCol) : (System.currentTimeMillis() / 1000L);
+                String extUp = extLow.toUpperCase(Locale.US);
+
+                String folder = isAud ? "Music" : "Videos";
+                if (!isEmpty(filePath)) {
+                    File parent = new File(filePath).getParentFile();
+                    if (parent != null && !isEmpty(parent.getName())) folder = parent.getName();
+                }
+
+                JSONObject item = new JSONObject();
+                item.put("id", (isAud ? "android_faud_" : "android_fvid_") + id);
+                item.put("title", title);
+                item.put("filename", filename);
+                item.put("folder", folder);
+                item.put("kind", isAud ? "audio" : "video");
+                item.put("durationSec", 0);
+                item.put("resumeSec", 0);
+                item.put("sizeBytes", sizeBytes);
+                item.put("resolution", isAud ? (extUp + " Audio") : ("Device " + extUp));
+                item.put("codec", extUp);
+                item.put("dateAdded", df.format(new Date(dateSec * 1000L)));
+                item.put("thumbnailUrl", "");
+                item.put("sourceUrl", "/api/local-media/stream?type=file&id=" + id);
+                if (!isEmpty(filePath)) item.put("filePath", filePath);
+                item.put("isLocalUpload", true);
+                item.put("isNew", false);
+                item.put("isPrivate", false);
+                JSONArray tracks = new JSONArray();
+                tracks.put(isAud ? ("Stereo (" + extUp + ")") : ("Default (" + extUp + ")"));
+                item.put("audioTracks", tracks);
+                item.put("defaultSubtitles", new JSONArray());
+                out.put(item);
+            }
+        } catch (Exception ignored) {}
+    }
+
     public static final class LocalMediaStream {
         public final InputStream stream;
         public final String mimeType;
@@ -285,26 +397,49 @@ public final class LocalMediaService {
     }
 
     public static LocalMediaStream openStream(Context context, String type, long id, String rangeHeader) throws IOException {
-        Uri baseUri = "audio".equalsIgnoreCase(type)
-            ? MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            : MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        Uri baseUri;
+        if ("audio".equalsIgnoreCase(type)) {
+            baseUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+        } else if ("file".equalsIgnoreCase(type)) {
+            baseUri = MediaStore.Files.getContentUri("external");
+        } else {
+            baseUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        }
         Uri uri = ContentUris.withAppendedId(baseUri, id);
         ContentResolver cr = context.getContentResolver();
         String mimeType = cr.getType(uri);
         if (mimeType == null || mimeType.isEmpty()) {
-            mimeType = "audio".equalsIgnoreCase(type) ? "audio/mpeg" : "video/mp4";
+            mimeType = "audio".equalsIgnoreCase(type) ? "audio/mpeg" : "application/octet-stream";
         }
 
-        AssetFileDescriptor afd = cr.openAssetFileDescriptor(uri, "r");
-        if (afd == null) {
+        AssetFileDescriptor afd = null;
+        long totalSize = -1L;
+        InputStream raw = null;
+        try {
+            afd = cr.openAssetFileDescriptor(uri, "r");
+            if (afd != null) {
+                totalSize = afd.getLength();
+                raw = afd.createInputStream();
+            }
+        } catch (Exception ignored) {}
+
+        if (raw == null) {
+            String path = queryDataPathFromMediaStore(cr, uri);
+            if (!isEmpty(path)) {
+                File f = new File(path);
+                if (f.exists() && f.canRead()) {
+                    totalSize = f.length();
+                    raw = new FileInputStream(f);
+                }
+            }
+        }
+        if (raw == null) {
             throw new IOException("Media not found");
         }
-        long totalSize = afd.getLength();
         if (totalSize < 0) {
             totalSize = querySizeFromMediaStore(cr, uri);
         }
 
-        InputStream raw = afd.createInputStream();
         if (totalSize <= 0 || rangeHeader == null || !rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
             return new LocalMediaStream(raw, mimeType, totalSize, 0, Math.max(0, totalSize - 1), false);
         }
@@ -401,6 +536,15 @@ public final class LocalMediaService {
             }
         } catch (Exception ignored) {}
         return -1;
+    }
+
+    private static String queryDataPathFromMediaStore(ContentResolver cr, Uri uri) {
+        try (Cursor c = cr.query(uri, new String[] { MediaStore.MediaColumns.DATA }, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                return c.getString(0);
+            }
+        } catch (Exception ignored) {}
+        return null;
     }
 
     private static String safeStr(String s, String fallback) {

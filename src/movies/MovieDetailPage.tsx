@@ -527,7 +527,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   );
 
   return (
-    <div ref={pageTopRef} className="space-y-6">
+    <div ref={pageTopRef} className="space-y-6 pb-28 sm:pb-10">
       {/* Top Full-Page Navigation Bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
         <div className="flex min-w-0 items-center gap-3">
@@ -805,7 +805,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
             {/* Trailer Info & Controls Bar */}
             {activeTrailer && (
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-[#080B12] px-4 py-2.5">
-                <div className="flex min-w-0 flex-1 items-center gap-2">
+                <div className="flex min-w-[180px] flex-1 items-center gap-2">
                   <span className="inline-flex shrink-0 items-center gap-1 rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-400">
                     <Youtube className="h-3 w-3 fill-rose-500" />
                     {activeTrailer.type || 'Trailer'}
@@ -815,7 +815,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   </p>
                 </div>
 
-                <div className="flex shrink-0 items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={handleToggleTrailerMute}
@@ -1028,14 +1028,14 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       }
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200 hover:bg-amber-400/25"
+                      className="inline-flex w-fit shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-400/40 bg-amber-400/15 px-2 py-0.5 font-mono text-[10px] font-extrabold text-amber-200 hover:bg-amber-400/25"
                     >
                       <span>IMDb</span>
                       {movie.imdbRating && movie.imdbRating !== '0' && movie.imdbRating !== '0.0' && (
                         <span>★ {movie.imdbRating}</span>
                       )}
                       {movie.imdbId && <span className="text-amber-300/80">· {movie.imdbId}</span>}
-                      <ExternalLink className="h-2.5 w-2.5" aria-hidden="true" />
+                      <ExternalLink className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
                     </a>
                   )}
                 </div>
@@ -1050,7 +1050,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       : movie.qualityBadge,
                     movie.releaseYear,
                     movie.runtime,
-                    movie.imdbRating && movie.imdbRating !== '0' && movie.imdbRating !== '0.0'
+                    !movie.imdbId && movie.imdbRating && movie.imdbRating !== '0' && movie.imdbRating !== '0.0'
                       ? `IMDb ★ ${movie.imdbRating}/10`
                       : null,
                   ]

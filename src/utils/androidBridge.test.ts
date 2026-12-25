@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   isAndroidWebView,
   normalizeNativeLaunchUrl,
+  openInNativeAndroidPlayer,
   resolveNativePlayableUrl,
   rewriteAndroidApiUrl,
   shouldOffloadToNativePlayer,
@@ -72,24 +73,38 @@ test('normalizeNativeLaunchUrl routes torrent-remux directly to torrent-stream f
   );
 });
 
-test('shouldOffloadToNativePlayer identifies MKV, HEVC/AC-3, ClearKey DASH, and torrent streams', () => {
-  assert.equal(
-    shouldOffloadToNativePlayer({
-      kind: 'video',
-      sourceUrl: 'https://cdn.example.com/movie.mkv',
-      filename: 'movie.mkv',
-      codec: 'H.264',
-      audioTracks: [],
-    }),
-    true
-  );
+test('shouldOffloadToNativePlayer identifies MKV, VOB, RMVB, MPG, HEVC/AC-3/DTS/TrueHD, ClearKey DASH, and torrent streams', () => {
+  for (const ext of ['mkv', 'avi', 'ts', 'm2ts', 'flv', 'wmv', 'vob', 'mpg', 'mpeg', 'rmvb', 'divx', 'asf']) {
+    assert.equal(
+      shouldOffloadToNativePlayer({
+        kind: 'video',
+        sourceUrl: `https://cdn.example.com/movie.${ext}`,
+        filename: `movie.${ext}`,
+        codec: 'H.264',
+        audioTracks: [],
+      }),
+      true,
+      `Expected .${ext} to offload to NativePlayerActivity`
+    );
+    assert.equal(
+      shouldOffloadToNativePlayer({
+        kind: 'video',
+        sourceUrl: '/api/local-media/stream?type=file&id=42',
+        filename: `local_clip.${ext}`,
+        codec: '',
+        audioTracks: [],
+      }),
+      true,
+      `Expected extensionless local stream with .${ext} filename to offload`
+    );
+  }
   assert.equal(
     shouldOffloadToNativePlayer({
       kind: 'video',
       sourceUrl: 'https://cdn.example.com/movie.mp4',
       filename: 'Movie.1080p.HEVC.x265.DD5.1.mp4',
       codec: 'HEVC',
-      audioTracks: ['Tamil AC-3 5.1'],
+      audioTracks: ['Tamil DTS-HD MA 5.1', 'English TrueHD Atmos'],
     }),
     true
   );
@@ -135,4 +150,48 @@ test('shouldOffloadToNativePlayer identifies MKV, HEVC/AC-3, ClearKey DASH, and 
     }),
     false
   );
+});
+
+test('openInNativeAndroidPlayer includes backgroundPlay flag in native launch payload', () => {
+  const captured: Array<Record<string, unknown>> = [];
+  const g = globalThis as unknown as { window?: unknown };
+  const prevWindow = g.window;
+  g.window = {
+    AndroidNativeBridge: {
+      isNativeAndroid: () => true,
+      getBaseUrl: () => 'http://127.0.0.1:18421',
+      openNativePlayer: (raw: string) => {
+        captured.push(JSON.parse(raw) as Record<string, unknown>);
+        return true;
+      },
+    },
+  };
+  try {
+    const ok = openInNativeAndroidPlayer(
+      {
+        id: 'm1',
+        title: 'Street Fighter',
+        filename: 'Street.Fighter.2026.mkv',
+        folder: 'Movies',
+        kind: 'video',
+        durationSec: 7200,
+        resumeSec: 0,
+        sizeBytes: 1200000000,
+        resolution: '1080p',
+        codec: 'HEVC',
+        dateAdded: '2026-12-25',
+        isPrivate: false,
+        sourceUrl: '/api/movies/torrent-stream/hash123?fileIdx=0',
+        audioTracks: ['Tamil'],
+        defaultSubtitles: [],
+      },
+      { backgroundPlay: true, audioTrackIndex: 0 }
+    );
+    assert.equal(ok, true);
+    assert.equal(captured[0]?.url, 'http://127.0.0.1:18421/api/movies/torrent-stream/hash123?fileIdx=0');
+    assert.equal(captured[0]?.backgroundPlay, true);
+    assert.equal(captured[0]?.audioTrackIndex, 0);
+  } finally {
+    g.window = prevWindow;
+  }
 });

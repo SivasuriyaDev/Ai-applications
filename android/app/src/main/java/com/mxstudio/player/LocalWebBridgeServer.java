@@ -2,11 +2,13 @@ package com.mxstudio.player;
 
 import android.content.Context;
 import android.webkit.WebResourceResponse;
+import com.mxstudio.player.backend.ConnectivityService;
 import com.mxstudio.player.backend.ExtractorService;
 import com.mxstudio.player.backend.LiveTvService;
 import com.mxstudio.player.backend.LocalMediaService;
 import com.mxstudio.player.backend.MoviesService;
 import com.mxstudio.player.backend.NetClient;
+import com.mxstudio.player.backend.TorrentService;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -225,6 +227,26 @@ public final class LocalWebBridgeServer {
                 return new WebResourceResponse(pr.contentType, null, pr.status, pr.status == 206 ? "Partial Content" : "OK", outH, bodyStream);
             }
 
+            if (path.startsWith("/api/movies/torrent-stream/") || path.startsWith("/api/movies/torrent-remux/")) {
+                String infoHash = path.startsWith("/api/movies/torrent-remux/")
+                    ? path.substring("/api/movies/torrent-remux/".length())
+                    : path.substring("/api/movies/torrent-stream/".length());
+                Integer fIdx = qParams.containsKey("fileIdx") ? (int) parseLongSafe(qParams.get("fileIdx"), -1) : null;
+                if (fIdx != null && fIdx < 0) fIdx = null;
+                TorrentService.TorrentRangeStream ts = TorrentService.openStream(appContext, infoHash, fIdx, normHeaders.get("range"));
+                Map<String, String> outH = corsHeaders();
+                outH.put("Accept-Ranges", "bytes");
+                if (ts.totalSize > 0) {
+                    if (ts.isPartial) {
+                        outH.put("Content-Range", "bytes " + ts.rangeStart + "-" + ts.rangeEnd + "/" + ts.totalSize);
+                        outH.put("Content-Length", String.valueOf((ts.rangeEnd - ts.rangeStart) + 1));
+                        return new WebResourceResponse(ts.mimeType, null, 206, "Partial Content", outH, ts.stream);
+                    }
+                    outH.put("Content-Length", String.valueOf(ts.totalSize));
+                }
+                return new WebResourceResponse(ts.mimeType, null, 200, "OK", outH, ts.stream);
+            }
+
             // JSON API routes
             ApiJsonResult res = handleJsonEndpoint("GET", path, qParams, "");
             return jsonWebResponse(res.status, res.json);
@@ -305,6 +327,33 @@ public final class LocalWebBridgeServer {
                 session.finalUrl, session.referer, session.userAgent, session.cookie, null, headers.get("range")
             );
             writeProxyResult(out, pr, !"HEAD".equals(method));
+            return;
+        }
+
+        if (path.startsWith("/api/movies/torrent-stream/") || path.startsWith("/api/movies/torrent-remux/")) {
+            String infoHash = path.startsWith("/api/movies/torrent-remux/")
+                ? path.substring("/api/movies/torrent-remux/".length())
+                : path.substring("/api/movies/torrent-stream/".length());
+            Integer fIdx = qParams.containsKey("fileIdx") ? (int) parseLongSafe(qParams.get("fileIdx"), -1) : null;
+            if (fIdx != null && fIdx < 0) fIdx = null;
+            try {
+                TorrentService.TorrentRangeStream ts = TorrentService.openStream(appContext, infoHash, fIdx, headers.get("range"));
+                Map<String, String> extra = new HashMap<>();
+                extra.put("Accept-Ranges", "bytes");
+                if (ts.isPartial && ts.totalSize > 0) {
+                    extra.put("Content-Range", "bytes " + ts.rangeStart + "-" + ts.rangeEnd + "/" + ts.totalSize);
+                    long len = (ts.rangeEnd - ts.rangeStart) + 1;
+                    writeStatusAndHeaders(out, 206, ts.mimeType, len, extra);
+                } else {
+                    writeStatusAndHeaders(out, 200, ts.mimeType, ts.totalSize, extra);
+                }
+                if (!"HEAD".equals(method)) {
+                    pipeStream(ts.stream, out);
+                }
+                ts.stream.close();
+            } catch (Exception e) {
+                writeJsonBytes(out, 504, "{\"error\":\"Torrent stream timed out waiting for peers\"}");
+            }
             return;
         }
 
@@ -429,6 +478,12 @@ public final class LocalWebBridgeServer {
                 ).toString());
             }
 
+            if ("/api/movies/trailer-stream".equals(path)) {
+                return new ApiJsonResult(200, ExtractorService.extractYouTubeTrailerStream(
+                    q.getOrDefault("ytId", "")
+                ).toString());
+            }
+
             if (path.startsWith("/api/movies/meta/")) {
                 String id = decodeUrl(path.substring("/api/movies/meta/".length()));
                 return new ApiJsonResult(200, MoviesService.getMeta(
@@ -483,16 +538,109 @@ public final class LocalWebBridgeServer {
                 return new ApiJsonResult(200, MoviesService.getMirrorsJson().toString());
             }
 
-            if ("/api/movies/torrent-prewarm".equals(path) || "/api/movies/torrent-prepare".equals(path)) {
-                return new ApiJsonResult(422, "{\"ready\":false,\"error\":\"Torrent P2P requires direct or MediaFusion stream on mobile. Select a Tamil Direct / Stream source above.\"}");
+            if ("/api/movies/torrent-prewarm".equals(path)) {
+                Integer fIdx = q.containsKey("fileIdx") ? (int) parseLongSafe(q.get("fileIdx"), -1) : null;
+                if (fIdx != null && fIdx < 0) fIdx = null;
+                TorrentService.prewarmAsync(appContext, q.get("infoHash"), fIdx, q.get("dn"), q.get("trackers"));
+                return new ApiJsonResult(200, "{\"ok\":true,\"prewarming\":true}");
+            }
+
+            if ("/api/movies/torrent-prepare".equals(path)) {
+                Integer fIdx = q.containsKey("fileIdx") ? (int) parseLongSafe(q.get("fileIdx"), -1) : null;
+                if (fIdx != null && fIdx < 0) fIdx = null;
+                JSONObject res = TorrentService.prepare(appContext, q.get("infoHash"), fIdx, q.get("dn"), q.get("trackers"));
+                return new ApiJsonResult(res.optBoolean("ready", false) ? 200 : 504, res.toString());
             }
 
             if (path.startsWith("/api/movies/torrent-status/")) {
-                return new ApiJsonResult(200, "{\"ready\":false,\"peers\":0,\"progress\":0}");
+                String hash = path.substring("/api/movies/torrent-status/".length());
+                return new ApiJsonResult(200, TorrentService.getStatus(hash).toString());
+            }
+
+            if (path.startsWith("/api/movies/torrent-tracks/")) {
+                String hash = path.substring("/api/movies/torrent-tracks/".length());
+                return new ApiJsonResult(200, TorrentService.getTracks(hash).toString());
             }
 
             if ("/api/movies/link-index/stats".equals(path)) {
                 return new ApiJsonResult(200, "{\"ok\":true,\"ready\":true}");
+            }
+
+            if ("/api/connectivity/settings".equals(path)) {
+                if ("POST".equals(method)) {
+                    return new ApiJsonResult(200, ConnectivityService.updateSettings(appContext, bodyStr).toString());
+                }
+                JSONObject res = new JSONObject();
+                res.put("ok", true);
+                res.put("settings", ConnectivityService.getSettings(appContext));
+                return new ApiJsonResult(200, res.toString());
+            }
+
+            if ("/api/connectivity/dns/health".equals(path)) {
+                return new ApiJsonResult(200, ConnectivityService.checkDnsHealth(q.getOrDefault("protocol", "doh")).toString());
+            }
+
+            if ("/api/connectivity/diagnose".equals(path)) {
+                String targetUrl = q.getOrDefault("url", "");
+                if (bodyStr != null && !bodyStr.trim().isEmpty()) {
+                    try {
+                        JSONObject body = new JSONObject(bodyStr);
+                        if (targetUrl.isEmpty()) targetUrl = body.optString("url", "");
+                    } catch (Exception ignored) {}
+                }
+                return new ApiJsonResult(200, ConnectivityService.diagnoseUrl(appContext, targetUrl).toString());
+            }
+
+            if ("/api/connectivity/fetch".equals(path)) {
+                String targetUrl = q.getOrDefault("url", "");
+                if (bodyStr != null && !bodyStr.trim().isEmpty()) {
+                    try {
+                        JSONObject body = new JSONObject(bodyStr);
+                        if (targetUrl.isEmpty()) targetUrl = body.optString("url", "");
+                    } catch (Exception ignored) {}
+                }
+                JSONObject res = ConnectivityService.backendFetch(appContext, targetUrl);
+                return new ApiJsonResult(res.optBoolean("ok", false) ? 200 : 502, res.toString());
+            }
+
+            if ("/api/connectivity/health-monitor".equals(path)) {
+                return new ApiJsonResult(200, ConnectivityService.getHealthMonitorSnapshot(appContext).toString());
+            }
+
+            if ("/api/connectivity/health-monitor/check".equals(path)) {
+                String targetUrl = null;
+                if (bodyStr != null && !bodyStr.trim().isEmpty()) {
+                    try {
+                        JSONObject body = new JSONObject(bodyStr);
+                        String u = body.optString("url", "").trim();
+                        if (!u.isEmpty()) targetUrl = u;
+                    } catch (Exception ignored) {}
+                }
+                return new ApiJsonResult(200, ConnectivityService.runHealthSweep(appContext, targetUrl).toString());
+            }
+
+            if ("/api/connectivity/logs".equals(path)) {
+                return new ApiJsonResult(200, ConnectivityService.getLogsJson().toString());
+            }
+
+            if ("/api/connectivity/logs/clear".equals(path)) {
+                return new ApiJsonResult(200, ConnectivityService.clearLogsJson().toString());
+            }
+
+            if ("/api/connectivity/webview-event".equals(path)) {
+                if (bodyStr != null && !bodyStr.trim().isEmpty()) {
+                    try {
+                        JSONObject body = new JSONObject(bodyStr);
+                        ConnectivityService.addLog(
+                            "warn",
+                            "webview",
+                            body.optString("url", ""),
+                            body.optString("reason", "webview_incompat"),
+                            body.optString("message", "WebView error")
+                        );
+                    } catch (Exception ignored) {}
+                }
+                return new ApiJsonResult(200, "{\"ok\":true}");
             }
 
             return new ApiJsonResult(404, "{\"error\":\"Unknown API endpoint\"}");

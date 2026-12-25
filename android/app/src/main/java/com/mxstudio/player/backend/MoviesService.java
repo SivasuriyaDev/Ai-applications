@@ -785,26 +785,81 @@ public final class MoviesService {
     private static JSONArray fetchYouTubeTrailers(String title, String year, boolean isSeries) {
         JSONArray out = new JSONArray();
         if (title == null || title.trim().isEmpty()) return out;
-        try {
-            String q = title.trim() + (year != null && !year.isEmpty() ? " " + year : "") + " official trailer";
-            String html = NetClient.getText("https://www.youtube.com/results?search_query=" + encodeUrl(q), Collections.emptyMap(), 7000);
-            Matcher m = YT_VIDEO_ID_RE.matcher(html);
-            Set<String> seen = new LinkedHashSet<>();
-            while (m.find() && seen.size() < 4) {
-                String ytId = m.group(1);
-                if (!seen.add(ytId)) continue;
+        String clean = cleanTitleForTrailer(title);
+        if (clean.isEmpty()) clean = title.trim();
+        Set<String> seen = new LinkedHashSet<>();
+
+        String[] queries = new String[] {
+            clean + (year != null && !year.isEmpty() ? " " + year : "") + (isSeries ? " series official trailer" : " official trailer"),
+            clean + " tamil trailer"
+        };
+
+        for (String q : queries) {
+            if (out.length() >= 4) break;
+            // 1. Primary: YouTube InnerTube WEB search API (bypasses consent wall)
+            try {
+                JSONObject req = new JSONObject();
+                req.put("query", q);
+                JSONObject ctx = new JSONObject();
+                JSONObject client = new JSONObject();
+                client.put("clientName", "WEB");
+                client.put("clientVersion", "2.20241126.01.00");
+                client.put("hl", "en");
+                client.put("gl", "IN");
+                ctx.put("client", client);
+                req.put("context", ctx);
+
+                String jsonResp = NetClient.postJson(
+                    "https://www.youtube.com/youtubei/v1/search?prettyPrint=false",
+                    req.toString(),
+                    Collections.singletonMap("User-Agent", NetClient.BROWSER_UA),
+                    7000
+                );
+                extractYtMatchesFromText(jsonResp, clean, out, seen);
+            } catch (Exception ignored) {}
+
+            // 2. Fallback: direct YouTube results HTML scrape
+            if (out.length() == 0) {
+                try {
+                    String html = NetClient.getText(
+                        "https://www.youtube.com/results?search_query=" + encodeUrl(q),
+                        Collections.emptyMap(),
+                        7000
+                    );
+                    extractYtMatchesFromText(html, clean, out, seen);
+                } catch (Exception ignored) {}
+            }
+        }
+        return out;
+    }
+
+    private static void extractYtMatchesFromText(String raw, String title, JSONArray out, Set<String> seen) {
+        if (raw == null || raw.isEmpty()) return;
+        Matcher m = YT_VIDEO_ID_RE.matcher(raw);
+        while (m.find() && seen.size() < 5) {
+            String ytId = m.group(1);
+            if (!seen.add(ytId)) continue;
+            try {
                 JSONObject tr = new JSONObject();
                 tr.put("id", "yt_" + ytId);
                 tr.put("ytId", ytId);
-                tr.put("title", title + " — Trailer");
+                tr.put("title", title + " — Official Trailer");
                 tr.put("thumbnailUrl", "https://i.ytimg.com/vi/" + ytId + "/hqdefault.jpg");
                 tr.put("type", "Trailer");
                 tr.put("embedUrl", "https://www.youtube.com/embed/" + ytId);
                 tr.put("watchUrl", "https://www.youtube.com/watch?v=" + ytId);
                 out.put(tr);
-            }
-        } catch (Exception ignored) {}
-        return out;
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private static String cleanTitleForTrailer(String raw) {
+        if (raw == null) return "";
+        String cleaned = raw.replaceAll("\\[[^\\]]*\\]|\\([^)]*\\)|\\{[^}]*\\}", " ")
+            .replaceAll("(?i)\\b(1080p|720p|480p|2160p|4k|uhd|web-?dl|webrip|hdrip|bluray|hevc|x264|x265|tamil\\s*dubbed|dual\\s*audio|multi\\s*audio)\\b", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        return cleaned;
     }
 
     public static JSONObject getStreams(Context context, String rawId, String imdbHint, String titleHint, String yearHint, String topicUrlHint, String type, int season, int episode, boolean tamilOnly) {
@@ -858,6 +913,8 @@ public final class MoviesService {
         if (!fTitle.isEmpty()) {
             tasks.add(() -> searchMoviesdaOrIsaiDub(fTitle, fYear));
             tasks.add(() -> searchTamilMvTopicsForTitle(fTitle, fYear));
+            tasks.add(() -> searchTamilBlastersForTitle(fTitle, fYear));
+            tasks.add(() -> searchNetMirrorForTitle(fTitle, fYear));
         }
 
         try {
@@ -1002,7 +1059,23 @@ public final class MoviesService {
                 }
                 if (!infoHash.isEmpty()) obj.put("infoHash", infoHash);
                 if (st.has("fileIdx")) obj.put("fileIdx", st.optInt("fileIdx"));
-                obj.put("sourcesTrackers", new JSONArray());
+                JSONObject bh = st.optJSONObject("behaviorHints");
+                if (bh != null && !bh.optString("filename").isEmpty()) {
+                    obj.put("filename", bh.optString("filename"));
+                }
+                JSONArray trackersArr = new JSONArray();
+                JSONArray sources = st.optJSONArray("sources");
+                if (sources != null) {
+                    for (int k = 0; k < sources.length(); k++) {
+                        String src = sources.optString(k, "");
+                        if (src.startsWith("tracker:")) {
+                            trackersArr.put(src.substring("tracker:".length()));
+                        } else if (src.startsWith("http") || src.startsWith("udp") || src.startsWith("wss")) {
+                            trackersArr.put(src);
+                        }
+                    }
+                }
+                obj.put("sourcesTrackers", trackersArr);
                 list.add(obj);
             }
         } catch (Exception ignored) {}
@@ -1023,11 +1096,13 @@ public final class MoviesService {
                     || lower.contains("hubcloud") || lower.contains("gdflix") || lower.contains("streamtape")
                     || lower.contains("dood") || lower.contains("filelions") || lower.endsWith(".mp4") || lower.endsWith(".mkv")) {
                     String q = extractQuality(label + " " + href);
-                    out.add(makeBaseStreamObject(label.isEmpty() ? "Direct Server" : label, "1TamilMV Direct", q, href, topicUrl));
+                    String provider = topicUrl.contains("tamilblasters") ? "1TamilBlasters Direct" : "1TamilMV Direct";
+                    out.add(makeBaseStreamObject(label.isEmpty() ? "Direct Server" : label, provider, q, href, topicUrl));
                 } else if (lower.startsWith("magnet:?")) {
                     Matcher m = INFO_HASH_RE.matcher(href);
                     if (m.find()) {
-                        JSONObject st = makeBaseStreamObject(label.isEmpty() ? "Torrent Release" : label, "1TamilMV", extractQuality(label), "", topicUrl);
+                        String provider = topicUrl.contains("tamilblasters") ? "1TamilBlasters" : "1TamilMV";
+                        JSONObject st = makeBaseStreamObject(label.isEmpty() ? "Torrent Release" : label, provider, extractQuality(label), "", topicUrl);
                         st.put("infoHash", m.group(1).toLowerCase(Locale.US));
                         out.add(st);
                     }
@@ -1059,24 +1134,76 @@ public final class MoviesService {
         return out;
     }
 
+    private static List<JSONObject> searchTamilBlastersForTitle(String title, String year) {
+        List<JSONObject> out = new ArrayList<>();
+        try {
+            String base = ACTIVE_MIRRORS.get("tamilblasters");
+            if (base == null || base.isEmpty()) return out;
+            String searchUrl = base + "/index.php?/search/&q=" + encodeUrl(title) + "&quick=1&type=forums_topic";
+            String html = NetClient.getText(searchUrl, Collections.emptyMap(), 7500);
+            Document doc = Jsoup.parse(html, base);
+            String normTarget = normalizeTitle(title);
+            int hits = 0;
+            for (Element a : doc.select("a[href*=/forums/topic/], h2 a[href], h3 a[href]")) {
+                String href = a.absUrl("href");
+                String text = a.text().trim();
+                if (text.length() >= 3 && normalizeTitle(text).contains(normTarget)) {
+                    out.addAll(scrapeForumTopicLinks(href));
+                    hits++;
+                    if (hits >= 2) break;
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static List<JSONObject> searchNetMirrorForTitle(String title, String year) {
+        List<JSONObject> out = new ArrayList<>();
+        try {
+            String base = ACTIVE_MIRRORS.get("netmirror");
+            if (base == null || base.isEmpty()) return out;
+            String searchUrl = base + "/?s=" + encodeUrl(title);
+            String html = NetClient.getText(searchUrl, Collections.emptyMap(), 6500);
+            Document doc = Jsoup.parse(html, base);
+            String normTarget = normalizeTitle(title);
+            for (Element a : doc.select("a[href]")) {
+                String text = a.text().trim();
+                String href = a.absUrl("href");
+                if (text.length() >= 3 && normalizeTitle(text).contains(normTarget) && !href.equals(searchUrl)) {
+                    out.add(makeBaseStreamObject(text + " · NetMirror", "NetMirror", extractQuality(text), href, searchUrl));
+                    if (out.size() >= 4) break;
+                }
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     private static List<JSONObject> searchMoviesdaOrIsaiDub(String title, String year) {
         List<JSONObject> out = new ArrayList<>();
         String[] bases = new String[] { ACTIVE_MIRRORS.get("moviesda"), ACTIVE_MIRRORS.get("isaidub") };
         String normTarget = normalizeTitle(title);
         for (String base : bases) {
             if (base == null || base.isEmpty()) continue;
-            try {
-                String html = NetClient.getText(base + "/", Collections.emptyMap(), 6500);
-                Document doc = Jsoup.parse(html, base);
-                for (Element a : doc.select("a[href]")) {
-                    String text = a.text().trim();
-                    String href = a.absUrl("href");
-                    if (text.length() < 3 || !normalizeTitle(text).contains(normTarget)) continue;
-                    String provider = base.contains("isaidub") ? "isaiDub" : "Moviesda";
-                    out.add(makeBaseStreamObject(text + " · Direct MP4", provider, "1080p", href, base + "/"));
-                    if (out.size() >= 6) return out;
-                }
-            } catch (Exception ignored) {}
+            String[] urls = new String[] {
+                base + "/search/?q=" + encodeUrl(title),
+                base + "/?s=" + encodeUrl(title),
+                base + "/"
+            };
+            for (String targetUrl : urls) {
+                if (out.size() >= 6) return out;
+                try {
+                    String html = NetClient.getText(targetUrl, Collections.emptyMap(), 6000);
+                    Document doc = Jsoup.parse(html, base);
+                    for (Element a : doc.select("a[href]")) {
+                        String text = a.text().trim();
+                        String href = a.absUrl("href");
+                        if (text.length() < 3 || !normalizeTitle(text).contains(normTarget)) continue;
+                        String provider = base.contains("isaidub") ? "isaiDub" : "Moviesda";
+                        out.add(makeBaseStreamObject(text + " · Direct MP4", provider, "1080p", href, base + "/"));
+                        if (out.size() >= 6) return out;
+                    }
+                } catch (Exception ignored) {}
+            }
         }
         return out;
     }

@@ -137,6 +137,7 @@ import {
   requestAndroidStoragePermission,
   scanAndroidDeviceMedia,
   sendAndroidNativeAudioControl,
+  shouldOffloadToNativePlayer,
 } from './utils/androidBridge';
 import { popTabHistory, pushTabHistory } from './utils/appBackNavigation';
 
@@ -467,7 +468,7 @@ export default function App() {
   const [shuffledQueueIds, setShuffledQueueIds] = useState<string[]>(() =>
     shuffleEnabled ? buildShuffledQueueOrder(queueIds) : []
   );
-  const [videoBgPlay, setVideoBgPlay] = useState(false);
+  const [videoBgPlay, setVideoBgPlay] = useState(() => isAndroidWebView());
   const [playHistoryIds, setPlayHistoryIds] = useState<string[]>([]);
   const [showStreamDialog, setShowStreamDialog] = useState(false);
   const [streamUrlInput, setStreamUrlInput] = useState('');
@@ -1849,10 +1850,14 @@ export default function App() {
       setQueueIds([mediaItem.id]);
       setPlayHistoryIds([]);
 
-      if (isAndroidWebView() && settings.movieNativePlayerDefault === true) {
+      if (
+        isAndroidWebView() &&
+        (settings.movieNativePlayerDefault === true || shouldOffloadToNativePlayer(mediaItem))
+      ) {
         clearAndroidMediaPlayback();
         const launched = openInNativeAndroidPlayer(mediaItem, {
           audioTrackIndex: initialIdx,
+          backgroundPlay: videoBgPlay,
         });
         if (launched) {
           setActivePlayerId(null);
@@ -1869,7 +1874,7 @@ export default function App() {
       setActivePlayerFallback(mediaItem);
       setPlayerMinimized(false);
     },
-    [settings.movieNativePlayerDefault]
+    [settings.movieNativePlayerDefault, videoBgPlay]
   );
 
   const handleSwitchMovieSource = useCallback(async (autoFailover = false): Promise<boolean> => {
@@ -2840,7 +2845,7 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff,.srt,.vtt,.ass,.ssa,.sub"
+        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.vob,.mpg,.mpeg,.rmvb,.rm,.divx,.asf,.ogv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.mlp,.alac,.wma,.ogg,.oga,.aac,.m4a,.m4b,.wav,.ape,.wv,.mka,.amr,.aiff,.dsf,.dff,.tta,.srt,.vtt,.ass,.ssa,.sub"
         onChange={(e) => {
           void addLocalFiles(e.target.files, false);
           e.target.value = '';
@@ -2852,7 +2857,7 @@ export default function App() {
         ref={vaultFileInputRef}
         type="file"
         multiple
-        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.alac,.wma,.ogg,.oga,.aac,.m4a,.wav,.ape,.wv,.mka,.amr,.aiff"
+        accept="video/*,audio/*,.mkv,.avi,.mov,.webm,.mp4,.m4v,.ts,.m2ts,.flv,.wmv,.vob,.mpg,.mpeg,.rmvb,.rm,.divx,.asf,.ogv,.3gp,.mp3,.flac,.opus,.ac3,.eac3,.dts,.dtshd,.truehd,.mlp,.alac,.wma,.ogg,.oga,.aac,.m4a,.m4b,.wav,.ape,.wv,.mka,.amr,.aiff,.dsf,.dff,.tta"
         onChange={(e) => {
           void addLocalFiles(e.target.files, true);
           e.target.value = '';

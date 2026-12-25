@@ -92,11 +92,14 @@ export function shouldOffloadToNativePlayer(
   ) {
     return true;
   }
-  if (/\.(mkv|avi|ts|m2ts|flv|mov|wmv)(\?|$)/i.test(src) || /\.(mkv|avi|ts|m2ts|flv|wmv)$/i.test(fn)) {
+  if (/\.(mkv|avi|ts|m2ts|mts|flv|mov|wmv|vob|mpg|mpeg|m4v|divx|rmvb|rm|asf|3gp|3g2|ogv|wtv|f4v)(\?|$)/i.test(src) || /\.(mkv|avi|ts|m2ts|flv|wmv)$/i.test(fn)) {
+    return true;
+  }
+  if (/\.(mts|vob|mpg|mpeg|m4v|divx|rmvb|rm|asf|3gp|3g2|ogv|wtv|f4v)$/i.test(fn)) {
     return true;
   }
   if (
-    /\b(hevc|x265|h\.?265|10[\s-]?bit|ac-?3|e-?ac-?3|eac3|dts|truehd|atmos)\b/i.test(
+    /\b(hevc|x265|h\.?265|10[\s-]?bit|ac-?3|e-?ac-?3|eac3|dts(?:-?hd)?|truehd|atmos|mp2|wma|alac|ape)\b/i.test(
       `${fn} ${codec} ${item.audioTracks?.join(' ') || ''}`
     )
   ) {
@@ -144,6 +147,7 @@ export function openInNativeAndroidPlayer(
     overrideUrl?: string;
     preferSwDecoder?: boolean;
     audioTrackIndex?: number;
+    backgroundPlay?: boolean;
   } = {}
 ): boolean {
   const bridge = getAndroidBridge();
@@ -172,6 +176,7 @@ export function openInNativeAndroidPlayer(
     isLiveStream: Boolean(item.isLiveStream),
     preferSwDecoder: Boolean(options.preferSwDecoder),
     audioTrackIndex: typeof options.audioTrackIndex === 'number' ? options.audioTrackIndex : -1,
+    backgroundPlay: options.backgroundPlay ?? true,
     subtitlesJson: JSON.stringify(subtitles),
   };
 
