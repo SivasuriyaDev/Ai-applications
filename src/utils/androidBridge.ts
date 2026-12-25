@@ -443,6 +443,58 @@ export interface AndroidMediaScanResponse {
   items: MediaItem[];
 }
 
+export function rewriteAndroidApiUrl(rawUrl: string, baseUrl?: string, origin?: string): string {
+  const trimmed = rawUrl.trim();
+  const cleanBase = (baseUrl || '').replace(/\/+$/, '');
+  if (!cleanBase || !/^https?:\/\/127\.0\.0\.1(?::\d+)?$/i.test(cleanBase)) {
+    return rawUrl;
+  }
+  if (trimmed.startsWith('/api/') || trimmed === '/healthz' || trimmed.startsWith('/healthz?')) {
+    return `${cleanBase}${trimmed}`;
+  }
+  if (origin && trimmed.startsWith(origin)) {
+    const rest = trimmed.slice(origin.length);
+    if (rest.startsWith('/api/') || rest === '/healthz' || rest.startsWith('/healthz?')) {
+      return `${cleanBase}${rest}`;
+    }
+  }
+  return rawUrl;
+}
+
+export function installAndroidApiFetchShim(): boolean {
+  if (typeof window === 'undefined' || typeof window.fetch !== 'function') return false;
+  const bridge = getAndroidBridge(window);
+  if (!bridge || typeof bridge.getBaseUrl !== 'function') return false;
+  const baseUrl = String(bridge.getBaseUrl() || '').trim();
+  if (!/^https?:\/\/127\.0\.0\.1(?::\d+)?$/i.test(baseUrl.replace(/\/+$/, ''))) {
+    return false;
+  }
+  const patchedMarker = '__mxFetchShimmed';
+  const winObj = window as unknown as Record<string, unknown>;
+  if (winObj[patchedMarker]) return true;
+
+  const originalFetch = window.fetch.bind(window);
+  const currentOrigin = window.location?.origin || '';
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const liveBase = String(bridge.getBaseUrl?.() || baseUrl).trim();
+    if (typeof input === 'string') {
+      return originalFetch(rewriteAndroidApiUrl(input, liveBase, currentOrigin), init);
+    }
+    if (typeof URL !== 'undefined' && input instanceof URL) {
+      return originalFetch(rewriteAndroidApiUrl(input.toString(), liveBase, currentOrigin), init);
+    }
+    if (typeof Request !== 'undefined' && input instanceof Request) {
+      const nextUrl = rewriteAndroidApiUrl(input.url, liveBase, currentOrigin);
+      if (nextUrl !== input.url) {
+        return originalFetch(new Request(nextUrl, input), init);
+      }
+    }
+    return originalFetch(input, init);
+  };
+  winObj[patchedMarker] = true;
+  return true;
+}
+
 export async function scanAndroidDeviceMedia(): Promise<AndroidMediaScanResponse> {
   try {
     const res = await fetch('/api/local-media/scan', { cache: 'no-store' });

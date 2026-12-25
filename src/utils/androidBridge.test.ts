@@ -4,6 +4,7 @@ import {
   isAndroidWebView,
   normalizeNativeLaunchUrl,
   resolveNativePlayableUrl,
+  rewriteAndroidApiUrl,
   shouldOffloadToNativePlayer,
 } from './androidBridge.ts';
 
@@ -32,6 +33,25 @@ test('resolveNativePlayableUrl joins relative API routes against Android loopbac
   assert.equal(
     resolveNativePlayableUrl('https://cdn.example.com/live.m3u8', 'http://127.0.0.1:18421'),
     'https://cdn.example.com/live.m3u8'
+  );
+});
+
+test('rewriteAndroidApiUrl routes relative /api/* paths to Android 127.0.0.1 server only', () => {
+  assert.equal(
+    rewriteAndroidApiUrl('/api/movies/home', 'http://127.0.0.1:41234/', 'https://localhost'),
+    'http://127.0.0.1:41234/api/movies/home'
+  );
+  assert.equal(
+    rewriteAndroidApiUrl('https://localhost/api/live-tv/tamil', 'http://127.0.0.1:41234', 'https://localhost'),
+    'http://127.0.0.1:41234/api/live-tv/tamil'
+  );
+  assert.equal(
+    rewriteAndroidApiUrl('https://example.com/video.mp4', 'http://127.0.0.1:41234', 'https://localhost'),
+    'https://example.com/video.mp4'
+  );
+  assert.equal(
+    rewriteAndroidApiUrl('/api/movies/home', '', 'https://localhost'),
+    '/api/movies/home'
   );
 });
 

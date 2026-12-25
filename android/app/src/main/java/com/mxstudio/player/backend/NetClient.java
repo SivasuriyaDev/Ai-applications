@@ -1,0 +1,161 @@
+package com.mxstudio.player.backend;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.URI;
+import java.util.Collections;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import okhttp3.ConnectionSpec;
+import okhttp3.Headers;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.RequestBody;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+
+public final class NetClient {
+
+    public static final String BROWSER_UA =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+
+    private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
+
+    private static final OkHttpClient CLIENT = new OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .connectionSpecs(java.util.Arrays.asList(ConnectionSpec.MODERN_TLS, ConnectionSpec.COMPATIBLE_TLS, ConnectionSpec.CLEARTEXT))
+        .build();
+
+    private static final OkHttpClient STREAM_CLIENT = CLIENT.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build();
+
+    private NetClient() {}
+
+    public static OkHttpClient client() {
+        return CLIENT;
+    }
+
+    public static OkHttpClient streamClient() {
+        return STREAM_CLIENT;
+    }
+
+    public static boolean isPublicHttpUrl(String rawUrl) {
+        if (rawUrl == null) return false;
+        String trimmed = rawUrl.trim();
+        if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://")) return false;
+        try {
+            URI uri = URI.create(trimmed);
+            String host = uri.getHost();
+            if (host == null || host.isEmpty()) return false;
+            String lower = host.toLowerCase();
+            if (lower.equals("localhost") || lower.equals("127.0.0.1") || lower.equals("::1") || lower.equals("0.0.0.0")) {
+                return false;
+            }
+            if (lower.endsWith(".local") || lower.endsWith(".internal")) return false;
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public static String getText(String url, Map<String, String> extraHeaders, int timeoutMs) throws IOException {
+        OkHttpClient http = timeoutMs > 0 && timeoutMs != 20_000
+            ? CLIENT.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).connectTimeout(Math.min(timeoutMs, 12_000), TimeUnit.MILLISECONDS).build()
+            : CLIENT;
+        Request.Builder rb = new Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "*/*");
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    rb.header(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        try (Response resp = http.newCall(rb.build()).execute()) {
+            if (!resp.isSuccessful()) {
+                throw new IOException("HTTP " + resp.code() + " for " + url);
+            }
+            ResponseBody body = resp.body();
+            return body != null ? body.string() : "";
+        }
+    }
+
+    public static String getText(String url) throws IOException {
+        return getText(url, Collections.emptyMap(), 12_000);
+    }
+
+    public static String postJson(String url, String jsonPayload, Map<String, String> extraHeaders, int timeoutMs) throws IOException {
+        OkHttpClient http = timeoutMs > 0
+            ? CLIENT.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+            : CLIENT;
+        RequestBody body = RequestBody.create(jsonPayload != null ? jsonPayload : "{}", JSON_TYPE);
+        Request.Builder rb = new Request.Builder()
+            .url(url)
+            .post(body)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "application/json, */*");
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> entry : extraHeaders.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    rb.header(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        try (Response resp = http.newCall(rb.build()).execute()) {
+            if (!resp.isSuccessful()) {
+                throw new IOException("HTTP " + resp.code() + " for " + url);
+            }
+            ResponseBody rbBody = resp.body();
+            return rbBody != null ? rbBody.string() : "";
+        }
+    }
+
+    public static Response executeStreamRequest(String url, Map<String, String> headers, boolean headOnly) throws IOException {
+        Request.Builder rb = new Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA);
+        if (headOnly) {
+            rb.head();
+        } else {
+            rb.get();
+        }
+        if (headers != null) {
+            for (Map.Entry<String, String> entry : headers.entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null && !entry.getValue().isEmpty()) {
+                    rb.header(entry.getKey(), entry.getValue());
+                }
+            }
+        }
+        return STREAM_CLIENT.newCall(rb.build()).execute();
+    }
+
+    public static boolean isPrivateIpAddress(String host) {
+        try {
+            InetAddress addr = InetAddress.getByName(host);
+            return addr.isLoopbackAddress() || addr.isSiteLocalAddress() || addr.isLinkLocalAddress() || addr.isAnyLocalAddress();
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static Headers buildHeaders(Map<String, String> map) {
+        Headers.Builder b = new Headers.Builder();
+        if (map != null) {
+            for (Map.Entry<String, String> e : map.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    b.add(e.getKey(), e.getValue());
+                }
+            }
+        }
+        return b.build();
+    }
+}

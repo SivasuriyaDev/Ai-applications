@@ -18,7 +18,7 @@
     "clean": "rm -rf dist dist-server release server.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/**/*.test.ts",
-    "android:sync": "npm run build && npx cap sync android"
+    "android:sync": "npm run build && node scripts/sync-android-seed.mjs && npx cap sync android"
   },
   "dependencies": {
     "@capacitor/android": "8",

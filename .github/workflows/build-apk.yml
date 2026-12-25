@@ -37,6 +37,7 @@ jobs:
             npm install --no-audit --no-fund
           fi
           npm run build
+          node scripts/sync-android-seed.mjs
           npx cap sync android
 
       - name: Set up JDK 21
