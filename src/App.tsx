@@ -2865,7 +2865,7 @@ export default function App() {
       }`}
     >
       {/* Restrained OLED Studio Ambient Glow */}
-      <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+      <div aria-hidden="true" className="mx-app-backdrop pointer-events-none fixed inset-0 overflow-hidden">
         <div
           className="absolute inset-x-0 top-0 h-[440px]"
           style={{
@@ -2924,7 +2924,7 @@ export default function App() {
         </div>
       )}
 
-      <div className="lg:flex lg:min-h-screen">
+      <div className="mx-app-backdrop lg:flex lg:min-h-screen">
         <DesktopSidebar
           activeTab={activeTab}
           strings={strings}
@@ -4077,6 +4077,7 @@ export default function App() {
         </main>
       </div>
 
+      <div className="mx-app-backdrop">
       {/* Bottom Dock */}
       <BottomDock
         activeTab={activeTab}
@@ -4495,6 +4496,8 @@ export default function App() {
           </div>
         </div>
       )}
+
+      </div>
 
       {/* Full Theater / Background Mini Audio & Floating PiP Video Player */}
       {activePlayerItem && (

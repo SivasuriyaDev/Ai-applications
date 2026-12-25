@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { getAndroidBridge, resolveNativePlayableUrl } from '../utils/androidBridge';
 
-type MirrorSourceKey = 'tamilmv' | 'tamilblasters' | 'netmirror' | 'moviesda' | 'isaidub';
+type MirrorSourceKey = 'tamilmv' | 'tamilblasters' | 'netmirror' | 'moviesda' | 'isaidub' | 'kuttymovies';
 
 interface MirrorStatusItem {
   source: MirrorSourceKey;
@@ -58,6 +58,7 @@ const MIRROR_LABELS: Record<MirrorSourceKey, { label: string; role: string }> = 
   netmirror: { label: 'NetMirror', role: 'Direct OTT & Multi-Quality Streams' },
   moviesda: { label: 'Moviesda', role: 'Tamil Movies & Tamil Web Series' },
   isaidub: { label: 'isaiDub', role: 'Tamil Dubbed Movies & Series' },
+  kuttymovies: { label: 'KuttyMovies', role: 'Tamil, Dubbed & English HD Direct MP4' },
 };
 
 const CLEAN_DEFAULT_CONFIG: ScraperConfigPayload = {
@@ -416,7 +417,7 @@ export function ScraperConfigPanel() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-white">
             <Globe className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
-            <span>Movie Scraper Mirror Domains ({configuredMirrorCount}/5 configured)</span>
+            <span>Movie Scraper Mirror Domains ({configuredMirrorCount}/{mirrors.length || 6} configured)</span>
           </div>
           <span className="font-mono text-[11px] text-slate-400">
             {configuredMirrorCount === 0

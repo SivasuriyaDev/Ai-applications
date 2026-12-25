@@ -137,7 +137,6 @@ public class MainActivity extends BridgeActivity {
             boolean wantDebugging = ConnectivityService.getSettings(this).optBoolean("webViewDebugging", false);
             WebView.setWebContentsDebuggingEnabled(isAppDebuggable && wantDebugging);
 
-            preWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
             initEmbeddedVideoUnderlay(preWebView);
 
             preWebView.addJavascriptInterface(new NativeBridgeJsInterface(), "AndroidNativeBridge");
@@ -153,6 +152,7 @@ public class MainActivity extends BridgeActivity {
         super.load();
 
         if (getBridge() != null && getBridge().getWebView() != null) {
+            initEmbeddedVideoUnderlay(getBridge().getWebView());
             getBridge().setWebViewClient(new BridgeWebViewClient(getBridge()) {
                 @Nullable
                 @Override
@@ -254,11 +254,22 @@ public class MainActivity extends BridgeActivity {
                 }
 
                 @Override
-                public void onSurfaceActiveChanged(boolean transparentWebView) {
+                public void onSurfaceActiveChanged(boolean surfaceActive, boolean pipBounded) {
                     mainHandler.post(() -> {
                         WebView wv = getBridge() != null ? getBridge().getWebView() : findViewById(com.getcapacitor.android.R.id.webview);
-                        if (wv != null) {
-                            wv.setBackgroundColor(transparentWebView ? Color.TRANSPARENT : Color.parseColor("#050608"));
+                        if (wv == null) return;
+                        boolean wantTransparentWebView = surfaceActive && !pipBounded;
+                        if (surfaceActive && pipBounded) {
+                            container.bringToFront();
+                        } else {
+                            wv.bringToFront();
+                        }
+                        wv.setBackgroundColor(wantTransparentWebView ? Color.TRANSPARENT : Color.parseColor("#050608"));
+                        wv.invalidate();
+                        ViewParent vpNow = wv.getParent();
+                        if (vpNow instanceof View) {
+                            ((View) vpNow).requestLayout();
+                            ((View) vpNow).invalidate();
                         }
                     });
                 }

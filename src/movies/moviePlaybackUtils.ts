@@ -63,19 +63,29 @@ export function isMoviesdaStream(
   return u.includes('moviesda') || u.includes('moviespage') || u.includes('downloadpage');
 }
 
+export function isKuttyMoviesStream(
+  stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>
+): boolean {
+  const src = `${stream.sourceAddon || ''} ${stream.providerName || ''}`.toLowerCase();
+  if (src.includes('kuttymovies') || src.includes('kuttyload')) return true;
+  const u = `${stream.pendingResolveUrl || ''} ${stream.directUrl || ''}`.toLowerCase();
+  return u.includes('kuttymovies') || u.includes('downloadkutty') || u.includes('kuttyload');
+}
+
 export function getStreamPrioritySourceLabel(
   stream: Pick<MovieStreamOption, 'sourceAddon' | 'providerName' | 'pendingResolveUrl' | 'directUrl'>
 ): string {
   if (isNetMirrorStream(stream)) return 'NetMirror';
   if (isIsaiDubStream(stream)) return 'isaiDub';
   if (isMoviesdaStream(stream)) return 'Moviesda';
+  if (isKuttyMoviesStream(stream)) return 'KuttyMovies';
   if (is1TamilMvStream(stream)) return '1TamilMV';
   return stream.providerName || stream.sourceAddon || '';
 }
 
 /**
  * Returns source ranking tier based on content category:
- * - Movie: 1. NetMirror -> 2. 1TamilMV Direct -> 3. 1TamilMV Torrent -> 4. isaiDub/Moviesda Direct -> 5. Other Direct -> 6. Other Torrents
+ * - Movie: 1. NetMirror -> 2. 1TamilMV Direct -> 3. 1TamilMV Torrent -> 4. isaiDub/Moviesda/KuttyMovies Direct -> 5. Other Direct -> 6. Other Torrents
  * - Dubbed Series: 1. NetMirror -> 2. isaiDub Direct -> 3. 1TamilMV Direct -> 4. 1TamilMV Torrent -> 5. Moviesda/Other Direct -> 6. Other Torrents
  * - Tamil Series: 1. NetMirror -> 2. Moviesda Direct -> 3. 1TamilMV Direct -> 4. 1TamilMV Torrent -> 5. isaiDub/Other Direct -> 6. Other Torrents
  */
@@ -88,6 +98,7 @@ export function getStreamPriorityTier(
   const isTmv = is1TamilMvStream(stream);
   const isIdb = isIsaiDubStream(stream);
   const isMda = isMoviesdaStream(stream);
+  const isKm = isKuttyMoviesStream(stream);
 
   if (category === 'dubbed_series') {
     if (isNm) return 6;
@@ -113,7 +124,7 @@ export function getStreamPriorityTier(
   if (isNm) return 5;
   if (isTmv && hasDirect) return 4;
   if (isTmv) return 3;
-  if ((isIdb || isMda) && hasDirect) return 2;
+  if ((isIdb || isMda || isKm) && hasDirect) return 2;
   if (hasDirect) return 1;
   return 0;
 }

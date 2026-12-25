@@ -2257,7 +2257,9 @@ export function PlayerModal({
   useEffect(() => {
     if (!useNativeAndroidVideo) return;
     const showVideoLayer = !minimized || isFloatingPipVideo;
+    const isFullscreenLayer = showVideoLayer && !isFloatingPipVideo;
     document.documentElement.classList.toggle('mx-native-video-active', showVideoLayer);
+    document.documentElement.classList.toggle('mx-native-video-fullscreen', isFullscreenLayer);
 
     if (!showVideoLayer) {
       controlAndroidEmbeddedVideo('visibility', {
@@ -2265,14 +2267,14 @@ export function PlayerModal({
         backgroundPlay: backgroundPlayAllowed,
       });
       return () => {
-        document.documentElement.classList.remove('mx-native-video-active');
+        document.documentElement.classList.remove('mx-native-video-active', 'mx-native-video-fullscreen');
       };
     }
 
     if (!isFloatingPipVideo) {
       controlAndroidEmbeddedVideo('pipBounds', { fullscreen: true, visible: true });
       return () => {
-        document.documentElement.classList.remove('mx-native-video-active');
+        document.documentElement.classList.remove('mx-native-video-active', 'mx-native-video-fullscreen');
       };
     }
 
@@ -2280,6 +2282,7 @@ export function PlayerModal({
       const el = stageRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       const dpr = typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1;
       controlAndroidEmbeddedVideo('pipBounds', {
         fullscreen: false,
@@ -2292,12 +2295,22 @@ export function PlayerModal({
     };
     const raf = requestAnimationFrame(syncPipRect);
     const timer = window.setTimeout(syncPipRect, 120);
+    const observer =
+      typeof ResizeObserver !== 'undefined' && stageRef.current
+        ? new ResizeObserver(() => syncPipRect())
+        : null;
+    if (observer && stageRef.current) {
+      observer.observe(stageRef.current);
+    }
     window.addEventListener('resize', syncPipRect);
+    window.addEventListener('scroll', syncPipRect, true);
     return () => {
       cancelAnimationFrame(raf);
       window.clearTimeout(timer);
+      observer?.disconnect();
       window.removeEventListener('resize', syncPipRect);
-      document.documentElement.classList.remove('mx-native-video-active');
+      window.removeEventListener('scroll', syncPipRect, true);
+      document.documentElement.classList.remove('mx-native-video-active', 'mx-native-video-fullscreen');
     };
   }, [useNativeAndroidVideo, minimized, isFloatingPipVideo, backgroundPlayAllowed]);
 
@@ -4398,11 +4411,41 @@ export function PlayerModal({
               } text-white fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden select-none transition-colors duration-200`
             : isFloatingPipVideo
             ? `${
-                useNativeAndroidVideo ? 'bg-transparent' : 'bg-[#0B0D13]/96'
-              } border-white/[0.12] text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96`
+                useNativeAndroidVideo ? 'bg-transparent' : 'bg-[#0B0D13]/96 backdrop-blur-2xl'
+              } border-white/[0.12] text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96`
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
         }
       >
+        {isFloatingPipVideo && useNativeAndroidVideo && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex items-center justify-between border-b border-white/[0.08] bg-[#0B0D13]/96 px-2.5 py-1.5"
+          >
+            <span className="rounded-md bg-amber-500/90 px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-slate-950">
+              PiP{videoZoom > 1.01 ? ` · ${Math.round(videoZoom * 100)}%` : ''}
+            </span>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onMinimizeChange?.(false)}
+                aria-label="Expand Picture-in-Picture player"
+                title="Expand to full screen"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.08] text-white hover:bg-white/20 cursor-pointer"
+              >
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose(currentTimeRef.current, durationRef.current)}
+                aria-label="Close Picture-in-Picture player"
+                title="Close"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-white/[0.08] text-slate-200 hover:bg-rose-500 hover:text-white cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
         {/* Persistent Video / Gesture Stage */}
         <div
           ref={stageRef}
@@ -4828,7 +4871,7 @@ export function PlayerModal({
           )}
 
           {/* Floating PiP Header Overlay */}
-          {isFloatingPipVideo && (
+          {isFloatingPipVideo && !useNativeAndroidVideo && (
             <div
               onClick={(e) => e.stopPropagation()}
               className="pointer-events-none absolute inset-x-0 top-0 flex items-center justify-between bg-gradient-to-b from-black/80 to-transparent px-2.5 py-2"
@@ -7173,7 +7216,7 @@ export function PlayerModal({
 
         {/* Floating PiP Footer Transport Controls */}
         {isFloatingPipVideo && (
-          <div className="flex items-center justify-between gap-2 px-3 py-2.5">
+          <div className="flex items-center justify-between gap-2 border-t border-white/[0.08] bg-[#0B0D13]/96 px-3 py-2.5">
             <div className="min-w-0 flex-1">
               <div className="truncate font-display text-xs font-semibold text-white">
                 {trackMeta.primaryTitle}

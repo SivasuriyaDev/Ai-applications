@@ -37,17 +37,60 @@ public final class MoviesService {
     private static final Pattern BROKEN_IMG_RE = Pattern.compile("\\[redacted\\]|placeholder|no[-_]?poster|default[-_]?poster", Pattern.CASE_INSENSITIVE);
     private static final Pattern YEAR_RE = Pattern.compile("\\b(19\\d{2}|20\\d{2})\\b");
     private static final Pattern QUALITY_RE = Pattern.compile("\\b(2160p|4K|UHD|1080p|720p|480p|360p)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern INFO_HASH_RE = Pattern.compile("btih:([A-Fa-f0-9]{40})", Pattern.CASE_INSENSITIVE);
+    private static final Pattern INFO_HASH_RE = Pattern.compile("btih:([A-Za-z0-9]{32,40})", Pattern.CASE_INSENSITIVE);
     private static final Pattern YT_VIDEO_ID_RE = Pattern.compile("\"videoId\":\"([A-Za-z0-9_-]{11})\"");
+    private static final Pattern SIZE_RE = Pattern.compile("([\\d.]+\\s*(?:GB|MB|GiB|MiB))", Pattern.CASE_INSENSITIVE);
+    private static final Pattern SEQUEL_TAIL_RE = Pattern.compile("\\b([2-9])\\s*$");
+    private static final Pattern SERIES_MARKER_RE = Pattern.compile(
+        "\\b(?:s\\d{1,3}(?:\\s*e(?:p)?\\s*\\d+)?|season[\\s._-]*0?\\d{1,2}|ep(?:isode)?[\\s._-]*\\(?\\d+|all\\s*episodes?|complete\\s*series|web[\\s._-]*series|mini[\\s._-]*series)\\b",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final String[] TAMILMV_TLDS = new String[] {
+        "de", "pizza", "fi", "io", "yt", "fans", "nl", "vet", "cz", "wtf",
+        "org", "ink", "cfd", "lol", "club", "icu", "biz", "net"
+    };
+    private static final String[] TAMILBLASTERS_TLDS = new String[] {
+        "store", "shop", "love", "art", "dad", "click", "bond", "cam", "lol", "top", "fans", "ink", "org"
+    };
+    private static final String[] NETMIRROR_TLDS = new String[] {
+        "film", "movie", "app", "live", "tv", "cc", "me", "one", "org", "net", "ink"
+    };
+    private static final String[] KNOWN_DIRECT_HOSTS = new String[] {
+        "drive.google.com", "drive.usercontent.google.com", "docs.google.com",
+        "pixeldrain.com", "pixeldrain.dev", "gofile.io", "buzzheavier.com",
+        "archive.org", "mediafire.com", "dropbox.com", "dl.dropboxusercontent.com",
+        "workers.dev", "r2.dev", "googleusercontent.com"
+    };
+    private static final String[] KNOWN_WRAPPER_HOSTS = new String[] {
+        "gdflix", "gdtot", "driveleech", "driveseed", "hubcloud", "filepress",
+        "appdrive", "kolop", "sharer.pw", "filebee", "vcloud", "gdlink",
+        "ouo.io", "ouo.press", "gplinks", "shrinkme", "shrinkearn", "droplink",
+        "tnlink", "rocklinks", "linksly", "cuty.io", "exe.io", "fc.lc", "clk.sh",
+        "mdisk", "terabox", "streamtape", "dood", "filemoon", "mixdrop", "voe.sx",
+        "uqload", "send.cm", "krakenfiles", "cyberloom", "stackmint", "inkvoyage",
+        "messycloud", "juicybits"
+    };
+    private static final String[] IGNORED_TOPIC_HOSTS = new String[] {
+        "1tamilmv.", "tamilmv.", "imdb.com", "youtube.com", "youtu.be", "facebook.com",
+        "twitter.com", "x.com", "instagram.com", "imgur.com", "imgbb.com", "ibb.co",
+        "postimg.cc", "postimages.org", "pixelbb.", "pixhost.", "imgbox.", "imagebam.",
+        "turboimagehost.", "imgchili.", "imagetwist.", "gravatar.com", "wikipedia.org",
+        "themoviedb.org", "t.me", "telegram.me", "telegram.dog", "whatsapp.com"
+    };
 
     private static volatile boolean initialized = false;
     private static final Map<String, JSONObject> RECORDS_BY_ID = new LinkedHashMap<>();
     private static final Map<String, String> FAMILY_TITLE_YEAR_INDEX = new HashMap<>();
-    private static JSONObject LINK_INDEX_ENTRIES = new JSONObject();
+    private static final List<JSONObject> LINK_INDEX_LIST = new ArrayList<>();
+    private static final Map<String, JSONObject> LINK_INDEX_BY_KEY = new HashMap<>();
     private static final String MIRRORS_CACHE = "active_mirrors.json";
     private static final String SCRAPER_CONFIG_CACHE = "scraper_config.json";
     private static final Map<String, String> ACTIVE_MIRRORS = new HashMap<>();
     private static final Map<String, String> DEFAULT_MIRRORS = new HashMap<>();
+    private static final Map<String, Long> MIRROR_VERIFIED_AT = new HashMap<>();
+    private static final Map<String, Long> MIRROR_LAST_PROBE_AT = new HashMap<>();
+    private static final Map<String, String> MIRROR_VIA = new HashMap<>();
     private static final Set<String> CONFIGURED_MIRRORS = new LinkedHashSet<>();
     private static volatile long lastDailySyncAt = 0L;
     private static final List<String> LAST_SOURCES_CHECKED = new ArrayList<>();
@@ -58,6 +101,7 @@ public final class MoviesService {
         DEFAULT_MIRRORS.put("netmirror", "https://netmirror.film");
         DEFAULT_MIRRORS.put("moviesda", "https://moviesda37.com");
         DEFAULT_MIRRORS.put("isaidub", "https://isaidubmovies.com");
+        DEFAULT_MIRRORS.put("kuttymovies", "https://www.kuttymovies.love");
         ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
     }
 
@@ -130,23 +174,35 @@ public final class MoviesService {
         ACTIVE_MIRRORS.clear();
         ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
         CONFIGURED_MIRRORS.clear();
+        MIRROR_VERIFIED_AT.clear();
+        MIRROR_VIA.clear();
         try {
             String raw = DiskCache.readCacheOrSeed(context, MIRRORS_CACHE, "active-mirrors.json");
             if (raw != null && !raw.trim().isEmpty()) {
                 JSONObject obj = new JSONObject(raw);
                 JSONObject mirrors = obj.optJSONObject("mirrors");
                 if (mirrors == null) mirrors = obj;
-                for (String key : Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub")) {
+                for (String key : Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub", "kuttymovies")) {
                     Object entry = mirrors.opt(key);
                     String val = "";
+                    String via = "seed";
+                    long verifiedAt = 0L;
                     if (entry instanceof JSONObject) {
-                        val = ((JSONObject) entry).optString("origin", "");
+                        JSONObject eo = (JSONObject) entry;
+                        val = eo.optString("origin", "");
+                        via = eo.optString("via", "probe");
+                        verifiedAt = eo.optLong("verifiedAt", 0L);
                     } else if (entry instanceof String) {
                         val = (String) entry;
+                        via = "manual";
                     }
                     if (val.startsWith("https://")) {
                         ACTIVE_MIRRORS.put(key, val.replaceAll("/+$", ""));
-                        CONFIGURED_MIRRORS.add(key);
+                        MIRROR_VIA.put(key, via);
+                        if (verifiedAt > 0L) MIRROR_VERIFIED_AT.put(key, verifiedAt);
+                        if ("manual".equalsIgnoreCase(via)) {
+                            CONFIGURED_MIRRORS.add(key);
+                        }
                     }
                 }
             }
@@ -154,14 +210,50 @@ public final class MoviesService {
     }
 
     private static void loadLinkIndex(Context context) {
+        LINK_INDEX_LIST.clear();
+        LINK_INDEX_BY_KEY.clear();
         try {
             String raw = DiskCache.readSeedText(context, "movie-link-index.json");
-            if (raw != null) {
-                JSONObject obj = new JSONObject(raw);
-                JSONObject entries = obj.optJSONObject("entries");
-                if (entries != null) LINK_INDEX_ENTRIES = entries;
+            if (raw == null || raw.trim().isEmpty()) return;
+            JSONObject obj = new JSONObject(raw);
+            Object entriesObj = obj.opt("entries");
+            if (entriesObj instanceof JSONArray) {
+                JSONArray arr = (JSONArray) entriesObj;
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONObject e = arr.optJSONObject(i);
+                    if (e != null) indexLinkEntryLocked(e);
+                }
+            } else if (entriesObj instanceof JSONObject) {
+                JSONObject entries = (JSONObject) entriesObj;
+                JSONArray names = entries.names();
+                if (names != null) {
+                    for (int i = 0; i < names.length(); i++) {
+                        String k = names.optString(i, "");
+                        JSONObject e = entries.optJSONObject(k);
+                        if (e != null) {
+                            LINK_INDEX_BY_KEY.put(k.toLowerCase(Locale.US), e);
+                            indexLinkEntryLocked(e);
+                        }
+                    }
+                }
             }
         } catch (Exception ignored) {}
+    }
+
+    private static void indexLinkEntryLocked(JSONObject e) {
+        LINK_INDEX_LIST.add(e);
+        String mid = e.optString("movieId", "").trim();
+        String iid = e.optString("imdbId", "").trim();
+        String ttl = normalizeTitle(e.optString("title", ""));
+        if (!mid.isEmpty()) LINK_INDEX_BY_KEY.put("id:" + mid.toLowerCase(Locale.US), e);
+        if (!iid.isEmpty()) LINK_INDEX_BY_KEY.put("id:" + iid.toLowerCase(Locale.US), e);
+        if (ttl.length() >= 2) {
+            String yr = e.optString("year", "").trim();
+            if (!yr.isEmpty()) LINK_INDEX_BY_KEY.put("ty:" + ttl + "::" + yr, e);
+            if (!LINK_INDEX_BY_KEY.containsKey("t:" + ttl)) {
+                LINK_INDEX_BY_KEY.put("t:" + ttl, e);
+            }
+        }
     }
 
     private static boolean upsertRecordLocked(JSONObject raw) {
@@ -629,38 +721,60 @@ public final class MoviesService {
             }
         } catch (Exception ignored) {}
 
-        // 2. Live 1TamilMV recent RSS/forum topics
+        // 2. Live 1TamilMV recent RSS/forum topics (with automatic mirror rotation!)
         try {
-            String tmvBase = ACTIVE_MIRRORS.get("tamilmv");
-            String html = NetClient.getText(tmvBase + "/index.php", Collections.emptyMap(), 9000);
-            Document doc = Jsoup.parse(html, tmvBase);
-            int scraped = 0;
-            for (Element a : doc.select("a[href*=/forums/topic/]")) {
-                String text = a.text().trim();
-                String href = a.absUrl("href");
-                if (text.length() < 5 || href.isEmpty()) continue;
-                Matcher ym = YEAR_RE.matcher(text);
-                if (!ym.find()) continue;
-                int year = Integer.parseInt(ym.group(1));
-                if (year < 2024) continue;
-                String cleanTitle = text.substring(0, ym.start()).replaceAll("[\\(\\[\\-–]+$", "").trim();
-                if (cleanTitle.length() < 2) continue;
-                String id = "tmv_" + Math.abs(href.hashCode());
-                JSONObject rec = new JSONObject();
-                rec.put("i", id);
-                rec.put("n", cleanTitle);
-                rec.put("y", year);
-                rec.put("c", text.toLowerCase(Locale.US).contains("dubbed") ? "dm" : "tm");
-                rec.put("topicUrl", href);
-                rec.put("daily", true);
-                rec.put("addedAt", System.currentTimeMillis());
-                synchronized (DB_LOCK) {
-                    if (upsertRecordLocked(rec)) newlyAdded++;
-                }
-                scraped++;
-                if (scraped >= 35) break;
+            String activeBase = discoverAndRotateMirror(context, "tamilmv", false);
+            List<String> candidates = getOrderedMirrorCandidates("tamilmv");
+            String workingBase = activeBase;
+            String html = "";
+            for (int i = 0; i < Math.min(6, candidates.size()); i++) {
+                String candBase = candidates.get(i);
+                try {
+                    Map<String, String> hdrs = Collections.singletonMap("Referer", candBase + "/");
+                    String attempt = NetClient.getText(candBase + "/index.php", hdrs, 7500);
+                    if (isValidMirrorHtml("tamilmv", attempt)) {
+                        html = attempt;
+                        workingBase = candBase;
+                        recordMirrorDiscovered(context, "tamilmv", candBase, "probe");
+                        break;
+                    }
+                } catch (Exception ignored) {}
             }
-            if (scraped > 0) sources.add("1TamilMV");
+            if (!html.isEmpty()) {
+                Document doc = Jsoup.parse(html, workingBase);
+                int scraped = 0;
+                for (Element a : doc.select("a[href*=/forums/topic/]")) {
+                    String text = a.text().replaceAll("\\s+", " ").trim();
+                    String href = a.absUrl("href");
+                    if (text.length() < 5 || href.isEmpty()) continue;
+                    Matcher ym = YEAR_RE.matcher(text);
+                    if (!ym.find()) continue;
+                    int year = Integer.parseInt(ym.group(1));
+                    if (year < 2024) continue;
+                    String cleanTitle = text.substring(0, ym.start()).replaceAll("[\\(\\[\\-–]+$", "").trim();
+                    if (cleanTitle.length() < 2) continue;
+                    boolean isSeries = SERIES_MARKER_RE.matcher(text).find();
+                    boolean isDub = text.toLowerCase(Locale.US).contains("dubbed")
+                        || text.toLowerCase(Locale.US).contains("hindi")
+                        || text.toLowerCase(Locale.US).contains("telugu");
+                    String cat = isSeries ? (isDub ? "ds" : "ts") : (isDub ? "dm" : "tm");
+                    String id = "tmv_" + Math.abs(href.hashCode());
+                    JSONObject rec = new JSONObject();
+                    rec.put("i", id);
+                    rec.put("n", cleanTitle);
+                    rec.put("y", year);
+                    rec.put("c", cat);
+                    rec.put("topicUrl", href);
+                    rec.put("daily", true);
+                    rec.put("addedAt", System.currentTimeMillis());
+                    synchronized (DB_LOCK) {
+                        if (upsertRecordLocked(rec)) newlyAdded++;
+                    }
+                    scraped++;
+                    if (scraped >= 45) break;
+                }
+                if (scraped > 0) sources.add("1TamilMV");
+            }
         } catch (Exception ignored) {}
 
         lastDailySyncAt = System.currentTimeMillis();
@@ -891,19 +1005,41 @@ public final class MoviesService {
         String year = (yearHint != null && !yearHint.isEmpty()) ? yearHint : (dbRec != null ? String.valueOf(dbRec.optInt("y", 0)) : "");
         String imdbId = rawId.startsWith("tt") ? rawId : (imdbHint != null && imdbHint.startsWith("tt") ? imdbHint : (dbRec != null && dbRec.optString("i").startsWith("tt") ? dbRec.optString("i") : ""));
         String topicUrl = (topicUrlHint != null && !topicUrlHint.isEmpty()) ? topicUrlHint : (dbRec != null ? dbRec.optString("topicUrl", "") : "");
+        String tamilBlastersTopicUrl = "";
 
         List<JSONObject> streams = new ArrayList<>();
 
-        // 1. Check bundled movie-link-index.json
+        // 1. Check bundled movie-link-index.json (supports JSONArray entries & sourceTopics)
         if (season <= 0) {
-            JSONObject indexed = findInLinkIndex(rawId, imdbId, title);
+            JSONObject indexed = findInLinkIndex(rawId, imdbId, title, year);
             if (indexed != null) {
+                JSONObject sourceTopics = indexed.optJSONObject("sourceTopics");
+                if (sourceTopics != null) {
+                    String tmvT = sourceTopics.optString("tamilmv", "");
+                    if (!tmvT.isEmpty()) topicUrl = tmvT;
+                    tamilBlastersTopicUrl = sourceTopics.optString("tamilblasters", "");
+                }
                 if (topicUrl.isEmpty()) topicUrl = indexed.optString("topicUrl", "");
+
                 JSONArray idxStreams = indexed.optJSONArray("streams");
                 if (idxStreams != null) {
                     for (int i = 0; i < idxStreams.length(); i++) {
                         JSONObject s = idxStreams.optJSONObject(i);
-                        if (s != null) streams.add(s);
+                        if (s == null) continue;
+                        try {
+                            JSONObject copy = new JSONObject(s.toString());
+                            String rawDirect = copy.optString("directUrl", "").trim();
+                            if (rawDirect.startsWith("http://") || rawDirect.startsWith("https://")) {
+                                String fn = copy.optString("filename", "");
+                                String ref = copy.optString("referer", "");
+                                boolean remux = copy.optBoolean("needsRemux", false);
+                                String tok = ExtractorService.registerSession(rawDirect, ref, NetClient.DESKTOP_BROWSER_UA, "", fn, remux);
+                                copy.put("directUrl", "/api/movies/direct-stream/" + tok);
+                                copy.put("directStreamToken", tok);
+                                copy.put("needsResolve", false);
+                            }
+                            streams.add(copy);
+                        } catch (Exception ignored) {}
                     }
                 }
             }
@@ -913,7 +1049,10 @@ public final class MoviesService {
         final String fImdb = imdbId;
         final String fTitle = title;
         final String fYear = year;
-        final String fTopic = topicUrl;
+        final String fTopic = !topicUrl.isEmpty() && topicUrl.toLowerCase(Locale.US).contains("1tamilmv")
+            ? rewriteUrlToActiveMirror("tamilmv", topicUrl)
+            : topicUrl;
+        final String fTbTopic = tamilBlastersTopicUrl;
         final boolean isSeries = "series".equalsIgnoreCase(type) || season > 0;
         List<Callable<List<JSONObject>>> tasks = new ArrayList<>();
 
@@ -925,18 +1064,26 @@ public final class MoviesService {
             tasks.add(() -> queryStremioAddon("TorrentsDB", "https://torrentsdb.com/stream/" + stremioType + "/" + encodeUrl(stremioId) + ".json"));
         }
         if (!fTopic.isEmpty() && (fTopic.contains("1tamilmv") || fTopic.contains("tamilblasters"))) {
-            tasks.add(() -> scrapeForumTopicLinks(fTopic));
+            tasks.add(() -> scrapeForumTopicLinks(context, fTopic));
+        }
+        if (!fTbTopic.isEmpty() && !fTbTopic.equals(fTopic)) {
+            tasks.add(() -> scrapeForumTopicLinks(context, fTbTopic));
         }
         if (!fTitle.isEmpty()) {
             tasks.add(() -> searchMoviesdaOrIsaiDub(fTitle, fYear));
-            tasks.add(() -> searchTamilMvTopicsForTitle(fTitle, fYear));
-            tasks.add(() -> searchTamilBlastersForTitle(fTitle, fYear));
+            tasks.add(() -> searchKuttyMoviesForTitle(fTitle, fYear));
+            if (fTopic.isEmpty() || !fTopic.contains("1tamilmv")) {
+                tasks.add(() -> searchTamilMvTopicsForTitle(context, fTitle, fYear, isSeries));
+            }
+            if (fTbTopic.isEmpty()) {
+                tasks.add(() -> searchTamilBlastersForTitle(context, fTitle, fYear));
+            }
             tasks.add(() -> searchNetMirrorForTitle(fTitle, fYear));
         }
 
         try {
-            List<Future<List<JSONObject>>> futures = POOL.invokeAll(tasks, 11, TimeUnit.SECONDS);
-            for (Future<List<JSONObject>> f : futures) {
+            List<Future<List<JSONObject>>> futures = POOL.invokeAll(tasks, 14, TimeUnit.SECONDS);
+            for (Future<List<JSONObject>>> f : futures) {
                 try {
                     if (f.isDone() && !f.isCancelled()) {
                         List<JSONObject> chunk = f.get();
@@ -946,7 +1093,19 @@ public final class MoviesService {
             }
         } catch (Exception ignored) {}
 
-        // Deduplicate & sort (direct links + Tamil audio + 1080p prioritized!)
+        // If indexed topic yielded nothing (or was empty) and we didn't search live yet, do quick live search fallback
+        boolean hasTamilMvStream = false;
+        for (JSONObject s : streams) {
+            if (s.optString("sourceAddon", "").contains("1TamilMV")) {
+                hasTamilMvStream = true;
+                break;
+            }
+        }
+        if (!hasTamilMvStream && !fTitle.isEmpty() && !fTopic.isEmpty() && fTopic.contains("1tamilmv")) {
+            streams.addAll(searchTamilMvTopicsForTitle(context, fTitle, fYear, isSeries));
+        }
+
+        // Deduplicate & sort (direct links + Tamil audio + fastPlayScore prioritized!)
         List<JSONObject> deduped = new ArrayList<>();
         Set<String> seenKeys = new LinkedHashSet<>();
         for (JSONObject s : streams) {
@@ -955,6 +1114,8 @@ public final class MoviesService {
         }
 
         deduped.sort((a, b) -> {
+            int fDiff = Integer.compare(b.optInt("fastPlayScore", 0), a.optInt("fastPlayScore", 0));
+            if (fDiff != 0) return fDiff;
             boolean aDirect = !a.optString("directUrl").isEmpty() || !a.optString("pendingResolveUrl").isEmpty();
             boolean bDirect = !b.optString("directUrl").isEmpty() || !b.optString("pendingResolveUrl").isEmpty();
             if (aDirect != bDirect) return aDirect ? -1 : 1;
@@ -978,7 +1139,8 @@ public final class MoviesService {
             resp.put("streams", arr);
             resp.put("totalBeforeTamilFilter", deduped.size());
             resp.put("fetchedAt", System.currentTimeMillis());
-            if (!topicUrl.isEmpty()) resp.put("topicUrl", topicUrl);
+            if (!fTopic.isEmpty()) resp.put("topicUrl", fTopic);
+            else if (!topicUrl.isEmpty()) resp.put("topicUrl", topicUrl);
         } catch (Exception ignored) {}
         return resp;
     }
@@ -1099,73 +1261,259 @@ public final class MoviesService {
         return list;
     }
 
-    private static List<JSONObject> scrapeForumTopicLinks(String topicUrl) {
+    private static List<JSONObject> scrapeForumTopicLinks(Context context, String rawTopicUrl) {
         List<JSONObject> out = new ArrayList<>();
+        if (rawTopicUrl == null || rawTopicUrl.trim().isEmpty()) return out;
+        boolean isTamilMv = rawTopicUrl.toLowerCase(Locale.US).contains("1tamilmv");
+        String effectiveUrl = isTamilMv ? rewriteUrlToActiveMirror("tamilmv", rawTopicUrl) : rawTopicUrl;
+        String html = "";
+
+        if (isTamilMv) {
+            List<String> urlsToTry = new ArrayList<>();
+            urlsToTry.add(effectiveUrl);
+            if (!effectiveUrl.equals(rawTopicUrl)) urlsToTry.add(rawTopicUrl);
+            String pathSuffix = extractPathAndQuery(effectiveUrl);
+            for (String cand : getOrderedMirrorCandidates("tamilmv")) {
+                if (urlsToTry.size() >= 6) break;
+                String candidateTopic = cand + pathSuffix;
+                if (!urlsToTry.contains(candidateTopic)) urlsToTry.add(candidateTopic);
+            }
+            for (String u : urlsToTry) {
+                try {
+                    String origin = extractOrigin(u);
+                    String body = NetClient.getText(u, origin != null ? Collections.singletonMap("Referer", origin + "/") : Collections.emptyMap(), 6500);
+                    if (isValidTopicHtml(body)) {
+                        html = body;
+                        effectiveUrl = u;
+                        if (origin != null) recordMirrorDiscovered(context, "tamilmv", origin, "probe");
+                        break;
+                    }
+                } catch (Exception ignored) {}
+            }
+        } else {
+            try {
+                html = NetClient.getText(effectiveUrl, Collections.emptyMap(), 8000);
+            } catch (Exception ignored) {}
+        }
+
+        if (html == null || html.isEmpty()) return out;
+
         try {
-            String html = NetClient.getText(topicUrl, Collections.emptyMap(), 8000);
-            Document doc = Jsoup.parse(html, topicUrl);
-            for (Element a : doc.select("a[href]")) {
-                String href = a.absUrl("href");
-                String label = a.text().trim();
-                if (href.isEmpty()) continue;
-                String lower = href.toLowerCase(Locale.US);
-                if (lower.contains("pixeldrain.com") || lower.contains("drive.google.com")
-                    || lower.contains("hubcloud") || lower.contains("gdflix") || lower.contains("streamtape")
-                    || lower.contains("dood") || lower.contains("filelions") || lower.endsWith(".mp4") || lower.endsWith(".mkv")) {
-                    String q = extractQuality(label + " " + href);
-                    String provider = topicUrl.contains("tamilblasters") ? "1TamilBlasters Direct" : "1TamilMV Direct";
-                    out.add(makeBaseStreamObject(label.isEmpty() ? "Direct Server" : label, provider, q, href, topicUrl));
-                } else if (lower.startsWith("magnet:?")) {
-                    Matcher m = INFO_HASH_RE.matcher(href);
-                    if (m.find()) {
-                        String provider = topicUrl.contains("tamilblasters") ? "1TamilBlasters" : "1TamilMV";
-                        JSONObject st = makeBaseStreamObject(label.isEmpty() ? "Torrent Release" : label, provider, extractQuality(label), "", topicUrl);
-                        st.put("infoHash", m.group(1).toLowerCase(Locale.US));
+            Document doc = Jsoup.parse(html, effectiveUrl);
+            org.jsoup.select.Elements scope = doc.select("article .cPost_contentWrap, div[data-role=commentContent], .ipsType_normal.ipsType_richText");
+            if (scope.isEmpty()) scope = doc.select("body");
+
+            String providerBase = isTamilMv ? "1TamilMV" : (effectiveUrl.contains("tamilblasters") ? "1TamilBlasters" : "Direct Forum");
+            Set<String> seen = new LinkedHashSet<>();
+
+            for (Element a : scope.select("a[href]")) {
+                String rawHref = a.attr("href").trim();
+                if (rawHref.isEmpty() || rawHref.startsWith("#") || rawHref.toLowerCase(Locale.US).startsWith("javascript:")) {
+                    continue;
+                }
+
+                // Magnet links
+                if (rawHref.toLowerCase(Locale.US).startsWith("magnet:?")) {
+                    Matcher hm = INFO_HASH_RE.matcher(rawHref);
+                    if (hm.find()) {
+                        String hex = TorrentService.normalizeInfoHashHex(hm.group(1));
+                        if (hex == null || !seen.add("magnet:" + hex)) continue;
+                        String dn = extractMagnetParam(rawHref, "dn");
+                        if (dn.isEmpty()) dn = a.text().trim();
+                        dn = dn.replaceFirst("(?i)^(?:www\\.)?1tamilmv\\.[a-z]+\\s*-\\s*", "").trim();
+                        if (dn.isEmpty()) dn = providerBase + " Torrent";
+
+                        String q = extractQuality(dn + " " + a.text());
+                        List<String> langs = extractAudioLanguagesFromText(dn + " " + a.text());
+                        JSONObject st = makeBaseStreamObject(dn, providerBase, q + " [Torrent Link Fallback]", "", effectiveUrl);
+                        st.put("displayTitle", dn);
+                        st.put("qualityLabel", q + " [Torrent Link Fallback]");
+                        st.put("audioLanguages", new JSONArray(langs));
+                        st.put("audioLabel", langs.size() > 1 ? String.join(" + ", langs) : langs.get(0));
+                        st.put("isMultiAudio", langs.size() > 1);
+                        st.put("isPureTamil", langs.size() == 1 && "Tamil".equals(langs.get(0)));
+                        st.put("isTamilOrDual", true);
+                        st.put("infoHash", hex);
+                        st.put("seeders", 25);
+                        st.put("fastPlayScore", 1000 + qualityRank(q));
+                        Matcher szM = SIZE_RE.matcher(dn);
+                        if (szM.find()) st.put("sizeLabel", szM.group(1).toUpperCase(Locale.US));
+
+                        JSONArray trArr = extractMagnetTrackers(rawHref);
+                        st.put("sourcesTrackers", trArr);
                         out.add(st);
                     }
+                    continue;
                 }
+
+                String abs = a.absUrl("href").trim();
+                if (abs.isEmpty() || !NetClient.isPublicHttpUrl(abs)) continue;
+                String lower = abs.toLowerCase(Locale.US);
+                String host = "";
+                try {
+                    host = java.net.URI.create(abs.replace(" ", "%20")).getHost();
+                    if (host == null) continue;
+                    host = host.toLowerCase(Locale.US);
+                } catch (Exception e) {
+                    continue;
+                }
+
+                boolean ignoredHost = false;
+                for (String ig : IGNORED_TOPIC_HOSTS) {
+                    if (host.contains(ig)) {
+                        boolean internalRedir = host.contains("tamilmv")
+                            && (lower.matches(".*(?:redirect|link|go|out)\\.php.*") || lower.matches(".*[?&](?:url|link|go)=.*"));
+                        if (!internalRedir) {
+                            ignoredHost = true;
+                        }
+                        break;
+                    }
+                }
+                if (ignoredHost) continue;
+                if (lower.matches(".*\\.(?:jpg|jpeg|png|gif|webp|svg|ico|css|js)(?:[?#]|$).*")) continue;
+                if (lower.matches(".*/(?:image|img)/[^/?#]*(?:vlcsnap|\\.[a-z0-9]{4,}).*")) continue;
+                if (!seen.add(abs)) continue;
+
+                String anchorText = a.text().replaceAll("\\s+", " ").trim();
+                String cls = a.attr("class").toLowerCase(Locale.US);
+                boolean isDownloadBtn = cls.contains("download-button") || cls.contains("download-btn");
+                if (anchorText.isEmpty() && !a.select("img").isEmpty() && !isDownloadBtn) continue;
+
+                Element block = a.closest("p, div, li, td");
+                String blockText = block != null ? block.text().replaceAll("\\s+", " ").trim() : anchorText;
+                if (blockText.length() > 420) blockText = blockText.substring(0, 420);
+
+                String prevMagnetDn = "";
+                String immediateLine = "";
+                if (block != null) {
+                    String bHtml = block.html();
+                    int pos = bHtml.indexOf(rawHref);
+                    if (pos > 0) {
+                        String beforeHtml = bHtml.substring(0, pos);
+                        Matcher dnM = Pattern.compile("(?:\\?|&amp;|&)dn=([^&\"'<>]+)", Pattern.CASE_INSENSITIVE).matcher(beforeHtml);
+                        String lastRawDn = "";
+                        while (dnM.find()) lastRawDn = dnM.group(1);
+                        if (!lastRawDn.isEmpty()) {
+                            try { prevMagnetDn = java.net.URLDecoder.decode(lastRawDn.replace("+", " "), "UTF-8"); } catch (Exception ignored) { prevMagnetDn = lastRawDn; }
+                        }
+                        int lastBr = Math.max(beforeHtml.lastIndexOf("<br"), Math.max(beforeHtml.lastIndexOf("</a>"), beforeHtml.lastIndexOf("</p>")));
+                        String seg = lastBr >= 0 ? beforeHtml.substring(lastBr) : (beforeHtml.length() > 220 ? beforeHtml.substring(beforeHtml.length() - 220) : beforeHtml);
+                        immediateLine = Jsoup.parse(seg).text().replaceAll("\\s+", " ").trim();
+                    }
+                }
+
+                boolean isDirectExt = lower.matches(".*\\.(?:mp4|mkv|webm|mov|m4v|avi|ts|m2ts|m3u8|mpd)(?:[?#]|$).*");
+                boolean isGDrive = host.contains("drive.google.com") || host.contains("drive.usercontent.google.com") || host.contains("docs.google.com");
+                boolean isDirectHost = isDirectExt || isGDrive || containsAnyStr(host, KNOWN_DIRECT_HOSTS);
+                boolean isWrapper = containsAnyStr(host, KNOWN_WRAPPER_HOSTS);
+                String linkSignal = (anchorText + " " + immediateLine + " " + lower).toLowerCase(Locale.US);
+                boolean mentionsDirect = isDownloadBtn
+                    || linkSignal.matches(".*\\b(?:g[\\s._-]*drive|google[\\s._-]*drive|direct[\\s._-]*link|direct[\\s._-]*download|watch[\\s._-]*online|mirror|stream|download[\\s._-]*link|server\\s*\\d+|fast[\\s._-]*download|download\\s+now)\\b.*");
+
+                if (!isDirectHost && !isWrapper && !mentionsDirect) continue;
+
+                String specCtx = !prevMagnetDn.isEmpty() ? prevMagnetDn : (!immediateLine.isEmpty() ? immediateLine : blockText);
+                String q = extractQuality(!anchorText.isEmpty() && QUALITY_RE.matcher(anchorText + " " + lower).find()
+                    ? (anchorText + " " + lower)
+                    : specCtx);
+                List<String> langs = extractAudioLanguagesFromText(anchorText + " " + specCtx);
+                String cleanTitle = !prevMagnetDn.isEmpty()
+                    ? prevMagnetDn.replaceFirst("(?i)^(?:www\\.)?1tamilmv\\.[a-z]+\\s*-\\s*", "").trim()
+                    : (!anchorText.isEmpty() && !"direct link".equalsIgnoreCase(anchorText) ? anchorText : (providerBase + " · " + q + " Direct"));
+
+                String providerLabel = isGDrive ? (providerBase + " · Google Drive")
+                    : (isWrapper ? (providerBase + " · Ad-Cross Direct") : (providerBase + " · Direct Link"));
+
+                JSONObject obj = makeBaseStreamObject(cleanTitle, providerLabel, q, abs, effectiveUrl);
+                obj.put("sourceAddon", providerBase + " Direct");
+                obj.put("isGoogleDrive", isGDrive);
+                obj.put("isMultiHopAdLink", !isDirectExt && (isWrapper || !isDirectHost));
+                obj.put("audioLanguages", new JSONArray(langs));
+                obj.put("audioLabel", langs.size() > 1 ? String.join(" + ", langs) : langs.get(0));
+                obj.put("isMultiAudio", langs.size() > 1);
+                obj.put("isPureTamil", langs.size() == 1 && "Tamil".equals(langs.get(0)));
+                obj.put("seeders", 80);
+                Matcher szM = SIZE_RE.matcher(anchorText + " " + specCtx);
+                if (szM.find()) obj.put("sizeLabel", szM.group(1).toUpperCase(Locale.US));
+
+                int boost = "1080p".equalsIgnoreCase(q) ? 340 : ("720p".equalsIgnoreCase(q) ? 190 : ("HD".equalsIgnoreCase(q) ? 140 : 70));
+                obj.put("fastPlayScore", (isGDrive ? 6100 : 6050) + boost);
+                out.add(obj);
             }
         } catch (Exception ignored) {}
         return out;
     }
 
-    private static List<JSONObject> searchTamilMvTopicsForTitle(String title, String year) {
+    private static List<JSONObject> searchTamilMvTopicsForTitle(Context context, String title, String year, boolean isSeries) {
         List<JSONObject> out = new ArrayList<>();
+        if (title == null || title.trim().isEmpty()) return out;
         try {
-            String base = ACTIVE_MIRRORS.get("tamilmv");
-            String searchUrl = base + "/index.php?/search/&q=" + encodeUrl(title) + "&quick=1&type=forums_topic";
-            String html = NetClient.getText(searchUrl, Collections.emptyMap(), 8000);
-            Document doc = Jsoup.parse(html, base);
-            String normTarget = normalizeTitle(title);
-            int hits = 0;
-            for (Element a : doc.select("a[href*=/forums/topic/]")) {
-                String href = a.absUrl("href");
-                String text = a.text().trim();
-                if (normalizeTitle(text).contains(normTarget)) {
-                    out.addAll(scrapeForumTopicLinks(href));
-                    hits++;
-                    if (hits >= 2) break;
+            discoverAndRotateMirror(context, "tamilmv", false);
+            List<String> mirrors = getOrderedMirrorCandidates("tamilmv");
+            List<String> matchedTopicUrls = new ArrayList<>();
+            int bestScore = 0;
+
+            for (int mIdx = 0; mIdx < Math.min(4, mirrors.size()); mIdx++) {
+                String base = mirrors.get(mIdx);
+                String[] pageUrls = new String[] {
+                    base + "/index.php?/search/&q=" + encodeUrl(title) + "&type=forums_topic&search_and_or=and&search_in=titles",
+                    base + "/index.php"
+                };
+                for (String pageUrl : pageUrls) {
+                    try {
+                        String html = NetClient.getText(pageUrl, Collections.singletonMap("Referer", base + "/"), 7000);
+                        if (!html.contains("/forums/topic/")) continue;
+                        recordMirrorDiscovered(context, "tamilmv", base, "probe");
+                        Document doc = Jsoup.parse(html, base);
+                        for (Element a : doc.select("a[href*=/forums/topic/]")) {
+                            String href = a.absUrl("href").trim();
+                            String text = a.text().replaceAll("\\s+", " ").trim();
+                            if (href.isEmpty() || text.length() < 3) continue;
+                            int sc = scoreTamilMvTopicMatch(title, year, text, isSeries);
+                            if (sc >= 650) {
+                                if (!matchedTopicUrls.contains(href)) {
+                                    if (sc > bestScore) {
+                                        bestScore = sc;
+                                        matchedTopicUrls.add(0, href);
+                                    } else {
+                                        matchedTopicUrls.add(href);
+                                    }
+                                }
+                            }
+                        }
+                        if (!matchedTopicUrls.isEmpty()) break;
+                    } catch (Exception ignored) {}
+                }
+                if (!matchedTopicUrls.isEmpty()) break;
+            }
+
+            int scraped = 0;
+            for (String topicUrl : matchedTopicUrls) {
+                List<JSONObject> topicStreams = scrapeForumTopicLinks(context, topicUrl);
+                if (!topicStreams.isEmpty()) {
+                    out.addAll(topicStreams);
+                    scraped++;
+                    if (scraped >= 2) break;
                 }
             }
         } catch (Exception ignored) {}
         return out;
     }
 
-    private static List<JSONObject> searchTamilBlastersForTitle(String title, String year) {
+    private static List<JSONObject> searchTamilBlastersForTitle(Context context, String title, String year) {
         List<JSONObject> out = new ArrayList<>();
         try {
             String base = ACTIVE_MIRRORS.get("tamilblasters");
             if (base == null || base.isEmpty()) return out;
-            String searchUrl = base + "/index.php?/search/&q=" + encodeUrl(title) + "&quick=1&type=forums_topic";
-            String html = NetClient.getText(searchUrl, Collections.emptyMap(), 7500);
+            String searchUrl = base + "/?s=" + encodeUrl(title);
+            String html = NetClient.getText(searchUrl, Collections.singletonMap("Referer", base + "/"), 7500);
             Document doc = Jsoup.parse(html, base);
-            String normTarget = normalizeTitle(title);
             int hits = 0;
-            for (Element a : doc.select("a[href*=/forums/topic/], h2 a[href], h3 a[href]")) {
+            for (Element a : doc.select("a[href*=/forums/topic/], article h2 a[href], h2 a[href], h3 a[href]")) {
                 String href = a.absUrl("href");
                 String text = a.text().trim();
-                if (text.length() >= 3 && normalizeTitle(text).contains(normTarget)) {
-                    out.addAll(scrapeForumTopicLinks(href));
+                if (text.length() >= 3 && scoreTamilMvTopicMatch(title, year, text, false) >= 650) {
+                    out.addAll(scrapeForumTopicLinks(context, href));
                     hits++;
                     if (hits >= 2) break;
                 }
@@ -1225,6 +1573,92 @@ public final class MoviesService {
         return out;
     }
 
+    private static List<JSONObject> searchKuttyMoviesForTitle(String title, String year) {
+        List<JSONObject> out = new ArrayList<>();
+        String base = ACTIVE_MIRRORS.get("kuttymovies");
+        if (base == null || base.isEmpty()) return out;
+
+        String cleanSlug = title.toLowerCase(Locale.US)
+            .replaceAll("\\((?:19|20)\\d{2}\\)", " ")
+            .replaceAll("[^a-z0-9]+", "_")
+            .replaceAll("^_+|_+$", "");
+        String cleanYear = (year != null && year.matches("(19|20)\\d{2}")) ? year : "";
+
+        Set<String> candidateMoviePages = new LinkedHashSet<>();
+        if (cleanSlug.length() >= 2) {
+            if (!cleanYear.isEmpty()) {
+                candidateMoviePages.add(base + "/kuttymovies/" + cleanSlug + "_" + cleanYear + ".html");
+            }
+            candidateMoviePages.add(base + "/kuttymovies/" + cleanSlug + ".html");
+        }
+
+        String normTarget = normalizeTitle(title);
+        if (candidateMoviePages.isEmpty() || out.isEmpty()) {
+            List<String> listingUrls = new ArrayList<>();
+            listingUrls.add(base + "/tamil_new_movies");
+            listingUrls.add(base + "/tamil_dubbed_new_movies");
+            if (!cleanYear.isEmpty()) {
+                listingUrls.add(base + "/kuttymovies/tamil_" + cleanYear + "_movies.html");
+            }
+            for (String listUrl : listingUrls) {
+                try {
+                    String html = NetClient.getText(listUrl, Collections.emptyMap(), 5500);
+                    Document doc = Jsoup.parse(html, base);
+                    for (Element a : doc.select("a[href*=/kuttymovies/]")) {
+                        String href = a.absUrl("href");
+                        String text = a.text().trim();
+                        if ("Download Now".equalsIgnoreCase(text) && a.parent() != null) {
+                            text = a.parent().text().trim();
+                        }
+                        if (href.isEmpty() || href.matches(".*/kuttymovies/\\d+\\.html$")) continue;
+                        if (normTarget.length() >= 2 && normalizeTitle(text).contains(normTarget)) {
+                            candidateMoviePages.add(href);
+                            if (candidateMoviePages.size() >= 4) break;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+
+        Set<String> visited = new LinkedHashSet<>();
+        List<String> queue = new ArrayList<>(candidateMoviePages);
+        int budget = 8;
+        for (int idx = 0; idx < queue.size() && budget > 0 && out.size() < 6; idx++) {
+            String pageUrl = queue.get(idx);
+            if (!visited.add(pageUrl)) continue;
+            budget--;
+            try {
+                String html = NetClient.getText(pageUrl, Collections.emptyMap(), 5500);
+                Document doc = Jsoup.parse(html, pageUrl);
+                for (Element a : doc.select("a[href]")) {
+                    String href = a.absUrl("href");
+                    String label = a.text().trim();
+                    String lower = href.toLowerCase(Locale.US);
+                    if (lower.contains("/movies/download/")) {
+                        if (label.toLowerCase(Locale.US).contains("trailer") || label.toLowerCase(Locale.US).contains("sample")) {
+                            continue;
+                        }
+                        String q = extractQuality(label + " " + pageUrl);
+                        if (label.toLowerCase(Locale.US).contains("640x360")) q = "360p";
+                        out.add(makeBaseStreamObject(
+                            (label.isEmpty() ? title : label) + " · KuttyMovies",
+                            "KuttyMovies",
+                            "HD".equals(q) ? "720p" : q,
+                            href,
+                            pageUrl
+                        ));
+                        if (out.size() >= 6) break;
+                    } else if (lower.matches(".*/kuttymovies/\\d+\\.html$") && !visited.contains(href)) {
+                        if (!label.toLowerCase(Locale.US).contains("trailer") && !label.toLowerCase(Locale.US).contains("sample")) {
+                            queue.add(href);
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
     private static JSONObject makeBaseStreamObject(String title, String addon, String qLabel, String pendingUrl, String referer) {
         JSONObject obj = new JSONObject();
         try {
@@ -1251,19 +1685,271 @@ public final class MoviesService {
         return obj;
     }
 
-    private static JSONObject findInLinkIndex(String rawId, String imdbId, String title) {
-        if (LINK_INDEX_ENTRIES == null) return null;
-        if (LINK_INDEX_ENTRIES.has(rawId)) return LINK_INDEX_ENTRIES.optJSONObject(rawId);
-        if (imdbId != null && !imdbId.isEmpty() && LINK_INDEX_ENTRIES.has(imdbId)) return LINK_INDEX_ENTRIES.optJSONObject(imdbId);
-        String norm = normalizeTitle(title);
-        if (norm.length() < 3) return null;
-        JSONArray keys = LINK_INDEX_ENTRIES.names();
-        if (keys == null) return null;
-        for (int i = 0; i < keys.length(); i++) {
-            JSONObject e = LINK_INDEX_ENTRIES.optJSONObject(keys.optString(i));
-            if (e != null && normalizeTitle(e.optString("title", "")).equals(norm)) return e;
+    private static JSONObject findInLinkIndex(String rawId, String imdbId, String title, String year) {
+        if (LINK_INDEX_LIST.isEmpty()) return null;
+        if (rawId != null && !rawId.isEmpty()) {
+            JSONObject hit = LINK_INDEX_BY_KEY.get("id:" + rawId.toLowerCase(Locale.US));
+            if (hit != null) return hit;
         }
+        if (imdbId != null && !imdbId.isEmpty()) {
+            JSONObject hit = LINK_INDEX_BY_KEY.get("id:" + imdbId.toLowerCase(Locale.US));
+            if (hit != null) return hit;
+        }
+        String norm = normalizeTitle(title != null ? title : "");
+        if (norm.length() < 2) return null;
+        String cleanYr = (year != null && year.matches(".*(19\\d{2}|20\\d{2}).*")) ? year.replaceAll(".*?(19\\d{2}|20\\d{2}).*", "$1") : "";
+        if (!cleanYr.isEmpty()) {
+            JSONObject hit = LINK_INDEX_BY_KEY.get("ty:" + norm + "::" + cleanYr);
+            if (hit != null) return hit;
+        }
+        JSONObject hit = LINK_INDEX_BY_KEY.get("t:" + norm);
+        if (hit != null) return hit;
         return null;
+    }
+
+    private static List<String> getOrderedMirrorCandidates(String source) {
+        List<String> out = new ArrayList<>();
+        String cur = ACTIVE_MIRRORS.get(source);
+        if (cur != null && cur.startsWith("https://")) out.add(cur);
+        if ("tamilmv".equals(source)) {
+            for (String tld : TAMILMV_TLDS) {
+                String u = "https://www.1tamilmv." + tld;
+                if (!out.contains(u)) out.add(u);
+            }
+        } else if ("tamilblasters".equals(source)) {
+            if (!out.contains("https://www.tamilblasters.store")) out.add("https://www.tamilblasters.store");
+            for (String tld : TAMILBLASTERS_TLDS) {
+                String u = "https://www.1tamilblasters." + tld;
+                if (!out.contains(u)) out.add(u);
+            }
+        } else if ("netmirror".equals(source)) {
+            for (String tld : NETMIRROR_TLDS) {
+                String u = "https://netmirror." + tld;
+                if (!out.contains(u)) out.add(u);
+            }
+        } else {
+            String def = DEFAULT_MIRRORS.get(source);
+            if (def != null && !out.contains(def)) out.add(def);
+        }
+        return out;
+    }
+
+    private static String rewriteUrlToActiveMirror(String source, String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return rawUrl;
+        String active = ACTIVE_MIRRORS.get(source);
+        if (active == null || !active.startsWith("https://")) return rawUrl;
+        try {
+            java.net.URI u = java.net.URI.create(rawUrl.trim().replace(" ", "%20"));
+            String host = u.getHost();
+            if (host != null && "tamilmv".equals(source) && host.toLowerCase(Locale.US).contains("tamilmv")) {
+                String activeHost = java.net.URI.create(active).getHost();
+                if (activeHost != null && !host.equalsIgnoreCase(activeHost)) {
+                    String path = u.getRawPath() != null ? u.getRawPath() : "/";
+                    String query = u.getRawQuery() != null ? ("?" + u.getRawQuery()) : "";
+                    return active + path + query;
+                }
+            }
+        } catch (Exception ignored) {}
+        return rawUrl;
+    }
+
+    private static boolean isValidMirrorHtml(String source, String html) {
+        if (html == null || html.length() < 300) return false;
+        String low = html.toLowerCase(Locale.US);
+        if (low.contains("<title>just a moment") || low.contains("attention required!")
+            || low.contains("buy this domain") || low.contains("this domain is parked")
+            || low.contains("domain for sale")) {
+            return false;
+        }
+        if ("tamilmv".equals(source)) {
+            return low.contains("/forums/topic/") || low.contains("ctopiclist") || low.contains("ipslayout_content") || low.contains("1tamilmv");
+        }
+        return true;
+    }
+
+    private static boolean isValidTopicHtml(String html) {
+        if (html == null || html.length() < 300) return false;
+        String low = html.toLowerCase(Locale.US);
+        if (low.contains("<title>just a moment") || low.contains("attention required!")) return false;
+        return low.contains("magnet:?xt=") || low.contains("cpost_contentwrap") || low.contains("commentcontent")
+            || low.contains("drive.google.com") || low.contains("pixeldrain") || low.contains("cyberloom")
+            || low.contains("messycloud") || low.contains("stackmint") || low.contains("download-button");
+    }
+
+    private static void recordMirrorDiscovered(Context context, String source, String origin, String via) {
+        if (source == null || origin == null || !origin.startsWith("https://")) return;
+        String clean = origin.replaceAll("/+$", "");
+        synchronized (DB_LOCK) {
+            if (CONFIGURED_MIRRORS.contains(source)) return;
+            String prev = ACTIVE_MIRRORS.get(source);
+            ACTIVE_MIRRORS.put(source, clean);
+            MIRROR_VERIFIED_AT.put(source, System.currentTimeMillis());
+            MIRROR_VIA.put(source, via != null ? via : "probe");
+            if (!clean.equals(prev)) {
+                persistConfiguredMirrorsLocked(context);
+            }
+        }
+    }
+
+    public static String discoverAndRotateMirror(Context context, String source, boolean forceProbe) {
+        ensureInitialized(context);
+        String current = ACTIVE_MIRRORS.getOrDefault(source, DEFAULT_MIRRORS.get(source));
+        if (CONFIGURED_MIRRORS.contains(source) && !forceProbe) return current;
+        long now = System.currentTimeMillis();
+        Long lastProbe = MIRROR_LAST_PROBE_AT.get(source);
+        Long lastVerified = MIRROR_VERIFIED_AT.get(source);
+        if (!forceProbe && lastVerified != null && (now - lastVerified) < 10 * 60_000L && lastProbe != null && (now - lastProbe) < 90_000L) {
+            return current;
+        }
+        MIRROR_LAST_PROBE_AT.put(source, now);
+        List<String> cands = getOrderedMirrorCandidates(source);
+        for (int i = 0; i < Math.min(6, cands.size()); i++) {
+            String cand = cands.get(i);
+            try {
+                String html = NetClient.getText(cand + "/", Collections.singletonMap("Referer", cand + "/"), 3800);
+                if (isValidMirrorHtml(source, html)) {
+                    recordMirrorDiscovered(context, source, cand, i == 0 ? "probe" : "probe");
+                    return cand;
+                }
+            } catch (Exception ignored) {}
+        }
+        return current;
+    }
+
+    public static JSONObject refreshAllMirrors(Context context, String onlySource) {
+        ensureInitialized(context);
+        List<String> targets = (onlySource != null && DEFAULT_MIRRORS.containsKey(onlySource))
+            ? Collections.singletonList(onlySource)
+            : Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub", "kuttymovies");
+        for (String src : targets) {
+            discoverAndRotateMirror(context, src, true);
+        }
+        return getMirrorsJson(context);
+    }
+
+    private static String normalizeWordsForMatch(String raw) {
+        if (raw == null) return "";
+        return raw.toLowerCase(Locale.US)
+            .replace("_", " ")
+            .replaceAll("\\((?:19|20)\\d{2}\\)", " ")
+            .replaceAll("\\[[^\\]]*\\]", " ")
+            .replaceAll("(?i)\\bs\\d{1,3}\\s*(?:e(?:p)?\\s*\\(?\\d+(?:\\s*[-–]\\s*\\d+)?\\)?)?", " ")
+            .replaceAll("(?i)\\bseason[\\s._-]*0?\\d{1,2}\\b", " ")
+            .replaceAll("(?i)\\b(?:tamil|telugu|hindi|malayalam|kannada|english|dubbed|multi[\\s._-]*audio|dual[\\s._-]*audio|true|hq|hd|uhd|hdr10?|dv|dolby|atmos|ddp(?:\\d\\.\\d)?|aac|eac3|ac3|web[\\s._-]*dl|webrip|hdrip|bluray|bdrip|dvdrip|predvd|camrip|hdcam|4k|2160p|1080p|720p|576p|480p|360p|esub|msub|x264|x265|hevc|av1|10bit|extended|uncut|remastered|original|web[\\s._-]*series|series|complete|movie|movies)\\b", " ")
+            .replaceAll("\\b(?:19|20)\\d{2}\\b", " ")
+            .replaceAll("[^a-z0-9\\s]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+    }
+
+    private static int scoreTamilMvTopicMatch(String targetTitle, String targetYear, String candTitle, boolean expectedSeries) {
+        String normT = normalizeWordsForMatch(targetTitle);
+        String normC = normalizeWordsForMatch(candTitle);
+        if (normT.isEmpty() || normC.isEmpty()) return 0;
+
+        boolean candIsSeries = SERIES_MARKER_RE.matcher(candTitle).find();
+        if (!expectedSeries && candIsSeries) return 0;
+
+        Matcher ts = SEQUEL_TAIL_RE.matcher(normT);
+        Matcher cs = SEQUEL_TAIL_RE.matcher(normC);
+        String tSeq = ts.find() ? ts.group(1) : "";
+        String cSeq = cs.find() ? cs.group(1) : "";
+        if (!tSeq.equals(cSeq)) return 0;
+
+        int score = 0;
+        if (normT.equals(normC)) {
+            score += 1000;
+        } else {
+            String[] tToks = normT.split(" ");
+            String[] cToks = normC.split(" ");
+            if (tToks.length <= 1 || cToks.length <= 1) return 0;
+            Set<String> cSet = new LinkedHashSet<>(Arrays.asList(cToks));
+            Set<String> tSet = new LinkedHashSet<>(Arrays.asList(tToks));
+            int overlap = 0;
+            for (String tk : tSet) {
+                if (cSet.contains(tk)) overlap++;
+            }
+            double recall = (double) overlap / tSet.size();
+            double precision = (double) overlap / cSet.size();
+            if (recall >= 0.99 && precision >= 0.8) score += 880;
+            else if (recall >= 0.99 && precision >= 0.72) score += 720;
+            else if (recall >= 0.8 && precision >= 0.75) score += 660;
+            else return 0;
+        }
+
+        Matcher tym = YEAR_RE.matcher(targetYear != null ? targetYear : "");
+        Matcher cym = YEAR_RE.matcher(candTitle != null ? candTitle : "");
+        if (tym.find() && cym.find()) {
+            int diff = Math.abs(Integer.parseInt(tym.group(1)) - Integer.parseInt(cym.group(1)));
+            if (diff == 0) score += 320;
+            else if (diff == 1) score += 60;
+            else score -= 900;
+        }
+        return score;
+    }
+
+    private static boolean containsAnyStr(String hay, String[] needles) {
+        for (String n : needles) {
+            if (hay.contains(n)) return true;
+        }
+        return false;
+    }
+
+    private static String extractOrigin(String url) {
+        try {
+            java.net.URI u = java.net.URI.create(url.trim().replace(" ", "%20"));
+            if (u.getScheme() != null && u.getHost() != null) {
+                return u.getScheme() + "://" + u.getHost();
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private static String extractPathAndQuery(String url) {
+        try {
+            java.net.URI u = java.net.URI.create(url.trim().replace(" ", "%20"));
+            String p = u.getRawPath() != null ? u.getRawPath() : "/";
+            String q = u.getRawQuery() != null ? ("?" + u.getRawQuery()) : "";
+            return p + q;
+        } catch (Exception e) {
+            return "/";
+        }
+    }
+
+    private static String extractMagnetParam(String magnet, String key) {
+        try {
+            Matcher m = Pattern.compile("[?&]" + key + "=([^&]+)", Pattern.CASE_INSENSITIVE).matcher(magnet);
+            if (m.find()) {
+                return java.net.URLDecoder.decode(m.group(1).replace("+", " "), "UTF-8").trim();
+            }
+        } catch (Exception ignored) {}
+        return "";
+    }
+
+    private static JSONArray extractMagnetTrackers(String magnet) {
+        JSONArray arr = new JSONArray();
+        Set<String> seen = new LinkedHashSet<>();
+        Matcher m = Pattern.compile("[?&]tr=([^&]+)", Pattern.CASE_INSENSITIVE).matcher(magnet);
+        while (m.find()) {
+            try {
+                String tr = java.net.URLDecoder.decode(m.group(1), "UTF-8").trim();
+                if (!tr.isEmpty() && seen.add(tr)) arr.put(tr);
+            } catch (Exception ignored) {}
+        }
+        return arr;
+    }
+
+    private static List<String> extractAudioLanguagesFromText(String text) {
+        List<String> langs = new ArrayList<>();
+        String low = (text != null ? text : "").toLowerCase(Locale.US);
+        if (low.matches(".*\\b(tamil|tam)\\b.*")) langs.add("Tamil");
+        if (low.matches(".*\\b(telugu|tel)\\b.*")) langs.add("Telugu");
+        if (low.matches(".*\\b(hindi|hin)\\b.*")) langs.add("Hindi");
+        if (low.matches(".*\\b(malayalam|mal)\\b.*")) langs.add("Malayalam");
+        if (low.matches(".*\\b(kannada|kan)\\b.*")) langs.add("Kannada");
+        if (low.matches(".*\\b(english|eng)\\b.*")) langs.add("English");
+        if (langs.isEmpty()) langs.add("Tamil");
+        return langs;
     }
 
     private static List<JSONObject> queryImdbSuggestions(String query) {
@@ -1319,20 +2005,24 @@ public final class MoviesService {
 
     private static JSONArray buildMirrorsStatusArrayLocked() {
         JSONArray list = new JSONArray();
-        List<String> order = Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub");
+        List<String> order = Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub", "kuttymovies");
         for (String src : order) {
             try {
                 boolean configured = CONFIGURED_MIRRORS.contains(src);
-                String origin = configured ? ACTIVE_MIRRORS.getOrDefault(src, "") : "";
+                String origin = ACTIVE_MIRRORS.getOrDefault(src, "");
                 String defOrigin = DEFAULT_MIRRORS.getOrDefault(src, "");
+                long verifiedAt = MIRROR_VERIFIED_AT.getOrDefault(src, 0L);
+                String via = MIRROR_VIA.getOrDefault(src, configured ? "manual" : "seed");
+                int candCount = "tamilmv".equals(src) ? TAMILMV_TLDS.length
+                    : ("tamilblasters".equals(src) ? TAMILBLASTERS_TLDS.length : ("netmirror".equals(src) ? NETMIRROR_TLDS.length : 1));
                 JSONObject item = new JSONObject();
                 item.put("source", src);
                 item.put("origin", origin);
                 item.put("defaultOrigin", defOrigin);
-                item.put("discoveredAt", 0);
-                item.put("verifiedAt", 0);
-                item.put("via", configured ? "manual" : "seed");
-                item.put("candidatesCount", 1);
+                item.put("discoveredAt", verifiedAt);
+                item.put("verifiedAt", verifiedAt);
+                item.put("via", configured ? "manual" : via);
+                item.put("candidatesCount", candCount);
                 item.put("configured", configured);
                 list.put(item);
             } catch (Exception ignored) {}
@@ -1344,15 +2034,18 @@ public final class MoviesService {
         try {
             JSONObject payload = new JSONObject();
             long now = System.currentTimeMillis();
-            for (String src : CONFIGURED_MIRRORS) {
+            for (String src : Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub", "kuttymovies")) {
                 String origin = ACTIVE_MIRRORS.get(src);
                 if (origin == null || origin.isEmpty()) continue;
+                boolean isManual = CONFIGURED_MIRRORS.contains(src);
+                if (!isManual && !MIRROR_VERIFIED_AT.containsKey(src)) continue;
                 JSONObject rec = new JSONObject();
                 rec.put("source", src);
                 rec.put("origin", origin);
-                rec.put("discoveredAt", now);
-                rec.put("verifiedAt", now);
-                rec.put("via", "manual");
+                long ts = MIRROR_VERIFIED_AT.getOrDefault(src, now);
+                rec.put("discoveredAt", ts);
+                rec.put("verifiedAt", ts);
+                rec.put("via", isManual ? "manual" : MIRROR_VIA.getOrDefault(src, "probe"));
                 payload.put(src, rec);
             }
             DiskCache.writeCacheText(context, MIRRORS_CACHE, payload.toString());
@@ -1388,6 +2081,8 @@ public final class MoviesService {
                 if (clear || origin == null || origin.trim().isEmpty()) {
                     CONFIGURED_MIRRORS.remove(source);
                     ACTIVE_MIRRORS.put(source, DEFAULT_MIRRORS.get(source));
+                    MIRROR_VERIFIED_AT.remove(source);
+                    MIRROR_VIA.put(source, "seed");
                 } else {
                     String clean = origin.trim().replaceAll("/+$", "");
                     if (!clean.startsWith("https://")) {
@@ -1397,6 +2092,8 @@ public final class MoviesService {
                     }
                     ACTIVE_MIRRORS.put(source, clean);
                     CONFIGURED_MIRRORS.add(source);
+                    MIRROR_VERIFIED_AT.put(source, System.currentTimeMillis());
+                    MIRROR_VIA.put(source, "manual");
                     out.put("savedOrigin", clean);
                 }
                 persistConfiguredMirrorsLocked(context);
@@ -1415,6 +2112,9 @@ public final class MoviesService {
                 CONFIGURED_MIRRORS.clear();
                 ACTIVE_MIRRORS.clear();
                 ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
+                MIRROR_VERIFIED_AT.clear();
+                MIRROR_LAST_PROBE_AT.clear();
+                MIRROR_VIA.clear();
                 DiskCache.writeCacheText(context, MIRRORS_CACHE, "{}");
                 out.put("ok", true);
                 out.put("mirrors", buildMirrorsStatusArrayLocked());
@@ -1511,7 +2211,7 @@ public final class MoviesService {
         String s = raw.toLowerCase(Locale.US);
         return s.contains("tamil") || s.contains("tam ") || s.contains("[tam]")
             || s.contains("dual") || s.contains("multi") || s.contains("1tamil")
-            || s.contains("moviesda") || s.contains("isaidub");
+            || s.contains("moviesda") || s.contains("isaidub") || s.contains("kuttymovies");
     }
 
     private static String encodeUrl(String v) {

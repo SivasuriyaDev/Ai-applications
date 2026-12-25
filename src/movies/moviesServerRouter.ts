@@ -89,6 +89,13 @@ import {
   searchMoviesdaTamilSeries,
 } from './moviesdaDirectResolver.ts';
 import {
+  fetchKuttyMoviesCatalog,
+  isKuttyMoviesRelatedUrl,
+  kuttyMoviesEntryToCatalogItem,
+  resolveKuttyMoviesDownloadUrl,
+  searchKuttyMoviesDirectMovies,
+} from './kuttyMoviesDirectResolver.ts';
+import {
   fetchNetMirrorSeriesEpisodes,
   fetchNetMirrorStreamsForTarget,
   fetchNetMirrorTamilCatalog,
@@ -3143,15 +3150,23 @@ async function syncLiveScrapersIntoMasterDb(forceRefresh = false): Promise<numbe
     mirrorUsed: null as string | null,
   };
 
-  const [tmvResult, tbResult, netMirrorItems, mfSections, moviesdaEntries, isaiDubSeriesEntries] =
-    await Promise.all([
-      withSoftTimeout(fetchLiveTamilMvBundle(forceRefresh).catch(() => emptyTmv), 9000, emptyTmv),
-      withSoftTimeout(fetchTamilBlastersCatalogBundle(3).catch(() => emptyTmv), 8000, emptyTmv),
-      withSoftTimeout(fetchNetMirrorTamilCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
-      withSoftTimeout(fetchMediaFusionDeepSections(forceRefresh).catch(() => []), 8500, []),
-      withSoftTimeout(fetchMoviesdaTamilWebSeriesCatalog({ maxPages: 3, skipCache: forceRefresh }).catch(() => []), 7500, []),
-      withSoftTimeout(fetchIsaiDubTamilWebSeriesCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
-    ]);
+  const [
+    tmvResult,
+    tbResult,
+    netMirrorItems,
+    mfSections,
+    moviesdaEntries,
+    isaiDubSeriesEntries,
+    kuttyMoviesEntries,
+  ] = await Promise.all([
+    withSoftTimeout(fetchLiveTamilMvBundle(forceRefresh).catch(() => emptyTmv), 9000, emptyTmv),
+    withSoftTimeout(fetchTamilBlastersCatalogBundle(3).catch(() => emptyTmv), 8000, emptyTmv),
+    withSoftTimeout(fetchNetMirrorTamilCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
+    withSoftTimeout(fetchMediaFusionDeepSections(forceRefresh).catch(() => []), 8500, []),
+    withSoftTimeout(fetchMoviesdaTamilWebSeriesCatalog({ maxPages: 3, skipCache: forceRefresh }).catch(() => []), 7500, []),
+    withSoftTimeout(fetchIsaiDubTamilWebSeriesCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
+    withSoftTimeout(fetchKuttyMoviesCatalog({ maxPages: 3, skipCache: forceRefresh }).catch(() => []), 7500, []),
+  ]);
 
   let totalAdded = 0;
   const liveSources: string[] = [];
@@ -3159,6 +3174,10 @@ async function syncLiveScrapersIntoMasterDb(forceRefresh = false): Promise<numbe
   if (netMirrorItems.length > 0) {
     totalAdded += ingestLiveCatalogItems(netMirrorItems);
     liveSources.push('NetMirror');
+  }
+  if (kuttyMoviesEntries.length > 0) {
+    totalAdded += ingestLiveCatalogItems(kuttyMoviesEntries.map((e) => kuttyMoviesEntryToCatalogItem(e)));
+    liveSources.push('KuttyMovies');
   }
   if (moviesdaEntries.length > 0) {
     totalAdded += ingestLiveCatalogItems(moviesdaEntries.map((e) => moviesdaEntryToCatalogItem(e)), 'ts');
@@ -4424,7 +4443,16 @@ export function registerMoviesRoutes(app: Express) {
     const netMirrorUrl = isNetMirrorRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const moviesdaUrl = isMoviesdaRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const isaiDubUrl = isIsaiDubRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
-    if (rawTopicUrl && !topicUrl && !tamilBlastersUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
+    const kuttyMoviesUrl = isKuttyMoviesRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
+    if (
+      rawTopicUrl &&
+      !topicUrl &&
+      !tamilBlastersUrl &&
+      !netMirrorUrl &&
+      !moviesdaUrl &&
+      !isaiDubUrl &&
+      !kuttyMoviesUrl
+    ) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
       return;
     }
@@ -4955,6 +4983,55 @@ export function registerMoviesRoutes(app: Express) {
       ? runIsaiDubSearch(titleHint, yearHint)
       : Promise.resolve([]);
 
+    const kuttyMoviesEarlyPromise: Promise<MovieStreamOption[]> =
+      !isSeriesRequest && (titleHint.length >= 2 || Boolean(kuttyMoviesUrl))
+        ? withSoftTimeout(
+            searchKuttyMoviesDirectMovies({
+              title: titleHint,
+              year: yearHint,
+              moviePageUrl: kuttyMoviesUrl,
+              maxResults: 6,
+              timeoutMs: 6000,
+              skipCache: forceRefresh,
+            })
+              .then((cands) =>
+                cands.map((cand, idx): MovieStreamOption => {
+                  const q = cand.qualityLabel || '720p';
+                  const qRank = q === '4K' ? 500 : q === '1080p' ? 400 : q === '720p' ? 300 : 200;
+                  const boost = q === '1080p' ? 180 : q === '720p' ? 120 : 60;
+                  return {
+                    id: `kuttymovies_direct_${idx}_${q.toLowerCase()}`,
+                    title: cand.title,
+                    displayTitle: cand.title,
+                    sourceAddon: 'KuttyMovies Direct',
+                    providerName: 'KuttyMovies · Direct MP4',
+                    qualityLabel: q,
+                    qualityRank: qRank,
+                    audioLabel: dbRecord?.isDubbed ? 'Tamil Dubbed' : 'Tamil',
+                    audioLanguages: ['Tamil'],
+                    isTamilOrDual: true,
+                    isPureTamil: true,
+                    isMultiAudio: false,
+                    sizeLabel: cand.sizeLabel,
+                    seeders: 96,
+                    pendingResolveUrl: cand.downloadPageUrl,
+                    needsResolve: true,
+                    isGoogleDrive: false,
+                    isMultiHopAdLink: false,
+                    fallbackOpenUrl: cand.downloadPageUrl,
+                    filename: cand.filename,
+                    referer: cand.sourcePageUrl,
+                    sourcesTrackers: [],
+                    fastPlayScore: 5390 + boost,
+                  };
+                })
+              )
+              .catch(() => [] as MovieStreamOption[]),
+            6400,
+            [] as MovieStreamOption[]
+          )
+        : Promise.resolve([]);
+
     const tamilBlastersPromise: Promise<MovieStreamOption[]> = tamilBlastersUrl
       ? withSoftTimeout(
           fetchTamilBlastersPageStreams(tamilBlastersUrl).catch(() => [] as MovieStreamOption[]),
@@ -4980,6 +5057,7 @@ export function registerMoviesRoutes(app: Express) {
       mdaMovieStreams,
       mdaEpStreams,
       isaiDubEarlyStreams,
+      kuttyMoviesStreams,
     ] = await Promise.all([
       tmvPrimaryPromise,
       tmvCrossEarlyPromise,
@@ -4991,10 +5069,12 @@ export function registerMoviesRoutes(app: Express) {
       mdaMovieEarlyPromise,
       mdaEpEarlyPromise,
       isaiDubEarlyPromise,
+      kuttyMoviesEarlyPromise,
     ]);
 
     const tmvStreams: MovieStreamOption[] = [
       ...mdaMovieStreams,
+      ...kuttyMoviesStreams,
       ...mdaEpStreams,
       ...tmvPrimaryRes.streams,
       ...tamilBlastersStreams,
@@ -5250,7 +5330,16 @@ export function registerMoviesRoutes(app: Express) {
     const netMirrorUrl = isNetMirrorRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const moviesdaUrl = isMoviesdaRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
     const isaiDubUrl = isIsaiDubRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
-    if (rawTopicUrl && !topicUrl && !tamilBlastersUrl && !netMirrorUrl && !moviesdaUrl && !isaiDubUrl) {
+    const kuttyMoviesUrl = isKuttyMoviesRelatedUrl(rawTopicUrl) ? rawTopicUrl : undefined;
+    if (
+      rawTopicUrl &&
+      !topicUrl &&
+      !tamilBlastersUrl &&
+      !netMirrorUrl &&
+      !moviesdaUrl &&
+      !isaiDubUrl &&
+      !kuttyMoviesUrl
+    ) {
       res.status(400).json({ error: 'Invalid topicUrl parameter' });
       return;
     }
@@ -6873,6 +6962,12 @@ export function registerMoviesRoutes(app: Express) {
           })
         : isMoviesdaRelatedUrl(rawUrl)
         ? await resolveMoviesdaDownloadUrl(rawUrl, {
+            referer: safeReferer,
+            maxHops: 8,
+            timeoutMs: 12_000,
+          })
+        : isKuttyMoviesRelatedUrl(rawUrl)
+        ? await resolveKuttyMoviesDownloadUrl(rawUrl, {
             referer: safeReferer,
             maxHops: 8,
             timeoutMs: 12_000,

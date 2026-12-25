@@ -233,6 +233,12 @@ public final class LocalWebBridgeServer {
                 if (!outH.containsKey("Accept-Ranges")) {
                     outH.put("Accept-Ranges", "bytes");
                 }
+                if (qParams.containsKey("download")) {
+                    String dlName = (session.filename != null && !session.filename.trim().isEmpty())
+                        ? session.filename.replaceAll("[^a-zA-Z0-9._ -]", "_")
+                        : "video.mp4";
+                    outH.put("Content-Disposition", "attachment; filename=\"" + dlName + "\"");
+                }
                 if (pr.inlineBytes != null) {
                     return new WebResourceResponse(ct, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
                 }
@@ -341,7 +347,28 @@ public final class LocalWebBridgeServer {
             LiveTvService.ProxyResult pr = LiveTvService.proxyStream(
                 session.finalUrl, session.referer, session.userAgent, session.cookie, null, headers.get("range")
             );
-            writeProxyResult(out, pr, !"HEAD".equals(method));
+            String ct = pr.contentType;
+            if (ct == null || ct.trim().isEmpty() || ct.toLowerCase(Locale.US).contains("octet-stream")) {
+                String fnLower = ((session.filename != null ? session.filename : "") + " " + session.finalUrl).toLowerCase(Locale.US);
+                if (fnLower.contains(".mp4") || fnLower.contains(".m4v")) ct = "video/mp4";
+                else if (fnLower.contains(".webm")) ct = "video/webm";
+                else if (fnLower.contains(".mov")) ct = "video/quicktime";
+                else if (fnLower.contains(".mkv")) ct = "video/x-matroska";
+            }
+            Map<String, String> outH = new HashMap<>(pr.headers);
+            if (!outH.containsKey("Accept-Ranges")) {
+                outH.put("Accept-Ranges", "bytes");
+            }
+            if (qParams.containsKey("download")) {
+                String dlName = (session.filename != null && !session.filename.trim().isEmpty())
+                    ? session.filename.replaceAll("[^a-zA-Z0-9._ -]", "_")
+                    : "video.mp4";
+                outH.put("Content-Disposition", "attachment; filename=\"" + dlName + "\"");
+            }
+            LiveTvService.ProxyResult refined = new LiveTvService.ProxyResult(
+                pr.status, ct, outH, pr.inlineBytes, pr.upstreamResponse
+            );
+            writeProxyResult(out, refined, !"HEAD".equals(method));
             return;
         }
 
@@ -549,8 +576,18 @@ public final class LocalWebBridgeServer {
                 return new ApiJsonResult(res.optBoolean("ok", false) ? 200 : 422, res.toString());
             }
 
-            if ("/api/movies/mirrors".equals(path) || "/api/movies/mirrors/refresh".equals(path)) {
+            if ("/api/movies/mirrors".equals(path)) {
                 return new ApiJsonResult(200, MoviesService.getMirrorsJson(appContext).toString());
+            }
+
+            if ("/api/movies/mirrors/refresh".equals(path)) {
+                String src = q.getOrDefault("source", "").trim();
+                if (src.isEmpty() && bodyStr != null && !bodyStr.trim().isEmpty()) {
+                    try {
+                        src = new JSONObject(bodyStr).optString("source", "").trim();
+                    } catch (Exception ignored) {}
+                }
+                return new ApiJsonResult(200, MoviesService.refreshAllMirrors(appContext, src.isEmpty() ? null : src).toString());
             }
 
             if ("/api/movies/mirrors/configure".equals(path) && "POST".equals(method)) {

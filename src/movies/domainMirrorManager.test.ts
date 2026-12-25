@@ -53,6 +53,7 @@ describe('domainMirrorManager', () => {
     assert.equal(isAllowedMirrorOrigin('netmirror', 'https://netmirror.movie/browse/tamil-movies/'), true);
     assert.equal(isAllowedMirrorOrigin('moviesda', 'https://moviesda42.com/tamil-web-series/'), true);
     assert.equal(isAllowedMirrorOrigin('isaidub', 'https://isaidub.love/recent-updates/'), true);
+    assert.equal(isAllowedMirrorOrigin('kuttymovies', 'https://www.kuttymovies.love/tamil_new_movies'), true);
 
     // Reject non-HTTPS, private IPs, and spoofed lookalike domains
     assert.equal(isAllowedMirrorOrigin('tamilmv', 'http://www.1tamilmv.de'), false);
@@ -60,6 +61,7 @@ describe('domainMirrorManager', () => {
     assert.equal(isAllowedMirrorOrigin('netmirror', 'https://evil-netmirror.film'), false);
     assert.equal(isAllowedMirrorOrigin('moviesda', 'https://127.0.0.1/moviesda37.com'), false);
     assert.equal(isAllowedMirrorOrigin('isaidub', 'https://isaidub.com.attacker.org'), false);
+    assert.equal(isAllowedMirrorOrigin('kuttymovies', 'https://kuttymovies.love.evil.com'), false);
   });
 
   it('generates forward & backward numbered Moviesda mirror candidates dynamically', async () => {
@@ -225,7 +227,7 @@ describe('domainMirrorManager', () => {
     assert.equal(rejected, null);
 
     const statuses = getAllMirrorStatuses();
-    assert.equal(statuses.length, 5);
+    assert.equal(statuses.length, 6);
   });
 
   it('clears individual mirrors and resets all mirror configurations back to unconfigured state', async () => {
@@ -247,7 +249,7 @@ describe('domainMirrorManager', () => {
     assert.equal(mdaAfterClear?.origin, 'https://moviesda41.com');
 
     const afterResetAll = resetAllMirrors({ persist: false });
-    assert.equal(afterResetAll.length, 5);
+    assert.equal(afterResetAll.length, 6);
     assert.equal(afterResetAll.every((m) => m.configured === false && m.origin === ''), true);
   });
 });

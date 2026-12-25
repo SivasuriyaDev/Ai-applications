@@ -10,7 +10,8 @@ export type MovieMirrorSource =
   | 'tamilblasters'
   | 'netmirror'
   | 'moviesda'
-  | 'isaidub';
+  | 'isaidub'
+  | 'kuttymovies';
 
 export interface ActiveMirrorRecord {
   source: MovieMirrorSource;
@@ -206,6 +207,25 @@ const SOURCE_CONFIGS: Record<MovieMirrorSource, SourceConfig> = {
         'https://isaidub.in',
         'https://isaidubhd.com',
         'https://isaidubweb.com',
+      ];
+      return Array.from(new Set(list));
+    },
+  },
+  kuttymovies: {
+    defaultOrigin: 'https://www.kuttymovies.love',
+    hostRegex: /^(?:www\.)?kuttymovies(?:hd|web|tv|app|\d*)\.[a-z0-9-]{2,10}$/i,
+    probePaths: ['/tamil_new_movies', '/tamil_dubbed_new_movies', '/'],
+    validHtmlRegex: /tamil_new_movies|tamil_dubbed_new_movies|\/kuttymovies\/|kuttymovies/i,
+    buildCandidates: (current) => {
+      const list = [
+        ...(current ? [current] : []),
+        'https://www.kuttymovies.love',
+        'https://www.kuttymovies.io',
+        'https://kuttymovies.love',
+        'https://kuttymovies.io',
+        'https://kuttymovies.net',
+        'https://kuttymovies.club',
+        'https://kuttymovies.info',
       ];
       return Array.from(new Set(list));
     },

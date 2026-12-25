@@ -64,7 +64,7 @@ public final class EmbeddedVideoController {
 
     public interface StateListener {
         void onStateJson(String snapshotJson);
-        void onSurfaceActiveChanged(boolean transparentWebView);
+        void onSurfaceActiveChanged(boolean transparentWebView, boolean pipBounded);
     }
 
     private static final class TrackEntry {
@@ -161,6 +161,21 @@ public final class EmbeddedVideoController {
         this.container = container;
         this.playerView = playerView;
         this.listener = listener;
+        this.container.setClickable(false);
+        this.container.setFocusable(false);
+        this.container.setOnTouchListener((v, ev) -> false);
+        this.playerView.setClickable(false);
+        this.playerView.setFocusable(false);
+        this.playerView.setOnTouchListener((v, ev) -> false);
+        this.container.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newW = right - left;
+            int newH = bottom - top;
+            int oldW = oldRight - oldLeft;
+            int oldH = oldBottom - oldTop;
+            if ((newW != oldW || newH != oldH) && newW > 0 && newH > 0 && !isPipBounded && videoVisible) {
+                handler.post(this::applyContainerGeometry);
+            }
+        });
         SubtitleView sv = playerView.getSubtitleView();
         if (sv != null) {
             sv.setVisibility(View.GONE);
@@ -569,7 +584,7 @@ public final class EmbeddedVideoController {
             container.setVisibility(View.GONE);
             updateKeepScreenOn(false);
             if (listener != null) {
-                listener.onSurfaceActiveChanged(false);
+                listener.onSurfaceActiveChanged(false, false);
             }
         });
     }
@@ -622,7 +637,7 @@ public final class EmbeddedVideoController {
             container.setVisibility(View.GONE);
             updateKeepScreenOn(false);
             if (listener != null) {
-                listener.onSurfaceActiveChanged(false);
+                listener.onSurfaceActiveChanged(false, false);
             }
             return;
         }
@@ -632,7 +647,7 @@ public final class EmbeddedVideoController {
         }
         updateKeepScreenOn(player.isPlaying());
         if (listener != null) {
-            listener.onSurfaceActiveChanged(true);
+            listener.onSurfaceActiveChanged(true, isPipBounded);
         }
     }
 
