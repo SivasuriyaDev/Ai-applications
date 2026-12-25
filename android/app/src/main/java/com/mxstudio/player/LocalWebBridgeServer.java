@@ -199,6 +199,9 @@ public final class LocalWebBridgeServer {
                 );
                 Map<String, String> outH = new HashMap<>(pr.headers);
                 outH.putAll(corsHeaders());
+                if (!outH.containsKey("Accept-Ranges")) {
+                    outH.put("Accept-Ranges", "bytes");
+                }
                 if (pr.inlineBytes != null) {
                     return new WebResourceResponse(pr.contentType, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
                 }
@@ -227,6 +230,9 @@ public final class LocalWebBridgeServer {
                 }
                 Map<String, String> outH = new HashMap<>(pr.headers);
                 outH.putAll(corsHeaders());
+                if (!outH.containsKey("Accept-Ranges")) {
+                    outH.put("Accept-Ranges", "bytes");
+                }
                 if (pr.inlineBytes != null) {
                     return new WebResourceResponse(ct, "utf-8", pr.status, "OK", outH, new ByteArrayInputStream(pr.inlineBytes));
                 }

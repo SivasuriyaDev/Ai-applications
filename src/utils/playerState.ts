@@ -1545,12 +1545,14 @@ export function diagnoseVideoPlaybackError(params: {
   isLiveStream?: boolean;
   httpStatus?: number;
   failedStage?: VideoLoadStage;
+  isAndroid?: boolean;
 }): VideoPlaybackDiagnostic {
   const combined = `${params.filename ?? ''} ${params.sourceUrl ?? ''}`.toLowerCase();
   const isHevcOrMkv =
     /\.(mkv|avi|flv|wmv|ts|m2ts|vob|rmvb)(?:[\s?&#]|$)/i.test(combined) ||
     /(hevc|h\.?265|x265|10bit|hi10p|ac3|eac3|dts)/i.test(combined);
   const isExternal = isExternalHttpUrl(params.sourceUrl);
+  const onAndroid = Boolean(params.isAndroid);
 
   if (params.isLiveStream) {
     if (params.httpStatus === 451) {
@@ -1625,9 +1627,11 @@ export function diagnoseVideoPlaybackError(params: {
       reason: isCodecOrFormat
         ? 'This Live TV channel uses a broadcast codec or stream container that needs compatibility transcoding or may be offline.'
         : 'The remote Live TV broadcast host timed out, is offline, or is geo-blocked in your region.',
-      suggestion: 'Tap Compatibility Mode to transcode via FFmpeg, or switch to the next Tamil channel.',
+      suggestion: onAndroid
+        ? 'Tap Open in ExoPlayer (built-in FFmpeg/HW+ codecs) or switch to the Next Channel.'
+        : 'Tap Compatibility Mode to transcode via FFmpeg, or switch to the next Tamil channel.',
       canRetryDirect: isExternal,
-      canRetryRemux: isExternal,
+      canRetryRemux: isExternal && !onAndroid,
     };
   }
 
@@ -1637,10 +1641,11 @@ export function diagnoseVideoPlaybackError(params: {
       reason: isHevcOrMkv
         ? 'This file uses a video codec (such as HEVC/H.265 10-bit or MKV/AVI stream) that hardware video acceleration cannot render.'
         : 'The audio track decoded, but the embedded video codec requires software decoding.',
-      suggestion:
-        'Switch to SW (FFmpeg) Decoder for instant software video decoding and visual playback on Desktop.',
+      suggestion: onAndroid
+        ? 'Tap Open in ExoPlayer to enable built-in FFmpeg/HW+ video decoding.'
+        : 'Switch to SW (FFmpeg) Decoder for instant software video decoding and visual playback on Desktop.',
       canRetryDirect: isExternal,
-      canRetrySw: true,
+      canRetrySw: !onAndroid,
     };
   }
 
@@ -1652,10 +1657,11 @@ export function diagnoseVideoPlaybackError(params: {
         : isExternal
         ? 'The remote stream blocked direct playback or returned a format requiring software transcoding.'
         : 'This media container or codec requires SW (FFmpeg) software decoding.',
-      suggestion:
-        'Switch to SW (FFmpeg) Decoder below for full compatibility, or ensure FFmpeg is available on your desktop.',
+      suggestion: onAndroid
+        ? 'Tap Retry to reload the stream, or tap Open in ExoPlayer (built-in FFmpeg/HW+ codecs).'
+        : 'Switch to SW (FFmpeg) Decoder below for full compatibility, or ensure FFmpeg is available on your desktop.',
       canRetryDirect: isExternal,
-      canRetrySw: true,
+      canRetrySw: !onAndroid,
     };
   }
 
@@ -1663,9 +1669,11 @@ export function diagnoseVideoPlaybackError(params: {
     return {
       title: 'Video Decode Error',
       reason: 'The hardware decoder failed on this stream (e.g. 10-bit color profile, unsupported audio stream, or frame corruption).',
-      suggestion: 'Switch to SW (FFmpeg) Decoder for universal software decoding.',
+      suggestion: onAndroid
+        ? 'Tap Retry to resume past the glitch, or tap Open in ExoPlayer (built-in FFmpeg/HW+ codecs).'
+        : 'Switch to SW (FFmpeg) Decoder for universal software decoding.',
       canRetryDirect: isExternal,
-      canRetrySw: true,
+      canRetrySw: !onAndroid,
     };
   }
 
@@ -1683,7 +1691,9 @@ export function diagnoseVideoPlaybackError(params: {
     reason: isExternal
       ? 'The remote video stream could not be loaded or is missing CORS/range headers.'
       : 'The selected video file could not be decoded by the browser.',
-    suggestion: isExternal
+    suggestion: onAndroid
+      ? 'Tap Retry to reconnect, or tap Open in ExoPlayer for built-in FFmpeg codec playback.'
+      : isExternal
       ? 'Try Direct Mode or re-import the video link.'
       : 'Use MP4/WebM in the browser, or play any MKV/HEVC/AVI file in the MX Studio Android APK.',
     canRetryDirect: isExternal,

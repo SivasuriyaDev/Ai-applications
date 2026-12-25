@@ -276,18 +276,26 @@ public final class TorrentService {
 
             if (total > 0 && rangeHeader != null && rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
                 String spec = rangeHeader.substring("bytes=".length()).trim();
+                int commaIdx = spec.indexOf(',');
+                if (commaIdx >= 0) spec = spec.substring(0, commaIdx).trim();
                 int dash = spec.indexOf('-');
                 if (dash >= 0) {
                     String sPart = spec.substring(0, dash).trim();
                     String ePart = spec.substring(dash + 1).trim();
-                    if (!sPart.isEmpty()) {
-                        start = Long.parseLong(sPart);
-                        if (!ePart.isEmpty()) end = Math.min(total - 1L, Long.parseLong(ePart));
-                    } else if (!ePart.isEmpty()) {
-                        long suffix = Long.parseLong(ePart);
-                        start = Math.max(0L, total - suffix);
+                    try {
+                        if (!sPart.isEmpty()) {
+                            start = Long.parseLong(sPart);
+                            if (!ePart.isEmpty()) end = Math.min(total - 1L, Long.parseLong(ePart));
+                        } else if (!ePart.isEmpty()) {
+                            long suffix = Long.parseLong(ePart);
+                            start = Math.max(0L, total - suffix);
+                        }
+                        partial = true;
+                    } catch (NumberFormatException ignored) {
+                        start = 0L;
+                        end = Math.max(0L, total - 1L);
+                        partial = false;
                     }
-                    partial = true;
                 }
             }
             if (start < 0 || start > end || (total > 0 && start >= total)) {
@@ -483,17 +491,29 @@ public final class TorrentService {
 
             if (piece != lastPrefetchedPiece) {
                 lastPrefetchedPiece = piece;
-                int lookAheadEnd = Math.min(totalPieces - 1, piece + 12);
+                int lookAheadEnd = Math.min(totalPieces - 1, piece + 28);
                 for (int p = piece; p <= lookAheadEnd; p++) {
                     if (!entry.handle.havePiece(p)) {
-                        entry.handle.setPieceDeadline(p, 40 + (p - piece) * 50);
+                        entry.handle.setPieceDeadline(p, 40 + (p - piece) * 35);
                     }
                 }
             }
 
-            long deadline = System.currentTimeMillis() + 25_000L;
+            long deadline = System.currentTimeMillis() + 35_000L;
+            boolean extendedForActivePeers = false;
             while (!entry.handle.havePiece(piece)) {
-                if (System.currentTimeMillis() > deadline) {
+                long now = System.currentTimeMillis();
+                if (now > deadline) {
+                    if (!extendedForActivePeers) {
+                        try {
+                            TorrentStatus st = entry.handle.status();
+                            if (st != null && st.numPeers() > 0) {
+                                extendedForActivePeers = true;
+                                deadline = now + 20_000L;
+                                continue;
+                            }
+                        } catch (Exception ignored) {}
+                    }
                     throw new IOException("Timed out waiting for torrent piece " + piece);
                 }
                 entry.handle.setPieceDeadline(piece, 0);

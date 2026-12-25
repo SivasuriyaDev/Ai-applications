@@ -992,6 +992,17 @@ test('Video playback diagnostics explain HEVC/MKV browser limits, audio-only bla
   });
   assert.match(networkErr.title, /Network/i);
   assert.equal(networkErr.canRetryDirect, true);
+
+  const androidDecodeErr = diagnoseVideoPlaybackError({
+    mediaErrorCode: 3,
+    filename: 'LBW Love Beyond Wicket S01E80 1080p.mp4',
+    sourceUrl: '/api/local-media/stream?type=video&id=42',
+    isAndroid: true,
+  });
+  assert.match(androidDecodeErr.title, /Video Decode Error/i);
+  assert.match(androidDecodeErr.suggestion, /ExoPlayer/i);
+  assert.doesNotMatch(androidDecodeErr.suggestion, /Switch to SW \(FFmpeg\) Decoder/i);
+  assert.equal(androidDecodeErr.canRetrySw, false);
 });
 
 test('Separate Video and Song resume selectors isolate video page resume from songs page resume', () => {

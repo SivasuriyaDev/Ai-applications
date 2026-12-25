@@ -148,6 +148,7 @@ export function openInNativeAndroidPlayer(
     preferSwDecoder?: boolean;
     audioTrackIndex?: number;
     backgroundPlay?: boolean;
+    resumeSec?: number;
   } = {}
 ): boolean {
   const bridge = getAndroidBridge();
@@ -159,6 +160,10 @@ export function openInNativeAndroidPlayer(
   if (!url) return false;
 
   const subtitles: Array<{ url: string; label: string; lang: string }> = [];
+  const effectiveResumeSec =
+    typeof options.resumeSec === 'number' && Number.isFinite(options.resumeSec) && options.resumeSec > 0
+      ? options.resumeSec
+      : item.forceResumeSec ?? item.resumeSec ?? 0;
 
   const payload = {
     id: item.id,
@@ -171,7 +176,7 @@ export function openInNativeAndroidPlayer(
     origin: item.streamOrigin || '',
     clearKeyKid: item.streamClearKey?.kid || '',
     clearKeyKey: item.streamClearKey?.key || '',
-    resumeSec: item.forceResumeSec ?? item.resumeSec ?? 0,
+    resumeSec: effectiveResumeSec,
     durationSec: item.durationSec || 0,
     isLiveStream: Boolean(item.isLiveStream),
     preferSwDecoder: Boolean(options.preferSwDecoder),

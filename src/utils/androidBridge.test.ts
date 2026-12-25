@@ -191,6 +191,30 @@ test('openInNativeAndroidPlayer includes backgroundPlay flag in native launch pa
     assert.equal(captured[0]?.url, 'http://127.0.0.1:18421/api/movies/torrent-stream/hash123?fileIdx=0');
     assert.equal(captured[0]?.backgroundPlay, true);
     assert.equal(captured[0]?.audioTrackIndex, 0);
+
+    const okWithResume = openInNativeAndroidPlayer(
+      {
+        id: 'm1',
+        title: 'LBW',
+        filename: 'LBW.mp4',
+        folder: 'Download',
+        kind: 'video',
+        durationSec: 1208,
+        resumeSec: 0,
+        sizeBytes: 500000000,
+        resolution: '1080p',
+        codec: 'MP4',
+        dateAdded: '2026-12-25',
+        isPrivate: false,
+        sourceUrl: '/api/local-media/stream?type=video&id=7',
+        audioTracks: ['Default'],
+        defaultSubtitles: [],
+      },
+      { preferSwDecoder: true, resumeSec: 129.4 }
+    );
+    assert.equal(okWithResume, true);
+    assert.equal(captured[1]?.resumeSec, 129.4);
+    assert.equal(captured[1]?.preferSwDecoder, true);
   } finally {
     g.window = prevWindow;
   }

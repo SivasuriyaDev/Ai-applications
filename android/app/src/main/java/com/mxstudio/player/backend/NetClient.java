@@ -41,7 +41,7 @@ public final class NetClient {
 
     private static final OkHttpClient STREAM_CLIENT = CLIENT.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .build();
 
     private NetClient() {}

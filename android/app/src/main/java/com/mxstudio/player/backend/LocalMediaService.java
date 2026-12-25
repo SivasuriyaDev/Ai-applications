@@ -19,6 +19,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
 import java.util.Date;
@@ -415,28 +416,40 @@ public final class LocalMediaService {
         AssetFileDescriptor afd = null;
         long totalSize = -1L;
         InputStream raw = null;
-        try {
-            afd = cr.openAssetFileDescriptor(uri, "r");
-            if (afd != null) {
-                totalSize = afd.getLength();
-                raw = afd.createInputStream();
-            }
-        } catch (Exception ignored) {}
+        RandomAccessFile directRaf = null;
 
-        if (raw == null) {
-            if (afd != null) {
-                try { afd.close(); } catch (Exception ignored) {}
-            }
-            String path = queryDataPathFromMediaStore(cr, uri);
-            if (!isEmpty(path)) {
-                File f = new File(path);
-                if (f.exists() && f.canRead()) {
-                    totalSize = f.length();
-                    raw = new FileInputStream(f);
+        String directPath = queryDataPathFromMediaStore(cr, uri);
+        if (!isEmpty(directPath)) {
+            try {
+                File f = new File(directPath);
+                if (f.exists() && f.canRead() && f.isFile()) {
+                    directRaf = new RandomAccessFile(f, "r");
+                    totalSize = directRaf.length();
+                }
+            } catch (Exception ignored) {
+                if (directRaf != null) {
+                    try { directRaf.close(); } catch (Exception ignored2) {}
+                    directRaf = null;
                 }
             }
         }
-        if (raw == null) {
+
+        if (directRaf == null) {
+            try {
+                afd = cr.openAssetFileDescriptor(uri, "r");
+                if (afd != null) {
+                    totalSize = afd.getLength();
+                    raw = afd.createInputStream();
+                }
+            } catch (Exception ignored) {
+                if (afd != null) {
+                    try { afd.close(); } catch (Exception ignored2) {}
+                    afd = null;
+                }
+            }
+        }
+
+        if (directRaf == null && raw == null) {
             throw new IOException("Media not found");
         }
         if (totalSize < 0) {
@@ -450,6 +463,9 @@ public final class LocalMediaService {
         }
 
         if (totalSize <= 0 || rangeHeader == null || !rangeHeader.toLowerCase(Locale.US).startsWith("bytes=")) {
+            if (directRaf != null) {
+                return new LocalMediaStream(new RandomAccessFileInputStream(directRaf, Math.max(0L, totalSize)), mimeType, totalSize, 0, Math.max(0, totalSize - 1), false);
+            }
             return new LocalMediaStream(raw, mimeType, totalSize, 0, Math.max(0, totalSize - 1), false);
         }
 
@@ -481,19 +497,32 @@ public final class LocalMediaService {
             start = 0;
             end = totalSize - 1;
         }
+        long len = (end - start) + 1;
+        if (directRaf != null) {
+            directRaf.seek(start);
+            return new LocalMediaStream(new RandomAccessFileInputStream(directRaf, len), mimeType, totalSize, start, end, true);
+        }
         if (start > 0) {
-            long skipped = 0;
-            while (skipped < start) {
-                long s = raw.skip(start - skipped);
-                if (s <= 0) {
-                    if (raw.read() == -1) break;
-                    skipped++;
-                } else {
-                    skipped += s;
+            boolean positioned = false;
+            if (raw instanceof FileInputStream) {
+                try {
+                    ((FileInputStream) raw).getChannel().position(start);
+                    positioned = true;
+                } catch (Exception ignored) {}
+            }
+            if (!positioned) {
+                long skipped = 0;
+                while (skipped < start) {
+                    long s = raw.skip(start - skipped);
+                    if (s <= 0) {
+                        if (raw.read() == -1) break;
+                        skipped++;
+                    } else {
+                        skipped += s;
+                    }
                 }
             }
         }
-        long len = (end - start) + 1;
         return new LocalMediaStream(new BoundedInputStream(raw, len), mimeType, totalSize, start, end, true);
     }
 
@@ -669,6 +698,38 @@ public final class LocalMediaService {
         @Override
         public void close() throws IOException {
             delegate.close();
+        }
+    }
+
+    private static final class RandomAccessFileInputStream extends InputStream {
+        private final RandomAccessFile raf;
+        private long remaining;
+
+        RandomAccessFileInputStream(RandomAccessFile raf, long remaining) {
+            this.raf = raf;
+            this.remaining = remaining;
+        }
+
+        @Override
+        public int read() throws IOException {
+            if (remaining <= 0) return -1;
+            int b = raf.read();
+            if (b != -1) remaining--;
+            return b;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (remaining <= 0) return -1;
+            int toRead = (int) Math.min(len, remaining);
+            int n = raf.read(b, off, toRead);
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        @Override
+        public void close() throws IOException {
+            raf.close();
         }
     }
 }

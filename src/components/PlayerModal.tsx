@@ -380,11 +380,15 @@ export function PlayerModal({
     downloadSpeedBytesPerSec: number;
   } | null>(null);
 
+  const midPlaybackRecoveryRef = useRef<{ key: string; count: number }>({ key: '', count: 0 });
+  const handledRetryNonceRef = useRef<number>(0);
+
   useEffect(() => {
     setProbedLiveFormat(null);
     setLiveProbeHttpStatus(null);
     setVideoLoadStage(resolvePreferredInitialStage(item));
     setVideoPlaybackError(null);
+    midPlaybackRecoveryRef.current = { key: `${item.id}|${item.sourceUrl || ''}`, count: 0 };
     pendingResumeSeekRef.current =
       typeof item.forceResumeSec === 'number' && item.forceResumeSec > 0
         ? item.forceResumeSec
@@ -463,6 +467,7 @@ export function PlayerModal({
                 sourceUrl: item.sourceUrl,
                 isLiveStream: true,
                 httpStatus: status,
+                isAndroid: isAndroidWebView(),
               })
             );
           } else {
@@ -2009,6 +2014,7 @@ export function PlayerModal({
 
     const reportLiveFailure = (mediaErrorCode: number, httpStatusOverride?: number) => {
       const resolvedHttpStatus = httpStatusOverride ?? liveProbeHttpStatus ?? undefined;
+      const runningOnAndroid = isAndroidWebView();
       const baseDiag = diagnoseVideoPlaybackError({
         mediaErrorCode,
         filename: item.filename || item.title,
@@ -2018,6 +2024,7 @@ export function PlayerModal({
         isLiveStream: Boolean(item.isLiveStream),
         httpStatus: resolvedHttpStatus,
         failedStage: videoLoadStage,
+        isAndroid: runningOnAndroid,
       });
       setVideoPlaybackError(baseDiag);
 
@@ -2048,6 +2055,7 @@ export function PlayerModal({
                   isLiveStream: true,
                   httpStatus: probe.status,
                   failedStage: videoLoadStage,
+                  isAndroid: runningOnAndroid,
                 })
               );
             }
@@ -2316,6 +2324,7 @@ export function PlayerModal({
               sourceUrl: item.sourceUrl,
               videoWidth: videoEl.videoWidth,
               hasLoadedData: true,
+              isAndroid: isAndroidWebView(),
             })
           );
         }, 350);
@@ -2388,6 +2397,35 @@ export function PlayerModal({
         }
       }
 
+      // Auto-recover mid-playback decode/network glitches in-place inside PlayerModal before showing error UI
+      const currentPos = Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 1
+        ? videoEl.currentTime
+        : currentTimeRef.current;
+      if (
+        (errCode === 3 || errCode === 2) &&
+        currentPos > 1 &&
+        (videoEl.videoWidth > 0 || videoEl.readyState >= 2)
+      ) {
+        const recoveryKey = `${item.id}|${item.sourceUrl || ''}`;
+        if (midPlaybackRecoveryRef.current.key !== recoveryKey) {
+          midPlaybackRecoveryRef.current = { key: recoveryKey, count: 0 };
+        }
+        if (midPlaybackRecoveryRef.current.count < 2) {
+          midPlaybackRecoveryRef.current.count += 1;
+          const jumpOffsetSec =
+            errCode === 3 ? (midPlaybackRecoveryRef.current.count === 1 ? 0.5 : 1.5) : 0;
+          pendingResumeSeekRef.current = Math.max(0, currentPos + jumpOffsetSec);
+          setVideoPlaybackError(null);
+          showNotice(
+            errCode === 3
+              ? 'Resuming past corrupt video frame...'
+              : 'Reconnecting video stream...'
+          );
+          setVideoRetryNonce((n) => n + 1);
+          return;
+        }
+      }
+
       const nextStage = resolveNextVideoFallbackStage(
         videoLoadStage,
         item.sourceUrl,
@@ -2411,6 +2449,7 @@ export function PlayerModal({
               videoWidth: errWidth,
               hasLoadedData: errLoaded,
               isLiveStream: false,
+              isAndroid: runningOnAndroid,
             })
           );
         });
@@ -2424,6 +2463,7 @@ export function PlayerModal({
           videoWidth: errWidth,
           hasLoadedData: errLoaded,
           isLiveStream: false,
+          isAndroid: runningOnAndroid,
         })
       );
     };
@@ -2617,6 +2657,7 @@ export function PlayerModal({
                 videoWidth: videoEl.videoWidth,
                 hasLoadedData: videoEl.readyState >= 2,
                 isLiveStream: false,
+                isAndroid: runningOnAndroid,
               })
             );
           }
@@ -2637,6 +2678,7 @@ export function PlayerModal({
               videoWidth: videoEl.videoWidth,
               hasLoadedData: videoEl.readyState >= 2,
               isLiveStream: Boolean(item.isLiveStream),
+              isAndroid: runningOnAndroid,
             })
           );
         }
@@ -2748,6 +2790,7 @@ export function PlayerModal({
                 videoWidth: videoEl.videoWidth,
                 hasLoadedData: videoEl.readyState >= 2,
                 isLiveStream: false,
+                isAndroid: runningOnAndroid,
               })
             );
           }
@@ -2780,9 +2823,17 @@ export function PlayerModal({
               videoWidth: videoEl.videoWidth,
               hasLoadedData: videoEl.readyState >= 2,
               isLiveStream: Boolean(item.isLiveStream),
+              isAndroid: runningOnAndroid,
             })
           );
         }
+      }
+    } else if (videoRetryNonce !== handledRetryNonceRef.current) {
+      handledRetryNonceRef.current = videoRetryNonce;
+      try {
+        videoEl.load();
+      } catch {
+        // Ignore reload errors
       }
     } else if (videoEl.readyState >= 1) {
       // Handle already-ready media element (e.g. cached blob URL)
@@ -4141,9 +4192,12 @@ export function PlayerModal({
                       type="button"
                       onClick={() => {
                         setVideoPlaybackError(null);
+                        if (!item.isLiveStream && currentTimeRef.current > 1) {
+                          pendingResumeSeekRef.current = currentTimeRef.current;
+                        }
+                        isPlayingRef.current = true;
+                        setIsPlaying(true);
                         setVideoRetryNonce((n) => n + 1);
-                        videoRef.current?.load();
-                        videoRef.current?.play().catch(() => {});
                       }}
                       className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300 cursor-pointer"
                     >
@@ -4232,6 +4286,7 @@ export function PlayerModal({
                             openInNativeAndroidPlayer(item, {
                               preferSwDecoder: true,
                               audioTrackIndex: activeAudioTrackIndex,
+                              resumeSec: currentTimeRef.current,
                             })
                           ) {
                             onCloseRef.current(currentTimeRef.current, durationRef.current);
