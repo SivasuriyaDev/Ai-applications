@@ -63,36 +63,36 @@ interface DesktopSidebarProps {
 
 const DESKTOP_TAB_STYLES: Record<
   ActiveTab,
-  { activeRow: string; bar: string; iconActive: string }
+  { activeRow: string; dot: string; iconActive: string }
 > = {
   folders: {
-    activeRow: 'bg-white/[0.08] text-white',
-    bar: 'bg-amber-400',
+    activeRow: 'border border-white/12 bg-white/[0.08] text-white shadow-sm',
+    dot: 'bg-amber-400',
     iconActive: 'text-amber-400',
   },
   music: {
-    activeRow: 'bg-emerald-500/[0.12] text-white',
-    bar: 'bg-emerald-400',
+    activeRow: 'border border-emerald-400/25 bg-emerald-500/[0.12] text-white shadow-sm',
+    dot: 'bg-emerald-400',
     iconActive: 'text-emerald-400',
   },
   livetv: {
-    activeRow: 'bg-cyan-500/[0.12] text-white',
-    bar: 'bg-cyan-400',
+    activeRow: 'border border-cyan-400/25 bg-cyan-500/[0.12] text-white shadow-sm',
+    dot: 'bg-cyan-400',
     iconActive: 'text-cyan-400',
   },
   movies: {
-    activeRow: 'bg-rose-500/[0.14] text-white',
-    bar: 'bg-rose-500',
+    activeRow: 'border border-rose-500/30 bg-rose-500/[0.14] text-white shadow-sm',
+    dot: 'bg-rose-500',
     iconActive: 'text-rose-400',
   },
   vault: {
-    activeRow: 'bg-rose-500/[0.14] text-white',
-    bar: 'bg-rose-500',
+    activeRow: 'border border-rose-500/30 bg-rose-500/[0.14] text-white shadow-sm',
+    dot: 'bg-rose-500',
     iconActive: 'text-rose-400',
   },
   settings: {
-    activeRow: 'bg-white/[0.08] text-white',
-    bar: 'bg-amber-400',
+    activeRow: 'border border-white/12 bg-white/[0.08] text-white shadow-sm',
+    dot: 'bg-amber-400',
     iconActive: 'text-amber-400',
   },
 };
@@ -166,16 +166,16 @@ export function DesktopSidebar({
       <div className="space-y-6">
         {/* Clean Brand Wordmark */}
         <div className="flex items-center justify-between px-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-amber-400/35 bg-gradient-to-br from-amber-500/20 to-rose-500/10 text-amber-400 shadow-sm">
-              <Play className="ml-0.5 h-4 w-4 fill-current" aria-hidden="true" />
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-rose-500/35 bg-gradient-to-br from-rose-500/25 via-amber-500/15 to-black text-white shadow-lg shadow-rose-950/30">
+              <Play className="ml-0.5 h-4 w-4 fill-amber-400 text-amber-400" aria-hidden="true" />
             </div>
             <div>
-              <div className="font-display text-sm font-extrabold tracking-tight text-white">
+              <div className="font-display text-base font-extrabold tracking-tight text-white">
                 MX Studio
               </div>
-              <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-slate-500">
-                Desktop Workspace
+              <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-400">
+                Cinema &amp; Hi-Fi OTT
               </div>
             </div>
           </div>
@@ -183,8 +183,8 @@ export function DesktopSidebar({
 
         {/* Primary Navigation */}
         <nav aria-label="Desktop navigation" className="space-y-1">
-          <div className="px-2 pb-1 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
-            Library &amp; Streams
+          <div className="px-2 pb-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-500">
+            Browse &amp; Streams
           </div>
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -199,15 +199,9 @@ export function DesktopSidebar({
                 className={`group relative flex h-10 w-full items-center justify-between rounded-xl px-3 text-left text-[13px] font-semibold transition-colors cursor-pointer ${
                   isActive
                     ? style.activeRow
-                    : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-100'
+                    : 'border border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-100'
                 }`}
               >
-                {isActive && (
-                  <span
-                    aria-hidden="true"
-                    className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${style.bar}`}
-                  />
-                )}
                 <span className="flex min-w-0 items-center gap-2.5">
                   <Icon
                     className={`h-4 w-4 shrink-0 transition-colors ${
@@ -219,11 +213,19 @@ export function DesktopSidebar({
                   />
                   <span className="truncate">{item.label}</span>
                 </span>
-                {item.id === 'vault' && vaultItemCount > 0 && (
-                  <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
-                    {vaultItemCount}
-                  </span>
-                )}
+                <span className="flex items-center gap-1.5">
+                  {item.id === 'vault' && vaultItemCount > 0 && (
+                    <span className="rounded-md bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
+                      {vaultItemCount}
+                    </span>
+                  )}
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${style.dot}`}
+                    />
+                  )}
+                </span>
               </button>
             );
           })}

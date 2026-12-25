@@ -18,11 +18,13 @@ import {
   applySoundAlivePreset,
   buildMediaSessionArtwork,
   buildShuffledQueueOrder,
+  canAttachWebAudioElementSource,
   clampResumePosition,
   clampVideoZoom,
   computeAtmosDspParameters,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
+  computeBufferedAheadPercent,
   computeEffectiveEqGains,
   computeHeadphoneDeepBassCurve,
   computePerceptualGain,
@@ -1121,4 +1123,29 @@ test('Fine-tuned shuffle builds non-repeating deck anchored on current track and
   assert.equal(synced[0], 't3');
   assert.ok(synced.indexOf('t6') > 0);
 });
+
+test('guards Web Audio MediaElementSource against cross-origin silent taint and computes buffered %', () => {
+  assert.equal(canAttachWebAudioElementSource('blob:https://app.local/abc', undefined, 'https://app.local'), true);
+  assert.equal(canAttachWebAudioElementSource('/api/proxy-stream?url=x', undefined, 'https://app.local'), true);
+  assert.equal(canAttachWebAudioElementSource('https://app.local/media.mp4', undefined, 'https://app.local'), true);
+  assert.equal(
+    canAttachWebAudioElementSource('https://cdn.example.com/movie.mp4', undefined, 'https://app.local'),
+    false
+  );
+  assert.equal(
+    canAttachWebAudioElementSource('https://cdn.example.com/movie.mp4', 'anonymous', 'https://app.local'),
+    true
+  );
+
+  assert.equal(
+    computeBufferedAheadPercent([{ start: 0, end: 45 }, { start: 60, end: 90 }], 20, 100),
+    45
+  );
+  assert.equal(
+    computeBufferedAheadPercent([{ start: 0, end: 45 }, { start: 60, end: 90 }], 65, 100),
+    90
+  );
+  assert.equal(computeBufferedAheadPercent([], 10, 0), 0);
+});
+
 

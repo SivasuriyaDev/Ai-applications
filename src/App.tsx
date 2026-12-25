@@ -2925,12 +2925,12 @@ export default function App() {
         <main className="relative min-w-0 flex-1 px-3.5 pt-5 sm:px-6 sm:pt-7 lg:px-8 lg:py-6">
           <div className="mx-auto max-w-[1380px]">
             {/* Editorial Studio Masthead */}
-            <header className="mb-6 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06] pb-4 px-0.5">
+            <header className="mb-5 flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.06] pb-3.5 px-0.5">
               <div className="min-w-0">
-                <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-slate-400 lg:hidden">
-                  MX Studio
+                <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.22em] text-amber-400/90 lg:hidden">
+                  MX Studio · OTT
                 </p>
-                <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl lg:mt-0 truncate">
+                <h1 className="mt-0.5 font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:mt-0 truncate">
                   {topTitleInfo.title}
                 </h1>
               </div>
@@ -3000,10 +3000,10 @@ export default function App() {
                       <div className="absolute inset-0 bg-gradient-to-r from-[#050608]/85 via-transparent to-transparent" />
 
                       <div className="relative z-10 flex items-center justify-between px-4 pt-4 sm:px-6 sm:pt-5">
-                        <span className="rounded-full border border-white/15 bg-black/55 px-3 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-amber-300 backdrop-blur-md">
+                        <span className="rounded-md border border-amber-400/35 bg-black/70 px-2.5 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-amber-300 backdrop-blur-md">
                           Continue Watching
                         </span>
-                        <span className="font-mono text-[11px] text-slate-300 tabular-nums">
+                        <span className="rounded-md border border-white/10 bg-black/55 px-2 py-0.5 font-mono text-[10.5px] text-slate-200 tabular-nums backdrop-blur-sm">
                           {spotlightLead.resolution} · {spotlightLead.codec}
                         </span>
                       </div>
@@ -3091,7 +3091,7 @@ export default function App() {
                                 key={bm.id}
                                 type="button"
                                 onClick={() => handlePlayItem(spotlightLead, bm.timeSec)}
-                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-white/15 bg-black/65 px-2.5 py-1 font-mono text-[10px] text-amber-200 backdrop-blur-sm transition-colors hover:border-amber-400/50 hover:bg-amber-500/20 cursor-pointer"
+                                className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-lg border border-white/15 bg-black/65 px-2.5 py-1 font-mono text-[10px] text-amber-200 backdrop-blur-sm transition-colors hover:border-amber-400/50 hover:bg-amber-500/20 cursor-pointer"
                               >
                                 <Bookmark className="h-3 w-3 shrink-0 text-amber-400" aria-hidden="true" />
                                 <span className="truncate">
@@ -4114,7 +4114,7 @@ export default function App() {
           const resumeKindLabel = isMusicPage ? 'Resume Song' : 'Resume Video';
 
           return (
-            <div className="group fixed bottom-20 right-3.5 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6 lg:hidden">
+            <div className="group fixed bottom-[86px] right-4 z-30 flex items-center gap-2.5 sm:bottom-24 sm:right-6 lg:hidden">
               <div className="pointer-events-none hidden max-w-[220px] flex-col rounded-2xl border border-white/12 bg-[#0B0D13]/95 px-3.5 py-2 text-right text-white shadow-2xl backdrop-blur-xl lg:group-hover:flex">
                 <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-slate-400">
                   {resumeKindLabel}

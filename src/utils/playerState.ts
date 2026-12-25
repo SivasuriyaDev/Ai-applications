@@ -1690,4 +1690,60 @@ export function diagnoseVideoPlaybackError(params: {
   };
 }
 
+/**
+ * Determines whether attaching ctx.createMediaElementSource() to a media element is safe.
+ * Cross-origin HTTP(S) streams without crossOrigin="anonymous" / "use-credentials" get muted
+ * silently by Chromium Web Audio CORS tainting, so we keep those on native element audio.
+ */
+export function canAttachWebAudioElementSource(
+  sourceUrl?: string,
+  crossOriginAttr?: string | null,
+  pageOrigin?: string
+): boolean {
+  if (!sourceUrl) return true;
+  const trimmed = sourceUrl.trim();
+  if (!trimmed) return true;
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:') || trimmed.startsWith('/')) {
+    return true;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    if (pageOrigin) {
+      try {
+        if (new URL(trimmed).origin === pageOrigin) {
+          return true;
+        }
+      } catch {
+        // Ignore malformed URL parse
+      }
+    }
+    const normalized = (crossOriginAttr ?? '').trim().toLowerCase();
+    return normalized === 'anonymous' || normalized === 'use-credentials';
+  }
+  return true;
+}
+
+/**
+ * Computes buffered progress percentage [0, 100] covering the current playback position.
+ */
+export function computeBufferedAheadPercent(
+  bufferedRanges: ReadonlyArray<{ start: number; end: number }>,
+  currentTimeSec: number,
+  durationSec: number
+): number {
+  if (!Number.isFinite(durationSec) || durationSec <= 0) return 0;
+  const t = Number.isFinite(currentTimeSec) ? Math.max(0, currentTimeSec) : 0;
+  let maxEnd = 0;
+  for (const r of bufferedRanges) {
+    if (!Number.isFinite(r.start) || !Number.isFinite(r.end)) continue;
+    if (t >= r.start - 0.5 && t <= r.end + 0.5) {
+      maxEnd = Math.max(maxEnd, r.end);
+    }
+  }
+  if (maxEnd === 0 && bufferedRanges.length > 0 && t < 1) {
+    maxEnd = Math.max(0, bufferedRanges[0].end);
+  }
+  return Math.max(0, Math.min(100, (maxEnd / durationSec) * 100));
+}
+
+
 

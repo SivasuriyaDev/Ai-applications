@@ -17,9 +17,13 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-server release server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/**/*.test.ts"
+    "test": "tsx --test src/**/*.test.ts",
+    "android:sync": "npm run build && npx cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "8",
+    "@capacitor/cli": "8",
+    "@capacitor/core": "8",
     "@google/genai": "^2.4.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/cheerio": "^0.22.35",

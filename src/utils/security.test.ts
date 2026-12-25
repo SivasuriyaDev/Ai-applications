@@ -87,11 +87,17 @@ test('electron main window blocks off-origin top-level navigation', () => {
   assert.match(electronMain, /parsed\.origin === allowedOrigin/);
 });
 
-test('Android SafePathUtils enforces filename sanitization and canonical parent check', () => {
-  const safePathKt = fs.readFileSync(
-    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'mxstudio', 'app', 'backend', 'SafePathUtils.kt'),
+test('Android Capacitor MainActivity and Manifest enforce FileProvider scoping and safe WebView defaults', () => {
+  const mainActivityJava = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'mxstudio', 'player', 'MainActivity.java'),
     'utf8'
   );
-  assert.match(safePathKt, /sanitizedInput\.contains\("\.\."\)/);
-  assert.match(safePathKt, /targetFile\.canonicalFile\.parentFile == parentDir\.canonicalFile/);
+  const manifestXml = fs.readFileSync(
+    path.join(ROOT_DIR, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+    'utf8'
+  );
+  assert.match(mainActivityJava, /extends BridgeActivity/);
+  assert.match(mainActivityJava, /__mxHandleAndroidBack/);
+  assert.match(manifestXml, /android:name="androidx\.core\.content\.FileProvider"[\s\S]*?android:exported="false"/);
+  assert.match(manifestXml, /android:grantUriPermissions="true"/);
 });

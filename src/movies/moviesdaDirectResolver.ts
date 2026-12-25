@@ -443,7 +443,7 @@ export async function fetchMoviesdaTamilWebSeriesCatalog(
 
   let activeBase = useDefaultFetcher
     ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
-    : getActiveMoviesdaBaseUrl();
+    : MOVIESDA_BASE_URL;
   const maxPages = Math.min(8, Math.max(1, options.maxPages ?? 4));
 
   const fetchCatalogPages = async (base: string): Promise<MoviesdaSeriesEntry[]> => {
@@ -599,7 +599,7 @@ export async function searchMoviesdaTamilSeries(
   const yr = year ? YEAR_REGEX.exec(year)?.[1] : undefined;
   const activeBase = useDefaultFetcher
     ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
-    : getActiveMoviesdaBaseUrl();
+    : MOVIESDA_BASE_URL;
   const probeUrls = Array.from(
     new Set(
       [
@@ -666,7 +666,7 @@ export async function fetchMoviesdaSeriesEpisodes(opts: {
 
   const activeBase = useDefaultFetcher
     ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
-    : getActiveMoviesdaBaseUrl();
+    : MOVIESDA_BASE_URL;
   let rootUrl = opts.url && isMoviesdaRelatedUrl(opts.url)
     ? (useDefaultFetcher ? rewriteUrlToActiveMirror('moviesda', opts.url) : opts.url)
     : '';
@@ -863,7 +863,7 @@ export async function searchMoviesdaDirectMovies(opts: {
 
   let activeBase = useDefaultFetcher
     ? await discoverActiveMirrorOrigin('moviesda', { timeoutMs: 3600 })
-    : getActiveMoviesdaBaseUrl();
+    : MOVIESDA_BASE_URL;
 
   const findMovieRoots = async (base: string) => {
     const probeUrls = Array.from(

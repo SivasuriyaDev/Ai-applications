@@ -203,7 +203,7 @@ export function QuickCommandBar({
               data-testid={`smart-filter-${tab.id}`}
               onClick={() => onFilterChange(tab.id)}
               aria-pressed={active}
-              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
                 active
                   ? 'border-white bg-white text-slate-950 shadow-sm'
                   : 'border-white/[0.08] bg-[#0B0D13] text-slate-300 hover:border-white/20 hover:text-white'
@@ -233,7 +233,7 @@ export function QuickCommandBar({
               type="button"
               onClick={() => onFilterChange(pl.id)}
               aria-pressed={active}
-              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-xs font-semibold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
+              className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition-all whitespace-nowrap cursor-pointer tabular-nums ${
                 active
                   ? 'border-amber-400 bg-amber-400 text-slate-950'
                   : 'border-white/[0.08] bg-[#0B0D13] text-slate-300 hover:border-white/20 hover:text-white'

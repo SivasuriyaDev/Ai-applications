@@ -157,6 +157,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
   const [directStreamLoading, setDirectStreamLoading] = useState(false);
   const [directStreamFailed, setDirectStreamFailed] = useState(false);
   const [episodeChunkIdx, setEpisodeChunkIdx] = useState<number>(0);
+  const [failedPosterUrl, setFailedPosterUrl] = useState<string | null>(null);
 
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const directVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -533,7 +534,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           <button
             type="button"
             onClick={onBack}
-            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-full border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-white transition-colors hover:border-white/25 hover:bg-white/10 cursor-pointer"
+            className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-white/12 bg-white/[0.05] px-4 text-xs font-bold text-white transition-colors hover:border-white/25 hover:bg-white/10 cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>Back to Movies</span>
@@ -567,7 +568,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
           <button
             type="button"
             onClick={onDismissPrepareError}
-            className="h-8 shrink-0 rounded-full bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
+            className="h-8 shrink-0 rounded-lg bg-white/10 px-3 text-[11px] font-semibold text-white hover:bg-white/20 cursor-pointer"
           >
             Dismiss
           </button>
@@ -979,24 +980,28 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
         <div className="flex flex-col justify-between gap-5 rounded-2xl border border-white/[0.08] bg-[#080B12] p-5 lg:col-span-5">
           <div className="space-y-4">
             <div className="flex gap-4">
-              <div className="h-36 w-[98px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-[#10131C] shadow-lg">
-                {poster ? (
+              <div className="h-36 w-[98px] shrink-0 overflow-hidden rounded-xl border border-white/10 bg-gradient-to-br from-[#141825] via-[#0B0D13] to-[#1A1018] shadow-lg">
+                {poster && failedPosterUrl !== poster ? (
                   <img
                     src={poster}
                     alt={movie.name}
                     referrerPolicy="no-referrer"
+                    onError={() => setFailedPosterUrl(poster)}
                     className="h-full w-full object-cover"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center">
-                    <Film className="h-8 w-8 text-slate-500" />
+                  <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 p-2 text-center">
+                    <Film className="h-6 w-6 text-rose-400" aria-hidden="true" />
+                    <span className="line-clamp-2 text-[10px] font-bold leading-tight text-slate-200">
+                      {movie.name}
+                    </span>
                   </div>
                 )}
               </div>
 
               <div className="min-w-0 flex-1 space-y-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-300">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold">
+                  <span className="text-rose-300">
                     {movie.contentCategory === 'tamil_series'
                       ? 'Tamil Web Series'
                       : movie.contentCategory === 'dubbed_series'
@@ -1008,9 +1013,10 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       : 'Tamil Movie'}
                   </span>
                   {movie.isDailyRelease && (
-                    <span className="rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                      Daily Release
-                    </span>
+                    <>
+                      <span aria-hidden="true" className="text-slate-600">·</span>
+                      <span className="text-emerald-300">Daily Release</span>
+                    </>
                   )}
                   {(movie.imdbId || movie.imdbRating) && (
                     <a
@@ -1052,16 +1058,9 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     .join(' · ') || movie.catalogSource}
                 </p>
                 {movie.genres && movie.genres.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 pt-0.5">
-                    {movie.genres.slice(0, 4).map((g) => (
-                      <span
-                        key={g}
-                        className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[10px] font-semibold text-slate-300"
-                      >
-                        {g}
-                      </span>
-                    ))}
-                  </div>
+                  <p className="text-[11px] font-medium text-slate-400">
+                    {movie.genres.slice(0, 4).join(' · ')}
+                  </p>
                 )}
               </div>
             </div>
@@ -1515,7 +1514,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleNonTamilStreams(!showNonTamilStreams)}
-                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-3.5 text-xs font-semibold cursor-pointer ${
+                    className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 text-xs font-semibold cursor-pointer ${
                       showNonTamilStreams
                         ? 'border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
                         : 'border-white/10 bg-white/[0.04] text-slate-300 hover:text-white'
@@ -1529,7 +1528,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                     type="button"
                     onClick={onRefreshStreams}
                     aria-label="Refresh streams"
-                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-white/10 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.04] text-slate-300 hover:text-white cursor-pointer"
                   >
                     <RefreshCw className={`h-4 w-4 ${streamsLoading ? 'animate-spin' : ''}`} />
                   </button>
@@ -1541,7 +1540,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleRawSourcesForSeries(false)}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-rose-400/40 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-rose-400/40 bg-rose-500/15 px-3 text-xs font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                   >
                     <ArrowLeft className="h-3.5 w-3.5" />
                     Episodes
@@ -1564,7 +1563,7 @@ export const MovieDetailPage: React.FC<MovieDetailPageProps> = ({
                       key={chip.id}
                       type="button"
                       onClick={() => onSelectStreamFilter(chip.id)}
-                      className={`h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                      className={`h-8 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
                         active
                           ? 'bg-white text-slate-950'
                           : 'border border-white/10 bg-white/[0.04] text-slate-300 hover:bg-white/10'

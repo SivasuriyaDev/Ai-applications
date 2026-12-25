@@ -5,6 +5,7 @@ import {
   buildNetMirrorMovieAudioOptions,
   extractQualifiedNetMirrorAudioTracks,
   isNetMirrorRelatedUrl,
+  netMirrorBrowseCardToCatalogItem,
   parseNetMirrorDetailJson,
   parseNetMirrorDownloadInfoJson,
   parseNetMirrorSearchCardsHtml,
@@ -142,4 +143,29 @@ test('parseNetMirrorDetailJson, download-info parsing, audio options, and URL al
   assert.ok(exactScore >= 1400);
   const urlStr = buildNetMirrorDownloadInfoUrl('1000', 'maharaja-ta', 1, 0, 0, '1080p');
   assert.match(urlStr, /^https:\/\/netmirror\.[a-z0-9-]+\/api\/download-info\?/);
+});
+
+test('netMirrorBrowseCardToCatalogItem keeps Tamil cards and excludes Hindi-only browse cards', () => {
+  const tamilCard = netMirrorBrowseCardToCatalogItem({
+    subjectId: '1247971396999862152',
+    title: 'Blast',
+    year: '2026',
+    mediaType: 'movie',
+    detailPath: 'blast-mFhuBhMIbu1',
+    watchUrl: 'https://netmirror.film/watch/blast-2026-1247971396999862152?dp=blast-mFhuBhMIbu1',
+    posterUrl: 'https://image.tmdb.org/t/p/w342/sample.jpg',
+  });
+  assert.ok(tamilCard);
+  assert.equal(tamilCard.hasTamilAudio, true);
+  assert.equal(tamilCard.releaseYear, '2026');
+
+  const hindiOnly = netMirrorBrowseCardToCatalogItem({
+    subjectId: '892145080713338392',
+    title: 'Scene',
+    year: '2026',
+    mediaType: 'movie',
+    detailPath: 'scene-hindi-ksfGzr62U31',
+    watchUrl: 'https://netmirror.film/watch/scene-2026-892145080713338392?dp=scene-hindi-ksfGzr62U31',
+  });
+  assert.equal(hindiOnly, null);
 });

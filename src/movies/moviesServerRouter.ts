@@ -6,9 +6,9 @@ import dns from 'dns';
 import { Readable } from 'stream';
 import { execFile, spawn } from 'child_process';
 import { promisify } from 'util';
-import torrentStream, {
-  type TorrentStreamEngine,
-  type TorrentStreamFile,
+import type {
+  TorrentStreamEngine,
+  TorrentStreamFile,
 } from 'torrent-stream';
 import type {
   MovieAudioTrackInfo,
@@ -161,8 +161,10 @@ import {
   getMasterRecordById,
   getStructuredDatabaseHomeSections,
   ingestLiveCatalogItems,
+  mergeDailySourcesChecked,
   persistDynamicDbRecords,
   queryMasterDatabase,
+  repairMissingPostersBatch,
   resolveImdbFromSuggestion,
   searchMasterDatabase,
   startRealtimeDailySyncScheduler,
@@ -468,7 +470,7 @@ function sanitizePosterUrl(raw?: string): string | undefined {
   const trimmed = raw.trim();
   if (!trimmed.startsWith('http')) return undefined;
   if (BROKEN_POSTER_REGEX.test(trimmed)) return undefined;
-  return trimmed;
+  return trimmed.replace(/^https?:\/\/live\.metahub\.space\//i, 'https://images.metahub.space/');
 }
 
 function normalizeTitleKey(raw: string): string {
@@ -2117,6 +2119,7 @@ async function getOrStartTorrent(
   );
 
   const cachedBuf = await tryFetchCachedTorrentBuffer(infoHash);
+  const { default: torrentStream } = await import('torrent-stream');
 
   const engine = torrentStream(cachedBuf || injected.magnetUri, {
     tmp: TORRENT_TMP_ROOT,
@@ -3116,54 +3119,110 @@ async function syncLiveScrapersIntoMasterDb(forceRefresh = false): Promise<numbe
     mirrorUsed: null as string | null,
   };
 
-  const [tmvResult, netMirrorItems, mfSections, moviesdaEntries, isaiDubSeriesEntries] =
+  const [tmvResult, tbResult, netMirrorItems, mfSections, moviesdaEntries, isaiDubSeriesEntries] =
     await Promise.all([
-      withSoftTimeout(fetchLiveTamilMvBundle(forceRefresh).catch(() => emptyTmv), 8500, emptyTmv),
-      withSoftTimeout(fetchNetMirrorTamilCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 6500, []),
-      withSoftTimeout(fetchMediaFusionDeepSections(forceRefresh).catch(() => []), 7500, []),
-      withSoftTimeout(fetchMoviesdaTamilWebSeriesCatalog({ maxPages: 3, skipCache: forceRefresh }).catch(() => []), 6500, []),
-      withSoftTimeout(fetchIsaiDubTamilWebSeriesCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 6500, []),
+      withSoftTimeout(fetchLiveTamilMvBundle(forceRefresh).catch(() => emptyTmv), 9000, emptyTmv),
+      withSoftTimeout(fetchTamilBlastersCatalogBundle(3).catch(() => emptyTmv), 8000, emptyTmv),
+      withSoftTimeout(fetchNetMirrorTamilCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
+      withSoftTimeout(fetchMediaFusionDeepSections(forceRefresh).catch(() => []), 8500, []),
+      withSoftTimeout(fetchMoviesdaTamilWebSeriesCatalog({ maxPages: 3, skipCache: forceRefresh }).catch(() => []), 7500, []),
+      withSoftTimeout(fetchIsaiDubTamilWebSeriesCatalog({ maxPages: 2, skipCache: forceRefresh }).catch(() => []), 7500, []),
     ]);
 
   let totalAdded = 0;
+  const liveSources: string[] = [];
+
   if (netMirrorItems.length > 0) {
     totalAdded += ingestLiveCatalogItems(netMirrorItems);
+    liveSources.push('NetMirror');
   }
   if (moviesdaEntries.length > 0) {
     totalAdded += ingestLiveCatalogItems(moviesdaEntries.map((e) => moviesdaEntryToCatalogItem(e)), 'ts');
+    liveSources.push('Moviesda');
   }
   if (isaiDubSeriesEntries.length > 0) {
     totalAdded += ingestLiveCatalogItems(isaiDubSeriesEntries.map((e) => isaiDubSeriesEntryToCatalogItem(e)), 'ds');
+    liveSources.push('isaiDub');
   }
-  for (const sec of tmvResult.sections) {
-    const fallbackCat = sec.id === 'tmv_dubbed' || sec.id === 'tmv_hollywood' ? 'dm' : 'tm';
-    totalAdded += ingestLiveCatalogItems(sec.movies, fallbackCat);
+  if (tmvResult.sections.length > 0) {
+    liveSources.push('1TamilMV');
+    for (const sec of tmvResult.sections) {
+      const fallbackCat = sec.id === 'tmv_dubbed' || sec.id === 'tmv_hollywood' ? 'dm' : sec.id.includes('series') ? (sec.id.includes('dubbed') ? 'ds' : 'ts') : 'tm';
+      totalAdded += ingestLiveCatalogItems(sec.movies, fallbackCat);
+    }
   }
-  for (const sec of mfSections) {
-    const fallbackCat = sec.id.includes('dubbed')
-      ? sec.movies[0]?.isSeries
-        ? 'ds'
-        : 'dm'
-      : sec.movies[0]?.isSeries
-      ? 'ts'
-      : 'tm';
-    totalAdded += ingestLiveCatalogItems(sec.movies, fallbackCat);
+  if (tbResult && tbResult.sections.length > 0) {
+    liveSources.push('1TamilBlasters');
+    for (const sec of tbResult.sections) {
+      const fallbackCat =
+        sec.id === 'tmv_dubbed_series'
+          ? 'ds'
+          : sec.id === 'tmv_series'
+          ? 'ts'
+          : sec.id === 'tmv_dubbed' || sec.id === 'tmv_hollywood'
+          ? 'dm'
+          : 'tm';
+      totalAdded += ingestLiveCatalogItems(sec.movies, fallbackCat);
+    }
+    try {
+      const tbCandidates: TopicIndexCandidate[] = [];
+      for (const sec of tbResult.sections) {
+        for (const m of sec.movies) {
+          if (!m.topicUrl) continue;
+          tbCandidates.push({
+            source: '1TamilBlasters',
+            topicUrl: m.topicUrl,
+            rawTitle: m.description || m.name,
+            cleanName: m.name,
+            year: m.releaseYear,
+            isSeries: Boolean(m.isSeries),
+            qualityBadge: m.qualityBadge,
+          });
+        }
+      }
+      if (tbCandidates.length > 0) matchTopicCandidatesToCatalog(tbCandidates);
+    } catch {
+      // Non-fatal index matching error
+    }
   }
-  if (totalAdded > 0) {
+  if (mfSections.length > 0) {
+    liveSources.push('MediaFusion');
+    for (const sec of mfSections) {
+      const fallbackCat = sec.id.includes('dubbed')
+        ? sec.movies[0]?.isSeries
+          ? 'ds'
+          : 'dm'
+        : sec.movies[0]?.isSeries
+        ? 'ts'
+        : 'tm';
+      totalAdded += ingestLiveCatalogItems(sec.movies, fallbackCat);
+    }
+  }
+  if (liveSources.length > 0) {
+    mergeDailySourcesChecked(liveSources);
+  }
+  if (totalAdded > 0 || liveSources.length > 0) {
     persistDynamicDbRecords();
   }
   return totalAdded;
 }
 
-async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
+async function buildMoviesHomePayload(
+  forceRefresh = false,
+  skipNestedSync = false
+): Promise<MoviesHomeResponse> {
   ensureDatabaseInitialized();
 
   // Trigger silent background scraper ingestion into our Master DB without blocking catalog response
-  if (forceRefresh) {
-    await withSoftTimeout(syncDailyReleasesRealtime(true).catch(() => null), 4500, null);
-    void syncLiveScrapersIntoMasterDb(true).catch(() => 0);
-  } else {
-    void syncLiveScrapersIntoMasterDb(false).catch(() => 0);
+  if (!skipNestedSync) {
+    if (forceRefresh) {
+      await Promise.all([
+        withSoftTimeout(syncDailyReleasesRealtime(true).catch(() => null), 5500, null),
+        withSoftTimeout(syncLiveScrapersIntoMasterDb(true).catch(() => 0), 7500, 0),
+      ]);
+    } else {
+      void syncLiveScrapersIntoMasterDb(false).catch(() => 0);
+    }
   }
 
   const dbSections = getStructuredDatabaseHomeSections();
@@ -3201,11 +3260,20 @@ async function buildMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeR
   return payload;
 }
 
+const MOVIES_HOME_CACHE_MAX_AGE_MS = 20 * 60 * 1000;
+
 async function getMoviesHomePayload(forceRefresh = false): Promise<MoviesHomeResponse> {
   if (!forceRefresh) {
     const saved = readJsonFile<MoviesHomeResponse>(MOVIES_HOME_JSON_FILE);
+    const savedAge = saved?.dailySyncedAt ? Date.now() - saved.dailySyncedAt : Infinity;
+    const hasRedacted =
+      saved?.sections?.slice(0, 3).some((s) =>
+        s.movies.some((m) => /\[redacted\]/i.test(m.posterUrl || '') || /\[redacted\]/i.test(m.backgroundUrl || ''))
+      ) || false;
     if (
       saved &&
+      savedAge < MOVIES_HOME_CACHE_MAX_AGE_MS &&
+      !hasRedacted &&
       Array.isArray(saved.sections) &&
       saved.sections.length > 0 &&
       (saved.databaseStats?.total || 0) >= 5000 &&
@@ -3231,11 +3299,12 @@ export function registerMoviesRoutes(app: Express) {
   ensureDatabaseInitialized();
   startRealtimeDailySyncScheduler();
 
-  // Background warm-up on server boot so first Movies page open and active mirrors are instant
-  setTimeout(() => {
+  // Background warm-up after server boot settles so readiness probes stay fast
+  const bootWarmupTimer = setTimeout(() => {
     void refreshAllMirrors(false).catch(() => {});
     void getMoviesHomePayload(false).catch(() => {});
-  }, 1500);
+  }, 10_000);
+  bootWarmupTimer.unref?.();
 
   // Re-verify active website domains periodically so domain rotations configure automatically
   setInterval(() => {
@@ -4020,12 +4089,30 @@ export function registerMoviesRoutes(app: Express) {
     res.json(result);
   });
 
+  const runFullLibrarySyncPass = async () => {
+    await withSoftTimeout(refreshAllMirrors(false).catch(() => []), 4000, []);
+    const [dailyPayload, scraperAdded] = await Promise.all([
+      syncDailyReleasesRealtime(true),
+      withSoftTimeout(syncLiveScrapersIntoMasterDb(true).catch(() => 0), 9000, 0),
+    ]);
+    await withSoftTimeout(repairMissingPostersBatch(20).catch(() => 0), 4000, 0);
+    persistDynamicDbRecords();
+    const homePayload = await buildMoviesHomePayload(false, true);
+    const refreshedDaily = getDailyUpdatesSnapshot((dailyPayload.newlyAddedCount || 0) + scraperAdded);
+    return {
+      ...refreshedDaily,
+      stats: homePayload.databaseStats || getDatabaseStats(),
+      sections: homePayload.sections,
+      heroBanners: homePayload.heroBanners,
+    };
+  };
+
   // 0b. Real-Time Daily Releases Feed & Banners Endpoint
   app.get('/api/movies/daily-updates', async (req: Request, res: Response) => {
     const force = String(req.query.refresh || '') === '1';
     try {
       const payload = force
-        ? await syncDailyReleasesRealtime(true)
+        ? await runFullLibrarySyncPass()
         : getDailyUpdatesSnapshot(0);
       res.json(payload);
     } catch (err) {
@@ -4038,11 +4125,8 @@ export function registerMoviesRoutes(app: Express) {
 
   app.post('/api/movies/sync-daily', async (_req: Request, res: Response) => {
     try {
-      const payload = await syncDailyReleasesRealtime(true);
-      res.json({
-        ...payload,
-        stats: getDatabaseStats(),
-      });
+      const payload = await runFullLibrarySyncPass();
+      res.json(payload);
     } catch (err) {
       res.status(500).json({
         ok: false,

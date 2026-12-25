@@ -841,6 +841,31 @@ export async function qualifyNetMirrorCardsToCatalog(
   return settled.filter((item): item is MovieCatalogItem => item !== null);
 }
 
+export function netMirrorBrowseCardToCatalogItem(card: NetMirrorCard): MovieCatalogItem | null {
+  if (!card.detailPath || !card.title) return null;
+  const dpLower = card.detailPath.toLowerCase();
+  if (/(?:^|-)(hindi|telugu|malayalam|kannada)(?:-dub)?(?:-[a-z0-9]{6,}|$)/i.test(dpLower) && !/\btamil\b/i.test(dpLower)) {
+    return null;
+  }
+  const activeOrigin = getActiveNetMirrorOrigin();
+  const isSeries = card.mediaType === 'tv';
+  return {
+    id: `nm:${card.detailPath}`,
+    topicUrl: `${activeOrigin}/watch/${card.detailPath}?dp=${encodeURIComponent(card.detailPath)}`,
+    name: card.title,
+    posterUrl: card.posterUrl,
+    backgroundUrl: card.posterUrl,
+    releaseYear: card.year,
+    description: `Stream ${card.title}${card.year ? ` (${card.year})` : ''} via NetMirror Tamil.`,
+    catalogSource: 'NetMirror · Tamil',
+    qualityBadge: '1080p',
+    audioBadge: 'TAMIL',
+    isMultiAudio: false,
+    hasTamilAudio: true,
+    isSeries,
+  };
+}
+
 export async function fetchNetMirrorTamilCatalog(
   options?: { maxPages?: number; skipCache?: boolean }
 ): Promise<MovieCatalogItem[]> {
@@ -887,8 +912,14 @@ export async function fetchNetMirrorTamilCatalog(
     }
   }
 
-  // Strictly verify Tamil / Multi-Audio-containing-Tamil for catalog head, and keep additional pure browse cards annotated cleanly
-  const verifiedItems = await qualifyNetMirrorCardsToCatalog(pageCards, 20, skipCache);
+  // Verify Tamil / Multi-Audio-containing-Tamil for catalog head; fall back to clean browse cards if aoneroom detail API blocks (403/429)
+  let verifiedItems = await qualifyNetMirrorCardsToCatalog(pageCards, 20, skipCache);
+  if (verifiedItems.length === 0 && pageCards.length > 0) {
+    verifiedItems = pageCards
+      .map(netMirrorBrowseCardToCatalogItem)
+      .filter((item): item is MovieCatalogItem => item !== null)
+      .slice(0, 30);
+  }
   if (verifiedItems.length > 0) {
     writeJsonRecordEntry(NETMIRROR_CACHE_FILE, cacheKey, verifiedItems, 40);
   }

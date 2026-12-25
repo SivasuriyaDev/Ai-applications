@@ -129,25 +129,39 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [showVisualizer, setShowVisualizer] = useState(true);
   const [artLoadFailed, setArtLoadFailed] = useState(false);
+  const [scrubSec, setScrubSec] = useState<number | null>(null);
   const volumePopoverRef = useRef<HTMLDivElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const visualizerCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
     setArtLoadFailed(false);
+    setScrubSec(null);
   }, [item.id, item.thumbnailUrl]);
 
-  // Extract dominant ambient RGB tint from album artwork when available
+  // Extract dominant ambient RGB tint from same-origin / data / blob artwork without triggering external CORS errors
   useEffect(() => {
     const fallback = deriveFallbackRgbFromSeed(item.id || item.title);
-    if (!item.thumbnailUrl) {
+    const thumb = item.thumbnailUrl?.trim();
+    if (!thumb) {
+      setSampledRgb(fallback);
+      return;
+    }
+
+    const pageOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+    const isSameOriginOrLocal =
+      thumb.startsWith('data:') ||
+      thumb.startsWith('blob:') ||
+      thumb.startsWith('/') ||
+      (pageOrigin && thumb.startsWith(pageOrigin));
+
+    if (!isSameOriginOrLocal) {
       setSampledRgb(fallback);
       return;
     }
 
     let cancelled = false;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     img.onload = () => {
       if (cancelled) return;
       try {
@@ -177,7 +191,6 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
           const minC = Math.min(r, g, b);
           const chroma = maxC - minC;
           const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-          // Prefer mid-tone saturated pixels for rich Samsung Music ambient mood
           if (luma < 18 || luma > 242) continue;
           const weight = 1 + chroma / 48;
           rSum += r * weight;
@@ -202,7 +215,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
     img.onerror = () => {
       if (!cancelled) setSampledRgb(fallback);
     };
-    img.src = item.thumbnailUrl;
+    img.src = thumb;
 
     return () => {
       cancelled = true;
@@ -334,8 +347,10 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
   );
   const effectiveArtUrl =
     !artLoadFailed && item.thumbnailUrl ? item.thumbnailUrl : generatedArtUrl;
-  const safeDuration = Math.max(1, durationSec || item.durationSec || 1);
-  const progressRatio = Math.max(0, Math.min(1, currentTimeSec / safeDuration));
+  const rawDuration = durationSec > 0 ? durationSec : item.durationSec > 0 ? item.durationSec : 0;
+  const safeDuration = Math.max(1, rawDuration);
+  const displayedTimeSec = scrubSec ?? currentTimeSec;
+  const progressRatio = Math.max(0, Math.min(1, displayedTimeSec / safeDuration));
   const progressPercent = progressRatio * 100;
 
   const primaryInk = 'text-white';
@@ -513,7 +528,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                           key={spd}
                           type="button"
                           onClick={() => onSpeedChange(spd)}
-                          className={`rounded-full py-1.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                          className={`rounded-lg py-1.5 font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
                             Math.abs(playbackSpeed - spd) < 0.01
                               ? 'bg-white text-slate-950'
                               : 'bg-white/[0.08] text-white/80 hover:bg-white/15'
@@ -628,7 +643,9 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
         <section className="mt-2 flex flex-col items-center sm:mt-4 lg:contents">
           <div
             data-testid="music-album-art"
-            className="relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[24px] shadow-[0_28px_72px_-16px_rgba(0,0,0,0.78)] ring-1 ring-white/[0.08] transition-transform duration-500 sm:w-[min(70vw,344px)] lg:col-start-1 lg:row-start-1 lg:row-span-4 lg:w-full lg:max-w-[400px] lg:self-center"
+            className={`relative aspect-square w-[min(82vw,336px)] overflow-hidden rounded-[26px] shadow-[0_32px_80px_-18px_rgba(0,0,0,0.85)] ring-1 ring-white/[0.12] transition-transform duration-500 sm:w-[min(70vw,344px)] lg:col-start-1 lg:row-start-1 lg:row-span-4 lg:w-full lg:max-w-[400px] lg:self-center ${
+              isPlaying ? 'scale-100' : 'scale-[0.97]'
+            }`}
           >
             {effectiveArtUrl ? (
               <img
@@ -652,6 +669,7 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                 />
               </div>
             )}
+            <div className="pointer-events-none absolute inset-0 rounded-[26px] ring-1 ring-inset ring-white/10" />
           </div>
 
           <div className="mt-7 w-full px-2 text-center lg:col-start-2 lg:row-start-2 lg:mt-0 lg:px-0 lg:text-left">
@@ -787,18 +805,25 @@ export const MusicNowPlayingStage: React.FC<MusicNowPlayingStageProps> = ({
                 min={0}
                 max={safeDuration}
                 step={0.1}
-                value={Math.min(currentTimeSec, safeDuration)}
-                onChange={(e) => onSeek(Number(e.target.value))}
+                value={Math.min(displayedTimeSec, safeDuration)}
+                onChange={(e) => {
+                  const nextVal = Number(e.target.value);
+                  setScrubSec(nextVal);
+                  onSeek(nextVal);
+                }}
+                onPointerUp={() => setScrubSec(null)}
+                onPointerCancel={() => setScrubSec(null)}
+                onBlur={() => setScrubSec(null)}
                 className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
               />
             </div>
 
             <div className={`mt-0.5 flex items-center justify-between font-mono text-[11px] font-medium tabular-nums ${secondaryInk}`}>
               <span data-testid="player-current-time">
-                {formatCompactMusicTime(currentTimeSec)}
+                {formatCompactMusicTime(displayedTimeSec)}
               </span>
               <span data-testid="player-total-time">
-                {formatCompactMusicTime(safeDuration)}
+                {rawDuration > 0 ? formatCompactMusicTime(rawDuration) : '--:--'}
               </span>
             </div>
           </div>

@@ -180,14 +180,14 @@ function ChannelOttPosterCard({
             </div>
           </div>
 
-          {/* Single clean corner quality / live badge */}
+          {/* Single clean corner quality / live optical stamp */}
           <span
-            className={`absolute right-2 top-2 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold backdrop-blur-md ${
+            className={`absolute right-2 top-2 rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold backdrop-blur-md ${
               isPlayingNow
-                ? 'bg-cyan-400 text-slate-950'
+                ? 'border-cyan-300 bg-cyan-400 text-slate-950'
                 : isFhd
-                  ? 'bg-black/75 text-amber-300'
-                  : 'bg-black/75 text-emerald-300'
+                  ? 'border-amber-400/35 bg-black/80 text-amber-300'
+                  : 'border-emerald-400/35 bg-black/80 text-emerald-300'
             }`}
           >
             {badgeText}
@@ -208,10 +208,10 @@ function ChannelOttPosterCard({
           }}
           aria-label={isFav ? `Remove ${channel.name} from favorites` : `Favorite ${channel.name}`}
           aria-pressed={isFav}
-          className={`absolute left-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-full border backdrop-blur-md transition-all cursor-pointer ${
+          className={`absolute left-2 top-2 z-10 flex h-8 w-8 items-center justify-center rounded-lg border backdrop-blur-md transition-all cursor-pointer ${
             isFav
-              ? 'border-amber-400/60 bg-black/75 text-amber-400 opacity-100'
-              : 'border-white/15 bg-black/65 text-slate-300 opacity-80 hover:border-amber-400/50 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100'
+              ? 'border-amber-400/60 bg-black/80 text-amber-400 opacity-100'
+              : 'border-white/15 bg-black/70 text-slate-300 opacity-80 hover:border-amber-400/50 hover:text-amber-300 sm:opacity-0 sm:group-hover:opacity-100'
           }`}
         >
           <Star className={`h-3.5 w-3.5 ${isFav ? 'fill-amber-400 text-amber-400' : ''}`} aria-hidden="true" />
@@ -983,7 +983,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             <h2 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl lg:hidden">
               Live TV
             </h2>
-            <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+            <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
               <Radio className="h-3 w-3" aria-hidden="true" />
               24×7 LIVE
             </span>
@@ -1015,8 +1015,8 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[230px] flex-1 sm:w-72">
+        <div className="flex flex-wrap items-center gap-2 lg:flex-nowrap">
+          <div className="relative min-w-[170px] flex-1 lg:w-52 lg:flex-none xl:w-64">
             <Search
               className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
               aria-hidden="true"
@@ -1030,14 +1030,14 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
               placeholder="Search channels (Sun, Zee, News, 1080p...)"
-              className="h-11 w-full rounded-full border border-white/[0.09] bg-[#050608] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+              className="h-11 w-full rounded-xl border border-white/[0.09] bg-[#07090E] pl-10 pr-9 text-sm text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
             />
             {localSearch && (
               <button
                 type="button"
                 onClick={() => setLocalSearch('')}
                 aria-label="Clear channel search"
-                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full text-slate-400 hover:text-white cursor-pointer"
+                className="absolute right-2 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-slate-400 hover:text-white cursor-pointer"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -1048,10 +1048,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             type="button"
             onClick={cycleQualityFilter}
             title="Cycle stream quality filter: All -> Full HD -> HD 720p+"
-            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 text-xs font-bold transition-colors cursor-pointer ${
               qualityFilter !== 'all'
                 ? 'border-cyan-400/50 bg-cyan-500/15 text-cyan-200'
-                : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
+                : 'border-white/[0.09] bg-[#07090E] text-slate-300 hover:bg-white/[0.07]'
             }`}
           >
             <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1068,10 +1068,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             type="button"
             onClick={() => setShowCustomUrlForm((prev) => !prev)}
             title="Load custom GitHub raw M3U playlist URL"
-            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 text-xs font-bold transition-colors cursor-pointer ${
               showCustomUrlForm || isCustomSource
                 ? 'border-amber-400/45 bg-amber-500/15 text-amber-200'
-                : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
+                : 'border-white/[0.09] bg-[#07090E] text-slate-300 hover:bg-white/[0.07]'
             }`}
           >
             <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1083,12 +1083,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             onClick={() => setShowProxyPanel((prev) => !prev)}
             aria-expanded={showProxyPanel}
             title="Configure optional Indian HTTP/SOCKS5 upstream proxy for geo-blocked Live TV channels"
-            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border px-4 text-xs font-bold transition-colors cursor-pointer ${
+            className={`inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border px-3.5 text-xs font-bold transition-colors cursor-pointer ${
               proxyStatus?.configured
                 ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
                 : showProxyPanel
                   ? 'border-cyan-400/45 bg-cyan-500/15 text-cyan-200'
-                  : 'border-white/[0.09] bg-[#050608] text-slate-300 hover:bg-white/[0.07]'
+                  : 'border-white/[0.09] bg-[#07090E] text-slate-300 hover:bg-white/[0.07]'
             }`}
           >
             {proxyStatus?.configured ? (
@@ -1105,7 +1105,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               onClick={() => setViewMode((m) => (m === 'rows' ? 'grid' : 'rows'))}
               aria-label={viewMode === 'rows' ? 'Switch to grid view' : 'Switch to row view'}
               title={viewMode === 'rows' ? 'Grid view' : 'Carousel rows view'}
-              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white cursor-pointer"
+              className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#07090E] text-slate-300 hover:text-white cursor-pointer"
             >
               {viewMode === 'rows' ? (
                 <Grid className="h-4 w-4" aria-hidden="true" />
@@ -1121,7 +1121,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             disabled={loading || syncing}
             aria-label="Refresh Live TV channels"
             title="Reload live TV channel list"
-            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-white/[0.09] bg-[#050608] text-slate-300 hover:text-white disabled:opacity-60 cursor-pointer"
+            className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-white/[0.09] bg-[#07090E] text-slate-300 hover:text-white disabled:opacity-60 cursor-pointer"
           >
             <RefreshCw
               className={`h-4 w-4 ${loading || syncing ? 'animate-spin' : ''}`}
@@ -1146,12 +1146,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             value={customUrlInput}
             onChange={(e) => setCustomUrlInput(e.target.value)}
             placeholder="https://github.com/purupc00-dev/Gmax-JioTV or amazeyourself/m3u or .m3u/.json URL"
-            className="h-10 flex-1 rounded-full border border-white/[0.09] bg-[#0B0D13] px-4 text-xs text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
+            className="h-10 flex-1 rounded-xl border border-white/[0.09] bg-[#0B0D13] px-4 text-xs text-white placeholder:text-slate-500 focus:border-amber-400/60 focus:outline-none"
           />
           <div className="flex items-center gap-2">
             <button
               type="submit"
-              className="h-10 rounded-full bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
+              className="h-10 rounded-xl bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 whitespace-nowrap cursor-pointer"
             >
               Load Playlist
             </button>
@@ -1159,7 +1159,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               <button
                 type="button"
                 onClick={handleResetDefaultPlaylist}
-                className="inline-flex h-10 items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-4 text-xs font-semibold text-slate-200 hover:bg-white/[0.1] whitespace-nowrap cursor-pointer"
+                className="inline-flex h-10 items-center gap-1 rounded-xl border border-white/10 bg-white/[0.04] px-4 text-xs font-semibold text-slate-200 hover:bg-white/[0.1] whitespace-nowrap cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
                 Default
@@ -1183,12 +1183,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   Indian Upstream Proxy (Geo-Block Bypass)
                 </h3>
                 {proxyStatus?.configured ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
                     <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                     {proxyStatus.maskedUrl} ({proxyStatus.source === 'env' ? 'Env' : 'Saved'})
                   </span>
                 ) : (
-                  <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 font-mono text-[10px] text-slate-400">
+                  <span className="rounded-md border border-white/10 bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-slate-400">
                     Direct Cloud IP (No Proxy)
                   </span>
                 )}
@@ -1201,12 +1201,12 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             <div
               role="group"
               aria-label="Proxy routing scope"
-              className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D13] p-1"
+              className="flex items-center rounded-xl border border-white/[0.08] bg-[#0B0D13] p-1"
             >
               <button
                 type="button"
                 onClick={() => void handleUpdateProxyRouteMode('geo-only')}
-                className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                className={`h-8 rounded-lg px-3 text-[11px] font-bold transition-colors cursor-pointer ${
                   proxyRouteMode === 'geo-only'
                     ? 'bg-white text-slate-950'
                     : 'text-slate-300 hover:text-white'
@@ -1217,7 +1217,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               <button
                 type="button"
                 onClick={() => void handleUpdateProxyRouteMode('all')}
-                className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                className={`h-8 rounded-lg px-3 text-[11px] font-bold transition-colors cursor-pointer ${
                   proxyRouteMode === 'all'
                     ? 'bg-white text-slate-950'
                     : 'text-slate-300 hover:text-white'
@@ -1246,21 +1246,21 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   ? `Active: ${proxyStatus.maskedUrl} — enter a new proxy URL to replace`
                   : 'http://user:pass@in-proxy.example.com:8080 or socks5://proxy:1080'
               }
-              className="h-10 flex-1 rounded-full border border-white/[0.09] bg-[#0B0D13] px-4 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none"
+              className="h-10 flex-1 rounded-xl border border-white/[0.09] bg-[#0B0D13] px-4 text-xs text-white placeholder:text-slate-500 focus:border-cyan-400/60 focus:outline-none"
             />
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => void handleTestProxyConfig()}
                 disabled={proxyBusy || proxyTesting}
-                className="h-10 rounded-full border border-cyan-400/40 bg-cyan-500/15 px-4 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                className="h-10 rounded-xl border border-cyan-400/40 bg-cyan-500/15 px-4 text-xs font-bold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
                 {proxyTesting ? 'Testing...' : 'Test Proxy'}
               </button>
               <button
                 type="submit"
                 disabled={proxyBusy || proxyTesting}
-                className="h-10 rounded-full bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                className="h-10 rounded-xl bg-white px-5 text-xs font-bold text-slate-950 hover:bg-slate-100 disabled:opacity-60 whitespace-nowrap cursor-pointer"
               >
                 {proxyBusy ? 'Saving...' : 'Save Proxy'}
               </button>
@@ -1270,7 +1270,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   onClick={() => void handleClearProxyConfig()}
                   disabled={proxyBusy || proxyTesting}
                   aria-label="Clear saved upstream proxy"
-                  className="inline-flex h-10 items-center gap-1 rounded-full border border-rose-400/35 bg-rose-500/15 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                  className="inline-flex h-10 items-center gap-1 rounded-xl border border-rose-400/35 bg-rose-500/15 px-4 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 disabled:opacity-60 whitespace-nowrap cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   Clear
@@ -1296,7 +1296,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
         </form>
       )}
 
-      {/* Segmented Source & Category Filter Bars (matches MoviesOttView category pill strip) */}
+      {/* Segmented Source & Category Filter Bars */}
       {!expandedSectionId && (
         <div className="space-y-2.5">
           <div
@@ -1312,10 +1312,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   type="button"
                   onClick={() => handleSelectPreset(preset.url)}
                   title={preset.description}
-                  className={`h-9 shrink-0 whitespace-nowrap rounded-full px-3.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  className={`h-9 shrink-0 whitespace-nowrap rounded-xl px-3.5 text-[11px] font-bold transition-colors cursor-pointer ${
                     active
                       ? 'border border-rose-400/45 bg-rose-500/20 text-rose-200'
-                      : 'border border-white/[0.08] bg-[#050608] text-slate-400 hover:bg-white/[0.07] hover:text-white'
+                      : 'border border-white/[0.08] bg-[#07090E] text-slate-400 hover:bg-white/[0.07] hover:text-white'
                   }`}
                 >
                   {preset.label}
@@ -1346,10 +1346,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                       setLanguageScope(item.id);
                       setExpandedSectionId(null);
                     }}
-                    className={`h-9 shrink-0 whitespace-nowrap rounded-full px-3.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`h-9 shrink-0 whitespace-nowrap rounded-xl px-3.5 text-[11px] font-bold transition-colors cursor-pointer ${
                       active
                         ? 'border border-cyan-400/50 bg-cyan-500/20 text-cyan-200'
-                        : 'border border-white/[0.08] bg-[#050608] text-slate-300 hover:bg-white/[0.07] hover:text-white'
+                        : 'border border-white/[0.08] bg-[#07090E] text-slate-300 hover:bg-white/[0.07] hover:text-white'
                     }`}
                   >
                     {item.label}
@@ -1376,10 +1376,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     setSelectedCategory(cat);
                     setExpandedSectionId(null);
                   }}
-                  className={`inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-xs font-bold transition-colors cursor-pointer ${
+                  className={`inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 text-xs font-bold transition-colors cursor-pointer ${
                     active
                       ? 'bg-white text-slate-950 shadow-sm'
-                      : 'border border-white/[0.08] bg-[#050608] text-slate-300 hover:bg-white/[0.08] hover:text-white'
+                      : 'border border-white/[0.08] bg-[#07090E] text-slate-300 hover:bg-white/[0.08] hover:text-white'
                   }`}
                 >
                   {cat === 'Favorites' && <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />}
@@ -1411,7 +1411,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                 setSelectedCategory('All');
                 setQualityFilter('all');
               }}
-              className="h-9 rounded-full border border-white/12 bg-white/[0.05] px-3.5 text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
+              className="h-9 rounded-xl border border-white/12 bg-white/[0.05] px-3.5 text-xs font-semibold text-slate-200 hover:text-white cursor-pointer"
             >
               Clear Filter
             </button>
@@ -1565,7 +1565,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
               <button
                 type="button"
                 onClick={() => setExpandedSectionId(null)}
-                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-full border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
+                className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.1] bg-white/[0.05] px-4 text-xs font-bold text-white hover:bg-white/15 cursor-pointer"
               >
                 <ArrowLeft className="h-4 w-4" aria-hidden="true" />
                 Back
@@ -1581,7 +1581,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D13] p-1">
+              <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#0B0D13] p-1">
                 {(
                   [
                     { id: 'default', label: 'Featured' },
@@ -1593,7 +1593,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     key={s.id}
                     type="button"
                     onClick={() => setExpandedSort(s.id)}
-                    className={`h-8 rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                    className={`h-8 rounded-lg px-3 text-[11px] font-bold transition-colors cursor-pointer ${
                       expandedSort === s.id
                         ? 'bg-white text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -1611,7 +1611,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                   value={categoryInternalFilter}
                   onChange={(e) => setCategoryInternalFilter(e.target.value)}
                   placeholder="Filter inside category..."
-                  className="h-10 w-full rounded-full border border-white/[0.09] bg-[#0B0D13] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
+                  className="h-10 w-full rounded-xl border border-white/[0.09] bg-[#0B0D13] pl-9 pr-3 text-xs text-white placeholder:text-slate-500 focus:border-rose-400/60 focus:outline-none"
                 />
               </div>
             </div>
@@ -1689,10 +1689,10 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                         key={st.id}
                         type="button"
                         onClick={() => setSpotlightTab(st.id)}
-                        className={`h-8 whitespace-nowrap rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                        className={`h-8 whitespace-nowrap rounded-lg px-3 text-xs font-bold transition-colors cursor-pointer ${
                           active
-                            ? 'bg-white text-slate-950'
-                            : 'bg-white/[0.06] text-slate-300 hover:bg-white/15 hover:text-white'
+                            ? 'bg-white text-slate-950 shadow-sm'
+                            : 'bg-white/[0.05] text-slate-300 hover:bg-white/15 hover:text-white'
                         }`}
                       >
                         {st.label}
@@ -1979,7 +1979,7 @@ export const LiveTvView: React.FC<LiveTvViewProps> = ({
                     <button
                       type="button"
                       onClick={() => openCategoryGrid(section.id)}
-                      className="inline-flex h-9 shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-white/[0.08] bg-white/[0.04] px-3.5 text-xs font-semibold tabular-nums text-slate-300 hover:border-white/25 hover:text-white cursor-pointer"
+                      className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-white/[0.08] bg-white/[0.04] px-3 text-xs font-semibold tabular-nums text-slate-300 hover:border-white/25 hover:text-white cursor-pointer"
                     >
                       <span>See All ({section.channels.length})</span>
                       <ChevronRight className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />

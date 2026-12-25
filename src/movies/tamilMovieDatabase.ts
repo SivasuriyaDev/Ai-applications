@@ -130,6 +130,20 @@ export function isValidImdbId(id?: string | null): id is string {
   return typeof id === 'string' && /^tt\d{5,12}$/.test(id.trim());
 }
 
+const BROKEN_IMAGE_URL_REGEX = /\[redacted\]|placeholder|no[-_]?poster|default[-_]?poster/i;
+
+export function sanitizeDbImageUrl(raw?: string | null): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return undefined;
+  if (BROKEN_IMAGE_URL_REGEX.test(trimmed)) return undefined;
+  // Normalize known flaky live.metahub poster host to fast reliable images.metahub.space CDN
+  if (/^https?:\/\/live\.metahub\.space\/(poster|background)\//i.test(trimmed)) {
+    return trimmed.replace(/^https?:\/\/live\.metahub\.space\//i, 'https://images.metahub.space/');
+  }
+  return trimmed;
+}
+
 function buildMetahubPoster(imdbId: string): string {
   return `https://images.metahub.space/poster/medium/${imdbId}/img`;
 }
@@ -200,16 +214,25 @@ function upsertRecord(raw: CompactMasterRecord, preferIncomingMeta = false): boo
 
   const cleanName = raw.n.trim();
   const normGenres = normalizeGenreTags(raw.g);
-  const titleKey = `${normalizeDbTitleKey(cleanName)}|${clampedYear}|${raw.c}`;
-  const existingByTitleId = titleYearIndex.get(titleKey);
+  const normTitle = normalizeDbTitleKey(cleanName);
+  const familyKey = raw.c === 'ts' || raw.c === 'ds' ? 'series' : 'movie';
+  const titleKey = `${normTitle}|${clampedYear}|${raw.c}`;
+  const familyTitleKey = `${normTitle}|${clampedYear}|${familyKey}`;
+  const existingByTitleId = titleYearIndex.get(titleKey) || titleYearIndex.get(familyTitleKey);
   const existing = masterMap.get(id) || (existingByTitleId ? masterMap.get(existingByTitleId) : undefined);
 
+  const incomingPoster = sanitizeDbImageUrl(raw.p);
+  const incomingBanner = sanitizeDbImageUrl(raw.b);
+
   if (existing) {
+    const existingPoster = sanitizeDbImageUrl(existing.p);
+    const existingBanner = sanitizeDbImageUrl(existing.b);
     const existingGenres = existing.g && existing.g.length > 0 ? existing.g : [];
     const mergedGenres =
       normGenres.length > 0
         ? Array.from(new Set([...normGenres, ...existingGenres])).slice(0, 5)
         : existingGenres;
+    const topicChanged = Boolean(raw.topicUrl && raw.topicUrl !== existing.topicUrl);
     const merged: CompactMasterRecord = {
       ...existing,
       n: preferIncomingMeta && cleanName.length >= 2 ? cleanName : existing.n,
@@ -223,16 +246,19 @@ function upsertRecord(raw: CompactMasterRecord, preferIncomingMeta = false): boo
         raw.r && raw.r !== '0' && raw.r !== '0.0' && (preferIncomingMeta || !existing.r)
           ? raw.r
           : existing.r,
-      p: raw.p && (preferIncomingMeta || !existing.p) ? raw.p : existing.p,
-      b: raw.b && (preferIncomingMeta || !existing.b) ? raw.b : existing.b,
+      p: incomingPoster && (preferIncomingMeta || !existingPoster) ? incomingPoster : existingPoster,
+      b: incomingBanner && (preferIncomingMeta || !existingBanner) ? incomingBanner : existingBanner,
       d: raw.d && (preferIncomingMeta || !existing.d) ? raw.d.slice(0, 280) : existing.d,
       rt: raw.rt && (preferIncomingMeta || !existing.rt) ? raw.rt : existing.rt,
       daily: raw.daily || existing.daily || (clampedYear >= 2025 ? 1 : undefined),
-      addedAt: existing.addedAt || raw.addedAt,
+      addedAt: topicChanged && raw.addedAt ? raw.addedAt : existing.addedAt || raw.addedAt,
       topicUrl: raw.topicUrl || existing.topicUrl,
     };
     masterMap.set(existing.i, merged);
     titleYearIndex.set(titleKey, existing.i);
+    if (!titleYearIndex.has(familyTitleKey)) {
+      titleYearIndex.set(familyTitleKey, existing.i);
+    }
     return false; // Updated existing, not brand new
   }
 
@@ -243,8 +269,8 @@ function upsertRecord(raw: CompactMasterRecord, preferIncomingMeta = false): boo
     c: raw.c || 'tm',
     ...(normGenres.length > 0 ? { g: normGenres } : {}),
     ...(raw.r && raw.r !== '0' && raw.r !== '0.0' ? { r: String(raw.r).trim() } : {}),
-    ...(raw.p ? { p: raw.p } : {}),
-    ...(raw.b ? { b: raw.b } : {}),
+    ...(incomingPoster ? { p: incomingPoster } : {}),
+    ...(incomingBanner ? { b: incomingBanner } : {}),
     ...(raw.d ? { d: raw.d.slice(0, 280) } : {}),
     ...(raw.rt ? { rt: raw.rt } : {}),
     ...(raw.daily || clampedYear >= 2025 ? { daily: 1 as const } : {}),
@@ -253,6 +279,9 @@ function upsertRecord(raw: CompactMasterRecord, preferIncomingMeta = false): boo
   };
   masterMap.set(id, normalized);
   titleYearIndex.set(titleKey, id);
+  if (!titleYearIndex.has(familyTitleKey)) {
+    titleYearIndex.set(familyTitleKey, id);
+  }
   return true;
 }
 
@@ -297,8 +326,8 @@ export function ensureDatabaseInitialized(): void {
         masterMap.set(imdbId, {
           ...existing,
           r: existing.r || meta.r,
-          p: existing.p || meta.p,
-          b: existing.b || meta.b,
+          p: sanitizeDbImageUrl(existing.p) || sanitizeDbImageUrl(meta.p),
+          b: sanitizeDbImageUrl(existing.b) || sanitizeDbImageUrl(meta.b),
           d: existing.d || meta.d,
           rt: existing.rt || meta.rt,
           g: existing.g && existing.g.length > 0 ? existing.g : meta.g,
@@ -311,8 +340,10 @@ export function ensureDatabaseInitialized(): void {
 export function compactRecordToCatalogItem(rec: CompactMasterRecord): MovieCatalogItem {
   const meta = CATEGORY_META[rec.c] || CATEGORY_META.tm;
   const hasImdb = isValidImdbId(rec.i);
-  const posterUrl = rec.p || (hasImdb ? buildMetahubPoster(rec.i) : undefined);
-  const backgroundUrl = rec.b || (hasImdb ? buildMetahubBanner(rec.i) : posterUrl);
+  const cleanP = sanitizeDbImageUrl(rec.p);
+  const cleanB = sanitizeDbImageUrl(rec.b);
+  const posterUrl = cleanP || (hasImdb ? buildMetahubPoster(rec.i) : undefined);
+  const backgroundUrl = cleanB || (hasImdb ? buildMetahubBanner(rec.i) : posterUrl);
 
   return {
     id: rec.i,
@@ -940,11 +971,20 @@ export async function enrichRecordWithImdb(
   const existing = masterMap.get(imdbId);
   const cacheMap = readJsonFile<Record<string, Partial<CompactMasterRecord>>>(DB_IMDB_CACHE_FILE) || {};
   const cached = cacheMap[imdbId];
-  if (cached && cached.r && cached.p && cached.d) {
-    return cached;
+  const cachedCleanPoster = sanitizeDbImageUrl(cached?.p);
+  if (cached && cached.r && cachedCleanPoster && cached.d) {
+    return {
+      ...cached,
+      p: cachedCleanPoster,
+      b: sanitizeDbImageUrl(cached.b),
+    };
   }
 
-  let result: Partial<CompactMasterRecord> = { ...(cached || {}) };
+  let result: Partial<CompactMasterRecord> = {
+    ...(cached || {}),
+    p: cachedCleanPoster,
+    b: sanitizeDbImageUrl(cached?.b),
+  };
   const typesToTry: Array<'movie' | 'series'> = isSeries ? ['series', 'movie'] : ['movie', 'series'];
 
   for (const t of typesToTry) {
@@ -975,13 +1015,13 @@ export async function enrichRecordWithImdb(
         m.imdbRating !== undefined && String(m.imdbRating) !== '0' && String(m.imdbRating) !== '0.0'
           ? String(m.imdbRating).trim()
           : undefined;
+      const cleanPoster = sanitizeDbImageUrl(m.poster);
+      const cleanBg = sanitizeDbImageUrl(m.background);
       result = {
         ...result,
         ...(m.name ? { n: m.name } : {}),
-        ...(typeof m.poster === 'string' && m.poster.startsWith('http') ? { p: m.poster } : {}),
-        ...(typeof m.background === 'string' && m.background.startsWith('http')
-          ? { b: m.background }
-          : {}),
+        ...(cleanPoster ? { p: cleanPoster } : {}),
+        ...(cleanBg ? { b: cleanBg } : {}),
         ...(ratingStr ? { r: ratingStr } : {}),
         ...(typeof m.description === 'string' && m.description.trim()
           ? { d: m.description.trim().slice(0, 280) }
@@ -1003,7 +1043,7 @@ export async function enrichRecordWithImdb(
         ...result,
         r: result.r || ld.imdbRating,
         d: result.d || ld.description?.slice(0, 280),
-        p: result.p || ld.posterUrl,
+        p: result.p || sanitizeDbImageUrl(ld.posterUrl),
         rt: result.rt || ld.runtime,
         g: result.g && result.g.length > 0 ? result.g : ld.genres?.slice(0, 4),
       };
@@ -1015,8 +1055,8 @@ export async function enrichRecordWithImdb(
       masterMap.set(imdbId, {
         ...existing,
         r: result.r || existing.r,
-        p: result.p || existing.p,
-        b: result.b || existing.b,
+        p: result.p || sanitizeDbImageUrl(existing.p),
+        b: result.b || sanitizeDbImageUrl(existing.b),
         d: result.d || existing.d,
         rt: result.rt || existing.rt,
         g: result.g && result.g.length > 0 ? result.g : existing.g,
@@ -1148,11 +1188,8 @@ async function fetchDailyMediaFusionUpdates(): Promise<{
             c: f.c,
             g: genres.length > 0 ? genres : undefined,
             r: rating,
-            p: typeof m.poster === 'string' && m.poster.startsWith('http') ? m.poster : undefined,
-            b:
-              typeof m.background === 'string' && m.background.startsWith('http')
-                ? m.background
-                : undefined,
+            p: sanitizeDbImageUrl(m.poster),
+            b: sanitizeDbImageUrl(m.background),
             d: typeof m.description === 'string' ? m.description.trim().slice(0, 260) : undefined,
             daily: f.feed === 'tamil_tcrip' || year >= 2025 ? 1 : undefined,
             addedAt: Date.now(),
@@ -1177,10 +1214,10 @@ async function fetchDailyWikidata2025To2026(): Promise<{
           wdt:P364 wd:Q5885;
           wdt:P345 ?imdb;
           wdt:P577 ?date.
+    FILTER(YEAR(?date) >= 2025 && YEAR(?date) <= 2026)
     OPTIONAL { ?film wdt:P136 ?genre. ?genre rdfs:label ?genreLabel. FILTER(LANG(?genreLabel) = "en") }
     SERVICE wikibase:label { bd:serviceParam wikibase:language "en,ta". }
   } GROUP BY ?film ?filmLabel ?imdb
-  HAVING(?year >= 2025 && ?year <= 2026)
   ORDER BY DESC(?year)
   LIMIT 250`;
 
@@ -1189,7 +1226,7 @@ async function fetchDailyWikidata2025To2026(): Promise<{
       `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
       {
         headers: { 'User-Agent': 'MXStudioPlayer/2.0 (movie-catalog-sync)' },
-        signal: AbortSignal.timeout(7000),
+        signal: AbortSignal.timeout(9000),
       }
     );
     if (!res.ok) return { records: [], ok: false };
@@ -1288,6 +1325,52 @@ async function fetchDailyTmdbTamilReleases(): Promise<{
   }
 }
 
+export async function repairMissingPostersBatch(limit = 40): Promise<number> {
+  ensureDatabaseInitialized();
+  const candidates = Array.from(masterMap.values())
+    .filter((rec) => !sanitizeDbImageUrl(rec.p))
+    .sort(
+      (a, b) =>
+        (b.daily ? 1 : 0) - (a.daily ? 1 : 0) ||
+        b.y - a.y ||
+        parseFloat(b.r || '0') - parseFloat(a.r || '0')
+    )
+    .slice(0, Math.max(1, limit));
+
+  let repaired = 0;
+  const BATCH_SIZE = 10;
+  for (let idx = 0; idx < candidates.length; idx += BATCH_SIZE) {
+    const chunk = candidates.slice(idx, idx + BATCH_SIZE);
+    await Promise.all(
+      chunk.map(async (rec) => {
+        const isSeries = rec.c === 'ts' || rec.c === 'ds';
+        try {
+          const sug = await resolveImdbFromSuggestion(rec.n, rec.y, isSeries);
+          let resolvedPoster = sanitizeDbImageUrl(sug?.posterUrl);
+          const resolvedImdb = sug?.imdbId || (isValidImdbId(rec.i) ? rec.i : undefined);
+          if (!resolvedPoster && resolvedImdb) {
+            const enriched = await enrichRecordWithImdb(resolvedImdb, isSeries);
+            resolvedPoster = sanitizeDbImageUrl(enriched?.p);
+          }
+          if (resolvedPoster || (resolvedImdb && !isValidImdbId(rec.i))) {
+            const existing = masterMap.get(rec.i);
+            if (existing) {
+              masterMap.set(rec.i, {
+                ...existing,
+                p: resolvedPoster || existing.p,
+              });
+              repaired++;
+            }
+          }
+        } catch {
+          // Soft fail individual poster lookup
+        }
+      })
+    );
+  }
+  return repaired;
+}
+
 export async function syncDailyReleasesRealtime(force = false): Promise<DailyUpdatesResponse> {
   ensureDatabaseInitialized();
 
@@ -1322,18 +1405,7 @@ export async function syncDailyReleasesRealtime(force = false): Promise<DailyUpd
       lastSourcesChecked = sourcesChecked;
     }
 
-    // Persist newly discovered daily records + recent updates
-    const dynamicRecords = Array.from(masterMap.values())
-      .filter((r) => Boolean(r.addedAt || r.daily || r.y >= 2025))
-      .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0) || b.y - a.y)
-      .slice(0, 1500);
-
-    writeJsonFile<PersistedDbUpdates>(DB_UPDATES_FILE, {
-      lastDailySyncAt,
-      sourcesChecked: lastSourcesChecked,
-      records: dynamicRecords,
-    });
-
+    persistDynamicDbRecords();
     return getDailyUpdatesSnapshot(newlyAddedCount);
   })().finally(() => {
     if (inFlightDailySync === job) inFlightDailySync = null;
@@ -1341,6 +1413,16 @@ export async function syncDailyReleasesRealtime(force = false): Promise<DailyUpd
 
   inFlightDailySync = job;
   return job;
+}
+
+export function mergeDailySourcesChecked(sources: string[]): void {
+  const merged = new Set(lastSourcesChecked);
+  for (const s of sources) {
+    const clean = String(s || '').trim();
+    if (clean) merged.add(clean);
+  }
+  lastSourcesChecked = Array.from(merged);
+  lastDailySyncAt = Date.now();
 }
 
 export function getDailyUpdatesSnapshot(newlyAddedCount = 0): DailyUpdatesResponse {
@@ -1367,10 +1449,10 @@ export function startRealtimeDailySyncScheduler(): void {
   schedulerStarted = true;
   ensureDatabaseInitialized();
 
-  // Initial lightweight daily sync shortly after server boot
+  // Initial lightweight daily sync shortly after server boot settles
   const bootTimer = setTimeout(() => {
     void syncDailyReleasesRealtime(false).catch(() => {});
-  }, 2500);
+  }, 15_000);
   bootTimer.unref?.();
 
   // Periodic real-time daily sync every 30 minutes

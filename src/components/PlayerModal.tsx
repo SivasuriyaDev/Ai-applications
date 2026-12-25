@@ -93,11 +93,13 @@ import {
   applyAtmosModePreset,
   applySoundAlivePreset,
   buildMediaSessionArtwork,
+  canAttachWebAudioElementSource,
   clampResumePosition,
   clampVideoZoom,
   computeAtmosDspParameters,
   computeBrightnessBarPercent,
   computeBrightnessFromDrag,
+  computeBufferedAheadPercent,
   computeEffectiveEqGains,
   computeHeadphoneDeepBassCurve,
   computePerceptualGain,
@@ -593,6 +595,8 @@ export function PlayerModal({
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [currentTimeSec, setCurrentTimeSec] = useState(initialResume);
+  const [bufferedPct, setBufferedPct] = useState(0);
+  const [videoScrubSec, setVideoScrubSec] = useState<number | null>(null);
   const demoTimeRef = useRef<number>(initialResume);
   const currentTimeRef = useRef<number>(initialResume);
   const pendingResumeSeekRef = useRef<number | null>(initialResume > 0 ? initialResume : null);
@@ -1458,12 +1462,31 @@ export function PlayerModal({
         analyser.connect(ctx.destination);
       }
 
-      if (videoEl && !mediaSourceConnectedRef.current && preMixBusRef.current) {
+      const pageOrigin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      if (
+        videoEl &&
+        !mediaSourceConnectedRef.current &&
+        preMixBusRef.current &&
+        canAttachWebAudioElementSource(
+          videoEl.currentSrc || effectiveVideoSrc,
+          videoEl.crossOrigin || effectiveCrossOrigin,
+          pageOrigin
+        )
+      ) {
         const videoSource = ctx.createMediaElementSource(videoEl);
         videoSource.connect(preMixBusRef.current);
         mediaSourceConnectedRef.current = true;
       }
-      if (extEl && !extAudioSourceConnectedRef.current && preMixBusRef.current) {
+      if (
+        extEl &&
+        !extAudioSourceConnectedRef.current &&
+        preMixBusRef.current &&
+        canAttachWebAudioElementSource(
+          extEl.currentSrc || extEl.src,
+          extEl.crossOrigin,
+          pageOrigin
+        )
+      ) {
         const extSource = ctx.createMediaElementSource(extEl);
         extSource.connect(preMixBusRef.current);
         extAudioSourceConnectedRef.current = true;
@@ -2073,11 +2096,26 @@ export function PlayerModal({
       ensureAudioGraph();
       audioCtxRef.current?.resume().catch(() => {});
       if (videoEl.paused) {
-        videoEl.play().catch(() => setIsPlaying(false));
+        videoEl.play().catch(() => {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        });
       }
     };
 
+    const readBufferedRanges = () => {
+      const ranges: Array<{ start: number; end: number }> = [];
+      for (let i = 0; i < videoEl.buffered.length; i++) {
+        ranges.push({ start: videoEl.buffered.start(i), end: videoEl.buffered.end(i) });
+      }
+      return ranges;
+    };
+
     const handleBufferProgress = () => {
+      if (!item.isLiveStream) {
+        const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : durationRef.current;
+        setBufferedPct(computeBufferedAheadPercent(readBufferedRanges(), videoEl.currentTime, dur));
+      }
       if (!isMovieStream) return;
       const ahead = computeBufferedAhead();
       setPrebufferAheadSec(ahead);
@@ -2237,7 +2275,7 @@ export function PlayerModal({
       const isFormatOrCodecError =
         errCode === 4 ||
         errCode === 3 ||
-        (videoEl.readyState >= 2 && videoEl.videoWidth === 0);
+        (item.kind === 'video' && videoEl.readyState >= 2 && videoEl.videoWidth === 0);
 
       if (
         isFormatOrCodecError &&
@@ -2334,6 +2372,10 @@ export function PlayerModal({
         lastSyncedVideoSecRef.current = t;
         lastUiSyncRef.current = now;
         setCurrentTimeSec(t);
+        if (!item.isLiveStream) {
+          const dur = Number.isFinite(videoEl.duration) && videoEl.duration > 0 ? videoEl.duration : durationRef.current;
+          setBufferedPct(computeBufferedAheadPercent(readBufferedRanges(), t, dur));
+        }
       }
 
       if (externalAudioRef.current && usingExternalAudioFileRef.current) {
@@ -2349,8 +2391,21 @@ export function PlayerModal({
       }
     };
 
+    const handlePlay = () => {
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      setVideoPlaybackError(null);
+      ensureAudioGraph();
+      audioCtxRef.current?.resume().catch(() => {});
+    };
+
     const handlePause = () => {
       clearStallWatch();
+      isPlayingRef.current = false;
+      setIsPlaying(false);
+      if (externalAudioRef.current && usingExternalAudioFileRef.current && !externalAudioRef.current.paused) {
+        externalAudioRef.current.pause();
+      }
       if (!item.isLiveStream) {
         onProgressUpdateRef.current?.(item.id, videoEl.currentTime, durationRef.current);
       }
@@ -2359,11 +2414,14 @@ export function PlayerModal({
     const handleEnded = () => {
       clearStallWatch();
       if (item.isLiveStream) return;
+      isPlayingRef.current = false;
+      setIsPlaying(false);
       onProgressUpdateRef.current?.(item.id, durationRef.current, durationRef.current);
       trackEndedRef.current();
     };
 
     videoEl.addEventListener('loadedmetadata', handleLoadedMetadata);
+    videoEl.addEventListener('durationchange', handleLoadedMetadata);
     videoEl.addEventListener('loadeddata', handleLoadedData);
     videoEl.addEventListener('canplay', handleCanPlay);
     videoEl.addEventListener('canplaythrough', handleCanPlayThrough);
@@ -2373,6 +2431,7 @@ export function PlayerModal({
     videoEl.addEventListener('playing', handleLivePlaying);
     videoEl.addEventListener('error', handleVideoError);
     videoEl.addEventListener('timeupdate', handleTimeUpdate);
+    videoEl.addEventListener('play', handlePlay);
     videoEl.addEventListener('pause', handlePause);
     videoEl.addEventListener('ended', handleEnded);
 
@@ -2608,6 +2667,7 @@ export function PlayerModal({
         onProgressUpdateRef.current?.(item.id, videoEl.currentTime || currentTimeRef.current, durationRef.current);
       }
       videoEl.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      videoEl.removeEventListener('durationchange', handleLoadedMetadata);
       videoEl.removeEventListener('loadeddata', handleLoadedData);
       videoEl.removeEventListener('canplay', handleCanPlay);
       videoEl.removeEventListener('canplaythrough', handleCanPlayThrough);
@@ -2617,6 +2677,7 @@ export function PlayerModal({
       videoEl.removeEventListener('playing', handleLivePlaying);
       videoEl.removeEventListener('error', handleVideoError);
       videoEl.removeEventListener('timeupdate', handleTimeUpdate);
+      videoEl.removeEventListener('play', handlePlay);
       videoEl.removeEventListener('pause', handlePause);
       videoEl.removeEventListener('ended', handleEnded);
       if (hls) {
@@ -2756,19 +2817,25 @@ export function PlayerModal({
     const handleMediaPlay = () => {
       if (useNativeAndroidAudio) {
         sendAndroidNativeAudioControl('play');
+        isPlayingRef.current = true;
         setIsPlaying(true);
         return;
       }
+      ensureAudioGraph();
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
       }
+      isPlayingRef.current = true;
+      setIsPlaying(true);
       if (videoRef.current && isRealMediaElement) {
-        videoRef.current.play().catch(() => {});
+        videoRef.current.play().catch(() => {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        });
       }
       if (!isRealMediaElement && backgroundPlayAllowed) {
         keepAliveAudioRef.current?.play().catch(() => {});
       }
-      setIsPlaying(true);
     };
     const handleMediaPause = () => {
       if (useNativeAndroidAudio) {
@@ -2777,6 +2844,7 @@ export function PlayerModal({
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       keepAliveAudioRef.current?.pause();
+      isPlayingRef.current = false;
       setIsPlaying(false);
       onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
     };
@@ -3345,10 +3413,15 @@ export function PlayerModal({
     }
     if (videoRef.current && isRealMediaElement) {
       if (videoRef.current.paused) {
-        videoRef.current.play().catch(() => {});
+        isPlayingRef.current = true;
         setIsPlaying(true);
+        videoRef.current.play().catch(() => {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+        });
       } else {
         videoRef.current.pause();
+        isPlayingRef.current = false;
         setIsPlaying(false);
         onProgressUpdateRef.current?.(item.id, videoRef.current.currentTime, durationRef.current);
       }
@@ -3766,16 +3839,16 @@ export function PlayerModal({
         <div
           ref={stageRef}
           data-testid={!minimized ? 'player-stage' : undefined}
-          onPointerDown={!minimized ? handlePointerDown : undefined}
-          onPointerMove={!minimized ? handlePointerMove : undefined}
-          onPointerUp={!minimized ? handlePointerUp : undefined}
-          onPointerCancel={!minimized ? handlePointerUp : undefined}
-          onDoubleClick={!minimized ? handleDoubleClick : undefined}
+          onPointerDown={!minimized && item.kind === 'video' ? handlePointerDown : undefined}
+          onPointerMove={!minimized && item.kind === 'video' ? handlePointerMove : undefined}
+          onPointerUp={!minimized && item.kind === 'video' ? handlePointerUp : undefined}
+          onPointerCancel={!minimized && item.kind === 'video' ? handlePointerUp : undefined}
+          onDoubleClick={!minimized && item.kind === 'video' ? handleDoubleClick : undefined}
           onClick={isFloatingPipVideo ? () => togglePlay() : undefined}
           className={
             !minimized
-              ? `relative flex-1 overflow-hidden touch-none ${
-                  item.kind === 'video' ? 'bg-black' : 'bg-[#050608]'
+              ? `relative flex-1 overflow-hidden ${
+                  item.kind === 'video' ? 'touch-none bg-black' : 'bg-[#050608]'
                 }`
               : isFloatingPipVideo
               ? 'relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
@@ -4410,7 +4483,7 @@ export function PlayerModal({
                       });
                     }}
                     title={movieSourceLabel ? `Current: ${movieSourceLabel} — Click to switch source` : 'Switch Movie Source'}
-                    className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-500/20 px-3 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 disabled:opacity-60 cursor-pointer"
+                    className="inline-flex min-h-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-400/35 bg-rose-500/20 px-3 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 disabled:opacity-60 cursor-pointer"
                   >
                     <RefreshCw
                       className={`h-3.5 w-3.5 shrink-0 ${isSwitchingMovieSource ? 'animate-spin' : ''}`}
@@ -4431,7 +4504,7 @@ export function PlayerModal({
                   aria-label="Audio language tracks"
                   aria-pressed={activeDrawer === 'languages'}
                   title={selectedAudioTrack?.label ?? 'Audio Language'}
-                  className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                  className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                     activeDrawer === 'languages'
                       ? 'border-cyan-400 bg-cyan-400 text-slate-950 shadow-sm'
                       : 'border-white/[0.12] bg-white/[0.08] text-white hover:bg-white/20'
@@ -4451,7 +4524,7 @@ export function PlayerModal({
                 onClick={() => setActiveDrawer((prev) => (prev === 'audio' ? 'none' : 'audio'))}
                 aria-label="Audio DSP and SoundAlive Equalizer"
                 aria-pressed={activeDrawer === 'audio'}
-                className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-colors cursor-pointer ${
+                className={`inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
                   activeDrawer === 'audio'
                     ? 'border-emerald-500 bg-emerald-500 text-slate-950 shadow-sm'
                     : 'border-white/[0.12] bg-white/[0.08] text-white hover:bg-white/20'
@@ -4475,7 +4548,7 @@ export function PlayerModal({
                       ? 'Minimize to Background Play'
                       : 'Picture-in-Picture Mini Player'
                   }
-                  className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.08] text-white transition-colors hover:bg-white/20 cursor-pointer"
+                  className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-xl border border-white/[0.12] bg-white/[0.08] text-white transition-colors hover:bg-white/20 cursor-pointer"
                 >
                   <Minimize2 className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -5900,18 +5973,40 @@ export function PlayerModal({
                     data-testid="player-current-time"
                     className="font-mono text-[11px] font-medium tabular-nums text-white sm:text-xs"
                   >
-                    {formatDuration(currentTimeSec)}
+                    {formatDuration(videoScrubSec ?? currentTimeSec)}
                   </span>
-                  <div className="relative flex flex-1 items-center">
+                  <div className="relative flex h-6 flex-1 items-center">
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-white/15"
+                    >
+                      <div
+                        className="h-full bg-white/25 transition-[width] duration-200"
+                        style={{ width: `${bufferedPct}%` }}
+                      />
+                      <div
+                        className="absolute inset-y-0 left-0 bg-amber-400"
+                        style={{
+                          width: `${durationSec > 0 ? Math.min(100, Math.max(0, ((videoScrubSec ?? currentTimeSec) / durationSec) * 100)) : 0}%`,
+                        }}
+                      />
+                    </div>
                     <input
                       type="range"
                       aria-label="Seek timeline"
                       min={0}
                       max={durationSec}
                       step={0.1}
-                      value={currentTimeSec}
-                      onChange={(e) => seekTo(Number(e.target.value))}
-                      className="mx-player-range w-full cursor-pointer accent-amber-500"
+                      value={videoScrubSec ?? currentTimeSec}
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value);
+                        setVideoScrubSec(nextVal);
+                        seekTo(nextVal);
+                      }}
+                      onPointerUp={() => setVideoScrubSec(null)}
+                      onPointerCancel={() => setVideoScrubSec(null)}
+                      onBlur={() => setVideoScrubSec(null)}
+                      className="mx-player-range relative z-10 w-full cursor-pointer accent-amber-500"
                     />
                     {computeTimelineMarkers(itemBookmarks, durationSec).map((marker) => (
                       <button
@@ -5926,7 +6021,7 @@ export function PlayerModal({
                         title={`${marker.label} (${formatDuration(marker.timeSec)})`}
                         aria-label={`Jump to bookmark ${marker.label} at ${formatDuration(marker.timeSec)}`}
                         style={{ left: `${marker.percent}%` }}
-                        className="group/pin absolute top-1/2 z-10 h-3 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-2 ring-black/70 transition-transform hover:scale-150 cursor-pointer"
+                        className="group/pin absolute top-1/2 z-20 h-3 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-amber-300 ring-2 ring-black/70 transition-transform hover:scale-150 cursor-pointer"
                       />
                     ))}
                   </div>
@@ -5936,8 +6031,7 @@ export function PlayerModal({
                 </div>
               )}
 
-              {item.kind === 'video' ? (
-                /* 2. VIDEO: Single-Line Unified Outer Controls Below Timeline */
+              {/* 2. VIDEO: Single-Line Unified Outer Controls Below Timeline */}
                 <div
                   data-testid="player-primary-controls"
                   className="mt-2 flex flex-nowrap items-center justify-between gap-1 overflow-x-auto sm:gap-2"
@@ -6137,215 +6231,6 @@ export function PlayerModal({
                     </button>
                   </div>
                 </div>
-              ) : (
-                <>
-                  {/* 2. AUDIO: Primary Transport Controls Directly Below Timeline */}
-                  <div
-                    data-testid="player-primary-controls"
-                    className="mx-auto mt-2.5 flex max-w-lg items-center justify-center gap-2.5 sm:mt-3 sm:gap-4"
-                  >
-                    {onToggleShuffle && (
-                      <button
-                        type="button"
-                        data-testid="player-shuffle-btn"
-                        onClick={() => {
-                          onToggleShuffle();
-                          showTempHud('Shuffle', !shuffleEnabled ? 'ON' : 'OFF');
-                        }}
-                        aria-label="Toggle shuffle"
-                        aria-pressed={shuffleEnabled}
-                        title={shuffleEnabled ? 'Shuffle On' : 'Shuffle Off'}
-                        className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
-                          shuffleEnabled
-                            ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/35'
-                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        <Shuffle className="h-4 w-4" aria-hidden="true" />
-                      </button>
-                    )}
-
-                    {onPrevTrack && (
-                      <button
-                        type="button"
-                        onClick={() => onPrevTrack(currentTimeSec)}
-                        aria-label="Previous track"
-                        title="Previous track"
-                        className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer transition-colors"
-                      >
-                        <SkipBack className="h-5 w-5" aria-hidden="true" />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={togglePlay}
-                      aria-label={isPlaying ? 'Pause playback' : 'Resume playback'}
-                      className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-500/30 transition-transform hover:bg-emerald-400 active:scale-95 cursor-pointer"
-                    >
-                      {isPlaying ? (
-                        <Pause className="h-5 w-5 fill-current" aria-hidden="true" />
-                      ) : (
-                        <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
-                      )}
-                    </button>
-
-                    {onNextTrack && (
-                      <button
-                        type="button"
-                        onClick={() => onNextTrack(currentTimeSec, false)}
-                        aria-label="Next track"
-                        title="Next track"
-                        className="inline-flex min-h-[42px] min-w-[42px] items-center justify-center rounded-full text-slate-100 hover:bg-white/10 cursor-pointer transition-colors"
-                      >
-                        <SkipForward className="h-5 w-5" aria-hidden="true" />
-                      </button>
-                    )}
-
-                    {onToggleFavorite && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onToggleFavorite(item.id);
-                          showTempHud('Favorite', item.isFavorite ? 'Removed' : 'Saved');
-                        }}
-                        aria-label={item.isFavorite ? 'Remove from favorites' : 'Like track'}
-                        aria-pressed={Boolean(item.isFavorite)}
-                        title={item.isFavorite ? 'Liked' : 'Like'}
-                        className={`hidden min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors sm:inline-flex ${
-                          item.isFavorite
-                            ? 'bg-rose-500/20 text-rose-400 hover:bg-rose-500/30'
-                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        <Heart
-                          className={`h-4 w-4 ${item.isFavorite ? 'fill-current' : ''}`}
-                          aria-hidden="true"
-                        />
-                      </button>
-                    )}
-
-                    {onCycleRepeat && (
-                      <button
-                        type="button"
-                        data-testid="player-repeat-btn"
-                        onClick={() => {
-                          const nextMode =
-                            repeatMode === 'off' ? 'All' : repeatMode === 'all' ? 'One' : 'Off';
-                          onCycleRepeat();
-                          showTempHud('Repeat', nextMode);
-                        }}
-                        aria-label={`Repeat mode: ${repeatMode}`}
-                        title={`Repeat: ${repeatMode.toUpperCase()}`}
-                        className={`inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-full cursor-pointer transition-colors ${
-                          repeatMode !== 'off'
-                            ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-400/35'
-                            : 'text-slate-300 hover:bg-white/10 hover:text-white'
-                        }`}
-                      >
-                        {repeatMode === 'one' ? (
-                          <Repeat1 className="h-4 w-4" aria-hidden="true" />
-                        ) : (
-                          <Repeat className="h-4 w-4" aria-hidden="true" />
-                        )}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* 3. AUDIO Quick Strip */}
-                  <div
-                    data-testid="player-quick-controls"
-                    className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-white/10 pt-2.5"
-                  >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        data-testid="player-audio-track-btn"
-                        onClick={() => setActiveDrawer((prev) => (prev === 'languages' ? 'none' : 'languages'))}
-                        aria-label="Select audio language track"
-                        aria-pressed={activeDrawer === 'languages'}
-                        title={selectedAudioTrack?.label ?? 'Audio Language'}
-                        className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl px-2.5 text-xs font-semibold transition-colors cursor-pointer ${
-                          activeDrawer === 'languages'
-                            ? 'bg-cyan-400 text-slate-950'
-                            : 'bg-white/[0.07] text-slate-200 hover:bg-white/14'
-                        }`}
-                      >
-                        <Languages className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          {builtInTracks.length > 1 && selectedAudioTrack?.language
-                            ? `Audio · ${selectedAudioTrack.language}`
-                            : 'Language'}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setIsMuted((prev) => !prev)}
-                        aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
-                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-white/[0.07] px-2.5 text-slate-200 hover:bg-white/14 transition-colors cursor-pointer"
-                      >
-                        {isMuted ? (
-                          <VolumeX className="h-4 w-4 text-rose-500" aria-hidden="true" />
-                        ) : (
-                          <Volume2
-                            className={`h-4 w-4 ${volumePercent > 100 ? 'text-amber-500' : ''}`}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span
-                          data-testid="player-volume-readout"
-                          className={`font-mono text-[11px] font-semibold tabular-nums ${
-                            isMuted
-                              ? 'text-rose-500'
-                              : volumePercent > 100
-                              ? 'text-amber-300'
-                              : 'text-slate-200'
-                          }`}
-                        >
-                          {isMuted ? '0%' : `${volumePercent}%`}
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const idx = SPEED_STEPS.indexOf(playbackSpeed as (typeof SPEED_STEPS)[number]);
-                          const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
-                          setPlaybackSpeed(next);
-                          showTempHud('Speed', `${next}x`);
-                        }}
-                        aria-label="Cycle playback speed"
-                        className="min-h-[36px] rounded-xl bg-white/[0.07] px-2.5 font-mono text-xs font-semibold text-slate-200 hover:bg-white/14 transition-colors cursor-pointer"
-                      >
-                        {playbackSpeed}x
-                      </button>
-                    </div>
-
-                    <button
-                      type="button"
-                      data-testid="toggle-more-controls"
-                      aria-expanded={moreControlsOpen}
-                      aria-controls="player-extra-controls"
-                      onClick={() => setMoreControlsOpen((prev) => !prev)}
-                      className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors cursor-pointer ${
-                        moreControlsOpen
-                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                          : 'border-white/14 bg-white/[0.07] text-slate-200 hover:bg-white/14'
-                      }`}
-                    >
-                      <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
-                      <span>{moreControlsOpen ? 'Less' : 'More'}</span>
-                      {moreControlsOpen ? (
-                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </button>
-                  </div>
-                </>
-              )}
-
               {/* 4. Separate Expandable Tray for Overflow Controls */}
               {moreControlsOpen && (
                 <div
@@ -6499,7 +6384,7 @@ export function PlayerModal({
                         showTempHud('Decoder', 'SW (FFmpeg Engine)');
                       } else {
                         if (videoLoadStage === 'sw-remux') {
-                          setVideoLoadStage('direct-cors');
+                          setVideoLoadStage(resolveInitialVideoLoadStage(item.sourceUrl));
                         }
                         showTempHud('Decoder', next);
                       }

@@ -552,7 +552,7 @@ export const MediaCard = React.memo(function MediaCard({
               <Play className="ml-0.5 h-5 w-5 fill-current" aria-hidden="true" />
             </span>
           </div>
-          <span className="font-mono tabular-nums absolute bottom-2 right-2.5 rounded-md bg-black/65 px-1.5 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-sm">
+          <span className="font-mono tabular-nums absolute bottom-2 right-2 rounded-md border border-white/15 bg-black/75 px-1.5 py-0.5 text-[10.5px] font-semibold text-white backdrop-blur-sm">
             {formatDuration(item.durationSec)}
           </span>
           {progressPct > 0 && (
@@ -584,7 +584,7 @@ export const MediaCard = React.memo(function MediaCard({
         {item.isFavorite && (
           <span
             aria-label="Favorited"
-            className="pointer-events-none absolute left-2.5 bottom-2.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-amber-400 backdrop-blur-sm"
+            className="pointer-events-none absolute left-2 top-2 flex h-6 w-6 items-center justify-center rounded-md border border-amber-400/40 bg-black/75 text-amber-400 backdrop-blur-sm"
           >
             <Star className="h-3 w-3 fill-amber-400" aria-hidden="true" />
           </span>
@@ -605,7 +605,7 @@ export const MediaCard = React.memo(function MediaCard({
               ? `${displayArtist || audioDisplay?.subtitle || item.folder} · ${formatFileSize(item.sizeBytes)}`
               : `${item.folder} · ${formatFileSize(item.sizeBytes)} · ${item.resolution}`}
           </p>
-          <p className="mt-0.5 font-mono text-[11px] text-slate-500 truncate">
+          <p className="mt-0.5 font-mono text-[11px] text-slate-400 truncate">
             {item.codec}
             {isAudio && item.album ? ` · ${item.album}` : ''}
             {!isAudio && item.audioTracks.length > 1 ? ` · ${item.audioTracks.length} Lang` : ''}

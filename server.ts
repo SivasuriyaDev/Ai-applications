@@ -6,7 +6,7 @@ import { execFile, spawn } from 'child_process';
 import { Readable } from 'stream';
 import { fileURLToPath } from 'url';
 import { promisify } from 'util';
-import { Innertube, ClientType } from 'youtubei.js';
+import type { ClientType as InnertubeClientType } from 'youtubei.js';
 import { fetch as undiciFetch } from 'undici';
 import {
   assertSafeExternalUrlWithDns as assertSafeExternalUrl,
@@ -68,8 +68,52 @@ import {
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
+
+function resolveListenPort(): number {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--port' || arg === '-p') {
+      const val = Number(argv[i + 1]);
+      if (Number.isFinite(val) && val > 0 && val <= 65535) return val;
+    } else if (arg.startsWith('--port=')) {
+      const val = Number(arg.slice('--port='.length));
+      if (Number.isFinite(val) && val > 0 && val <= 65535) return val;
+    }
+  }
+  const npmPort = Number(process.env.npm_config_port);
+  if (Number.isFinite(npmPort) && npmPort > 0 && npmPort <= 65535) return npmPort;
+  const envPort = Number(process.env.PORT);
+  const nginxPort = Number(process.env.NGINX_PORT);
+  if (Number.isFinite(envPort) && envPort > 0 && envPort <= 65535) {
+    if (
+      process.env.NODE_ENV !== 'production' &&
+      Number.isFinite(nginxPort) &&
+      envPort === nginxPort
+    ) {
+      return Number(process.env.DEFAULT_APP_PORT) || 3000;
+    }
+    return envPort;
+  }
+  return Number(process.env.DEFAULT_APP_PORT) || 3000;
+}
+
+function resolveListenHost(): string {
+  const argv = process.argv.slice(2);
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if ((arg === '--host' || arg === '-H') && argv[i + 1] && !argv[i + 1].startsWith('-')) {
+      return argv[i + 1];
+    } else if (arg.startsWith('--host=')) {
+      const val = arg.slice('--host='.length).trim();
+      if (val) return val;
+    }
+  }
+  return process.env.HOST || '0.0.0.0';
+}
+
+const PORT = resolveListenPort();
+const HOST = resolveListenHost();
 
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Linux; Android 13; SM-M325F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36';
@@ -485,7 +529,8 @@ async function extractYouTubeViaInnertube(
   videoId: string,
   pageUrl: string
 ): Promise<{ pageTitle: string; streams: ExtractedVideoStream[]; botBlocked: boolean }> {
-  const clientOrder: ClientType[] = [
+  const { Innertube, ClientType } = await import('youtubei.js');
+  const clientOrder: InnertubeClientType[] = [
     ClientType.ANDROID_VR,
     ClientType.IOS,
     ClientType.ANDROID,
@@ -982,6 +1027,13 @@ async function startServer() {
   });
 
   app.use(express.json({ limit: '512kb' }));
+
+  app.get('/healthz', (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
+  app.get('/api/health', (_req, res) => {
+    res.status(200).json({ ok: true });
+  });
 
   // Per-route abuse & resource-exhaustion rate limits
   app.use('/api/extract-video', createRateLimiter(30, 60_000));
@@ -2978,18 +3030,47 @@ async function startServer() {
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
-  } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  }
 
-  app.listen(PORT, HOST, () => {
-    console.log(`MX Studio server running on http://${HOST}:${PORT}`);
-  });
+    const server = app.listen(PORT, HOST, () => {
+      console.log(`MX Studio server running on http://${HOST}:${PORT}`);
+    });
+    server.on('error', (err) => {
+      console.error('Server listen error:', err instanceof Error ? err.message : err);
+      process.exitCode = 1;
+    });
+  } else {
+    const viteReadyPromise = (async () => {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: {
+          middlewareMode: true,
+          hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        },
+        appType: 'spa',
+      });
+      return vite.middlewares;
+    })();
+
+    app.use(async (req, res, next) => {
+      try {
+        const viteMiddleware = await viteReadyPromise;
+        viteMiddleware(req, res, next);
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    const server = app.listen(PORT, HOST, () => {
+      console.log(`MX Studio server running on http://${HOST}:${PORT}`);
+    });
+    server.on('error', (err) => {
+      console.error('Server listen error:', err instanceof Error ? err.message : err);
+      process.exitCode = 1;
+    });
+    void viteReadyPromise.catch((err) => {
+      console.error('Vite middleware initialization failed:', err instanceof Error ? err.message : err);
+    });
+  }
 }
 
 startServer();

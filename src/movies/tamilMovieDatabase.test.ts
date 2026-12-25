@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clampMovieYear,
+  compactRecordToCatalogItem,
   ensureDatabaseInitialized,
   filterMasterDatabaseRecords,
   getDatabaseGenreSections,
@@ -13,6 +14,7 @@ import {
   isValidImdbId,
   normalizeGenreTags,
   queryMasterDatabase,
+  sanitizeDbImageUrl,
   searchMasterDatabase,
 } from './tamilMovieDatabase.ts';
 
@@ -183,4 +185,50 @@ test('ingestLiveCatalogItems safely merges 2026 daily releases and skips duplica
   assert.ok(found);
   assert.equal(found.isDailyRelease, true);
   assert.equal(found.imdbRating, '8.2');
+});
+
+test('sanitizeDbImageUrl strips [redacted] URLs and upgrades live.metahub URLs cleanly', () => {
+  assert.equal(
+    sanitizeDbImageUrl('https://m.media-amazon.com/images/M/MV5B[redacted]0._V1_.jpg'),
+    undefined
+  );
+  assert.equal(
+    sanitizeDbImageUrl('https://live.metahub.space/poster/small/tt35434009/img'),
+    'https://images.metahub.space/poster/small/tt35434009/img'
+  );
+  const item = compactRecordToCatalogItem({
+    i: 'tt35434009',
+    n: 'Delivery Boy',
+    y: 2026,
+    c: 'tm',
+    p: 'https://m.media-amazon.com/images/M/MV5B[redacted]0._V1_.jpg',
+  });
+  assert.equal(item.posterUrl, 'https://images.metahub.space/poster/medium/tt35434009/img');
+
+  ingestLiveCatalogItems([
+    {
+      id: 'tt9999992',
+      imdbId: 'tt9999992',
+      name: 'Alpha Cross Merge Test',
+      releaseYear: '2026',
+      catalogSource: 'Dubbed DB',
+      hasTamilAudio: true,
+      isDubbed: true,
+      isSeries: false,
+    },
+  ]);
+  const dupMerged = ingestLiveCatalogItems([
+    {
+      id: 'tmv:888888',
+      name: 'Alpha Cross Merge Test',
+      releaseYear: '2026',
+      topicUrl: 'https://www.1tamilmv.de/index.php?/forums/topic/888888-alpha/',
+      catalogSource: '1TamilMV',
+      hasTamilAudio: true,
+      isSeries: false,
+    },
+  ]);
+  assert.equal(dupMerged, 0);
+  const merged = getMasterRecordById('tt9999992');
+  assert.equal(merged?.topicUrl, 'https://www.1tamilmv.de/index.php?/forums/topic/888888-alpha/');
 });
