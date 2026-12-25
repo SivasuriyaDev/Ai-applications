@@ -105,41 +105,158 @@ const FALLBACK_ARCHIVE_ITEMS: ScrapedItem[] = [
   },
 ];
 
-export function loadScraperConfig(): ScraperConfig {
-  try {
-    const configPath = process.env.MX_SCRAPER_CONFIG_PATH
-      ? path.resolve(process.env.MX_SCRAPER_CONFIG_PATH)
-      : path.resolve(process.cwd(), 'scraperConfig.json');
-    if (fs.existsSync(configPath)) {
-      const raw = fs.readFileSync(configPath, 'utf-8');
-      return JSON.parse(raw) as ScraperConfig;
-    }
-  } catch {
-    // fallback config
-  }
-  const profile = pickBrowserProfile();
+export function resolveScraperConfigPath(): string {
+  return process.env.MX_SCRAPER_CONFIG_PATH
+    ? path.resolve(process.env.MX_SCRAPER_CONFIG_PATH)
+    : path.resolve(process.cwd(), 'scraperConfig.json');
+}
+
+export function getDefaultCleanScraperConfig(): ScraperConfig {
   return {
-    name: 'Multi-Site Media Scraper Config',
+    name: 'MX Studio Media Scraper',
     timeoutMs: 15000,
     maxRetries: 3,
-    userAgent: profile.userAgent,
-    defaultReferer: 'https://www.tamilmv.net',
-    sources: [
-      {
-        name: 'TamilMV Movies',
-        url: 'https://www.tamilmv.net/',
-      },
-    ],
+    userAgent: '',
+    defaultReferer: '',
+    sources: [],
     detail: {
-      qualityLinkSelector:
-        'a[href$=".mp4"], a[href$=".mkv"], a[href*="download"], a[href*="magnet:"], a[href*="pixeldrain"]',
-      fallbackVideoSelector: 'video source, a[href$=".mp4"], a[href$=".mkv"], a[href*="magnet:"]',
+      qualityLinkSelector: '',
+      fallbackVideoSelector: '',
     },
     validation: {
       allowedExtensions: ['.mp4', '.mkv', '.webm', '.mov', '.ts', '.m4v', '.avi', '.m3u8'],
       checkContentType: false,
     },
   };
+}
+
+function sanitizeScraperConfigInput(
+  raw: Partial<ScraperConfig> | null | undefined,
+  base: ScraperConfig = getDefaultCleanScraperConfig()
+): ScraperConfig {
+  const timeoutRaw = Number(raw?.timeoutMs);
+  const timeoutMs = Number.isFinite(timeoutRaw)
+    ? Math.min(60_000, Math.max(2000, Math.round(timeoutRaw)))
+    : base.timeoutMs;
+
+  const retriesRaw = Number(raw?.maxRetries);
+  const maxRetries = Number.isFinite(retriesRaw)
+    ? Math.min(5, Math.max(0, Math.round(retriesRaw)))
+    : base.maxRetries;
+
+  const userAgent =
+    typeof raw?.userAgent === 'string'
+      ? raw.userAgent.replace(/[\r\n\0]+/g, ' ').trim().slice(0, 512)
+      : base.userAgent;
+
+  const rawReferer = typeof raw?.defaultReferer === 'string' ? raw.defaultReferer.trim() : base.defaultReferer;
+  const defaultReferer =
+    rawReferer && isSafeExternalHttpUrl(rawReferer) ? rawReferer : '';
+
+  const sourcesInput = Array.isArray(raw?.sources) ? raw.sources : base.sources || [];
+  const sources: ScraperSourceConfig[] = [];
+  for (const s of sourcesInput) {
+    if (!s || typeof s.url !== 'string') continue;
+    const url = s.url.trim();
+    if (!url || !isSafeExternalHttpUrl(url)) continue;
+    sources.push({
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim().slice(0, 100) : 'Custom Source',
+      url,
+      ...(typeof s.itemSelector === 'string' && s.itemSelector.trim()
+        ? { itemSelector: s.itemSelector.trim().slice(0, 400) }
+        : {}),
+      ...(typeof s.titleSelector === 'string' && s.titleSelector.trim()
+        ? { titleSelector: s.titleSelector.trim().slice(0, 400) }
+        : {}),
+      ...(typeof s.linkSelector === 'string' && s.linkSelector.trim()
+        ? { linkSelector: s.linkSelector.trim().slice(0, 400) }
+        : {}),
+      ...(typeof s.thumbnailSelector === 'string' && s.thumbnailSelector.trim()
+        ? { thumbnailSelector: s.thumbnailSelector.trim().slice(0, 400) }
+        : {}),
+    });
+    if (sources.length >= 25) break;
+  }
+
+  const allowedExtInput = Array.isArray(raw?.validation?.allowedExtensions)
+    ? raw.validation.allowedExtensions
+    : base.validation.allowedExtensions;
+  const allowedExtensions = allowedExtInput
+    .map((ext) => (typeof ext === 'string' ? ext.trim().toLowerCase() : ''))
+    .filter((ext) => /^\.[a-z0-9]{1,8}$/.test(ext))
+    .slice(0, 20);
+
+  return {
+    name:
+      typeof raw?.name === 'string' && raw.name.trim()
+        ? raw.name.trim().slice(0, 120)
+        : base.name,
+    timeoutMs,
+    maxRetries,
+    userAgent,
+    defaultReferer,
+    sources,
+    detail: {
+      qualityLinkSelector:
+        typeof raw?.detail?.qualityLinkSelector === 'string'
+          ? raw.detail.qualityLinkSelector.trim().slice(0, 600)
+          : base.detail.qualityLinkSelector,
+      fallbackVideoSelector:
+        typeof raw?.detail?.fallbackVideoSelector === 'string'
+          ? raw.detail.fallbackVideoSelector.trim().slice(0, 600)
+          : base.detail.fallbackVideoSelector,
+    },
+    validation: {
+      allowedExtensions:
+        allowedExtensions.length > 0 ? allowedExtensions : base.validation.allowedExtensions,
+      checkContentType:
+        typeof raw?.validation?.checkContentType === 'boolean'
+          ? raw.validation.checkContentType
+          : base.validation.checkContentType,
+    },
+  };
+}
+
+export function loadScraperConfig(): ScraperConfig {
+  const defaults = getDefaultCleanScraperConfig();
+  try {
+    const configPath = resolveScraperConfigPath();
+    if (fs.existsSync(configPath)) {
+      const raw = fs.readFileSync(configPath, 'utf-8');
+      const parsed = JSON.parse(raw) as Partial<ScraperConfig>;
+      return sanitizeScraperConfigInput(parsed, defaults);
+    }
+  } catch {
+    // fallback to clean defaults
+  }
+  return defaults;
+}
+
+export function saveScraperConfig(patch: Partial<ScraperConfig>): ScraperConfig {
+  const current = loadScraperConfig();
+  const next = sanitizeScraperConfigInput({ ...current, ...patch }, current);
+  const configPath = resolveScraperConfigPath();
+  const dir = path.dirname(configPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmpPath, configPath);
+  return next;
+}
+
+export function resetScraperConfig(): ScraperConfig {
+  const clean = getDefaultCleanScraperConfig();
+  const configPath = resolveScraperConfigPath();
+  const dir = path.dirname(configPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const tmpPath = `${configPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(clean, null, 2) + '\n', 'utf-8');
+  fs.renameSync(tmpPath, configPath);
+  return clean;
 }
 
 interface SafeFetchResponse {
@@ -566,6 +683,8 @@ export async function resolveDirectMediaUrl(
       ? customReferer
       : undefined;
 
+  const effectiveUserAgent = config.userAgent.trim() || pickBrowserProfile().userAgent;
+
   if (variantUrl.startsWith('magnet:')) {
     if (!VALID_MAGNET_REGEX.test(variantUrl)) {
       throw new Error('Blocked invalid magnet URL.');
@@ -573,7 +692,7 @@ export async function resolveDirectMediaUrl(
     return {
       finalUrl: variantUrl,
       headers: {
-        'User-Agent': config.userAgent,
+        'User-Agent': effectiveUserAgent,
         Referer: safeCustomReferer || (isSafeExternalHttpUrl(config.defaultReferer) ? config.defaultReferer : ''),
       },
       isValidVideo: true,
@@ -626,7 +745,7 @@ export async function resolveDirectMediaUrl(
     return {
       finalUrl,
       headers: {
-        'User-Agent': config.userAgent,
+        'User-Agent': effectiveUserAgent,
         Referer: referer,
       },
       contentType,
@@ -640,7 +759,7 @@ export async function resolveDirectMediaUrl(
     return {
       finalUrl: variantUrl,
       headers: {
-        'User-Agent': config.userAgent,
+        'User-Agent': effectiveUserAgent,
         Referer: referer,
       },
       isValidVideo: true,

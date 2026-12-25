@@ -617,32 +617,79 @@ export async function markMirrorUnhealthyAndRotate(
   return discoverActiveMirrorOrigin(source, { ...options, forceProbe: true });
 }
 
-export function getAllMirrorStatuses(): Array<
-  ActiveMirrorRecord & { defaultOrigin: string; candidatesCount: number }
-> {
+export interface MirrorStatusEntry extends ActiveMirrorRecord {
+  defaultOrigin: string;
+  candidatesCount: number;
+  configured: boolean;
+}
+
+export function isValidMirrorSource(source: string): source is MovieMirrorSource {
+  return Object.prototype.hasOwnProperty.call(SOURCE_CONFIGS, source);
+}
+
+export function hasPersistedMirrorConfig(): boolean {
+  hydrateFromDisk();
+  return activeMirrors.size > 0;
+}
+
+export function getAllMirrorStatuses(): MirrorStatusEntry[] {
   hydrateFromDisk();
   return (Object.keys(SOURCE_CONFIGS) as MovieMirrorSource[]).map((source) => {
     const rec = activeMirrors.get(source);
     const defaultOrigin = SOURCE_CONFIGS[source].defaultOrigin;
     return {
       source,
-      origin: rec?.origin || defaultOrigin,
+      origin: rec?.origin || '',
       defaultOrigin,
       discoveredAt: rec?.discoveredAt || 0,
       verifiedAt: rec?.verifiedAt || 0,
       via: rec?.via || 'seed',
       candidatesCount: getOrderedMirrorCandidates(source).length,
+      configured: Boolean(rec),
     };
   });
 }
 
-export async function refreshAllMirrors(forceProbe = true): Promise<
-  Array<ActiveMirrorRecord & { defaultOrigin: string; candidatesCount: number }>
-> {
-  const sources = Object.keys(SOURCE_CONFIGS) as MovieMirrorSource[];
+export async function refreshAllMirrors(
+  forceProbe = true,
+  onlySource?: MovieMirrorSource
+): Promise<MirrorStatusEntry[]> {
+  const sources = onlySource
+    ? [onlySource]
+    : (Object.keys(SOURCE_CONFIGS) as MovieMirrorSource[]);
   await Promise.allSettled(
     sources.map((src) => discoverActiveMirrorOrigin(src, { forceProbe, timeoutMs: 4200 }))
   );
+  return getAllMirrorStatuses();
+}
+
+export function clearSingleMirror(
+  source: MovieMirrorSource,
+  options?: { persist?: boolean }
+): MirrorStatusEntry[] {
+  hydrateFromDisk();
+  activeMirrors.delete(source);
+  lastProbeAttemptAt.delete(source);
+  for (const key of Array.from(failedOriginsCooldown.keys())) {
+    if (key.startsWith(`${source}::`)) {
+      failedOriginsCooldown.delete(key);
+    }
+  }
+  if (options?.persist !== false) {
+    persistToDisk();
+  }
+  return getAllMirrorStatuses();
+}
+
+export function resetAllMirrors(options?: { persist?: boolean }): MirrorStatusEntry[] {
+  activeMirrors.clear();
+  failedOriginsCooldown.clear();
+  lastProbeAttemptAt.clear();
+  inFlightDiscoveries.clear();
+  diskLoaded = true;
+  if (options?.persist !== false) {
+    writeJsonFile(MIRRORS_JSON_FILE, {});
+  }
   return getAllMirrorStatuses();
 }
 

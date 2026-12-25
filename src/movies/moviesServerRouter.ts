@@ -47,9 +47,11 @@ import {
 } from './moviePlaybackUtils.ts';
 import {
   loadScraperConfig,
-  scrapeListingPage,
-  scrapeDetailVariants,
+  resetScraperConfig,
   resolveDirectMediaUrl,
+  saveScraperConfig,
+  scrapeDetailVariants,
+  scrapeListingPage,
 } from '../utils/modularScraper.ts';
 import {
   assertSafeExternalUrlWithDns,
@@ -110,13 +112,17 @@ import {
 } from '../utils/stealthHttpClient.ts';
 import { fetchWithSniBypass } from '../utils/sniBypass.ts';
 import {
+  clearSingleMirror,
   discoverActiveMirrorOrigin,
   getAllMirrorStatuses,
   getCachedMirrorOrigin,
   getOrderedMirrorCandidates,
+  hasPersistedMirrorConfig,
   isAllowedMirrorOrigin,
+  isValidMirrorSource,
   recordDiscoveredMirror,
   refreshAllMirrors,
+  resetAllMirrors,
   rewriteUrlToActiveMirror,
 } from './domainMirrorManager.ts';
 import {
@@ -3317,16 +3323,31 @@ export function registerMoviesRoutes(app: Express) {
   ensureDatabaseInitialized();
   startRealtimeDailySyncScheduler();
 
-  // Background warm-up after server boot settles so readiness probes stay fast
+  const clearRuntimeScraperCaches = () => {
+    streamsMemoryCache.clear();
+    writeJsonFile(TAMILMV_HOME_JSON_FILE, {});
+    writeJsonFile(TOPIC_PAGES_JSON_FILE, {});
+    writeJsonFile('movies-netmirror-cache.json', {});
+    writeJsonFile(MOVIES_STREAMS_JSON_FILE, {});
+    writeJsonFile(MOVIES_SERIES_JSON_FILE, {});
+    writeJsonFile(MOVIES_SEARCH_JSON_FILE, {});
+  };
+
+  // Background warm-up after server boot settles so readiness probes stay fast.
+  // Skip auto-probing mirrors if all mirror configurations have been intentionally reset.
   const bootWarmupTimer = setTimeout(() => {
-    void refreshAllMirrors(false).catch(() => {});
+    if (hasPersistedMirrorConfig()) {
+      void refreshAllMirrors(false).catch(() => {});
+    }
     void getMoviesHomePayload(false).catch(() => {});
   }, 10_000);
   bootWarmupTimer.unref?.();
 
-  // Re-verify active website domains periodically so domain rotations configure automatically
+  // Re-verify already-configured website domains periodically
   setInterval(() => {
-    void refreshAllMirrors(false).catch(() => {});
+    if (hasPersistedMirrorConfig()) {
+      void refreshAllMirrors(false).catch(() => {});
+    }
   }, 45 * 60 * 1000).unref();
 
   // 0. Active Domain / Mirror Auto-Discovery Status & On-Demand Refresh
@@ -3343,14 +3364,71 @@ export function registerMoviesRoutes(app: Express) {
     }
   });
 
-  app.post('/api/movies/mirrors/refresh', async (_req: Request, res: Response) => {
+  app.post('/api/movies/mirrors/refresh', async (req: Request, res: Response) => {
     try {
-      const mirrors = await refreshAllMirrors(true);
+      const rawSource = typeof req.body?.source === 'string' ? req.body.source.trim() : '';
+      const targetSource = rawSource && isValidMirrorSource(rawSource) ? rawSource : undefined;
+      if (rawSource && !targetSource) {
+        res.status(400).json({ ok: false, error: 'Unknown movie scraper source.' });
+        return;
+      }
+      const mirrors = await refreshAllMirrors(true, targetSource);
       res.json({ ok: true, mirrors });
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: sanitizeErrorMessage(err, 'Failed to refresh movie source domains.'),
+      });
+    }
+  });
+
+  app.post('/api/movies/mirrors/configure', async (req: Request, res: Response) => {
+    try {
+      const rawSource = typeof req.body?.source === 'string' ? req.body.source.trim() : '';
+      if (!rawSource || !isValidMirrorSource(rawSource)) {
+        res.status(400).json({ ok: false, error: 'Invalid scraper source name.' });
+        return;
+      }
+      const shouldClear = req.body?.clear === true;
+      const rawOrigin = typeof req.body?.origin === 'string' ? req.body.origin.trim() : '';
+      if (shouldClear || !rawOrigin) {
+        const mirrors = clearSingleMirror(rawSource, { persist: true });
+        res.json({ ok: true, mirrors });
+        return;
+      }
+      if (!isAllowedMirrorOrigin(rawSource, rawOrigin)) {
+        res.status(400).json({
+          ok: false,
+          error: `Origin does not match valid HTTPS domain pattern for ${rawSource}.`,
+        });
+        return;
+      }
+      const saved = await recordDiscoveredMirror(rawSource, rawOrigin, 'manual', { persist: true });
+      if (!saved) {
+        res.status(400).json({
+          ok: false,
+          error: 'Could not verify domain DNS or external HTTPS origin.',
+        });
+        return;
+      }
+      res.json({ ok: true, savedOrigin: saved, mirrors: getAllMirrorStatuses() });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to update scraper mirror configuration.'),
+      });
+    }
+  });
+
+  app.post('/api/movies/mirrors/reset', (_req: Request, res: Response) => {
+    try {
+      const mirrors = resetAllMirrors({ persist: true });
+      clearRuntimeScraperCaches();
+      res.json({ ok: true, mirrors });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Failed to reset mirror configuration.'),
       });
     }
   });
@@ -6638,6 +6716,61 @@ export function registerMoviesRoutes(app: Express) {
       res.json(loadScraperConfig());
     } catch {
       res.status(500).json({ error: 'Unable to load scraper configuration.' });
+    }
+  });
+
+  app.post('/api/scraper/config', async (req: Request, res: Response) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      if (typeof body.defaultReferer === 'string' && body.defaultReferer.trim()) {
+        if (!(await assertSafeExternalUrlWithDns(body.defaultReferer.trim()))) {
+          res.status(400).json({ ok: false, error: 'Invalid or unsafe defaultReferer URL.' });
+          return;
+        }
+      }
+      if (Array.isArray(body.sources)) {
+        for (const src of body.sources) {
+          if (src && typeof src.url === 'string' && src.url.trim()) {
+            if (!(await assertSafeExternalUrlWithDns(src.url.trim()))) {
+              res.status(400).json({ ok: false, error: 'Invalid or unsafe scraper source URL.' });
+              return;
+            }
+          }
+        }
+      }
+      const config = saveScraperConfig(body);
+      res.json({ ok: true, config });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Unable to save scraper configuration.'),
+      });
+    }
+  });
+
+  app.post('/api/scraper/config/reset', (_req: Request, res: Response) => {
+    try {
+      const config = resetScraperConfig();
+      res.json({ ok: true, config });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Unable to reset scraper configuration.'),
+      });
+    }
+  });
+
+  app.post('/api/scraper/reset-all', (_req: Request, res: Response) => {
+    try {
+      const config = resetScraperConfig();
+      const mirrors = resetAllMirrors({ persist: true });
+      clearRuntimeScraperCaches();
+      res.json({ ok: true, config, mirrors });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: sanitizeErrorMessage(err, 'Unable to reset all scraper configurations.'),
+      });
     }
   });
 

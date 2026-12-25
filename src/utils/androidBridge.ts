@@ -19,6 +19,12 @@ export interface AndroidNativeBridgeInterface {
   updateNativeAudioQueue?: (payloadJson: string) => boolean;
   getNativeAudioState?: () => string;
   controlNativeAudio?: (action: string, value: number) => boolean;
+  isEmbeddedVideoAvailable?: () => boolean;
+  playEmbeddedVideo?: (payloadJson: string) => boolean;
+  controlEmbeddedVideo?: (action: string, valueJson: string) => boolean;
+  stopEmbeddedVideo?: () => boolean;
+  getEmbeddedVideoState?: () => string;
+  captureEmbeddedVideoFrame?: () => string;
 }
 
 declare global {
@@ -29,6 +35,7 @@ declare global {
     __mxHandleAndroidBack?: () => string;
     __mxOnMediaControlAction?: (action: string, seekSec?: number) => void;
     __mxOnNativeAudioState?: (stateJson: string) => void;
+    __mxOnNativeVideoState?: (stateJson: string) => void;
   }
 }
 
@@ -442,6 +449,189 @@ export function sendAndroidNativeAudioControl(
     return Boolean(bridge.controlNativeAudio(action, value));
   } catch {
     return false;
+  }
+}
+
+export interface AndroidEmbeddedVideoAudioTrack {
+  index: number;
+  label: string;
+  language: string;
+  codec?: string;
+  selected?: boolean;
+}
+
+export interface AndroidEmbeddedVideoSubtitleTrack {
+  index: number;
+  label: string;
+  lang: string;
+  selected?: boolean;
+}
+
+export interface AndroidEmbeddedVideoStateSnapshot {
+  mediaId?: string;
+  isPlaying?: boolean;
+  isBuffering?: boolean;
+  positionSec?: number;
+  durationSec?: number;
+  bufferedPct?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  decoderMode?: 'HW+' | 'SW';
+  ended?: boolean;
+  activeCueText?: string;
+  audioTracks?: AndroidEmbeddedVideoAudioTrack[];
+  subtitleTracks?: AndroidEmbeddedVideoSubtitleTrack[];
+  notice?: string;
+  error?: string;
+  httpStatus?: number;
+}
+
+export type AndroidEmbeddedVideoControlAction =
+  | 'play'
+  | 'pause'
+  | 'seek'
+  | 'speed'
+  | 'volume'
+  | 'aspect'
+  | 'transform'
+  | 'audioTrack'
+  | 'subtitleTrack'
+  | 'backgroundPlay'
+  | 'decoderMode'
+  | 'dsp'
+  | 'visibility'
+  | 'pipBounds'
+  | 'stop';
+
+export function isEmbeddedAndroidVideoAvailable(
+  win: Pick<Window, 'AndroidNativeBridge'> | undefined = typeof window !== 'undefined'
+    ? window
+    : undefined
+): boolean {
+  const bridge = getAndroidBridge(win);
+  if (!bridge) return false;
+  try {
+    if (typeof bridge.isEmbeddedVideoAvailable === 'function') {
+      return Boolean(
+        bridge.isEmbeddedVideoAvailable() &&
+          typeof bridge.playEmbeddedVideo === 'function' &&
+          typeof bridge.controlEmbeddedVideo === 'function'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function startAndroidEmbeddedVideo(
+  item: MediaItem,
+  options: {
+    overrideUrl?: string;
+    preferSwDecoder?: boolean;
+    audioTrackIndex?: number;
+    subtitleTrackIndex?: number;
+    backgroundPlay?: boolean;
+    resumeSec?: number;
+    playbackSpeed?: number;
+    volumePercent?: number;
+    aspectMode?: string;
+  } = {}
+): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.playEmbeddedVideo !== 'function') return false;
+
+  const baseUrl = typeof bridge.getBaseUrl === 'function' ? bridge.getBaseUrl() : '';
+  const rawTarget = options.overrideUrl || item.sourceUrl || '';
+  const url = normalizeNativeLaunchUrl(rawTarget, baseUrl);
+  if (!url) return false;
+
+  const effectiveResumeSec =
+    typeof options.resumeSec === 'number' && Number.isFinite(options.resumeSec) && options.resumeSec > 0
+      ? options.resumeSec
+      : item.forceResumeSec ?? item.resumeSec ?? 0;
+
+  const payload = {
+    id: item.id,
+    url,
+    title: item.title,
+    subtitle: item.artist || item.album || item.resolution || '',
+    referer: item.streamReferer || '',
+    userAgent: item.streamUserAgent || '',
+    cookie: item.streamCookie || '',
+    origin: item.streamOrigin || '',
+    clearKeyKid: item.streamClearKey?.kid || '',
+    clearKeyKey: item.streamClearKey?.key || '',
+    resumeSec: effectiveResumeSec,
+    durationSec: item.durationSec || 0,
+    isLiveStream: Boolean(item.isLiveStream),
+    preferSwDecoder: Boolean(options.preferSwDecoder),
+    audioTrackIndex: typeof options.audioTrackIndex === 'number' ? options.audioTrackIndex : -1,
+    subtitleTrackIndex:
+      typeof options.subtitleTrackIndex === 'number' ? options.subtitleTrackIndex : -1,
+    backgroundPlay: Boolean(options.backgroundPlay),
+    playbackSpeed: options.playbackSpeed ?? 1.0,
+    volumePercent: options.volumePercent ?? 100,
+    aspectMode: options.aspectMode ?? 'fit',
+  };
+
+  try {
+    return Boolean(bridge.playEmbeddedVideo(JSON.stringify(payload)));
+  } catch {
+    return false;
+  }
+}
+
+export function controlAndroidEmbeddedVideo(
+  action: AndroidEmbeddedVideoControlAction,
+  value?: Record<string, unknown> | string | number
+): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.controlEmbeddedVideo !== 'function') return false;
+  try {
+    const serialized =
+      value === undefined
+        ? ''
+        : typeof value === 'string'
+        ? value
+        : typeof value === 'number'
+        ? String(value)
+        : JSON.stringify(value);
+    return Boolean(bridge.controlEmbeddedVideo(action, serialized));
+  } catch {
+    return false;
+  }
+}
+
+export function stopAndroidEmbeddedVideo(): boolean {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.stopEmbeddedVideo !== 'function') return false;
+  try {
+    return Boolean(bridge.stopEmbeddedVideo());
+  } catch {
+    return false;
+  }
+}
+
+export function getAndroidEmbeddedVideoState(): AndroidEmbeddedVideoStateSnapshot | null {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.getEmbeddedVideoState !== 'function') return null;
+  try {
+    const raw = bridge.getEmbeddedVideoState();
+    if (!raw) return null;
+    return JSON.parse(raw) as AndroidEmbeddedVideoStateSnapshot;
+  } catch {
+    return null;
+  }
+}
+
+export function captureAndroidEmbeddedVideoFrame(): string {
+  const bridge = getAndroidBridge();
+  if (!bridge || typeof bridge.captureEmbeddedVideoFrame !== 'function') return '';
+  try {
+    return String(bridge.captureEmbeddedVideoFrame() || '');
+  } catch {
+    return '';
   }
 }
 

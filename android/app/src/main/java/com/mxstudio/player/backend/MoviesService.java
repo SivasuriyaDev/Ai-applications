@@ -44,16 +44,21 @@ public final class MoviesService {
     private static final Map<String, JSONObject> RECORDS_BY_ID = new LinkedHashMap<>();
     private static final Map<String, String> FAMILY_TITLE_YEAR_INDEX = new HashMap<>();
     private static JSONObject LINK_INDEX_ENTRIES = new JSONObject();
+    private static final String MIRRORS_CACHE = "active_mirrors.json";
+    private static final String SCRAPER_CONFIG_CACHE = "scraper_config.json";
     private static final Map<String, String> ACTIVE_MIRRORS = new HashMap<>();
+    private static final Map<String, String> DEFAULT_MIRRORS = new HashMap<>();
+    private static final Set<String> CONFIGURED_MIRRORS = new LinkedHashSet<>();
     private static volatile long lastDailySyncAt = 0L;
     private static final List<String> LAST_SOURCES_CHECKED = new ArrayList<>();
 
     static {
-        ACTIVE_MIRRORS.put("tamilmv", "https://www.1tamilmv.de");
-        ACTIVE_MIRRORS.put("tamilblasters", "https://www.1tamilblasters.shop");
-        ACTIVE_MIRRORS.put("netmirror", "https://netmirror.film");
-        ACTIVE_MIRRORS.put("moviesda", "https://moviesda38.com");
-        ACTIVE_MIRRORS.put("isaidub", "https://isaidubmovies.com");
+        DEFAULT_MIRRORS.put("tamilmv", "https://www.1tamilmv.de");
+        DEFAULT_MIRRORS.put("tamilblasters", "https://www.tamilblasters.store");
+        DEFAULT_MIRRORS.put("netmirror", "https://netmirror.film");
+        DEFAULT_MIRRORS.put("moviesda", "https://moviesda37.com");
+        DEFAULT_MIRRORS.put("isaidub", "https://isaidubmovies.com");
+        ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
     }
 
     private MoviesService() {}
@@ -122,15 +127,27 @@ public final class MoviesService {
     }
 
     private static void loadMirrors(Context context) {
+        ACTIVE_MIRRORS.clear();
+        ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
+        CONFIGURED_MIRRORS.clear();
         try {
-            String raw = DiskCache.readCacheOrSeed(context, "active_mirrors.json", "active-mirrors.json");
-            if (raw != null) {
+            String raw = DiskCache.readCacheOrSeed(context, MIRRORS_CACHE, "active-mirrors.json");
+            if (raw != null && !raw.trim().isEmpty()) {
                 JSONObject obj = new JSONObject(raw);
                 JSONObject mirrors = obj.optJSONObject("mirrors");
                 if (mirrors == null) mirrors = obj;
                 for (String key : Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub")) {
-                    String val = mirrors.optString(key, "");
-                    if (val.startsWith("http")) ACTIVE_MIRRORS.put(key, val.replaceAll("/+$", ""));
+                    Object entry = mirrors.opt(key);
+                    String val = "";
+                    if (entry instanceof JSONObject) {
+                        val = ((JSONObject) entry).optString("origin", "");
+                    } else if (entry instanceof String) {
+                        val = (String) entry;
+                    }
+                    if (val.startsWith("https://")) {
+                        ACTIVE_MIRRORS.put(key, val.replaceAll("/+$", ""));
+                        CONFIGURED_MIRRORS.add(key);
+                    }
                 }
             }
         } catch (Exception ignored) {}
@@ -1300,17 +1317,165 @@ public final class MoviesService {
         } catch (Exception ignored) {}
     }
 
+    private static JSONArray buildMirrorsStatusArrayLocked() {
+        JSONArray list = new JSONArray();
+        List<String> order = Arrays.asList("tamilmv", "tamilblasters", "netmirror", "moviesda", "isaidub");
+        for (String src : order) {
+            try {
+                boolean configured = CONFIGURED_MIRRORS.contains(src);
+                String origin = configured ? ACTIVE_MIRRORS.getOrDefault(src, "") : "";
+                String defOrigin = DEFAULT_MIRRORS.getOrDefault(src, "");
+                JSONObject item = new JSONObject();
+                item.put("source", src);
+                item.put("origin", origin);
+                item.put("defaultOrigin", defOrigin);
+                item.put("discoveredAt", 0);
+                item.put("verifiedAt", 0);
+                item.put("via", configured ? "manual" : "seed");
+                item.put("candidatesCount", 1);
+                item.put("configured", configured);
+                list.put(item);
+            } catch (Exception ignored) {}
+        }
+        return list;
+    }
+
+    private static void persistConfiguredMirrorsLocked(Context context) {
+        try {
+            JSONObject payload = new JSONObject();
+            long now = System.currentTimeMillis();
+            for (String src : CONFIGURED_MIRRORS) {
+                String origin = ACTIVE_MIRRORS.get(src);
+                if (origin == null || origin.isEmpty()) continue;
+                JSONObject rec = new JSONObject();
+                rec.put("source", src);
+                rec.put("origin", origin);
+                rec.put("discoveredAt", now);
+                rec.put("verifiedAt", now);
+                rec.put("via", "manual");
+                payload.put(src, rec);
+            }
+            DiskCache.writeCacheText(context, MIRRORS_CACHE, payload.toString());
+        } catch (Exception ignored) {}
+    }
+
+    public static JSONObject getMirrorsJson(Context context) {
+        ensureInitialized(context);
+        return getMirrorsJson();
+    }
+
     public static JSONObject getMirrorsJson() {
         JSONObject out = new JSONObject();
         try {
-            JSONObject map = new JSONObject();
-            for (Map.Entry<String, String> e : ACTIVE_MIRRORS.entrySet()) {
-                map.put(e.getKey(), e.getValue());
+            synchronized (DB_LOCK) {
+                out.put("ok", true);
+                out.put("mirrors", buildMirrorsStatusArrayLocked());
             }
-            out.put("ok", true);
-            out.put("mirrors", map);
         } catch (Exception ignored) {}
         return out;
+    }
+
+    public static JSONObject configureMirror(Context context, String source, String origin, boolean clear) {
+        ensureInitialized(context);
+        JSONObject out = new JSONObject();
+        try {
+            if (source == null || !DEFAULT_MIRRORS.containsKey(source)) {
+                out.put("ok", false);
+                out.put("error", "Invalid scraper source name.");
+                return out;
+            }
+            synchronized (DB_LOCK) {
+                if (clear || origin == null || origin.trim().isEmpty()) {
+                    CONFIGURED_MIRRORS.remove(source);
+                    ACTIVE_MIRRORS.put(source, DEFAULT_MIRRORS.get(source));
+                } else {
+                    String clean = origin.trim().replaceAll("/+$", "");
+                    if (!clean.startsWith("https://")) {
+                        out.put("ok", false);
+                        out.put("error", "Origin must start with https://");
+                        return out;
+                    }
+                    ACTIVE_MIRRORS.put(source, clean);
+                    CONFIGURED_MIRRORS.add(source);
+                    out.put("savedOrigin", clean);
+                }
+                persistConfiguredMirrorsLocked(context);
+                out.put("ok", true);
+                out.put("mirrors", buildMirrorsStatusArrayLocked());
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public static JSONObject resetAllMirrors(Context context) {
+        ensureInitialized(context);
+        JSONObject out = new JSONObject();
+        try {
+            synchronized (DB_LOCK) {
+                CONFIGURED_MIRRORS.clear();
+                ACTIVE_MIRRORS.clear();
+                ACTIVE_MIRRORS.putAll(DEFAULT_MIRRORS);
+                DiskCache.writeCacheText(context, MIRRORS_CACHE, "{}");
+                out.put("ok", true);
+                out.put("mirrors", buildMirrorsStatusArrayLocked());
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    private static JSONObject defaultScraperConfigObject() {
+        JSONObject cfg = new JSONObject();
+        try {
+            cfg.put("name", "MX Studio Media Scraper");
+            cfg.put("timeoutMs", 15000);
+            cfg.put("maxRetries", 3);
+            cfg.put("userAgent", "");
+            cfg.put("defaultReferer", "");
+            cfg.put("sources", new JSONArray());
+            JSONObject detail = new JSONObject();
+            detail.put("qualityLinkSelector", "");
+            detail.put("fallbackVideoSelector", "");
+            cfg.put("detail", detail);
+            JSONObject validation = new JSONObject();
+            validation.put("allowedExtensions", new JSONArray(Arrays.asList(".mp4", ".mkv", ".webm", ".mov", ".ts", ".m4v", ".avi", ".m3u8")));
+            validation.put("checkContentType", false);
+            cfg.put("validation", validation);
+        } catch (Exception ignored) {}
+        return cfg;
+    }
+
+    public static JSONObject getScraperConfigJson(Context context) {
+        try {
+            String raw = DiskCache.readCacheText(context, SCRAPER_CONFIG_CACHE);
+            if (raw != null && !raw.trim().isEmpty()) {
+                return new JSONObject(raw);
+            }
+        } catch (Exception ignored) {}
+        return defaultScraperConfigObject();
+    }
+
+    public static JSONObject saveScraperConfigJson(Context context, String bodyStr) {
+        JSONObject out = new JSONObject();
+        try {
+            JSONObject next = bodyStr != null && !bodyStr.trim().isEmpty()
+                ? new JSONObject(bodyStr)
+                : defaultScraperConfigObject();
+            DiskCache.writeCacheText(context, SCRAPER_CONFIG_CACHE, next.toString());
+            out.put("ok", true);
+            out.put("config", next);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", "Invalid scraper configuration JSON.");
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    public static JSONObject resetScraperConfigJson(Context context) {
+        JSONObject clean = defaultScraperConfigObject();
+        DiskCache.writeCacheText(context, SCRAPER_CONFIG_CACHE, clean.toString());
+        return clean;
     }
 
     private static int parseYear(String s) {

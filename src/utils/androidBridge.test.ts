@@ -1,12 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  captureAndroidEmbeddedVideoFrame,
+  controlAndroidEmbeddedVideo,
+  getAndroidEmbeddedVideoState,
   isAndroidWebView,
+  isEmbeddedAndroidVideoAvailable,
   normalizeNativeLaunchUrl,
   openInNativeAndroidPlayer,
   resolveNativePlayableUrl,
   rewriteAndroidApiUrl,
   shouldOffloadToNativePlayer,
+  startAndroidEmbeddedVideo,
+  stopAndroidEmbeddedVideo,
 } from './androidBridge.ts';
 
 test('isAndroidWebView detects window.AndroidNativeBridge safely', () => {
@@ -215,6 +221,82 @@ test('openInNativeAndroidPlayer includes backgroundPlay flag in native launch pa
     assert.equal(okWithResume, true);
     assert.equal(captured[1]?.resumeSec, 129.4);
     assert.equal(captured[1]?.preferSwDecoder, true);
+  } finally {
+    g.window = prevWindow;
+  }
+});
+
+test('embedded Android ExoPlayer bridge starts, controls, captures frames, and stops cleanly', () => {
+  const startedPayloads: Array<Record<string, unknown>> = [];
+  const controls: Array<{ action: string; value: string }> = [];
+  let stopped = false;
+
+  const g = globalThis as unknown as { window?: unknown };
+  const prevWindow = g.window;
+  g.window = {
+    AndroidNativeBridge: {
+      isNativeAndroid: () => true,
+      getBaseUrl: () => 'http://127.0.0.1:18421',
+      isEmbeddedVideoAvailable: () => true,
+      playEmbeddedVideo: (raw: string) => {
+        startedPayloads.push(JSON.parse(raw) as Record<string, unknown>);
+        return true;
+      },
+      controlEmbeddedVideo: (action: string, valueJson: string) => {
+        controls.push({ action, value: valueJson });
+        return true;
+      },
+      stopEmbeddedVideo: () => {
+        stopped = true;
+        return true;
+      },
+      getEmbeddedVideoState: () =>
+        JSON.stringify({ mediaId: 'vid-1', isPlaying: true, decoderMode: 'SW', positionSec: 45 }),
+      captureEmbeddedVideoFrame: () => 'data:image/png;base64,iVBORw0KGgo=',
+    },
+  };
+
+  try {
+    assert.equal(isEmbeddedAndroidVideoAvailable(), true);
+    const ok = startAndroidEmbeddedVideo(
+      {
+        id: 'vid-1',
+        title: 'LBW Episode 80',
+        filename: 'LBW.mp4',
+        folder: 'Download',
+        kind: 'video',
+        durationSec: 1208,
+        resumeSec: 129,
+        sizeBytes: 500000000,
+        resolution: '1080p',
+        codec: 'MP4',
+        dateAdded: '2026-12-25',
+        isPrivate: false,
+        sourceUrl: '/api/local-media/stream?type=video&id=7',
+        audioTracks: ['Default'],
+        defaultSubtitles: [],
+      },
+      { playbackSpeed: 1.25, volumePercent: 150, aspectMode: 'crop', preferSwDecoder: true }
+    );
+    assert.equal(ok, true);
+    assert.equal(startedPayloads[0]?.url, 'http://127.0.0.1:18421/api/local-media/stream?type=video&id=7');
+    assert.equal(startedPayloads[0]?.resumeSec, 129);
+    assert.equal(startedPayloads[0]?.playbackSpeed, 1.25);
+    assert.equal(startedPayloads[0]?.volumePercent, 150);
+    assert.equal(startedPayloads[0]?.aspectMode, 'crop');
+    assert.equal(startedPayloads[0]?.preferSwDecoder, true);
+
+    assert.equal(controlAndroidEmbeddedVideo('seek', { sec: 200 }), true);
+    assert.equal(controls[0]?.action, 'seek');
+    assert.deepEqual(JSON.parse(controls[0]?.value || '{}'), { sec: 200 });
+
+    const snap = getAndroidEmbeddedVideoState();
+    assert.equal(snap?.decoderMode, 'SW');
+    assert.equal(snap?.positionSec, 45);
+
+    assert.equal(captureAndroidEmbeddedVideoFrame(), 'data:image/png;base64,iVBORw0KGgo=');
+    assert.equal(stopAndroidEmbeddedVideo(), true);
+    assert.equal(stopped, true);
   } finally {
     g.window = prevWindow;
   }

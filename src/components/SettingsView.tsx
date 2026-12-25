@@ -21,6 +21,7 @@ import type {
 import { ALL_AUDIO_FORMATS_LABEL } from '../utils/storageScanner';
 import { ApkBuildPanel } from './ApkBuildPanel';
 import { ConnectivityPanel } from './ConnectivityPanel';
+import { ScraperConfigPanel } from './ScraperConfigPanel';
 
 interface SettingsViewProps {
   settings: PlayerSettings;
@@ -360,6 +361,8 @@ export function SettingsView({
           </section>
         </div>
       </div>
+
+      <ScraperConfigPanel />
 
       <ConnectivityPanel />
 

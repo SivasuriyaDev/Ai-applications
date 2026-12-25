@@ -550,7 +550,43 @@ public final class LocalWebBridgeServer {
             }
 
             if ("/api/movies/mirrors".equals(path) || "/api/movies/mirrors/refresh".equals(path)) {
-                return new ApiJsonResult(200, MoviesService.getMirrorsJson().toString());
+                return new ApiJsonResult(200, MoviesService.getMirrorsJson(appContext).toString());
+            }
+
+            if ("/api/movies/mirrors/configure".equals(path) && "POST".equals(method)) {
+                JSONObject body = bodyStr != null && !bodyStr.trim().isEmpty() ? new JSONObject(bodyStr) : new JSONObject();
+                JSONObject res = MoviesService.configureMirror(
+                    appContext,
+                    body.optString("source", "").trim(),
+                    body.optString("origin", "").trim(),
+                    body.optBoolean("clear", false)
+                );
+                return new ApiJsonResult(res.optBoolean("ok", false) ? 200 : 400, res.toString());
+            }
+
+            if ("/api/movies/mirrors/reset".equals(path) && "POST".equals(method)) {
+                return new ApiJsonResult(200, MoviesService.resetAllMirrors(appContext).toString());
+            }
+
+            if ("/api/scraper/config".equals(path)) {
+                if ("POST".equals(method)) {
+                    JSONObject res = MoviesService.saveScraperConfigJson(appContext, bodyStr);
+                    return new ApiJsonResult(res.optBoolean("ok", false) ? 200 : 400, res.toString());
+                }
+                return new ApiJsonResult(200, MoviesService.getScraperConfigJson(appContext).toString());
+            }
+
+            if ("/api/scraper/config/reset".equals(path) && "POST".equals(method)) {
+                JSONObject out = new JSONObject();
+                out.put("ok", true);
+                out.put("config", MoviesService.resetScraperConfigJson(appContext));
+                return new ApiJsonResult(200, out.toString());
+            }
+
+            if ("/api/scraper/reset-all".equals(path) && "POST".equals(method)) {
+                JSONObject out = MoviesService.resetAllMirrors(appContext);
+                out.put("config", MoviesService.resetScraperConfigJson(appContext));
+                return new ApiJsonResult(200, out.toString());
             }
 
             if ("/api/movies/torrent-prewarm".equals(path)) {

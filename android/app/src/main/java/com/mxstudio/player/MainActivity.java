@@ -14,7 +14,10 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -34,6 +37,8 @@ import androidx.annotation.Nullable;
 import androidx.core.app.ActivityCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
+import android.widget.FrameLayout;
+import androidx.media3.ui.PlayerView;
 import com.mxstudio.player.backend.ConnectivityService;
 import com.mxstudio.player.backend.LocalMediaService;
 import com.mxstudio.player.backend.MoviesService;
@@ -46,6 +51,7 @@ public class MainActivity extends BridgeActivity {
     private static WeakReference<MainActivity> activeInstance = new WeakReference<>(null);
 
     private LocalWebBridgeServer bridgeServer;
+    private EmbeddedVideoController embeddedVideoController;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Override
@@ -130,6 +136,9 @@ public class MainActivity extends BridgeActivity {
             boolean isAppDebuggable = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             boolean wantDebugging = ConnectivityService.getSettings(this).optBoolean("webViewDebugging", false);
             WebView.setWebContentsDebuggingEnabled(isAppDebuggable && wantDebugging);
+
+            preWebView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            initEmbeddedVideoUnderlay(preWebView);
 
             preWebView.addJavascriptInterface(new NativeBridgeJsInterface(), "AndroidNativeBridge");
             preWebView.setWebChromeClient(new WebChromeClient() {
@@ -222,8 +231,71 @@ public class MainActivity extends BridgeActivity {
         evalJs("window.__mxOnWebViewNetworkError && window.__mxOnWebViewNetworkError(" + payload + ");");
     }
 
+    private void initEmbeddedVideoUnderlay(WebView webView) {
+        if (embeddedVideoController != null || webView == null) return;
+        ViewParent vp = webView.getParent();
+        if (!(vp instanceof ViewGroup)) return;
+        ViewGroup parent = (ViewGroup) vp;
+        parent.setBackgroundColor(Color.parseColor("#050608"));
+        View inflated = LayoutInflater.from(this).inflate(R.layout.view_embedded_player, parent, false);
+        if (!(inflated instanceof FrameLayout)) return;
+        FrameLayout container = (FrameLayout) inflated;
+        PlayerView playerView = container.findViewById(R.id.mx_embedded_player_view);
+        if (playerView == null) return;
+        parent.addView(container, 0);
+        embeddedVideoController = new EmbeddedVideoController(
+            this,
+            container,
+            playerView,
+            new EmbeddedVideoController.StateListener() {
+                @Override
+                public void onStateJson(String snapshotJson) {
+                    notifyNativeVideoState(snapshotJson);
+                }
+
+                @Override
+                public void onSurfaceActiveChanged(boolean transparentWebView) {
+                    mainHandler.post(() -> {
+                        WebView wv = getBridge() != null ? getBridge().getWebView() : findViewById(com.getcapacitor.android.R.id.webview);
+                        if (wv != null) {
+                            wv.setBackgroundColor(transparentWebView ? Color.TRANSPARENT : Color.parseColor("#050608"));
+                        }
+                    });
+                }
+            }
+        );
+    }
+
+    @Override
+    public void onStart() {
+        super.onStart();
+        if (embeddedVideoController != null) {
+            embeddedVideoController.onHostStart();
+        }
+    }
+
+    @Override
+    public void onPause() {
+        if (embeddedVideoController != null) {
+            embeddedVideoController.onHostPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    public void onStop() {
+        if (embeddedVideoController != null) {
+            embeddedVideoController.onHostStop();
+        }
+        super.onStop();
+    }
+
     @Override
     public void onDestroy() {
+        if (embeddedVideoController != null) {
+            embeddedVideoController.release();
+            embeddedVideoController = null;
+        }
         if (bridgeServer != null) {
             bridgeServer.stop();
         }
@@ -251,6 +323,13 @@ public class MainActivity extends BridgeActivity {
         if (act == null) return;
         String quoted = JSONObject.quote(snapshotJson != null ? snapshotJson : "{}");
         act.evalJs("window.__mxOnNativeAudioState && window.__mxOnNativeAudioState(" + quoted + ");");
+    }
+
+    public static void notifyNativeVideoState(String snapshotJson) {
+        MainActivity act = activeInstance.get();
+        if (act == null) return;
+        String quoted = JSONObject.quote(snapshotJson != null ? snapshotJson : "{}");
+        act.evalJs("window.__mxOnNativeVideoState && window.__mxOnNativeVideoState(" + quoted + ");");
     }
 
     public static void notifyMediaControlAction(String action, double seekSec) {
@@ -504,6 +583,48 @@ public class MainActivity extends BridgeActivity {
             } catch (Exception e) {
                 return false;
             }
+        }
+
+        @JavascriptInterface
+        public boolean isEmbeddedVideoAvailable() {
+            return embeddedVideoController != null;
+        }
+
+        @JavascriptInterface
+        public boolean playEmbeddedVideo(String payloadJson) {
+            if (embeddedVideoController == null || payloadJson == null || payloadJson.trim().isEmpty()) {
+                return false;
+            }
+            embeddedVideoController.play(payloadJson);
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean controlEmbeddedVideo(String action, String valueJson) {
+            if (embeddedVideoController == null || action == null) {
+                return false;
+            }
+            embeddedVideoController.control(action, valueJson != null ? valueJson : "");
+            return true;
+        }
+
+        @JavascriptInterface
+        public boolean stopEmbeddedVideo() {
+            if (embeddedVideoController == null) {
+                return false;
+            }
+            embeddedVideoController.stop();
+            return true;
+        }
+
+        @JavascriptInterface
+        public String getEmbeddedVideoState() {
+            return embeddedVideoController != null ? embeddedVideoController.getLastSnapshotJson() : "{}";
+        }
+
+        @JavascriptInterface
+        public String captureEmbeddedVideoFrame() {
+            return embeddedVideoController != null ? embeddedVideoController.captureFrameDataUrl() : "";
         }
     }
 }

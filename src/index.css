@@ -31,6 +31,13 @@
     -moz-osx-font-smoothing: grayscale;
   }
 
+  html.mx-native-video-active,
+  html.mx-native-video-active body,
+  html.mx-native-video-active #root {
+    background-color: transparent !important;
+    background: transparent !important;
+  }
+
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
     letter-spacing: -0.025em;

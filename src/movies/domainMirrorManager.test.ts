@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearSingleMirror,
   discoverActiveMirrorOrigin,
   extractMirrorOriginFromHtml,
   getAllMirrorStatuses,
@@ -9,6 +10,7 @@ import {
   isAllowedMirrorOrigin,
   markMirrorUnhealthyAndRotate,
   recordDiscoveredMirror,
+  resetAllMirrors,
   resetMirrorManagerForTests,
   rewriteUrlToActiveMirror,
 } from './domainMirrorManager.ts';
@@ -224,5 +226,28 @@ describe('domainMirrorManager', () => {
 
     const statuses = getAllMirrorStatuses();
     assert.equal(statuses.length, 5);
+  });
+
+  it('clears individual mirrors and resets all mirror configurations back to unconfigured state', async () => {
+    await recordDiscoveredMirror('tamilmv', 'https://www.1tamilmv.pizza', 'manual', {
+      dnsChecker: async () => true,
+      persist: false,
+    });
+    await recordDiscoveredMirror('moviesda', 'https://moviesda41.com', 'manual', {
+      dnsChecker: async () => true,
+      persist: false,
+    });
+
+    const afterSingleClear = clearSingleMirror('tamilmv', { persist: false });
+    const tmvAfterClear = afterSingleClear.find((m) => m.source === 'tamilmv');
+    const mdaAfterClear = afterSingleClear.find((m) => m.source === 'moviesda');
+    assert.equal(tmvAfterClear?.configured, false);
+    assert.equal(tmvAfterClear?.origin, '');
+    assert.equal(mdaAfterClear?.configured, true);
+    assert.equal(mdaAfterClear?.origin, 'https://moviesda41.com');
+
+    const afterResetAll = resetAllMirrors({ persist: false });
+    assert.equal(afterResetAll.length, 5);
+    assert.equal(afterResetAll.every((m) => m.configured === false && m.origin === ''), true);
   });
 });

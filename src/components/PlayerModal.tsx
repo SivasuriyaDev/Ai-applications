@@ -55,16 +55,23 @@ import { UpNextQueuePanel } from './UpNextQueuePanel';
 import { buildGeneratedTrackArtworkDataUrl } from '../utils/audioMetadata';
 import { hexToBase64Url } from '../utils/liveTv';
 import {
+  captureAndroidEmbeddedVideoFrame,
   clearAndroidMediaPlayback,
+  controlAndroidEmbeddedVideo,
+  isEmbeddedAndroidVideoAvailable,
   isNativeAndroidAudioAvailable,
   isAndroidWebView,
   openInNativeAndroidPlayer,
   sendAndroidNativeAudioControl,
   setAndroidFullscreenUi,
   setAndroidScreenOrientation,
+  startAndroidEmbeddedVideo,
   startAndroidNativeAudio,
+  stopAndroidEmbeddedVideo,
   syncAndroidMediaPlayback,
   updateAndroidNativeAudioQueue,
+  type AndroidEmbeddedVideoAudioTrack,
+  type AndroidEmbeddedVideoStateSnapshot,
   type AndroidNativeAudioQueueItem,
 } from '../utils/androidBridge';
 import { resolveMusicTrackDisplay } from '../utils/musicStage';
@@ -325,6 +332,16 @@ export function PlayerModal({
       !item.sourceUrl!.startsWith('data:'),
     [item.kind, item.sourceUrl]
   );
+  const useNativeAndroidVideo = useMemo(
+    () =>
+      isEmbeddedAndroidVideoAvailable() &&
+      settings.movieNativePlayerDefault !== true &&
+      item.kind === 'video' &&
+      Boolean(item.sourceUrl) &&
+      !item.sourceUrl!.startsWith('blob:') &&
+      !item.sourceUrl!.startsWith('data:'),
+    [item.kind, item.sourceUrl, settings.movieNativePlayerDefault]
+  );
   const resolvePreferredInitialStage = (targetItem: MediaItem): VideoLoadStage => {
     const baseStage = resolveInitialVideoLoadStage(targetItem.sourceUrl);
     if (
@@ -358,7 +375,8 @@ export function PlayerModal({
   }, [item.sourceUrl, item.codec]);
 
   const needsLiveFormatProbe = Boolean(
-    item.isLiveStream &&
+    !useNativeAndroidVideo &&
+      item.isLiveStream &&
       item.sourceUrl &&
       /^https?:\/\//i.test(item.sourceUrl) &&
       !hasExplicitLiveManifestExt &&
@@ -585,9 +603,10 @@ export function PlayerModal({
     );
   }, [effectiveVideoSrc, item.sourceUrl, item.codec, videoLoadStage, decoderMode, isDashSource, probedLiveFormat]);
 
-  const useHlsJs = Boolean(isRealMediaElement && isHlsSource && Hls.isSupported());
+  const useHlsJs = Boolean(!useNativeAndroidVideo && isRealMediaElement && isHlsSource && Hls.isSupported());
   const useDashJs = Boolean(
-    isRealMediaElement &&
+    !useNativeAndroidVideo &&
+      isRealMediaElement &&
       isDashSource &&
       typeof window !== 'undefined' &&
       'MediaSource' in window
@@ -658,18 +677,28 @@ export function PlayerModal({
   const minimizeOnBackExit = shouldMinimizeOnBackExit(item.kind, videoBgPlay, isPlaying);
 
   // Multi-Language & External Dubbed Audio Tracks state
-  const builtInTracks: ExternalAudioTrack[] = useMemo(
-    () =>
-      item.audioTracks.map((label, idx) => ({
-        id: `builtin-${idx}`,
-        label,
-        language: label.split(' ')[0] || 'Default',
-        codec: item.codec,
+  const [nativeAudioTracks, setNativeAudioTracks] = useState<AndroidEmbeddedVideoAudioTrack[]>([]);
+  const [nativeSubtitleCueText, setNativeSubtitleCueText] = useState<string>('');
+  const builtInTracks: ExternalAudioTrack[] = useMemo(() => {
+    if (useNativeAndroidVideo && nativeAudioTracks.length > 0) {
+      return nativeAudioTracks.map((t) => ({
+        id: `builtin-${t.index}`,
+        label: t.label,
+        language: t.language || 'Default',
+        codec: t.codec || item.codec,
         url: '',
         isExternalFile: false,
-      })),
-    [item.audioTracks, item.codec]
-  );
+      }));
+    }
+    return item.audioTracks.map((label, idx) => ({
+      id: `builtin-${idx}`,
+      label,
+      language: label.split(' ')[0] || 'Default',
+      codec: item.codec,
+      url: '',
+      isExternalFile: false,
+    }));
+  }, [useNativeAndroidVideo, nativeAudioTracks, item.audioTracks, item.codec]);
 
   const [customAudioTracks, setCustomAudioTracks] = useState<ExternalAudioTrack[]>([]);
   const allAudioTracks = useMemo(
@@ -720,9 +749,11 @@ export function PlayerModal({
   const [subtitleSize, setSubtitleSize] = useState<'sm' | 'md' | 'lg'>('md');
   const [subtitleColor, setSubtitleColor] = useState<SubtitleColor>('white');
 
-  // Reset subtitle tracks when media item changes
+  // Reset subtitle & native audio tracks when media item changes
   useEffect(() => {
     const nextTracks = item.subtitleTracks ?? [];
+    setNativeAudioTracks([]);
+    setNativeSubtitleCueText('');
     setSubtitleCues(item.defaultSubtitles);
     setSubtitleLabel(
       nextTracks[0]?.label ?? (item.defaultSubtitles.length > 0 ? 'English' : 'None loaded')
@@ -770,8 +801,16 @@ export function PlayerModal({
     };
   }, [item.id, item.kind, item.defaultSubtitles.length]);
 
-  // Sync subtitlesEnabled ON/OFF cleanly to native embedded <video>.textTracks
+  // Sync subtitlesEnabled ON/OFF cleanly to native embedded <video>.textTracks or native Android ExoPlayer
   useEffect(() => {
+    if (useNativeAndroidVideo) {
+      const targetIdx =
+        subtitlesEnabled && activeEmbeddedSubIdx !== null && subtitleCues.length === 0
+          ? activeEmbeddedSubIdx
+          : -1;
+      controlAndroidEmbeddedVideo('subtitleTrack', { index: targetIdx });
+      return;
+    }
     const videoEl = videoRef.current;
     if (!videoEl || item.kind !== 'video') return;
     const tracks = videoEl.textTracks;
@@ -780,7 +819,7 @@ export function PlayerModal({
         subtitlesEnabled && activeEmbeddedSubIdx !== null && i === activeEmbeddedSubIdx;
       tracks[i].mode = shouldShow ? 'showing' : 'disabled';
     }
-  }, [subtitlesEnabled, activeEmbeddedSubIdx, embeddedSubtitleTracks, item.kind]);
+  }, [useNativeAndroidVideo, subtitlesEnabled, activeEmbeddedSubIdx, embeddedSubtitleTracks, subtitleCues.length, item.kind]);
 
   // Samsung Music SoundAlive DSP Profile, 10-Band EQ, A-B Repeat, Sleep Timer
   const [soundAlive, setSoundAlive] = useState<SoundAliveProfile>(() => {
@@ -972,7 +1011,7 @@ export function PlayerModal({
 
   // Initialize Dolby Atmos + Samsung Music SoundAlive Web Audio Mastering Pipeline
   const ensureAudioGraph = () => {
-    if (useNativeAndroidAudio) return;
+    if (useNativeAndroidAudio || useNativeAndroidVideo) return;
     const videoEl = videoRef.current;
     const extEl = externalAudioRef.current;
     if (!videoEl && !extEl) return;
@@ -1510,13 +1549,18 @@ export function PlayerModal({
     }
   };
 
-  // Sync perceptual volume & mute to both Web Audio gain and fallback HTML media elements
+  // Sync perceptual volume & mute to both Web Audio gain and native Android engines
   useEffect(() => {
     const mediaVol = computePerceptualMediaVolume(volumePercent, isMuted);
     if (useNativeAndroidAudio) {
       const nativeGain = isMuted ? 0 : Math.max(0, Math.min(2, volumePercent / 100));
       sendAndroidNativeAudioControl('volume', nativeGain);
       return;
+    }
+    if (useNativeAndroidVideo) {
+      controlAndroidEmbeddedVideo('volume', {
+        volumePercent: isMuted || usingExternalAudioFile ? 0 : volumePercent,
+      });
     }
     const gain = gainNodeRef.current;
     const ctx = audioCtxRef.current;
@@ -1542,7 +1586,7 @@ export function PlayerModal({
         externalAudioRef.current.volume = 1;
       }
     }
-  }, [volumePercent, isMuted, usingExternalAudioFile, useNativeAndroidAudio]);
+  }, [volumePercent, isMuted, usingExternalAudioFile, useNativeAndroidAudio, useNativeAndroidVideo]);
 
   // Sync Dolby Atmos + Samsung Music SoundAlive + Unified DspEngineState parameters live
   useEffect(() => {
@@ -1756,6 +1800,15 @@ export function PlayerModal({
     dspState,
   ]);
 
+  // Forward EQ gains to Android AudioFX Equalizer when ExoPlayer embedded video is playing
+  useEffect(() => {
+    if (!useNativeAndroidVideo) return;
+    const disabled = Boolean(dspState?.masterBypass || (dspState && !dspState.eqEnabled));
+    controlAndroidEmbeddedVideo('dsp', {
+      eqDb: disabled ? [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] : effectiveEqGains,
+    });
+  }, [useNativeAndroidVideo, effectiveEqGains, dspState?.masterBypass, dspState?.eqEnabled]);
+
   // Real-time per-song adaptive frequency contour loop (smooth musical 450ms glide, zero pumping)
   useEffect(() => {
     const adaptiveActive =
@@ -1812,13 +1865,16 @@ export function PlayerModal({
       sendAndroidNativeAudioControl('speed', playbackSpeed);
       return;
     }
+    if (useNativeAndroidVideo) {
+      controlAndroidEmbeddedVideo('speed', { speed: playbackSpeed });
+    }
     if (videoRef.current) {
       videoRef.current.playbackRate = playbackSpeed;
     }
     if (externalAudioRef.current) {
       externalAudioRef.current.playbackRate = playbackSpeed;
     }
-  }, [playbackSpeed, useNativeAndroidAudio]);
+  }, [playbackSpeed, useNativeAndroidAudio, useNativeAndroidVideo]);
 
   // Keep external dubbed <audio> file synchronized with main video/demo timeline
   useEffect(() => {
@@ -1854,6 +1910,9 @@ export function PlayerModal({
       if (useNativeAndroidAudio) {
         sendAndroidNativeAudioControl('pause');
       }
+      if (useNativeAndroidVideo) {
+        controlAndroidEmbeddedVideo('pause');
+      }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       setSleepRemainingSec(null);
@@ -1864,7 +1923,7 @@ export function PlayerModal({
       setSleepRemainingSec((prev) => (prev !== null ? prev - 1 : null));
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [sleepRemainingSec, useNativeAndroidAudio]);
+  }, [sleepRemainingSec, useNativeAndroidAudio, useNativeAndroidVideo]);
 
   // Build serializable playback queue in exact UI order (shuffle deck is already reflected in queueItems).
   const nativeQueuePayload = useMemo<AndroidNativeAudioQueueItem[]>(() => {
@@ -2000,10 +2059,271 @@ export function PlayerModal({
     });
   }, [useNativeAndroidAudio, nativeQueuePayload, repeatMode]);
 
+  // Embedded Native Android ExoPlayer + NextRenderersFactory (FFmpeg All-Codec Engine inside PlayerModal!)
+  useEffect(() => {
+    endedFiredForTrackIdRef.current = null;
+    if (!useNativeAndroidVideo || !item.sourceUrl) return;
+
+    let disposed = false;
+    let lastSavedAt = 0;
+    let lastNoticeShown = '';
+    let lastErrorShown = '';
+    let lastAudioSig = '';
+    let lastSubSig = '';
+    let lastOrientationApplied = '';
+
+    const resumeStart =
+      pendingResumeSeekRef.current !== null && pendingResumeSeekRef.current > 0
+        ? pendingResumeSeekRef.current
+        : typeof item.forceResumeSec === 'number' && Number.isFinite(item.forceResumeSec)
+          ? Math.max(0, item.forceResumeSec)
+          : resolveInitialResumeSec(item.resumeSec, item.durationSec, settings.resumePlayback);
+
+    window.__mxOnNativeVideoState = (rawJson: string) => {
+      if (disposed) return;
+      try {
+        const st = JSON.parse(rawJson) as AndroidEmbeddedVideoStateSnapshot;
+        if (st.mediaId && st.mediaId !== item.id) return;
+
+        if (st.notice && st.notice !== lastNoticeShown) {
+          lastNoticeShown = st.notice;
+          showNotice(st.notice);
+        }
+
+        if (st.decoderMode === 'SW' || st.decoderMode === 'HW+') {
+          setDecoderMode((prev) => (prev === 'HW' && st.decoderMode === 'HW+' ? prev : st.decoderMode!));
+        }
+
+        if (typeof st.durationSec === 'number' && Number.isFinite(st.durationSec) && st.durationSec > 0) {
+          durationRef.current = st.durationSec;
+          setDurationSec(st.durationSec);
+        }
+
+        if (typeof st.positionSec === 'number' && Number.isFinite(st.positionSec)) {
+          const jumpTo = !item.isLiveStream
+            ? evaluateAbRepeat(st.positionSec, pointARef.current, pointBRef.current)
+            : null;
+          if (jumpTo !== null) {
+            seekToRef.current(jumpTo);
+            return;
+          }
+          demoTimeRef.current = st.positionSec;
+          currentTimeRef.current = st.positionSec;
+          setCurrentTimeSec(st.positionSec);
+          if (externalAudioRef.current && usingExternalAudioFileRef.current) {
+            const targetExt = Math.max(
+              0,
+              st.positionSec + (Number.isFinite(audioSyncOffsetMsRef.current) ? audioSyncOffsetMsRef.current : 0) / 1000
+            );
+            if (Number.isFinite(targetExt) && Math.abs(externalAudioRef.current.currentTime - targetExt) > 0.45) {
+              externalAudioRef.current.currentTime = targetExt;
+            }
+          }
+          const now = Date.now();
+          if (!item.isLiveStream && now - lastSavedAt >= 2000) {
+            lastSavedAt = now;
+            onProgressUpdateRef.current?.(item.id, st.positionSec, durationRef.current);
+          }
+        }
+
+        if (typeof st.bufferedPct === 'number' && Number.isFinite(st.bufferedPct)) {
+          setBufferedPct(Math.max(0, Math.min(100, st.bufferedPct)));
+        }
+
+        if (typeof st.isPlaying === 'boolean') {
+          isPlayingRef.current = st.isPlaying;
+          setIsPlaying(st.isPlaying);
+        }
+
+        const isMovieStream = item.id.startsWith('movie:') && !item.isLiveStream;
+        setIsMovieBuffering(Boolean(isMovieStream && st.isBuffering && !st.error && !st.isPlaying));
+
+        if (
+          typeof st.videoWidth === 'number' &&
+          typeof st.videoHeight === 'number' &&
+          st.videoWidth > 0 &&
+          st.videoHeight > 0 &&
+          !manualOrientationRef.current
+        ) {
+          const pref: 'landscape' | 'portrait' =
+            st.videoHeight > st.videoWidth ? 'portrait' : 'landscape';
+          if (pref !== lastOrientationApplied) {
+            lastOrientationApplied = pref;
+            setAndroidOrientationMode(pref);
+            setAndroidScreenOrientation(pref);
+          }
+        }
+
+        if (Array.isArray(st.audioTracks)) {
+          const audioSig = JSON.stringify(st.audioTracks);
+          if (audioSig !== lastAudioSig) {
+            lastAudioSig = audioSig;
+            setNativeAudioTracks(st.audioTracks);
+            const selected = st.audioTracks.find((t) => t.selected);
+            if (selected && typeof activeAudioTrackIndex !== 'number') {
+              setActiveAudioTrackId(`builtin-${selected.index}`);
+            }
+          }
+        }
+
+        if (Array.isArray(st.subtitleTracks)) {
+          const subSig = JSON.stringify(st.subtitleTracks);
+          if (subSig !== lastSubSig) {
+            lastSubSig = subSig;
+            setEmbeddedSubtitleTracks(
+              st.subtitleTracks.map((t) => ({ index: t.index, label: t.label, lang: t.lang }))
+            );
+          }
+        }
+
+        if (typeof st.activeCueText === 'string') {
+          setNativeSubtitleCueText(st.activeCueText);
+        }
+
+        if (st.error && st.error !== lastErrorShown) {
+          lastErrorShown = st.error;
+          setIsMovieBuffering(false);
+          if (!item.isLiveStream && onSwitchMovieSourceRef.current) {
+            showNotice('Source stalled — switching to next fast movie source...');
+            void onSwitchMovieSourceRef.current(true).then((switched) => {
+              if (disposed || switched) return;
+              setVideoPlaybackError(
+                diagnoseVideoPlaybackError({
+                  mediaErrorCode: st.httpStatus ? 2 : 3,
+                  filename: item.filename || item.title,
+                  sourceUrl: item.sourceUrl,
+                  videoWidth: st.videoWidth,
+                  hasLoadedData: Boolean(st.videoWidth && st.videoWidth > 0),
+                  isLiveStream: Boolean(item.isLiveStream),
+                  httpStatus: st.httpStatus,
+                  isAndroid: true,
+                })
+              );
+            });
+          } else {
+            setVideoPlaybackError(
+              diagnoseVideoPlaybackError({
+                mediaErrorCode: st.httpStatus ? 2 : 4,
+                filename: item.filename || item.title,
+                sourceUrl: item.sourceUrl,
+                videoWidth: st.videoWidth,
+                hasLoadedData: Boolean(st.videoWidth && st.videoWidth > 0),
+                isLiveStream: Boolean(item.isLiveStream),
+                httpStatus: st.httpStatus,
+                isAndroid: true,
+              })
+            );
+          }
+        } else if (!st.error && st.isPlaying) {
+          setVideoPlaybackError(null);
+        }
+
+        if (st.ended) {
+          trackEndedRef.current();
+        }
+      } catch {
+        // Ignore malformed native video state snapshots
+      }
+    };
+
+    const targetUrl =
+      videoLoadStage === 'proxy' && effectiveVideoSrc ? effectiveVideoSrc : item.sourceUrl;
+    const started = startAndroidEmbeddedVideo(item, {
+      overrideUrl: targetUrl,
+      preferSwDecoder: decoderMode === 'SW',
+      audioTrackIndex: typeof activeAudioTrackIndex === 'number' ? activeAudioTrackIndex : -1,
+      subtitleTrackIndex: -1,
+      backgroundPlay: backgroundPlayAllowed,
+      resumeSec: resumeStart,
+      playbackSpeed,
+      volumePercent: isMuted || usingExternalAudioFile ? 0 : volumePercent,
+      aspectMode,
+    });
+    if (started) {
+      pendingResumeSeekRef.current = null;
+      isPlayingRef.current = true;
+      setIsPlaying(true);
+      setVideoPlaybackError(null);
+    }
+
+    return () => {
+      disposed = true;
+      delete window.__mxOnNativeVideoState;
+      stopAndroidEmbeddedVideo();
+    };
+  }, [useNativeAndroidVideo, item.id, item.sourceUrl, videoRetryNonce, videoLoadStage]);
+
+  // Sync transparent WebView stage & floating PiP mini-box bounds to native Android ExoPlayer underlay
+  useEffect(() => {
+    if (!useNativeAndroidVideo) return;
+    const showVideoLayer = !minimized || isFloatingPipVideo;
+    document.documentElement.classList.toggle('mx-native-video-active', showVideoLayer);
+
+    if (!showVideoLayer) {
+      controlAndroidEmbeddedVideo('visibility', {
+        visible: false,
+        backgroundPlay: backgroundPlayAllowed,
+      });
+      return () => {
+        document.documentElement.classList.remove('mx-native-video-active');
+      };
+    }
+
+    if (!isFloatingPipVideo) {
+      controlAndroidEmbeddedVideo('pipBounds', { fullscreen: true, visible: true });
+      return () => {
+        document.documentElement.classList.remove('mx-native-video-active');
+      };
+    }
+
+    const syncPipRect = () => {
+      const el = stageRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const dpr = typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1;
+      controlAndroidEmbeddedVideo('pipBounds', {
+        fullscreen: false,
+        visible: true,
+        x: Math.round(rect.left * dpr),
+        y: Math.round(rect.top * dpr),
+        w: Math.round(rect.width * dpr),
+        h: Math.round(rect.height * dpr),
+      });
+    };
+    const raf = requestAnimationFrame(syncPipRect);
+    const timer = window.setTimeout(syncPipRect, 120);
+    window.addEventListener('resize', syncPipRect);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      window.removeEventListener('resize', syncPipRect);
+      document.documentElement.classList.remove('mx-native-video-active');
+    };
+  }, [useNativeAndroidVideo, minimized, isFloatingPipVideo, backgroundPlayAllowed]);
+
+  useEffect(() => {
+    if (!useNativeAndroidVideo) return;
+    controlAndroidEmbeddedVideo('aspect', { mode: aspectMode });
+  }, [useNativeAndroidVideo, aspectMode]);
+
+  useEffect(() => {
+    if (!useNativeAndroidVideo) return;
+    controlAndroidEmbeddedVideo('transform', {
+      zoom: videoZoom,
+      rotationDeg,
+      mirrored: pictureSettings.mirrored,
+    });
+  }, [useNativeAndroidVideo, videoZoom, rotationDeg, pictureSettings.mirrored]);
+
+  useEffect(() => {
+    if (!useNativeAndroidVideo) return;
+    controlAndroidEmbeddedVideo('backgroundPlay', { enabled: backgroundPlayAllowed });
+  }, [useNativeAndroidVideo, backgroundPlayAllowed]);
+
   // Real <video> (plus hls.js / dash.js / FFmpeg live-remux for Live TV) initial resume seek, autoplay & continuous progress persistence
   useEffect(() => {
     const videoEl = videoRef.current;
-    if (!isRealMediaElement || useNativeAndroidAudio || !videoEl || !effectiveVideoSrc) return;
+    if (!isRealMediaElement || useNativeAndroidAudio || useNativeAndroidVideo || !videoEl || !effectiveVideoSrc) return;
 
     let hls: Hls | null = null;
     let dashPlayer: dashjs.MediaPlayerClass | null = null;
@@ -2948,6 +3268,9 @@ export function PlayerModal({
       if (useNativeAndroidAudio) {
         sendAndroidNativeAudioControl('seek', 0);
         sendAndroidNativeAudioControl('play');
+      } else if (useNativeAndroidVideo) {
+        controlAndroidEmbeddedVideo('seek', { sec: 0 });
+        controlAndroidEmbeddedVideo('play');
       } else {
         if (videoRef.current) {
           videoRef.current.currentTime = 0;
@@ -3005,6 +3328,12 @@ export function PlayerModal({
         setIsPlaying(true);
         return;
       }
+      if (useNativeAndroidVideo) {
+        controlAndroidEmbeddedVideo('play');
+        isPlayingRef.current = true;
+        setIsPlaying(true);
+        return;
+      }
       ensureAudioGraph();
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         audioCtxRef.current.resume().catch(() => {});
@@ -3025,6 +3354,9 @@ export function PlayerModal({
       if (useNativeAndroidAudio) {
         sendAndroidNativeAudioControl('pause');
       }
+      if (useNativeAndroidVideo) {
+        controlAndroidEmbeddedVideo('pause');
+      }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
       keepAliveAudioRef.current?.pause();
@@ -3035,6 +3367,9 @@ export function PlayerModal({
     const handleMediaStop = () => {
       if (useNativeAndroidAudio) {
         sendAndroidNativeAudioControl('stop');
+      }
+      if (useNativeAndroidVideo) {
+        stopAndroidEmbeddedVideo();
       }
       videoRef.current?.pause();
       externalAudioRef.current?.pause();
@@ -3180,7 +3515,7 @@ export function PlayerModal({
         }
       }
 
-      if (backgroundPlayAllowed && !useNativeAndroidAudio) {
+      if (backgroundPlayAllowed && !useNativeAndroidAudio && !useNativeAndroidVideo) {
         syncAndroidMediaPlayback({
           title: resolvedTitle,
           artist: resolvedArtist,
@@ -3216,6 +3551,7 @@ export function PlayerModal({
     trackMeta.primaryTitle,
     backgroundPlayAllowed,
     useNativeAndroidAudio,
+    useNativeAndroidVideo,
   ]);
 
   // Demo Canvas Motion Cinema Engine & Timeline Ticker (skipped completely for real HTMLMediaElement playback)
@@ -3467,6 +3803,14 @@ export function PlayerModal({
       onProgressUpdateRef.current?.(item.id, clamped, durationRef.current);
       return;
     }
+    if (useNativeAndroidVideo) {
+      controlAndroidEmbeddedVideo('seek', { sec: clamped });
+      if (externalAudioRef.current && usingExternalAudioFile) {
+        externalAudioRef.current.currentTime = Math.max(0, clamped + audioSyncOffsetMs / 1000);
+      }
+      onProgressUpdateRef.current?.(item.id, clamped, durationRef.current);
+      return;
+    }
     if (videoRef.current) {
       videoRef.current.currentTime = clamped;
     }
@@ -3586,6 +3930,16 @@ export function PlayerModal({
       isPlayingRef.current = next;
       setIsPlaying(next);
       sendAndroidNativeAudioControl(next ? 'play' : 'pause');
+      if (!next) {
+        onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
+      }
+      return;
+    }
+    if (useNativeAndroidVideo) {
+      const next = !isPlayingRef.current;
+      isPlayingRef.current = next;
+      setIsPlaying(next);
+      controlAndroidEmbeddedVideo(next ? 'play' : 'pause');
       if (!next) {
         onProgressUpdateRef.current?.(item.id, currentTimeRef.current, durationRef.current);
       }
@@ -3836,22 +4190,29 @@ export function PlayerModal({
 
   const handleFrameScreenshot = () => {
     try {
-      const offscreen = document.createElement('canvas');
-      if (isRealMediaElement && videoRef.current && videoRef.current.videoWidth > 0) {
-        offscreen.width = videoRef.current.videoWidth;
-        offscreen.height = videoRef.current.videoHeight;
-        const ctx = offscreen.getContext('2d');
-        ctx?.drawImage(videoRef.current, 0, 0, offscreen.width, offscreen.height);
-      } else if (canvasRef.current) {
-        offscreen.width = canvasRef.current.width;
-        offscreen.height = canvasRef.current.height;
-        const ctx = offscreen.getContext('2d');
-        ctx?.drawImage(canvasRef.current, 0, 0);
-      } else {
-        showNotice('Screenshot capture unavailable on this frame.');
-        return;
+      let dataUrl = '';
+      if (useNativeAndroidVideo) {
+        dataUrl = captureAndroidEmbeddedVideoFrame();
       }
-      const dataUrl = offscreen.toDataURL('image/png');
+      if (!dataUrl) {
+        const offscreen = document.createElement('canvas');
+        if (isRealMediaElement && videoRef.current && videoRef.current.videoWidth > 0) {
+          offscreen.width = videoRef.current.videoWidth;
+          offscreen.height = videoRef.current.videoHeight;
+          const ctx = offscreen.getContext('2d');
+          ctx?.drawImage(videoRef.current, 0, 0, offscreen.width, offscreen.height);
+          dataUrl = offscreen.toDataURL('image/png');
+        } else if (canvasRef.current) {
+          offscreen.width = canvasRef.current.width;
+          offscreen.height = canvasRef.current.height;
+          const ctx = offscreen.getContext('2d');
+          ctx?.drawImage(canvasRef.current, 0, 0);
+          dataUrl = offscreen.toDataURL('image/png');
+        } else {
+          showNotice('Screenshot capture unavailable on this frame.');
+          return;
+        }
+      }
       const link = document.createElement('a');
       link.href = dataUrl;
       link.download = `MXStudio-${item.title.replace(/[^a-z0-9]+/gi, '_')}-${Math.round(currentTimeSec)}s.png`;
@@ -3863,6 +4224,13 @@ export function PlayerModal({
   };
 
   const handlePipToggle = async () => {
+    if (useNativeAndroidVideo && onMinimizeChange) {
+      if (videoBgPlay && onToggleVideoBgPlay) {
+        onToggleVideoBgPlay();
+      }
+      onMinimizeChange(true);
+      return;
+    }
     const videoEl = videoRef.current;
     if (videoEl && document.pictureInPictureEnabled && isRealMediaElement) {
       try {
@@ -3927,9 +4295,19 @@ export function PlayerModal({
   handleFullscreenRef.current = handleFullscreen;
 
   const activeCue = useMemo(() => {
-    if (!subtitlesEnabled || activeEmbeddedSubIdx !== null) return null;
+    if (!subtitlesEnabled) return null;
+    if (useNativeAndroidVideo && activeEmbeddedSubIdx !== null && subtitleCues.length === 0) {
+      if (!nativeSubtitleCueText) return null;
+      return {
+        id: 'native-embedded-cue',
+        startMs: 0,
+        endMs: 0,
+        text: nativeSubtitleCueText,
+      };
+    }
+    if (activeEmbeddedSubIdx !== null) return null;
     return findActiveCue(subtitleCues, currentTimeSec * 1000, subtitleOffsetMs);
-  }, [subtitlesEnabled, activeEmbeddedSubIdx, subtitleCues, currentTimeSec, subtitleOffsetMs]);
+  }, [subtitlesEnabled, useNativeAndroidVideo, activeEmbeddedSubIdx, subtitleCues, nativeSubtitleCueText, currentTimeSec, subtitleOffsetMs]);
 
   const videoObjectClass =
     aspectMode === 'fill'
@@ -4012,10 +4390,16 @@ export function PlayerModal({
         className={
           !minimized
             ? `${
-                item.kind === 'video' ? 'bg-black' : 'bg-[#050608]'
+                useNativeAndroidVideo
+                  ? 'bg-transparent'
+                  : item.kind === 'video'
+                  ? 'bg-black'
+                  : 'bg-[#050608]'
               } text-white fixed inset-0 z-50 flex h-full w-full flex-col overflow-hidden select-none transition-colors duration-200`
             : isFloatingPipVideo
-            ? 'border-white/[0.12] bg-[#0B0D13]/96 text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96'
+            ? `${
+                useNativeAndroidVideo ? 'bg-transparent' : 'bg-[#0B0D13]/96'
+              } border-white/[0.12] text-white shadow-2xl fixed bottom-24 right-3 z-50 w-72 overflow-hidden rounded-3xl border backdrop-blur-2xl sm:bottom-24 sm:right-6 sm:w-80 lg:bottom-5 lg:right-6 lg:w-96`
             : 'pointer-events-none fixed -left-[9999px] top-0 h-px w-px overflow-hidden opacity-0'
         }
       >
@@ -4032,10 +4416,16 @@ export function PlayerModal({
           className={
             !minimized
               ? `relative flex-1 overflow-hidden ${
-                  item.kind === 'video' ? 'touch-none bg-black' : 'bg-[#050608]'
+                  useNativeAndroidVideo
+                    ? 'touch-none bg-transparent'
+                    : item.kind === 'video'
+                    ? 'touch-none bg-black'
+                    : 'bg-[#050608]'
                 }`
               : isFloatingPipVideo
-              ? 'relative aspect-video w-full overflow-hidden bg-black cursor-pointer'
+              ? `relative aspect-video w-full overflow-hidden cursor-pointer ${
+                  useNativeAndroidVideo ? 'bg-transparent' : 'bg-black'
+                }`
               : 'h-px w-px overflow-hidden'
           }
         >
@@ -4048,16 +4438,20 @@ export function PlayerModal({
             }`}
             style={{
               filter:
-                item.kind === 'video'
+                useNativeAndroidVideo
+                  ? undefined
+                  : item.kind === 'video'
                   ? buildVideoFilterCss(brightness, pictureSettings)
                   : brightness !== 1
                   ? `brightness(${brightness})`
                   : undefined,
-              transform: buildVideoTransformCss(
-                videoZoom,
-                rotationDeg,
-                item.kind === 'video' && pictureSettings.mirrored
-              ),
+              transform: useNativeAndroidVideo
+                ? undefined
+                : buildVideoTransformCss(
+                    videoZoom,
+                    rotationDeg,
+                    item.kind === 'video' && pictureSettings.mirrored
+                  ),
             }}
           >
             {item.kind === 'audio' ? (
@@ -4079,6 +4473,21 @@ export function PlayerModal({
                   />
                 )}
               </>
+            ) : useNativeAndroidVideo ? (
+              <div className="pointer-events-none relative h-full w-full bg-transparent">
+                {brightness < 0.99 && (
+                  <div
+                    className="absolute inset-0 bg-black"
+                    style={{ opacity: Math.min(0.85, Math.max(0, 1 - brightness)) }}
+                  />
+                )}
+                {pictureSettings.warmth > 0 && (
+                  <div
+                    className="absolute inset-0 bg-amber-500"
+                    style={{ opacity: Math.min(0.24, pictureSettings.warmth / 260) }}
+                  />
+                )}
+              </div>
             ) : isRealMediaElement && !useNativeAndroidAudio ? (
               <video
                 ref={videoRef}
@@ -4812,16 +5221,20 @@ export function PlayerModal({
                     onClick={() => {
                       setActiveAudioTrackId(track.id);
                       showTempHud('Audio Track', track.label);
-                      if (!track.isExternalFile && track.id.startsWith('builtin-') && onSwitchBuiltInAudioTrack) {
+                      if (!track.isExternalFile && track.id.startsWith('builtin-')) {
                         const idx = Number(track.id.slice('builtin-'.length));
                         if (Number.isInteger(idx) && idx >= 0) {
-                          setIsPlaying(true);
-                          isPlayingRef.current = true;
-                          onSwitchBuiltInAudioTrack(
-                            idx,
-                            track.label,
-                            videoRef.current?.currentTime ?? currentTimeRef.current
-                          );
+                          if (useNativeAndroidVideo && nativeAudioTracks.length > 1) {
+                            controlAndroidEmbeddedVideo('audioTrack', { index: idx });
+                          } else if (onSwitchBuiltInAudioTrack) {
+                            setIsPlaying(true);
+                            isPlayingRef.current = true;
+                            onSwitchBuiltInAudioTrack(
+                              idx,
+                              track.label,
+                              videoRef.current?.currentTime ?? currentTimeRef.current
+                            );
+                          }
                         }
                       }
                       if (!track.isExternalFile) {
@@ -6568,14 +6981,19 @@ export function PlayerModal({
                       const next = cycleDecoderMode(decoderMode);
                       setDecoderMode(next);
                       if (next === 'SW') {
-                        if (isAndroidWebView()) {
+                        if (useNativeAndroidVideo) {
+                          controlAndroidEmbeddedVideo('decoderMode', { mode: 'SW' });
+                          showTempHud('Decoder', 'SW (FFmpeg + 200% Boost)');
+                        } else if (isAndroidWebView()) {
                           showTempHud('Decoder', 'SW (200% Boost)');
                         } else {
                           setVideoLoadStage('sw-remux');
                           showTempHud('Decoder', 'SW (FFmpeg Engine)');
                         }
                       } else {
-                        if (videoLoadStage === 'sw-remux') {
+                        if (useNativeAndroidVideo) {
+                          controlAndroidEmbeddedVideo('decoderMode', { mode: next });
+                        } else if (videoLoadStage === 'sw-remux') {
                           setVideoLoadStage(resolveInitialVideoLoadStage(item.sourceUrl));
                         }
                         showTempHud('Decoder', next);
