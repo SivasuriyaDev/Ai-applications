@@ -64,10 +64,17 @@ jobs:
             exit 1
           fi
 
-          yes | "$SDK_MGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
-          yes | "$SDK_MGR" --sdk_root="$SDK_ROOT" --install \
+          set +o pipefail
+          yes 2>/dev/null | "$SDK_MGR" --sdk_root="$SDK_ROOT" --licenses >/dev/null 2>&1 || true
+          yes 2>/dev/null | "$SDK_MGR" --sdk_root="$SDK_ROOT" --install \
             "platforms;android-36" \
             "build-tools;36.0.0"
+          SDK_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          if [ "$SDK_STATUS" -ne 0 ]; then
+            echo "ERROR: sdkmanager failed with exit code $SDK_STATUS"
+            exit "$SDK_STATUS"
+          fi
 
       - name: Prepare Release Keystore
         env:
@@ -121,12 +128,17 @@ jobs:
 
       - name: Verify Signatures & Package APK Artifacts
         working-directory: android
+        shell: bash
         run: |
           mkdir -p build/outputs/apk-artifacts
           cp app/build/outputs/apk/debug/app-debug.apk build/outputs/apk-artifacts/MXStudio-debug.apk
           cp app/build/outputs/apk/release/app-release.apk build/outputs/apk-artifacts/MXStudio-release.apk
 
-          BUILD_TOOLS="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS="$SDK_DIR/build-tools/36.0.0"
+          if [ ! -d "$BUILD_TOOLS" ]; then
+            BUILD_TOOLS="$(find "$SDK_DIR/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -n 1)"
+          fi
           "$BUILD_TOOLS/zipalign" -c 4 build/outputs/apk-artifacts/MXStudio-release.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXStudio-debug.apk
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs build/outputs/apk-artifacts/MXStudio-release.apk
