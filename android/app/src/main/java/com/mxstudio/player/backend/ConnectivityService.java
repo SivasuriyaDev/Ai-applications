@@ -16,6 +16,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URLEncoder;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -294,9 +295,9 @@ public final class ConnectivityService {
      * Custom DNS lookup used by NetClient's OkHttpClient. Enforces public-IP-only resolution
      * and applies DoH/DoT fallback when system DNS fails or is blocked by ISP.
      */
-    public static List<InetAddress> resolveForOkHttp(String hostname) throws IOException {
+    public static List<InetAddress> resolveForOkHttp(String hostname) throws UnknownHostException {
         if (hostname == null || hostname.trim().isEmpty()) {
-            throw new IOException("Empty hostname");
+            throw new UnknownHostException("Empty hostname");
         }
         String clean = hostname.trim().toLowerCase(Locale.US);
         JSONObject settings = getSettings(appCtx);
@@ -340,7 +341,7 @@ public final class ConnectivityService {
         }
 
         if (resolved == null || resolved.isEmpty()) {
-            throw new IOException("DNS resolution failed for " + clean);
+            throw new UnknownHostException("DNS resolution failed for " + clean);
         }
 
         if (dnsCache.size() > 200) dnsCache.clear();
